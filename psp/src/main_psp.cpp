@@ -114,10 +114,10 @@ int main(int argc,char** argv){
     // 333/333/166 is the highest clock the power API accepts. A player's overclock plugin may already run the
     // console faster (user request 2026-11-28: play with OC): keep that clock instead of pulling it back to 333.
     const int startCpu=scePowerGetCpuClockFrequencyInt(),startBus=scePowerGetBusClockFrequencyInt();
-    // ARK-4 CPU overclock reports 333/166 through this API while the PLL runs faster (PSP-1000, 2026-11-28:
-    // loop 91 ms instead of 121 ms). Setting the clock again over it gave a black screen and power-off, so a
-    // console already at 333/166 or above is left alone.
-    const bool userOverclock=startCpu>333||(startCpu>=333&&startBus>=166);
+    // 2026-11-29 PSP-1000 + ARK-4 VSH overclock (overclockvalues:auto): the CPU ran faster (loop 91 ms instead of
+    // 121 ms) only in builds that called scePowerSetClockFrequency(333,333,166); ARK applies its overclock on that
+    // request. Skipping the call (3699dfff8) left the console at plain 333 MHz, so always make it.
+    const bool userOverclock=startCpu>333;
     const int clockResult=userOverclock?0:scePowerSetClockFrequency(333,333,166);
     sceIoMkdir(out,0777);
     hkpsp::bootStep(userOverclock?"clock kept":"clock set 333");
