@@ -280,6 +280,7 @@ def main(argv=None):
     a.add_argument('--out', type=Path, required=True)
     a.add_argument('--json', type=Path)
     a.add_argument('--tag', default='Battle Gate')
+    a.add_argument('--sidecar', type=Path, help='write battle-gate-fsms.bin: HGF1, u32 n, u32 owner[n], HFT1')
     args = a.parse_args(argv)
     found = gate_fsms(args.scene_dir, args.tag)
     table = Table()
@@ -290,6 +291,10 @@ def main(argv=None):
     blob = table.pack()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
+    if args.sidecar:
+        owners = [go for go, _, _ in found]
+        args.sidecar.parent.mkdir(parents=True, exist_ok=True)
+        args.sidecar.write_bytes(b'HGF1' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) + blob)
     if args.json:
         args.json.write_text(json.dumps([dict(owner_id=go, **fsm) for go, _, fsm in found], indent=1), encoding='utf-8')
     print(f'{args.out}: {len(found)} FSMs, {len(blob)} B')
