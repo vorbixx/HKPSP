@@ -351,7 +351,8 @@ public:
                 movingVisible.push_back(index);
             HKPSP_PROFILE(else ++perf::current[perf::SpatialRejects];)
         }
-        for(auto& pass:passes){
+        for(unsigned p=0;p<passes.size();++p){
+            auto& pass=passes[p];
             pass.candidates.clear();
             std::fill(pass.visible.begin(),pass.visible.end(),0);
             if(!pass.nodes.empty())query(pass,0,camera);
@@ -363,6 +364,10 @@ public:
                     const auto appendMoving=[&](unsigned before){
                         while(movingIndex<movingVisible.size()&&movingVisible[movingIndex]<before){
                             const auto index=movingVisible[movingIndex++];
+                            // 2026-11-28 PSP-1000: every visible mutable record entered all four passes and
+                            // appendRoom rejected it in the two of the other side of the hero (612 tests/frame
+                            // in Tutorial_01). Apply that same rule here, as static records already do.
+                            if(hk3ds::roomDrawBehindHero(room.draws[index])!=(p%2==0))continue;
                             pass.candidates.push_back({index,nullptr,drawOwners[index]});
                         }
                     };
