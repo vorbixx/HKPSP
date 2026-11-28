@@ -18,7 +18,8 @@ public:
     using PlayerBool = bool (*)(const char* name, void* context);
     struct Gate {
         unsigned owner = 0;
-        bool collider = false, visible = true, destroyed = false;
+        // Every Battle Gate collider component is enabled in the scene until an FSM action changes it.
+        bool collider = true, visible = true, destroyed = false;
         std::string clip;
     };
 
@@ -56,7 +57,7 @@ public:
     // Room entry: every gate FSM runs its start state (Start Closed gates shut at once; the Prayer gate reads the save).
     void start(PlayerBool playerBool = nullptr, void* context = nullptr) {
         playerBool_ = playerBool; context_ = context;
-        for (auto& s : slots_) { s->gate = Gate{s->gate.owner, false, true, false, {}}; s->fsm.start(); }
+        for (auto& s : slots_) { s->gate = Gate{s->gate.owner, true, true, false, {}}; s->fsm.start(); }
     }
     // Battle Scene broadcast to every Battle Gate (BG CLOSE, BG OPEN, BG QUICK OPEN, BG DESTROY...).
     void event(const char* name) { for (auto& s : slots_) if (!s->gate.destroyed) s->fsm.send(name); }
@@ -75,8 +76,10 @@ private:
         Slot(const FsmTable& table, unsigned index, unsigned owner, SceneGateFsms& parent)
             : parent_(parent), fsm(table, index, *this) { gate.owner = owner; }
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override {
-            if (!std::strcmp(type, "SetCollider")) gate.collider = p.get("active").boolean();
-            else if (!std::strcmp(type, "SetMeshRenderer")) gate.visible = p.get("active").boolean(true);
+            // Only actions on the gate itself change it; Close 2 shows its Slam Effect child, not the gate.
+            const bool self = p.get("gameObject").get("owner").boolean();
+            if (!std::strcmp(type, "SetCollider")) { if (self) gate.collider = p.get("active").boolean(); }
+            else if (!std::strcmp(type, "SetMeshRenderer")) { if (self) gate.visible = p.get("active").boolean(true); }
             else if (!std::strcmp(type, "DestroySelf")) { gate.destroyed = true; gate.collider = false; gate.visible = false; }
             else if (!std::strncmp(type, "Tk2dPlayAnimation", 17)) {
                 const char* c = p.get("clipName").string();

@@ -16,7 +16,8 @@ int main(int argc, char** argv) {
     check(gates.gate(two) && gates.gate(two)->collider && gates.gate(twoB)->collider, "Start Closed gates shut on entry");
     check(gates.gate(three) && !gates.gate(three)->collider && !gates.gate(plain)->collider && !gates.gate(one)->collider,
           "other gates start open");
-    check(gates.gate(prayer) && !gates.gate(prayer)->destroyed, "Prayer gate stands before the fight");
+    check(gates.gate(prayer) && !gates.gate(prayer)->destroyed && gates.gate(prayer)->collider && gates.gate(prayer)->visible,
+          "Prayer gate stands and blocks before the fight");
     gates.update(.25f);
     gates.event("BG CLOSE");
     check(gates.gate(one)->collider && gates.gate(plain)->collider && gates.gate(three)->collider, "BG CLOSE shuts every open gate");
