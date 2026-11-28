@@ -74,7 +74,9 @@ PSP_HEAP_SIZE_KB(HKPSP_HEAP_KB);
 #elif defined(HKPSP_DIAG) || defined(HKPSP_ROOM_GE_HEAP_TEST)
 PSP_HEAP_SIZE_KB(16384);
 #else
-PSP_HEAP_SIZE_KB(-2048);
+// 2026-11-28 PSP-1000 with ARK-4 VSH overclock: some starts powered off before main() (no boot-steps line).
+// With -2048 only ~764 KB stayed free after start-up; peak heap is 15.9 of 18.6 MB, so leave the system 4 MB.
+PSP_HEAP_SIZE_KB(-4096);
 #endif
 namespace hkpsp {std::unique_ptr<Platform> makePsp(unsigned frames,unsigned every,bool menus=false);}
 #ifdef HKPSP_GPU_ATTRIB
@@ -105,6 +107,9 @@ unsigned count(const char* value,bool allowZero=false){
 #endif
 }
 #include "boot_steps.hpp"
+// Runs after libc heap set-up and before every other static constructor: a log that stops here means start-up
+// failed in static initialisation; no log at all means the loader or heap/stack allocation failed.
+__attribute__((constructor(101))) static void bootPreMain(){sceIoMkdir(out,0777);hkpsp::bootStep("pre-main",true);}
 int main(int argc,char** argv){
     // 333/333/166 is the highest clock the power API accepts. A player's overclock plugin may already run the
     // console faster (user request 2026-11-28: play with OC): keep that clock instead of pulling it back to 333.
@@ -115,7 +120,7 @@ int main(int argc,char** argv){
     const bool userOverclock=startCpu>333||(startCpu>=333&&startBus>=166);
     const int clockResult=userOverclock?0:scePowerSetClockFrequency(333,333,166);
     sceIoMkdir(out,0777);
-    hkpsp::bootStep(userOverclock?"clock kept":"clock set 333",true);
+    hkpsp::bootStep(userOverclock?"clock kept":"clock set 333");
     // Run 3a (2026-11-16): every CPU phase was ~1.75x slower than run 2 while summary.txt printed a
     // constant 333 MHz. Record the clocks the PSP actually runs at (a CFW clock setting can override).
     if(const int fd=sceIoOpen((std::string(out)+"/clock.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);fd>=0){
