@@ -36,6 +36,27 @@ int main(int argc, char** argv) {
     fsm.finishAction("FINISHED");
     check(!std::strcmp(fsm.state(), "Close 2") && host.clip == "BG Close 2", "end of the close animation reaches Close 2");
     check(fsm.send("BG DESTROY") && !std::strcmp(fsm.state(), "Destroy"), "global BG DESTROY");
+    // Battle Gate Prayer: Pause -> Check reads falseKnightDefeated; a beaten False Knight removes the gate.
+    // Several room FSMs are named "Control"; the Prayer gate's is the one that starts in Pause.
+    int prayer = -1;
+    for (unsigned n = 0;; ++n) {
+        const int i = table.findFsm("Control", n);
+        if (i < 0) break;
+        const auto& f = table.fsm(unsigned(i));
+        if (!std::strcmp(table.string(table.state(f.firstState + f.start).name), "Pause")) { prayer = i; break; }
+    }
+    check(prayer >= 0, "arena has the Prayer gate Control FSM");
+    if (prayer >= 0) {
+        struct Save : GateHost {
+            bool defeated = false;
+            bool playerBool(const char* n) override { return defeated && !std::strcmp(n, "falseKnightDefeated"); }
+        };
+        Save fresh; FsmInstance a(table, unsigned(prayer), fresh); a.start();
+        check(!std::strcmp(a.state(), "Check"), "Prayer gate stays before the fight");
+        Save beaten; beaten.defeated = true; FsmInstance b(table, unsigned(prayer), beaten); b.start();
+        check(!std::strcmp(b.state(), "Destroy"), "Prayer gate is gone after False Knight");
+        check(a.send("BG OPEN") && !std::strcmp(a.state(), "Destroy"), "BG OPEN removes the Prayer gate");
+    }
     std::printf("table %zu bytes, %u FSMs\n", table.bytes(), table.fsmCount());
     return failures ? 1 : 0;
 }

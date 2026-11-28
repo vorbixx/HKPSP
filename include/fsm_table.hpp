@@ -125,6 +125,8 @@ struct FsmHost {
     // One action the runtime does not run itself. Return false while it is still running; the host then calls
     // FsmInstance::finishAction, with the event the action ends with if it has one.
     virtual bool action(FsmInstance& fsm, const char* type, FsmTable::Value params) = 0;
+    // PlayerDataBoolTest reads the save (e.g. falseKnightDefeated); unknown names read false.
+    virtual bool playerBool(const char* /*name*/) { return false; }
 };
 
 class FsmInstance {
@@ -192,6 +194,9 @@ private:
             if (!std::strcmp(type, "BoolTest")) {
                 const char* var = p.get("boolVariable").get("var").string();
                 event = eventId(p.get(boolVar(var ? var : "") ? "isTrue" : "isFalse"));
+            } else if (!std::strcmp(type, "PlayerDataBoolTest")) {
+                const char* name = p.get("boolName").string();
+                event = eventId(p.get(host_.playerBool(name ? name : "") ? "isTrue" : "isFalse"));
             } else if (!std::strcmp(type, "Wait")) {
                 waits_.push_back({p.get("time").number(), eventId(p.get("finishEvent"))}); ++pending_; continue;
             } else if (!std::strcmp(type, "NextFrameEvent")) {
