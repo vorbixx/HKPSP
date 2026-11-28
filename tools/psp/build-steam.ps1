@@ -164,13 +164,26 @@ if ($SteamGame -and $existingLink -and $existingLink.LinkType -in @('Junction', 
 }
 # Keep the original files read only. A junction is useful on a small build
 # drive and allows the converters to retain their stable archive paths.
+# Issue #3 (Windows 10, build on E:, Steam library on D:): the link could not be created there and the build
+# stopped. Junctions need NTFS on the build drive. When linking fails, copy the game instead, like a build
+# without -UseInstalledFiles.
+$linked = $false
 if ($UseInstalledFiles -and -not (Test-Path -LiteralPath $archive -PathType Container)) {
     if ($steam -eq $archive -or $steam.StartsWith($archive + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Select the Steam install outside the build archive directory.'
     }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $archive) | Out-Null
     $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-    New-Item -ItemType $linkType -Path $archive -Target $steam | Out-Null
+    try {
+        New-Item -ItemType $linkType -Path $archive -Target $steam -ErrorAction Stop | Out-Null
+        $linked = $true
+    } catch {
+        "Cannot link the build folder to the Steam game ($($_.Exception.Message)); copying the game instead."
+        $stale = Get-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+        if ($stale -and $stale.LinkType) { $stale.Delete() }
+    }
+}
+if ($linked) {
 } elseif (-not (Test-Path -LiteralPath $archive -PathType Container)) {
     $inputPrefix = $steam.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if ($archive.StartsWith($inputPrefix, [StringComparison]::OrdinalIgnoreCase)) {
