@@ -181,7 +181,9 @@ int main(int argc,char** argv){
         unsigned frames=300,every=30;bool test=false;
         const char* config="ms0:/PSP/GAME/HKPSP/data/test-mode.cfg";
         SceIoStat stat{};
-        if(sceIoGetstat(config,&stat)>=0){
+        // 2026-11-28: a card whose FAT needs repair kept a 0-byte test-mode.cfg that Windows could not delete.
+        // An empty file is not a test request: play normally instead of failing with Invalid test-mode.cfg.
+        if(sceIoGetstat(config,&stat)>=0&&stat.st_size>0){
             test=true;
             auto* f=std::fopen(config,"rb");
             if(!f)throw std::runtime_error("Cannot open test-mode.cfg");
