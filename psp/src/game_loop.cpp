@@ -125,6 +125,28 @@ class RoomIndex {
         previousAlphaInputs.swap(alphaInputs);
     }
     const hk3ds::RoomVisualBank* particles=nullptr;
+    unsigned particleFrame=~0u;bool particlesOrdered=false;
+    // 2026-11-28 PSP-1000: every pass walked all ambient particles and rejected those of the other hero side
+    // or split (~1,200 rejects/frame). When the bank is in painter order, give each pass only its range.
+    bool particleRange(const FrameInfo& info,unsigned p,const hk3ds::RoomSortBoundary* split,bool afterSplit,
+                       hk3ds::RoomDrawRange& range){
+        if(!particles||particles->draws.empty())return false;
+        const auto& d=particles->draws;
+        if(particleFrame!=info.frame){particleFrame=info.frame;
+            particlesOrdered=std::is_sorted(d.begin(),d.end(),[](const auto& a,const auto& b){
+                if(a.values[11]!=b.values[11])return a.values[11]<b.values[11];
+                if(a.values[12]!=b.values[12])return a.values[12]<b.values[12];
+                return a.values[6]>b.values[6];});}
+        if(!particlesOrdered)return false;
+        const auto cut=[&](float layer,float order,float depth){return std::size_t(std::partition_point(d.begin(),d.end(),
+            [&](const auto& x){return hk3ds::roomDrawBefore(x,layer,order,depth);})-d.begin());};
+        const auto hero=cut(0,0,.004f);
+        range=p%2==0?hk3ds::RoomDrawRange{0,hero}:hk3ds::RoomDrawRange{hero,d.size()};
+        if(split){const auto s=cut(split->layer,split->order,split->depth);
+            if(afterSplit)range.first=std::max(range.first,s);else range.last=std::min(range.last,s);
+            if(range.first>range.last)range.last=range.first;}
+        return true;
+    }
     static void extend(hk3ds::RoomCameraBounds& a,const hk3ds::RoomCameraBounds& b){
         a.left=std::min(a.left,b.left);a.bottom=std::min(a.bottom,b.bottom);
         a.right=std::max(a.right,b.right);a.top=std::max(a.top,b.top);
@@ -417,7 +439,7 @@ public:
     void append(DrawList& list,const hk3ds::RoomVisualBank& room,hk3ds::Vec2 camera,float seconds,unsigned p,
                 float (*alpha)(unsigned,void*),void* context,const hk3ds::RoomSortBoundary* split=nullptr,bool afterSplit=false){
         (void)alpha;(void)context; // The direct callback is retained by the host oracle.
-        auto& candidates=passes[p].candidates;
+        auto& candidates=passes[p].candidates;hk3ds::RoomDrawRange particleCut{0,0};
         RoomSelection selection{0,candidates.size(),&denseAlpha,false};
         if(cpu::roomCandidates&&split&&passes[p].orderedKeys){
             HKPSP_PHASE(Index,
@@ -456,7 +478,8 @@ public:
             const float value=static_cast<const std::unordered_map<unsigned,float>*>(table)->at(owner);
             HKPSP_PROFILE(if(value<=0)++perf::current[perf::OwnerRejects];)
             return value;
-        },&ownerAlpha,split,afterSplit,particles,0,&candidates,cpu::roomCandidates?&selection:nullptr);
+        },&ownerAlpha,split,afterSplit,particles,0,&candidates,cpu::roomCandidates?&selection:nullptr,
+            particleRange(list.info,p,split,afterSplit,particleCut)?&particleCut:nullptr);
 #ifndef __PSP__
         static_assert(sizeof(Quad)==sizeof(unsigned)*5+sizeof(float)*21,"Quad equality requires no padding");
         if(list.quads.size()!=expected.quads.size()||
