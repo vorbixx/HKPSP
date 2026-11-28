@@ -138,7 +138,8 @@ void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hu
     if(hud.limiterBurstSeconds()<d::limiterBurstSeconds)draw(LimiterBurst,anchor,hud.limiterBurstSeconds());
     for(const auto& p:hud.limiterFragments())if(p.visible())
         draw(Fragment,offset(p.x,p.y),0,p.currentSize(),1,p.alpha(),false,p.rotation,p.variant);
-    if(hud.refillDrops()!=0)throw std::runtime_error("HUD refill capacity exceeded");
+    // 2026-11-28 PSP-1000 user crash at a bench: resting refills several empty masks in one update and each mask
+    // emits 60 cosmetic particles into the fixed 120-slot pool. Dropped particles only thin the sparkle; never abort.
     for(const auto& p:hud.refillParticles())if(p.visible()&&p.currentSize()>0){
         const auto at=p.emitter==2?anchor:maskAt(p.mask);
         draw(Particle,{at.x+p.x*pixelsPerUnit,at.y-p.positionY()*pixelsPerUnit},0,p.currentSize());
