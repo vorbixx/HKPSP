@@ -148,6 +148,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
 void SceneEnemies::clear(){
     audioSerials_={};audioSeconds_=0;
     battle.bind({});
+    gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
     count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();used_.fill(false);
     rewards_.clear();life_=nullptr;scene_[0]=0;
     elder_={};elderPlacement_=false;sceneBools_=nullptr;
@@ -164,6 +165,10 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     elderPlacement_=placement.owner&&std::any_of(scene.enemies.begin(),scene.enemies.end(),
         [placement](const SceneSpawn& e){return e.owner==placement.owner&&sceneEnemyKind(e.prefab)==SceneEnemyKind::ElderBaldur;});
     battle.bind(scene.battle,sceneBools);
+    if(!scene.gateFsms.empty()&&!gateFsms_.loadBytes(scene.gateFsms))return false;
+    for(const auto& g:scene.battle.gates)for(auto owner:g.owners)if(gateFsms_.gate(owner)){
+        gateFsmColliders_.push_back(g.collider);gateFsmOwners_.push_back(owner);
+    }
     for(unsigned i=0;i<spawns_.size();++i)for(const auto& target:scene.rules.activation.targets)
         if(target.kind==SceneActivationTarget::Spawn&&target.id==spawns_[i].owner){
             activationSpawns_.push_back(i);
@@ -237,6 +242,16 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     audioSerials_={};audioSeconds_=0;
     battle.restart();
     count_=geo_=unsupported=0;flags_=flags;freeze_=false;mawlekStarted_=false;mawlek_=EnemyCEncounter::capacity;
+    gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
+    if(!gateFsms_.empty()){
+        // Battle Gate Prayer Check reads PlayerData falseKnightDefeated.
+        gateFsms_.start([](const char* name,void* self){
+            return !std::strcmp(name,"falseKnightDefeated")&&
+                (static_cast<SceneEnemies*>(self)->flags_&TutorialSave::falseKnightFlag)!=0;},this);
+        // Battle Control Init: a won arena sends BG QUICK OPEN on entry.
+        if(flags_&TutorialSave::falseKnightFlag){gateFsms_.event("BG QUICK OPEN");gateFsmStage_=3;}
+        updateGateFsms(0);
+    }
     rewards_.clear();
     c_.bind(used_[6]?&banks_[5]:nullptr,nails_,random_);
     elder_={};guard_={};spitters_={};flyers_={};
@@ -1212,6 +1227,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
         Vec2 origin;
         if(boss_->takeGruzGeo(origin))rewards_.push({0,0,2},origin);
     }
+    if(!frozen)updateGateFsms(dt);
     if(mawlek_<c_.capacity){
         const auto& a=c_.actors[mawlek_];
         // Mawlek Control Wake sends START to the Battle Scene (Alert Range New entered).
@@ -1493,7 +1509,7 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
     if(!bossRoom_.authored&&!lock&&!locked()&&!block.enabled){
         if((!battle.empty()||elderPlacement_)&&terrain.shapeCount){
             std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
-            for(unsigned i=0;i<terrain.shapeCount;++i)if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();
+            for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
             if(elderDefeated()){
                 const auto collider=elderPlacement(scene_).collider;
                 for(unsigned i=0;i<terrain.shapeCount;++i)if(lockShapes_[i].id==collider)lockShapes_[i].enabled=false;
@@ -1522,10 +1538,10 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
     if(terrain.shapeCount){
         // Keep runtime terrain activation, then apply only source encounter objects.
         std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
-        for(unsigned i=0;i<terrain.shapeCount;++i)if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();
+        for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
         if(bossRoom_.authored)for(unsigned i=0;i<terrain.shapeCount;++i){
             auto& s=lockShapes_[i];
-            for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;
+            {bool fsm=false;if(!gateFsmCollider(s.id,fsm))for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;}
             if(boss.floorCollapsed()&&std::find(bossRoom_.floorColliders.begin(),bossRoom_.floorColliders.end(),s.id)!=bossRoom_.floorColliders.end())s.enabled=false;
         }
         for(unsigned i=0;i<3;++i){
@@ -1545,6 +1561,27 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
         result.shapes=lockShapes_.data();result.shapeCount=terrain.shapeCount+2+unsigned(block.enabled);result.vertices=lockVertices_.data();
     }
     return result;
+}
+void SceneEnemies::updateGateFsms(float dt){
+    if(gateFsms_.empty())return;
+    // Battle Scene / Battle Control: BG CLOSE when the boss fight starts, BG OPEN after End Wait (2 s) once won.
+    if(boss_&&boss_->active()){
+        if(gateFsmStage_==0&&boss_->phase!=BossPhase::Dormant&&boss_->locked()){gateFsmStage_=1;gateFsms_.event("BG CLOSE");}
+        if(gateFsmStage_==1&&boss_->phase==BossPhase::Defeated){gateFsmStage_=2;gateFsmOpenWait_=2;}
+    }
+    if(gateFsmStage_==2&&dt>0){gateFsmOpenWait_-=dt;if(gateFsmOpenWait_<=0){gateFsmStage_=3;gateFsms_.event("BG OPEN");}}
+    if(dt>0)gateFsms_.update(dt);
+    gateFsmBits_=0;
+    for(unsigned i=0;i<gateFsmOwners_.size()&&i<16;++i)if(const auto* g=gateFsms_.gate(gateFsmOwners_[i])){
+        if(g->collider)gateFsmBits_|=1u<<(2*i);
+        if(g->destroyed)gateFsmBits_|=2u<<(2*i);
+    }
+}
+bool SceneEnemies::gateFsmCollider(unsigned collider,bool& enabled)const{
+    for(unsigned i=0;i<gateFsmColliders_.size();++i)if(gateFsmColliders_[i]==collider){
+        const auto* g=gateFsms_.gate(gateFsmOwners_[i]);enabled=g&&g->collider&&!g->destroyed;return true;
+    }
+    return false;
 }
 bool SceneEnemies::elderDefeated()const{
     if(!elderPlacement_)return false;
@@ -1566,6 +1603,10 @@ bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
     if(elderPlacement_){
         const auto placement=elderPlacement(scene_);
         if((owner==placement.owner||owner==placement.terrainOwner)&&elderDefeated())return true;
+    }
+    for(unsigned i=0;i<gateFsmOwners_.size();++i)if(gateFsmOwners_[i]==owner){
+        // Gate art plays no tk2d clips yet: an open or destroyed gate is hidden, a shut one is shown.
+        const auto* g=gateFsms_.gate(owner);return !g||g->destroyed||!g->collider;
     }
     if(!watchers.locked()&&battle.hides(owner))return true;
     if(!bossRoom_.authored)return false;

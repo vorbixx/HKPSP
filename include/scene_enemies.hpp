@@ -9,6 +9,7 @@
 #include "broken_vessel.hpp"
 #include "enemy_rewards.hpp"
 #include "elder_baldur.hpp"
+#include "scene_gate_fsms.hpp"
 
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
@@ -218,6 +219,16 @@ private:
     bool cityCrestSpent_=false;
     std::uint32_t flags_=0;
     bool freeze_=false,mawlekStarted_=false,watcherRoom_=false,mantisRoom_=false,mantisDefeated_=false,brokenRoom_=false;
+    // Battle gates run by their own PlayMaker FSMs (Crossroads_10, include/scene_gate_fsms.hpp). The FSM runtime
+    // is not hashed; gateFsmBits_ mirrors the collider/destroyed state the simulation reads from it.
+    SceneGateFsms gateFsms_;
+    std::vector<unsigned> gateFsmColliders_,gateFsmOwners_;
+    // 0 before the fight, 1 closed, 2 waiting End Wait 2 s, 3 opened.
+    unsigned gateFsmStage_=0;
+    float gateFsmOpenWait_=0;
+    std::uint32_t gateFsmBits_=0;
+    void updateGateFsms(float dt);
+    bool gateFsmCollider(unsigned collider,bool& enabled)const;
     WatcherProgress watcherProgress_{};
     BrokenVesselProgress brokenProgress_{};
     unsigned nailSmithUpgrades_=0;

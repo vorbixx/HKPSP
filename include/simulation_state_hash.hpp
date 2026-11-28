@@ -81,6 +81,7 @@ struct SimulationStateHash {
     void add(const LoreTabletBank& v) {node(&v);}
     void add(const RoomBreakableBank& v) {node(&v);}
     void add(const ContactEffectBank& v) {node(&v);}
+    void add(const SceneGateFsms& v) {node(&v);}
 #include "simulation_state_fields.inc"
 };
 // The injected RNG's storage belongs to the adapter, outside TutorialSession.
