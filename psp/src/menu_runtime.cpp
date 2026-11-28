@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include "boot_steps.hpp"
 
 namespace hkpsp {
 void MenuRuntime::loadInput(const std::string& path){
@@ -293,7 +294,7 @@ bool presentTitle(Platform& platform,MenuRuntime& menus,unsigned frames){
         appendTitleMotes(list,3,float(menus.presented-firstTitleFrame)/30.f);
         if(menus.state.title.page==hk3ds::TitlePage::Title)image(2,90,24,300,123,1);
         appendTitleMenu(list,action==MenuState::Action::StartGame?previous:menus.state,text.canvas(),slots);
-        platform.beginFrame();platform.submit(list);platform.endFrame();++menus.presented;
+        platform.beginFrame();platform.submit(list);platform.endFrame();++menus.presented;bootFirstFrame();
         if(action==MenuState::Action::StartGame){platform.releaseRoomAssets(0);return true;}
     }
     platform.releaseRoomAssets(0);return false;

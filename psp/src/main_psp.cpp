@@ -104,13 +104,18 @@ unsigned count(const char* value,bool allowZero=false){
 }
 #endif
 }
+#include "boot_steps.hpp"
 int main(int argc,char** argv){
     // 333/333/166 is the highest clock the power API accepts. A player's overclock plugin may already run the
     // console faster (user request 2026-11-28: play with OC): keep that clock instead of pulling it back to 333.
     const int startCpu=scePowerGetCpuClockFrequencyInt(),startBus=scePowerGetBusClockFrequencyInt();
-    const bool userOverclock=startCpu>333;
+    // ARK-4 CPU overclock reports 333/166 through this API while the PLL runs faster (PSP-1000, 2026-11-28:
+    // loop 91 ms instead of 121 ms). Setting the clock again over it gave a black screen and power-off, so a
+    // console already at 333/166 or above is left alone.
+    const bool userOverclock=startCpu>333||(startCpu>=333&&startBus>=166);
     const int clockResult=userOverclock?0:scePowerSetClockFrequency(333,333,166);
     sceIoMkdir(out,0777);
+    hkpsp::bootStep(userOverclock?"clock kept":"clock set 333",true);
     // Run 3a (2026-11-16): every CPU phase was ~1.75x slower than run 2 while summary.txt printed a
     // constant 333 MHz. Record the clocks the PSP actually runs at (a CFW clock setting can override).
     if(const int fd=sceIoOpen((std::string(out)+"/clock.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);fd>=0){
@@ -175,6 +180,7 @@ int main(int argc,char** argv){
     try{
         const int thread=sceKernelCreateThread("HKPSP callbacks",callbackThread,0x11,0x1000,0,nullptr);
         if(thread<0||sceKernelStartThread(thread,0,nullptr)<0)throw std::runtime_error("Cannot start exit callback");
+        hkpsp::bootStep("callbacks");
 #ifdef HKPSP_PERF
         const unsigned frames=hkpsp::perf::frames,every=1;const bool test=true;
 #else
@@ -233,7 +239,9 @@ int main(int argc,char** argv){
 #else
         // capture_interval=0: bounded ordinary-input replay on the shipped
         // backend, with M1 reports but no readback buffer or audio log queues.
+        hkpsp::bootStep(test?"test mode":"play mode");
         {auto platform=hkpsp::makePsp(test&&every?frames:0,every,!test);
+            hkpsp::bootStep("platform");
             auto reported=hkpsp::memory_report::instrument(*platform,out,test);
             result=hkpsp::runGame(*reported,test?frames:0);}
         HKPSP_PROFILE(hkpsp::perf::write();)

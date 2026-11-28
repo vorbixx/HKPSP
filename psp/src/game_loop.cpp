@@ -40,6 +40,7 @@
 #include <new>
 #include <optional>
 #include <stdexcept>
+#include "boot_steps.hpp"
 
 namespace hkpsp {
 namespace {
@@ -1476,7 +1477,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                std::fflush(surveyLog.get())||std::fflush(enemySurvey.get()))throw std::runtime_error("Room survey report failed");
             surveyMissing=missing;
         }
-        ++result.frames;
+        ++result.frames;bootFirstFrame();
         if(menus)++menus->presented;
         if(quitToTitle)break;
         // main.cpp:2270-2301 / TutorialSession::advance; tuning::controlStep=1/60.
@@ -1606,10 +1607,13 @@ GameRunResult runGame(Platform& platform,unsigned frames){
 #else
 GameRunResult runGame(Platform& platform,unsigned frames){
     if(!platform.menusEnabled())return runGameSession(platform,frames);
+    bootStep("menus");
     MenuRuntime menus;
     menus.loadInput(platform.uiReplay());
     menus.loadSettings(platform.savePath());
+    bootStep("settings loaded");
     while(menus.available(frames)&&presentTitle(platform,menus,frames)){
+        bootStep("title done");
         if(menus.available(frames))runGameSession(platform,frames,&menus);
     }
     return {menus.presented,menus.controlSteps};
