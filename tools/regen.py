@@ -198,12 +198,15 @@ def fingerprint(root: Path, patterns, *, digest_cache=None) -> dict[str, str]:
         if target is not None and target.is_dir():
             paths, signature = walk_directory(target)
             key = os.path.normcase(str(target))
-            names = [p.relative_to(root).as_posix() for p in paths]
             memo = _DIRECTORY_DIGESTS.get(key)
             if memo and memo[0] == signature:
-                for name in names:
-                    result[name] = memo[1][name]
+                # Same listing: the memo already holds these names in walk order. 2026-11-28 profile:
+                # Path.relative_to over ~10k scene files was most of a warm prepare_rule.
+                result.update(memo[1])
                 continue
+            prefix = str(root) + os.sep
+            names = [s[len(prefix):].replace(os.sep, '/') if (s := str(p)).startswith(prefix)
+                     else p.relative_to(root).as_posix() for p in paths]
             # Across processes the persisted directory memo applies the same listing check.
             saved = digest_cache.directory(key, signature) if digest_cache is not None else None
             if saved is not None and all(name in saved for name in names):
