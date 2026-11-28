@@ -382,11 +382,46 @@ def read_stamp(path: Path):
                     value['rules'][change['name']] = change['record']
     except OSError:
         pass
+    value['rules'] = {name: compact_record(record) for name, record in value['rules'].items()}
     return value
 
 
 def stamp_journal(path: Path) -> Path:
     return path.with_name(path.name + '.journal')
+
+
+STAMP_GROUP_FILES = 64
+
+
+def compact_inputs(inputs):
+    """Stamp form of a rule's input digests: a folder holding many inputs becomes one 'group:' digest.
+
+    2026-11-28: per-file scene inputs were 99% of a 438 MB stamps.json (16,749 files for one room); every
+    full save took about 4 s and each dependency check hashed records megabytes long. Equality is kept:
+    any changed file changes its group digest. Idempotent, so old stamps compact on read."""
+    if not isinstance(inputs, dict):
+        return inputs
+    groups = {}
+    for name in inputs:
+        if not name.startswith(('group:', 'missing:')):
+            groups.setdefault('/'.join(name.split('/')[:4]), []).append(name)
+    big = {key: names for key, names in groups.items() if len(names) > STAMP_GROUP_FILES}
+    if not big:
+        return inputs
+    grouped = {name for names in big.values() for name in names}
+    result = {name: value for name, value in inputs.items() if name not in grouped}
+    for key, names in sorted(big.items()):
+        text = '\n'.join(f'{name}\t{inputs[name]}' for name in sorted(names))
+        result[f'group:{key}/** ({len(names)} files)'] = hashlib.sha256(text.encode()).hexdigest()
+    return result
+
+
+def compact_record(record):
+    if isinstance(record, dict) and isinstance(record.get('inputs'), dict):
+        compact = compact_inputs(record['inputs'])
+        if compact is not record['inputs']:
+            return dict(record, inputs=compact)
+    return record
 
 
 class StampSaver:
@@ -648,11 +683,11 @@ def prepare_rule(root, rule, state, original, changed, digest_cache):
     reason = None
     if previous.get('signature') != signature:
         reason = 'new rule or changed command'
-    elif previous.get('inputs') != inputs:
+    elif compact_inputs(previous.get('inputs')) != compact_inputs(inputs):
         # Name a few changed files: 2026-11-01 a 657-rule regen said only "changed inputs" for 576 rules,
         # so what triggered the fan-out could not be found afterwards.
-        old = previous.get('inputs') if isinstance(previous.get('inputs'), dict) else {}
-        new = inputs if isinstance(inputs, dict) else {}
+        old = compact_inputs(previous.get('inputs')) if isinstance(previous.get('inputs'), dict) else {}
+        new = compact_inputs(inputs) if isinstance(inputs, dict) else {}
         diff = sorted(name for name in set(old) | set(new) if old.get(name) != new.get(name))
         reason = 'changed inputs' + (f" ({len(diff)}: {', '.join(diff[:3])})" if diff else '')
     elif previous.get('dependencies') != dependencies:
@@ -898,6 +933,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                             previous_peak = memory_history.get(rule.name)
                             memory_history[rule.name] = max(peak, previous_peak if type(previous_peak) is int else 0)
                             save_json(memory_path, memory_history)
+                        record = compact_record(record)
                         state['rules'][rule.name] = record
                         # Keep room sweep run evidence outside content/cache identities.
                         if rule.name.startswith('scene-') or rule.name in ('tutorial', 'room-terrain', 'room-rules', 'install-room'):
