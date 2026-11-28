@@ -90,10 +90,13 @@ class Table:
         return bytes(out + self.values)
 
 
-def compile_room(obj_json, drop_types=()):
+def compile_room(obj_json, drop_types=(), only=()):
+    """only: keep just FSMs with these names (a room's gate table holds 5 BG Control FSMs in ~6 KB)."""
     data = json.loads(Path(obj_json).read_text(encoding='utf-8'))
     table = Table()
     for d in data.get('fsms') or []:
+        if only and d.get('fsm') not in only:
+            continue
         if drop_types:
             d = dict(d, states=[dict(st, actions=[a for a in st.get('actions') or [] if a.get('type') not in drop_types])
                                 for st in d.get('states') or []])
@@ -106,9 +109,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('obj_json', type=Path, nargs='+')
     p.add_argument('--out', type=Path)
+    p.add_argument('--only', action='append', default=[], help='keep only FSMs with this name (repeatable)')
     a = p.parse_args(argv)
     for path in a.obj_json:
-        t = compile_room(path); blob = t.pack()
+        t = compile_room(path, only=tuple(a.only)); blob = t.pack()
         print(f'{path.name}: fsms {len(t.fsms)} states {len(t.states)} transitions {len(t.trans)} '
               f'actions {len(t.actions)} strings {len(t.strings)} values {len(t.values)} B -> {len(blob)} B')
         if a.out:
