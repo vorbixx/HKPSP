@@ -964,7 +964,8 @@ def mato_rest(table, root):
         raise ValueError("Changed Mato rotation")
     env = Environment(path=str(asset.parent))
     generator = AlignedGenerator("6000.0.61f1")
-    generator.load_local_dll_folder(str(assembly.parent))
+    from managed_dlls import load_managed
+    load_managed(generator, str(assembly.parent))
     env.typetree_generator = generator
     env.load_file(str(stream))
     objects = env.load_file(str(asset)).objects

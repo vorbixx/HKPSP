@@ -21,7 +21,8 @@ out=args.output.resolve()
 if not out.is_relative_to((root/'_private').resolve()): parser.error('Output must remain private')
 out.mkdir(parents=True,exist_ok=True)
 
-env=UnityPy.Environment(path=str(source)); gen=AlignedGenerator('6000.0.61f1'); gen.load_local_dll_folder(str(source/'Managed')); env.typetree_generator=gen
+from managed_dlls import load_managed
+env=UnityPy.Environment(path=str(source)); gen=AlignedGenerator('6000.0.61f1'); load_managed(gen, str(source/'Managed')); env.typetree_generator=gen
 files={}; hashes={str(p.relative_to(source)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((source/'Managed').glob('*.dll'))}
 def load(name):
     if name not in files:
