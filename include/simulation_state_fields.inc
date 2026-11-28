@@ -23,7 +23,7 @@
 // schema include/door_prompt_presentation.hpp 5ba46427222383575be7002c53afaba1866144feac7f979cb49062546833cf45
 // schema include/elder_baldur.hpp cd083b31335554d0b46fc0201b59b3b4764c193a1d194d779f774787b6fa8b07
 // schema include/enemy.hpp a136113e3da1d49cc711d6356d3256eee17e6e1069e9dd81996b7b3880c297b6
-// schema include/enemy_b.hpp e68e7f1763431cec643d262ff8183b0215b2351e4844c9516a279123a9c7d334
+// schema include/enemy_b.hpp 82d094c029d303c88bba511999b3e60ce4b273cc8ada3c41cfc9b6e348affb97
 // schema include/enemy_c.hpp aadd134fdd415e3b872574db9b305fb47b4944595107709a1c70dd2ac9fdccd6
 // schema include/enemy_life_save.hpp 60f7936c22d77a9965943520d96eaf5302aeb4236a7e43a299e9f0391e176820
 // schema include/enemy_rewards.hpp df30357e69d3ee1a13113b97aa9856f02d4ca1e241b43c642d25588ec510fbdf
@@ -2086,6 +2086,7 @@
         add(v.downTime);
         add(v.exposedTime);
         add(v.goamBodies);
+        add(v.frameBodies);
     }
     void add(const hk3ds::Crawler& v) {
         node(&v);

@@ -107,7 +107,7 @@ SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
 bool usesEnemyB(SceneEnemyKind kind){
     return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam)||kind==SceneEnemyKind::FungCrawler;
 }
-constexpr EnemyBConfig fungCrawlerConfig(){
+EnemyBConfig fungCrawlerConfig(){
     EnemyBConfig config{};
     config.hp=12;config.damage=1;config.smallGeo=2;
     config.body={-0.6874996f,-0.989348f,0.5332104f,0.044912f};
