@@ -170,11 +170,19 @@ LARGE_DIRECTORY = 256
 _HASH_POOL = None
 
 
+def usable_cpus():
+    """CPUs this process may run on (taskset, containers, Colab); os.cpu_count() counts the whole machine."""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def _hash_pool():
     global _HASH_POOL
     if _HASH_POOL is None:
         from concurrent.futures import ProcessPoolExecutor
-        _HASH_POOL = ProcessPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 2) // 2)))
+        _HASH_POOL = ProcessPoolExecutor(max_workers=max(2, min(8, usable_cpus() // 2)))
     return _HASH_POOL
 
 
@@ -515,7 +523,7 @@ def retire_installed(root, previous, installed):
 def regen_jobs(jobs=None):
     value = os.environ.get('HK3DS_REGEN_JOBS') if jobs is None else jobs
     if value is None:
-        return max(1, min(32, (os.cpu_count() or 1) // 2))
+        return max(1, min(32, usable_cpus() // 2))
     try:
         workers = int(value)
     except (TypeError, ValueError):

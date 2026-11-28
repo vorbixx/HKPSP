@@ -20,7 +20,17 @@ import regen_stamp
 # Each room now records an input key (converter code hash + name/size/mtime of every input file); an unchanged
 # room is skipped, and changed rooms convert in parallel processes.
 KEY_FILE = ".input-key"
-WORKERS = max(1, min(6, (os.cpu_count() or 2) // 2))
+
+
+def usable_cpus():
+    """CPUs this process may run on (taskset, containers, Colab); os.cpu_count() counts the whole machine."""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+WORKERS = max(1, min(6, usable_cpus() // 2))
 
 SIDECARS = {"plants": "static-plants.bin", "dynamics": "static-room-dynamics.bin",
             "ambient": "static-room-ambient.bin", "grass": "static-grass.bin"}
