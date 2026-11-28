@@ -27,7 +27,8 @@ def export(source, output, packages):
     from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
     env = UnityPy.Environment(path=str(source))
     generator = TypeTreeGenerator('6000.0.61f1')
-    generator.load_local_dll_folder(str(source / 'Managed'))
+    from managed_dlls import load_managed
+    load_managed(generator, str(source / 'Managed'))
     env.typetree_generator = generator
     files, hashes = {}, {}
     output.mkdir(parents=True, exist_ok=True)

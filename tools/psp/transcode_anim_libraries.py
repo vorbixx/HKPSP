@@ -110,7 +110,8 @@ class Original:
         self.source = root/'_private/original/Hollow Knight/hollow_knight_Data'
         self.env = UnityPy.Environment(path=str(self.source))
         generator = AlignedGenerator('6000.0.61f1')
-        generator.load_local_dll_folder(str(self.source/'Managed'))
+        from managed_dlls import load_managed
+        load_managed(generator, str(self.source/'Managed'))
         self.env.typetree_generator = generator
         self.files, self.textures, self.collections, self.materials = {}, {}, {}, {}
 

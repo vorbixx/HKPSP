@@ -33,7 +33,8 @@ def main():
     import UnityPy
     from watcher_unity import AlignedGenerator
     env=UnityPy.Environment(path=str(DATA))
-    generator=AlignedGenerator('6000.0.61f1');generator.load_local_dll_folder(str(DATA/'Managed'))
+    from managed_dlls import load_managed
+    generator=AlignedGenerator('6000.0.61f1');load_managed(generator, str(DATA/'Managed'))
     env.typetree_generator=generator
     env.load_file(str(DATA/'level158'))
     scene_asset=next(f for f in env.files.values() if getattr(f,'name',None)=='level158')

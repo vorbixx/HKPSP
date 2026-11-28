@@ -26,7 +26,8 @@ def add_tiles(source, mapping, tiles):
     original = ROOT / '_private/original/Hollow Knight/hollow_knight_Data'
     env = UnityPy.Environment(path=str(original))
     generator = AlignedGenerator('6000.0.61f1')
-    generator.load_local_dll_folder(str(original / 'Managed'))
+    from managed_dlls import load_managed
+    load_managed(generator, str(original / 'Managed'))
     env.typetree_generator = generator
     files, hashes = {}, {}
 

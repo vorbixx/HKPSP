@@ -159,6 +159,16 @@ def check_game(game, manifest):
     return build, SUPPORTED_BUILDS[build]
 
 
+def mod_warning(game):
+    """A note when the Hollow Knight Modding API is installed (issue #2), else None."""
+    managed = game_data(game) / 'Managed'
+    if (managed / 'Mods').is_dir() or any(managed.glob('MMHOOK_*.dll')):
+        return ('Mods are installed in this Hollow Knight copy (Managed/Mods or MMHOOK). The build skips '
+                'mod files it cannot read; if it still fails, verify the game files in Steam '
+                '(Properties > Installed Files > Verify integrity) and run again.')
+    return None
+
+
 def work_data_gb(work):
     """GB already written by an earlier run (_private, build/psp); links into the game are skipped.
     os.scandir entries carry their size on Windows, so no extra stat call per file."""
@@ -439,6 +449,8 @@ def main(argv=None):
         game, manifest = select_game(args.game, steam_roots())
         build, label = check_game(game, manifest)
         summary += [f'Game: {game}', f'Version: {label}, build {build}']
+        if mod_warning(game):
+            summary.append('WARNING: ' + mod_warning(game))
         for warning in check_work_dir(work):
             summary.append('WARNING: ' + warning)
         tools = load_tools(Path(args.tools))
