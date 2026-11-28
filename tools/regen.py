@@ -536,7 +536,18 @@ def available_memory_bytes(kind='physical'):
         if not kernel.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise ctypes.WinError(ctypes.get_last_error())
         return status.available_pagefile if kind == 'commit' else status.available_physical
-    return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    # Linux: MemFree (SC_AVPHYS_PAGES) leaves out reclaimable page cache. 2026-11-28 a WSL player build
+    # waited at 1.8 GB 'free' with 14 GB available; use MemAvailable (+ SwapFree for commit).
+    try:
+        info = {}
+        with open('/proc/meminfo', encoding='ascii') as meminfo:
+            for line in meminfo:
+                key, _, rest = line.partition(':')
+                info[key] = int(rest.split()[0]) * 1024
+        available = info['MemAvailable']
+        return available + info.get('SwapFree', 0) if kind == 'commit' else available
+    except (OSError, KeyError, ValueError, IndexError):
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
 
 
 
