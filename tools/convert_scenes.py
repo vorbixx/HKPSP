@@ -412,6 +412,19 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     write_enemy_rewards(target/'scene-enemy-rewards.bin',spawns)
     from scene_battle import export as export_battle
     battle=export_battle(m,read,visual_map,lambda k:json.loads((visual_source/k).read_text()),spawns,target)
+    # Arena gates run their own PlayMaker FSMs (public HK3DS decoder, tools/psp/export_gate_fsms.py).
+    # Every room writes the sidecar (a declared output); only Crossroads_10 carries FSMs for now
+    # (docs/psp/best-port-plan.md section 3), other rooms get an empty table and keep their current gates.
+    import sys as _sys
+    _sys.path.insert(0,str(ROOT/'tools/psp'))
+    from export_gate_fsms import gate_fsms as _gate_fsms
+    from compile_fsm_table import Table as _Table
+    _found=_gate_fsms(root) if scene=='Crossroads_10' else []
+    _t=_Table()
+    for _go,_name,_fsm in _found:_t.add_fsm(_fsm)
+    _owners=[_go for _go,_,_ in _found]
+    (target/'battle-gate-fsms.bin').write_bytes(b'HGF1'+struct.pack(f'<I{len(_owners)}I',len(_owners),*_owners)+_t.pack())
+
     remasks=observe_scene_remasks(source/'visuals')
     stag=stag_config(source,scene)
     write_stag(target,stag)
@@ -602,6 +615,8 @@ def main(argv=None):
     activation_module=ROOT/'tools/scene_activation.py'
     if activation_module not in compiler:compiler.append(activation_module)
     compiler.append(ROOT/'tools/scene_battle.py')
+    compiler.append(ROOT/'tools/psp/export_gate_fsms.py')
+    compiler.append(ROOT/'tools/psp/compile_fsm_table.py')
     compiler.append(Path(TEX3DS_EXE))
     compiler.append(ROOT/'include/render_memory.hpp')
     if not a.collectibles_only:

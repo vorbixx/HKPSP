@@ -1,6 +1,8 @@
 #pragma once
 #include "enemy.hpp"
 #include <array>
+#include <memory>
+#include <vector>
 
 namespace hk3ds
 {
@@ -24,6 +26,9 @@ struct EnemyBConfig
     float hideTime=0, upTime=0, downTime=0, exposedTime=0;
     // Original Worm sprite colliders: Burst 5, Idle 3, Retract 5 frames.
     std::array<Rect,13> goamBodies{};
+    // Optional HKF1: tk2d sprite box per frame of the enemy-b animation bank (empty rect: prefab body).
+    // Shared, not copied, by every actor of the bank.
+    std::shared_ptr<const std::vector<Rect>> frameBodies;
 };
 using EnemyBConfigs = std::array<EnemyBConfig,4>;
 bool loadEnemyBConfigs(const char* path,EnemyBConfigs& destination);

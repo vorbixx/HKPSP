@@ -885,7 +885,15 @@ public:
         return "ms0:/PSP/GAME/HKPSP/data/"+name;
     }
     std::string sceneRoot()const override{return "ms0:/PSP/GAME/HKPSP/data";}
-    bool audioDiagnostics()const override{return every!=0;}
+    bool audioDiagnostics()const override{
+#ifdef HKPSP_PERF
+        // 2026-11-28 PSP-1000 run: the per-frame audio evidence logs are written from the game thread
+        // (4 KB buffers, ~5 KB/frame) and the timing build carried them by default. Timing runs now
+        // leave them off unless data/audio-diagnostics.cfg exists, so they match what players run.
+        SceIoStat st;if(sceIoGetstat("ms0:/PSP/GAME/HKPSP/data/audio-diagnostics.cfg",&st)<0)return false;
+#endif
+        return every!=0;
+    }
     std::string savePath()const override{
 #if !defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_DIAG)
         if(!fixedPose&&(interactiveMenus||!frames||!every||captureRestoresSave))

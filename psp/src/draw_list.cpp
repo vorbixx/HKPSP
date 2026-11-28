@@ -463,15 +463,22 @@ void reorderRoomTail(DrawList& list,std::size_t first){
 void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 camera,float seconds,bool behindHero,bool background,
                 float (*visibility)(unsigned,void*),void* context,const hk3ds::RoomSortBoundary* split,bool afterSplit,
                 const hk3ds::RoomVisualBank* particles,unsigned particleSprite,const std::vector<RoomDrawRef>* selected,
-                const RoomSelection* selection) {
+                const RoomSelection* selection,const hk3ds::RoomDrawRange* particleRange) {
     // room_renderer.cpp:481-526: exported layer/order/depth order, pass split and owner alpha.
     if(selection&&(!selected||!selection->alpha||selection->first>selection->last||selection->last>selected->size()))
         throw std::invalid_argument("Invalid prepared room selection");
     std::size_t roomIndex=selection?selection->first:0,particleIndex=0;
+    // A painter-ordered particle bank can be cut to the records this pass admits (hero side and split); the
+    // skipped records would all be rejected before emitting anything, so the merged output is unchanged.
+    if(particleRange){
+        if(!particles||particleRange->first>particleRange->last||particleRange->last>particles->draws.size())
+            throw std::invalid_argument("Invalid particle range");
+        particleIndex=particleRange->first;
+    }
     const auto roomCount=selection?selection->last:selected?selected->size():bank.draws.size();
     const auto roomRef=[&](){return selected?(*selected)[roomIndex]:RoomDrawRef{static_cast<unsigned>(roomIndex),nullptr};};
     const float focal=hk3ds::roomFocalLength(screenWidth,screenHeight);
-    const auto particleCount=particles?particles->draws.size():0;
+    const auto particleCount=particleRange?particleRange->last:particles?particles->draws.size():0;
     HKPSP_PROFILE(const auto roomFirst=list.quads.size();)
     std::size_t groupFirst=list.quads.size();
     float layer=0,depth=0;bool haveGroup=false;

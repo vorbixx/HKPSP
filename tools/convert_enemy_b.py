@@ -36,6 +36,9 @@ def observe(source):
     def component(entry, kind):
         return read(entry['parts'][kind][0])
     configs, clips, sprites, goam_shapes = [], [], {}, []
+    # tk2dBaseSprite.UpdateCollider: a box sprite (colliderType 2) replaces the BoxCollider2D offset/size every
+    # frame (approach of tools/tk_colliders.py in the public HK3DS, github.com/silviognotti/HK3DS, MIT).
+    boxes = {}
     for index, (group, prefix) in enumerate(zip(GROUPS, PREFIXES)):
         entry = mapping[group]
         library = read(entry['libraries'][0])['m_Structure']['clips']
@@ -49,7 +52,11 @@ def observe(source):
             for frame in c['frames']:
                 k = key(frame)
                 if k not in sprites:
-                    sprites[k] = decode_sprite(atlases[k[0]], collections[k[0]]['spriteDefinitions'][k[1]])
+                    sd = collections[k[0]]['spriteDefinitions'][k[1]]
+                    sprites[k] = decode_sprite(atlases[k[0]], sd)
+                    cv = sd.get('colliderVertices') or []
+                    boxes[k] = ([cv[0]['x']-cv[1]['x'], cv[0]['y']-cv[1]['y'], cv[0]['x']+cv[1]['x'],
+                                 cv[0]['y']+cv[1]['y']] if sd.get('colliderType') == 2 and len(cv) >= 2 else None)
         aliases = {'idle': 'Idle', 'walk': 'Walk', 'turn': 'Turn', 'windup': 'Attack Anticipate',
                    'attack': 'Attack Lunge', 'land': 'Attack Cooldown', 'death': 'Death Air',
                    'death_land': 'Death Land', 'air': 'Fall'}
@@ -94,7 +101,7 @@ def observe(source):
         configs.append((integers, values))
     if len(goam_shapes) != 13:
         raise ValueError('Changed Goam animation frame counts')
-    return mapping, configs, clips, sprites, goam_shapes
+    return mapping, configs, clips, sprites, goam_shapes, boxes
 
 
 def convert(source, output, romfs, tex3ds):
@@ -102,7 +109,7 @@ def convert(source, output, romfs, tex3ds):
         if not converted_files.private_output(target, ROOT):
             raise ValueError('Enemy resources must stay private')
         target.mkdir(parents=True, exist_ok=True)
-    mapping, configs, clips, sprites, goam_shapes = observe(source)
+    mapping, configs, clips, sprites, goam_shapes, boxes = observe(source)
     ids = sorted(sprites)
     # 24 texels/unit matches the arena display density and fits the 2 MiB budget.
     resolution = .375
@@ -115,6 +122,11 @@ def convert(source, output, romfs, tex3ds):
             out.write(struct.pack('<3I18f', *integers, *values))
         for shape in goam_shapes:
             out.write(struct.pack('<4f', *shape))
+        # HKF1: one sprite box per frame of enemy-b-anim.bin in its frame order; zeros keep the prefab box.
+        frames = [k for c in clips for k in c['keys']]
+        out.write(struct.pack('<4sI', b'HKF1', len(frames)))
+        for k in frames:
+            out.write(struct.pack('<4f', *(boxes.get(k) or (0, 0, 0, 0))))
     with (output/'enemy-b-anim.bin').open('wb') as out:
         out.write(struct.pack('<4s4I', b'HKA1', 1, len(ids), len(clips), sum(len(c['keys']) for c in clips)))
         for k in ids:

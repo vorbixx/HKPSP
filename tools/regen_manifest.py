@@ -162,7 +162,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
         target = ROMFS + '/scenes/' + scene + '/'
         scale = ('--texture-scale', '1') if scene.startswith(('Fungus2_', 'Fungus3_')) else ()
         converter = 'convert_greenpath_scenes' if scene in GREENPATH_SCENES else 'convert_scenes'
-        room_outputs = ('scene*.bin', 'activation.bin', 'battle-gates.bin', 'rest.bin', 'stag.bin', 'doors.bin', 'breakables.bin',
+        room_outputs = ('scene*.bin', 'activation.bin', 'battle-gates.bin', 'battle-gate-fsms.bin', 'rest.bin', 'stag.bin', 'doors.bin', 'breakables.bin',
                         'greenpath-enemies.bin', 'tutorial*.bin', 'terrain-motion.bin', 'terrain-walls.bin', 'terrain-levers.bin', 'room-*')
         room_outputs += ('gate-inputs.bin', 'world-obstacles.bin')
         if scene == 'Crossroads_03':

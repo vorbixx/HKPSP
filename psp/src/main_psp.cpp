@@ -110,10 +110,45 @@ int main(int argc,char** argv){
     // Run 3a (2026-11-16): every CPU phase was ~1.75x slower than run 2 while summary.txt printed a
     // constant 333 MHz. Record the clocks the PSP actually runs at (a CFW clock setting can override).
     if(const int fd=sceIoOpen((std::string(out)+"/clock.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);fd>=0){
-        char text[128];
-        const int n=std::snprintf(text,sizeof text,"set_result=%d\ncpu_mhz=%d\nbus_mhz=%d\n",clockResult,
-            scePowerGetCpuClockFrequencyInt(),scePowerGetBusClockFrequencyInt());
-        sceIoWrite(fd,text,unsigned(n));sceIoClose(fd);
+        // 2026-11-28: PSP-1000 ran every CPU and GE column ~1.4x slower than PSP-3000 at the same reported
+        // clock. Time fixed work so the real speed is measured, not the reported one: an integer loop
+        // (CPU clock) and a 1 MiB strided memory walk (bus), plus the power source.
+        volatile unsigned sink=0;unsigned x=1;
+        const auto t0=sceKernelGetSystemTimeLow();
+        for(unsigned i=0;i<4000000;++i){x=x*1664525u+1013904223u;}
+        const auto t1=sceKernelGetSystemTimeLow();sink=x;
+        static unsigned memory[262144];unsigned acc=0;
+        const auto t2=sceKernelGetSystemTimeLow();
+        for(unsigned pass=0;pass<4;++pass)for(unsigned i=0;i<262144;i+=8){memory[i]+=pass;acc+=memory[i];}
+        const auto t3=sceKernelGetSystemTimeLow();sink=acc;(void)sink;
+        char text[256];
+        const int n=std::snprintf(text,sizeof text,"set_result=%d\ncpu_mhz=%d\nbus_mhz=%d\n"
+            "cpu_loop_us=%u\nmemory_walk_us=%u\npower_online=%d\nbattery_percent=%d\n",clockResult,
+            scePowerGetCpuClockFrequencyInt(),scePowerGetBusClockFrequencyInt(),unsigned(t1-t0),unsigned(t3-t2),
+            scePowerIsPowerOnline(),scePowerGetBatteryLifePercent());
+        sceIoWrite(fd,text,unsigned(n));
+        // 2026-11-28 clock sweep: the loop time must scale with the requested clock. If it stops scaling on a
+        // console, its real clock is capped below what scePowerGet*ClockFrequencyInt reports.
+        const auto loop=[]{unsigned y=1;const auto a=sceKernelGetSystemTimeLow();
+            for(unsigned i=0;i<4000000;++i){y=y*1664525u+1013904223u;}
+            const auto b=sceKernelGetSystemTimeLow();volatile unsigned keep=y;(void)keep;return unsigned(b-a);};
+        static const int steps[][3]={{222,222,111},{266,266,133},{300,300,150},{333,333,166}};
+        for(const auto& step:steps){
+            const int r=scePowerSetClockFrequency(step[0],step[1],step[2]);sceKernelDelayThread(100000);
+            const unsigned us=loop();
+            const int m=std::snprintf(text,sizeof text,"sweep_%d: set=%d cpu=%d bus=%d loop_us=%u\n",step[1],r,
+                scePowerGetCpuClockFrequencyInt(),scePowerGetBusClockFrequencyInt(),us);
+            sceIoWrite(fd,text,unsigned(m));
+        }
+        {
+            const int a=scePowerSetCpuClockFrequency(333),b=scePowerSetBusClockFrequency(166);sceKernelDelayThread(100000);
+            const unsigned us=loop();
+            const int m=std::snprintf(text,sizeof text,"separate_333: cpu_set=%d bus_set=%d cpu=%d bus=%d loop_us=%u\n",a,b,
+                scePowerGetCpuClockFrequencyInt(),scePowerGetBusClockFrequencyInt(),us);
+            sceIoWrite(fd,text,unsigned(m));
+        }
+        scePowerSetClockFrequency(333,333,166);
+        sceIoClose(fd);
     }
 #ifdef HKPSP_PERF
     (void)argc;(void)argv;

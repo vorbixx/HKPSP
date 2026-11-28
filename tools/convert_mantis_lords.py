@@ -33,7 +33,8 @@ def main():
     # makes UnityPy recursively inventory this worktree and its private junctions.
     environment = UnityPy.Environment(path=str(args.source))
     generator = AlignedGenerator('6000.0.61f1')
-    generator.load_local_dll_folder(str(args.source / 'Managed'))
+    from managed_dlls import load_managed
+    load_managed(generator, str(args.source / 'Managed'))
     print('Mantis: loading encounter library', flush=True)
     environment.typetree_generator = generator
     environment.load_file(str(args.source / 'level180'))

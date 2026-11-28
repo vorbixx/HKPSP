@@ -170,11 +170,19 @@ LARGE_DIRECTORY = 256
 _HASH_POOL = None
 
 
+def usable_cpus():
+    """CPUs this process may run on (taskset, containers, Colab); os.cpu_count() counts the whole machine."""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def _hash_pool():
     global _HASH_POOL
     if _HASH_POOL is None:
         from concurrent.futures import ProcessPoolExecutor
-        _HASH_POOL = ProcessPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 2) // 2)))
+        _HASH_POOL = ProcessPoolExecutor(max_workers=max(2, min(8, usable_cpus() // 2)))
     return _HASH_POOL
 
 
@@ -198,12 +206,15 @@ def fingerprint(root: Path, patterns, *, digest_cache=None) -> dict[str, str]:
         if target is not None and target.is_dir():
             paths, signature = walk_directory(target)
             key = os.path.normcase(str(target))
-            names = [p.relative_to(root).as_posix() for p in paths]
             memo = _DIRECTORY_DIGESTS.get(key)
             if memo and memo[0] == signature:
-                for name in names:
-                    result[name] = memo[1][name]
+                # Same listing: the memo already holds these names in walk order. 2026-11-28 profile:
+                # Path.relative_to over ~10k scene files was most of a warm prepare_rule.
+                result.update(memo[1])
                 continue
+            prefix = str(root) + os.sep
+            names = [s[len(prefix):].replace(os.sep, '/') if (s := str(p)).startswith(prefix)
+                     else p.relative_to(root).as_posix() for p in paths]
             # Across processes the persisted directory memo applies the same listing check.
             saved = digest_cache.directory(key, signature) if digest_cache is not None else None
             if saved is not None and all(name in saved for name in names):
@@ -382,11 +393,46 @@ def read_stamp(path: Path):
                     value['rules'][change['name']] = change['record']
     except OSError:
         pass
+    value['rules'] = {name: compact_record(record) for name, record in value['rules'].items()}
     return value
 
 
 def stamp_journal(path: Path) -> Path:
     return path.with_name(path.name + '.journal')
+
+
+STAMP_GROUP_FILES = 64
+
+
+def compact_inputs(inputs):
+    """Stamp form of a rule's input digests: a folder holding many inputs becomes one 'group:' digest.
+
+    2026-11-28: per-file scene inputs were 99% of a 438 MB stamps.json (16,749 files for one room); every
+    full save took about 4 s and each dependency check hashed records megabytes long. Equality is kept:
+    any changed file changes its group digest. Idempotent, so old stamps compact on read."""
+    if not isinstance(inputs, dict):
+        return inputs
+    groups = {}
+    for name in inputs:
+        if not name.startswith(('group:', 'missing:')):
+            groups.setdefault('/'.join(name.split('/')[:4]), []).append(name)
+    big = {key: names for key, names in groups.items() if len(names) > STAMP_GROUP_FILES}
+    if not big:
+        return inputs
+    grouped = {name for names in big.values() for name in names}
+    result = {name: value for name, value in inputs.items() if name not in grouped}
+    for key, names in sorted(big.items()):
+        text = '\n'.join(f'{name}\t{inputs[name]}' for name in sorted(names))
+        result[f'group:{key}/** ({len(names)} files)'] = hashlib.sha256(text.encode()).hexdigest()
+    return result
+
+
+def compact_record(record):
+    if isinstance(record, dict) and isinstance(record.get('inputs'), dict):
+        compact = compact_inputs(record['inputs'])
+        if compact is not record['inputs']:
+            return dict(record, inputs=compact)
+    return record
 
 
 class StampSaver:
@@ -477,7 +523,7 @@ def retire_installed(root, previous, installed):
 def regen_jobs(jobs=None):
     value = os.environ.get('HK3DS_REGEN_JOBS') if jobs is None else jobs
     if value is None:
-        return max(1, min(32, (os.cpu_count() or 1) // 2))
+        return max(1, min(32, usable_cpus() // 2))
     try:
         workers = int(value)
     except (TypeError, ValueError):
@@ -536,7 +582,18 @@ def available_memory_bytes(kind='physical'):
         if not kernel.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise ctypes.WinError(ctypes.get_last_error())
         return status.available_pagefile if kind == 'commit' else status.available_physical
-    return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    # Linux: MemFree (SC_AVPHYS_PAGES) leaves out reclaimable page cache. 2026-11-28 a WSL player build
+    # waited at 1.8 GB 'free' with 14 GB available; use MemAvailable (+ SwapFree for commit).
+    try:
+        info = {}
+        with open('/proc/meminfo', encoding='ascii') as meminfo:
+            for line in meminfo:
+                key, _, rest = line.partition(':')
+                info[key] = int(rest.split()[0]) * 1024
+        available = info['MemAvailable']
+        return available + info.get('SwapFree', 0) if kind == 'commit' else available
+    except (OSError, KeyError, ValueError, IndexError):
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
 
 
 
@@ -637,11 +694,11 @@ def prepare_rule(root, rule, state, original, changed, digest_cache):
     reason = None
     if previous.get('signature') != signature:
         reason = 'new rule or changed command'
-    elif previous.get('inputs') != inputs:
+    elif compact_inputs(previous.get('inputs')) != compact_inputs(inputs):
         # Name a few changed files: 2026-11-01 a 657-rule regen said only "changed inputs" for 576 rules,
         # so what triggered the fan-out could not be found afterwards.
-        old = previous.get('inputs') if isinstance(previous.get('inputs'), dict) else {}
-        new = inputs if isinstance(inputs, dict) else {}
+        old = compact_inputs(previous.get('inputs')) if isinstance(previous.get('inputs'), dict) else {}
+        new = compact_inputs(inputs) if isinstance(inputs, dict) else {}
         diff = sorted(name for name in set(old) | set(new) if old.get(name) != new.get(name))
         reason = 'changed inputs' + (f" ({len(diff)}: {', '.join(diff[:3])})" if diff else '')
     elif previous.get('dependencies') != dependencies:
@@ -887,6 +944,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                             previous_peak = memory_history.get(rule.name)
                             memory_history[rule.name] = max(peak, previous_peak if type(previous_peak) is int else 0)
                             save_json(memory_path, memory_history)
+                        record = compact_record(record)
                         state['rules'][rule.name] = record
                         # Keep room sweep run evidence outside content/cache identities.
                         if rule.name.startswith('scene-') or rule.name in ('tutorial', 'room-terrain', 'room-rules', 'install-room'):

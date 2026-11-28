@@ -45,7 +45,8 @@ def unity_files(game_data):
     from watcher_unity import AlignedGenerator
     env = UnityPy.Environment()
     generator = AlignedGenerator('6000.0.61f1')
-    generator.load_local_dll_folder(str(game_data / 'Managed'))
+    from managed_dlls import load_managed
+    load_managed(generator, str(game_data / 'Managed'))
     env.typetree_generator = generator
     files = {}
     for name in (SCENE, 'resources.assets', 'globalgamemanagers.assets', 'sharedassets6.assets'):

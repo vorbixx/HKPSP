@@ -152,6 +152,18 @@ bool loadBattle(const char* scenePath,SceneBattleData& battle){
     }
     ok=ok&&std::fgetc(f)==EOF;std::fclose(f);return ok;
 }
+bool loadGateFsms(const char* scenePath,std::vector<std::uint8_t>& bytes){
+    char path[512];if(!sidecarPath(path,sizeof(path),scenePath,"battle-gate-fsms.bin"))return false;
+    auto* f=std::fopen(path,"rb");if(!f)return true;
+    std::uint8_t buffer[1024];bool ok=true;
+    for(std::size_t n;ok&&(n=std::fread(buffer,1,sizeof(buffer),f))>0;){
+        bytes.insert(bytes.end(),buffer,buffer+n);ok=bytes.size()<=65536;
+    }
+    ok=ok&&!std::ferror(f);std::fclose(f);
+    // An empty table (n=0) costs nothing at run time: keep no bytes for it.
+    if(ok&&bytes.size()>=8&&!bytes[4]&&!bytes[5]&&!bytes[6]&&!bytes[7]){bytes.clear();bytes.shrink_to_fit();}
+    return ok;
+}
 bool loadBossRoom(const char* scenePath,SceneBossRoom& room){
     char path[512];if(!sidecarPath(path,sizeof(path),scenePath,"boss-room.bin"))return false;
     auto* f=std::fopen(path,"rb");if(!f)return true;
@@ -475,6 +487,7 @@ bool SceneBank::load(const char* path) {
     if(!loadSceneRemasks(path,next.rules.remasks))return false;
     if(!loadBossRoom(path,next.bossRoom))return false;
     if(!loadBattle(path,next.battle))return false;
+    if(!loadGateFsms(path,next.gateFsms))return false;
     *this=std::move(next);return true;
 }
 bool SceneBank::enter(const char* name,const Vec2* checkpoint) {

@@ -23,7 +23,7 @@
 // schema include/door_prompt_presentation.hpp 5ba46427222383575be7002c53afaba1866144feac7f979cb49062546833cf45
 // schema include/elder_baldur.hpp cd083b31335554d0b46fc0201b59b3b4764c193a1d194d779f774787b6fa8b07
 // schema include/enemy.hpp a136113e3da1d49cc711d6356d3256eee17e6e1069e9dd81996b7b3880c297b6
-// schema include/enemy_b.hpp e68e7f1763431cec643d262ff8183b0215b2351e4844c9516a279123a9c7d334
+// schema include/enemy_b.hpp 82d094c029d303c88bba511999b3e60ce4b273cc8ada3c41cfc9b6e348affb97
 // schema include/enemy_c.hpp aadd134fdd415e3b872574db9b305fb47b4944595107709a1c70dd2ac9fdccd6
 // schema include/enemy_life_save.hpp 60f7936c22d77a9965943520d96eaf5302aeb4236a7e43a299e9f0391e176820
 // schema include/enemy_rewards.hpp df30357e69d3ee1a13113b97aa9856f02d4ca1e241b43c642d25588ec510fbdf
@@ -64,11 +64,11 @@
 // schema include/route_tolls.hpp a1e70468398fbeff416fe16c060acee1f13afb6d1a211eeee01cdc1b5be7b5a3
 // schema include/save.hpp 578c810cab9fa0fbf2724771f34d56ed5cd7744e6c92d46f4b14d5c5a38c4944
 // schema include/saved_player_data.hpp 913e7b86bdcebd144660f756ae0ea41c258d599ab689f84a1408b89f03ab5762
-// schema include/scene.hpp b5951ff0959e59f2cf097ed666a117d58947377f9df2d2258d9205eefe179499
+// schema include/scene.hpp b71c87b87851a82f7bfb1a1c80ca973e7c2135941ad430c048e378f46fe6b16d
 // schema include/scene_activation.hpp 2978d53cb90b9760563a11425e081c13e09f7cd41002f6f3377852d6bd895fcc
 // schema include/scene_battle.hpp 490b551f2df08574a3e278c1bcf4419f50246ec8b86c00f3240098172a6fe164
 // schema include/scene_bool_save.hpp 2fa8bf8735447220a5f72c432fcd51cee2073b2f6db8da4ccafc88e252166384
-// schema include/scene_enemies.hpp 20750f37475965a7baf57f92fb597d7793ae75dd325f8b7883c1b008a527575a
+// schema include/scene_enemies.hpp 14eb9250b35cccd96e9b627b047db38880f733d11dfb84aacc19bdb4cacd2a0f
 // schema include/scene_lever.hpp 3e0477e9776c1601cb4396e40136766c4e229676aa0ba61bc0cfa0b79210afab
 // schema include/scene_walls.hpp c37ba19620ac49d53156ef7557ffabe6737279fea846e9320c8109e32541ebca
 // schema include/shade.hpp 2b080824c167823a733ed69c68b7e5a638a05bfd757be75ac12581fc31c155d0
@@ -1571,6 +1571,12 @@
         add(v.mantisRoom_);
         add(v.mantisDefeated_);
         add(v.brokenRoom_);
+        add(v.gateFsms_);
+        add(v.gateFsmColliders_);
+        add(v.gateFsmOwners_);
+        add(v.gateFsmStage_);
+        add(v.gateFsmOpenWait_);
+        add(v.gateFsmBits_);
         add(v.watcherProgress_);
         add(v.brokenProgress_);
         add(v.nailSmithUpgrades_);
@@ -2080,6 +2086,7 @@
         add(v.downTime);
         add(v.exposedTime);
         add(v.goamBodies);
+        add(v.frameBodies);
     }
     void add(const hk3ds::Crawler& v) {
         node(&v);
