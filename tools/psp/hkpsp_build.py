@@ -400,6 +400,11 @@ def clean_work(root=ROOT):
                     freed += remove_tree(item)
     if (root / 'build/regen').exists():
         freed += remove_tree(root / 'build/regen')
+    # 2026-11-28: extras-done stamps outlived the _private outputs they vouch for, so a later run skipped
+    # the extra exports and a converter failed on a missing source (greenpath-enemies-source/manifest.json).
+    stamps = root / 'build/psp/steam-build/extras-done'
+    if stamps.exists() and not is_link(stamps):
+        freed += remove_tree(stamps)
     return freed
 
 
