@@ -105,7 +105,11 @@ unsigned count(const char* value,bool allowZero=false){
 #endif
 }
 int main(int argc,char** argv){
-    const int clockResult=scePowerSetClockFrequency(333,333,166);
+    // 333/333/166 is the highest clock the power API accepts. A player's overclock plugin may already run the
+    // console faster (user request 2026-11-28: play with OC): keep that clock instead of pulling it back to 333.
+    const int startCpu=scePowerGetCpuClockFrequencyInt(),startBus=scePowerGetBusClockFrequencyInt();
+    const bool userOverclock=startCpu>333;
+    const int clockResult=userOverclock?0:scePowerSetClockFrequency(333,333,166);
     sceIoMkdir(out,0777);
     // Run 3a (2026-11-16): every CPU phase was ~1.75x slower than run 2 while summary.txt printed a
     // constant 333 MHz. Record the clocks the PSP actually runs at (a CFW clock setting can override).
@@ -122,13 +126,17 @@ int main(int argc,char** argv){
         for(unsigned pass=0;pass<4;++pass)for(unsigned i=0;i<262144;i+=8){memory[i]+=pass;acc+=memory[i];}
         const auto t3=sceKernelGetSystemTimeLow();sink=acc;(void)sink;
         char text[256];
-        const int n=std::snprintf(text,sizeof text,"set_result=%d\ncpu_mhz=%d\nbus_mhz=%d\n"
-            "cpu_loop_us=%u\nmemory_walk_us=%u\npower_online=%d\nbattery_percent=%d\n",clockResult,
+        const int n=std::snprintf(text,sizeof text,"set_result=%d\nstart_cpu_mhz=%d\nstart_bus_mhz=%d\nuser_overclock=%d\ncpu_mhz=%d\nbus_mhz=%d\n"
+            "cpu_loop_us=%u\nmemory_walk_us=%u\npower_online=%d\nbattery_percent=%d\n",clockResult,startCpu,startBus,int(userOverclock),
             scePowerGetCpuClockFrequencyInt(),scePowerGetBusClockFrequencyInt(),unsigned(t1-t0),unsigned(t3-t2),
             scePowerIsPowerOnline(),scePowerGetBatteryLifePercent());
         sceIoWrite(fd,text,unsigned(n));
         // 2026-11-28 clock sweep: the loop time must scale with the requested clock. If it stops scaling on a
         // console, its real clock is capped below what scePowerGet*ClockFrequencyInt reports.
+#ifdef HKPSP_PERF
+        // Perf build only (the sweep costs about a second at boot), and never over a player's overclock,
+        // which the power API could not restore afterwards.
+        if(!userOverclock){
         const auto loop=[]{unsigned y=1;const auto a=sceKernelGetSystemTimeLow();
             for(unsigned i=0;i<4000000;++i){y=y*1664525u+1013904223u;}
             const auto b=sceKernelGetSystemTimeLow();volatile unsigned keep=y;(void)keep;return unsigned(b-a);};
@@ -148,6 +156,8 @@ int main(int argc,char** argv){
             sceIoWrite(fd,text,unsigned(m));
         }
         scePowerSetClockFrequency(333,333,166);
+        }
+#endif
         sceIoClose(fd);
     }
 #ifdef HKPSP_PERF
