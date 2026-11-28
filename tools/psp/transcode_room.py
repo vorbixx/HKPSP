@@ -332,8 +332,24 @@ def bake_blur(Image, crop, sprite, factor):
 
 # -------------------------------------------------------------------- packing
 def pack(sizes, page=PAGE, pad=PAD):
-    """Shelf packer: returns [(page, x, y)] for (w, h) sizes; padding on every side."""
-    order = sorted(range(len(sizes)), key=lambda i: (-sizes[i][1], -sizes[i][0], i))
+    """Shelf packer: returns [(page, x, y)] for (w, h) sizes; padding on every side.
+
+    Tries a few sprite orders and keeps the one with the fewest pages; the height-first order is tried first,
+    so a room never gets more pages than before. 2026-11-28: Fungus1_01 grew 6 -> 7 pages once never-drawn
+    sprites became one texel and the height-first shelves happened to fall worse."""
+    keys = (lambda i: (-sizes[i][1], -sizes[i][0], i),
+            lambda i: (-sizes[i][0] * sizes[i][1], -sizes[i][1], i),
+            lambda i: (-max(sizes[i]), -sizes[i][1], i),
+            lambda i: (-sizes[i][0], -sizes[i][1], i))
+    best = None
+    for key in keys:
+        result = _pack_order(sizes, sorted(range(len(sizes)), key=key), page, pad)
+        if best is None or result[1] < best[1]:
+            best = result
+    return best
+
+
+def _pack_order(sizes, order, page, pad):
     places = [None] * len(sizes)
     pages = []  # per page: list of shelves [y, height, next_x]
     for i in order:
