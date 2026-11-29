@@ -233,14 +233,15 @@ def convert(source: Path, output: Path, stage: Path, legs=None, rooms=None) -> d
             todo.append((scene, key))
         else:
             manifests[scene] = cached
-            print(f"{scene}: unchanged, {cached['pages']} pages", flush=True)
+            print(f"[{len(manifests)}/{len(scenes)}] {scene}: unchanged, {cached['pages']} pages", flush=True)
     if todo:
         with ProcessPoolExecutor(max_workers=min(WORKERS, len(todo))) as pool:
             jobs = {pool.submit(convert_room, source, output, scene, key): scene for scene, key in todo}
             for job in as_completed(jobs):
                 scene, manifest = job.result()
                 manifests[scene] = manifest
-                print(f"{scene}: {manifest['pages']} pages, {manifest['texture_bytes']} texture bytes", flush=True)
+                print(f"[{len(manifests)}/{len(scenes)}] {scene}: {manifest['pages']} pages, "
+                      f"{manifest['texture_bytes']} texture bytes", flush=True)
     manifests = {scene: manifests[scene] for scene in scenes}
     result = {"schema": 1, "legs": selected_legs, "rooms": manifests}
     if rooms is None:
