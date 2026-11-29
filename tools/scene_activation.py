@@ -58,6 +58,9 @@ class ActivationCompiler:
     """Source maps and extracted Unity records -> activation expressions."""
     def __init__(self, sources, maps):
         self.sources = [Path(os.path.abspath(p)) for p in sources]
+        # String forms for ref resolution: Path joins and is_relative_to cost more than the reads (2026-11-29).
+        self._source_text = [str(s) for s in self.sources]
+        self._source_folded = [os.path.normcase(t) for t in self._source_text]
         self.maps = [m if isinstance(m, dict) else json.loads(Path(m).read_text(encoding='utf-8')) for m in maps]
         self.nodes = []
         self._node_ids = {}
@@ -103,11 +106,15 @@ class ActivationCompiler:
         path = Path(ref)
         resolved = self._resolved_refs.get(path)
         if resolved is None:
-            if not path.is_absolute():
-                path = next((s / ref for s in self.sources if _source_exists(s / ref)), self.sources[0] / ref)
-            path = Path(os.path.abspath(path))
-            resolved = path
-            if not any(path.is_relative_to(source) for source in self.sources):
+            text = os.fspath(ref)
+            if not os.path.isabs(text):
+                text = next((joined for s in self._source_text
+                             if _source_exists(Path(joined := os.path.join(s, text)))),
+                            os.path.join(self._source_text[0], text))
+            text = os.path.abspath(text)
+            path = resolved = Path(text)
+            folded = os.path.normcase(text)
+            if not any(folded == s or folded.startswith(s + os.sep) for s in self._source_folded):
                 # An external absolute alias is rare. Resolve its directory once,
                 # retaining hash validation without resolving every source entry.
                 resolved = self._canonical_path(path)
