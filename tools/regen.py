@@ -154,6 +154,17 @@ def expand(root: Path, pattern: str) -> list[Path]:
     if target.is_dir():
         # Only explicitly declared export directories are walked, never _private/.
         return walk_directory(target)[0]
+    # One wildcard component at the end (e.g. romfs/enemy-b-page-*.t3x): list that directory once.
+    # Path.glob was most of each rule's fingerprint on a 2-core Colab-like run (2026-11-29 profile).
+    head, _, tail = pattern.replace(chr(92), '/').rpartition('/')
+    if tail and not any(c in head for c in '*?[') and any(c in tail for c in '*?['):
+        folder = root / head if head else root
+        try:
+            with os.scandir(folder) as entries:
+                names = [e.name for e in entries if e.is_file() and fnmatch.fnmatch(e.name, tail)]
+        except OSError:
+            names = []
+        return sorted(folder / name for name in names)
     return sorted(p for p in root.glob(pattern) if p.is_file())
 
 
