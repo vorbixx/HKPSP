@@ -176,12 +176,27 @@ def link_legacy_inputs(game_data):
         if os.path.lexists(link):
             os.rmdir(link)
         link.parent.mkdir(parents=True, exist_ok=True)
-        if os.name == 'nt':
-            # A junction needs no Developer Mode or administrator rights.
-            import _winapi
-            _winapi.CreateJunction(str(target), str(link))
-        else:
-            link.symlink_to(target, target_is_directory=True)
+        try:
+            if os.name == 'nt':
+                # A junction needs no Developer Mode or administrator rights.
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+            else:
+                link.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            # Issue #4: an exFAT/FAT32 build drive has no junctions or symlinks (WinError 1). Copy the
+            # game data instead; the exporters only read it.
+            print(f'Cannot link {link} to the game data ({error}); copying it instead.', flush=True)
+            if os.path.lexists(link):
+                os.rmdir(link)
+            need = sum(f.stat().st_size for f in target.rglob('*') if f.is_file())
+            free = shutil.disk_usage(link.parent).free
+            if free < need:
+                raise SystemExit(f'Copying the game data to {link} needs {need} bytes; {free} are free.')
+            pending = link.with_name(link.name + '.copying')
+            shutil.rmtree(pending, ignore_errors=True)
+            shutil.copytree(target, pending)
+            pending.rename(link)
 
 
 def scene_levels(game_data, scenes):
