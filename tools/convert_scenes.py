@@ -509,7 +509,22 @@ def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=N
         if scene == 'Fungus2_21':
             from scene_city_gate import export_city_gate
             export_city_gate(staging)
-        staging.rename(target)
+        _rename_retry(staging,target)
+
+
+def _rename_retry(source,target,attempts=8):
+    """Move a finished staging folder into place. On Windows the rename is briefly denied while another process
+    (antivirus scanning the new files, a parallel converter's search) holds one of its files; the player laptop
+    lost 4 of 786 steps to WinError 5 on 2026-11-29. Wait and retry instead of failing the whole build."""
+    import time
+    for attempt in range(attempts):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(min(8.0, 0.5 * 2 ** attempt))
 
 
 def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
