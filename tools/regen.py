@@ -27,6 +27,8 @@ from regen_retry import retryable_worker_log, run_with_retries
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
 HASH_WORKERS = 4
+# Set by the player builder (tools/psp/hkpsp_build.py): nothing edits the inputs while the build runs.
+PLAYER_BUILD = os.environ.get('HKPSP_FAST_CHECKPOINT') == '1'
 HASH_BUFFER_SIZE = 64 * 1024
 INPUT_CHANGE_RETRIES = 3
 
@@ -872,8 +874,10 @@ def execute_rule(root, rule, stamp, entry, code, identity, previous, cache, dige
     outputs = output_hashes(root, rule, digest_cache)
     if any(k.startswith('missing:') for k in outputs):
         raise ValueError(f'{rule.name}: converter did not produce declared outputs')
-    # A source changed during conversion: do not certify an inconsistent generation.
-    if fingerprint(root, (*rule.inputs, *code), digest_cache=digest_cache) != inputs:
+    # A source changed during conversion: do not certify an inconsistent generation. Player builds
+    # (HKPSP_FAST_CHECKPOINT=1) never edit inputs while they run; this second pass over every rule's inputs
+    # cost the 2-core coordinator about as long as the first (164 of 185 s, 2026-11-29), so they skip it.
+    if not PLAYER_BUILD and fingerprint(root, (*rule.inputs, *code), digest_cache=digest_cache) != inputs:
         raise InputsChanged(f'{rule.name}: inputs changed during generation')
     record = dict(**identity, outputs=outputs, installed=installed)
     if eligible and cacheable_record(root, rule, identity, record):
@@ -1032,7 +1036,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                         invalidate_rule(state, full_graph, rule.name)
                         progress(rule.name, 'blocked')
                 if not pending and not running and not preparing:
-                    if dry_run:
+                    if dry_run or PLAYER_BUILD:
                         break
                     affected = set()
                     completed = [rule for rule in graph if rule.name in done]
