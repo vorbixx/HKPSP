@@ -384,6 +384,18 @@ def output_hashes(root: Path, rule: Rule, digest_cache=None):
     return fingerprint(root, patterns, digest_cache=digest_cache)
 
 
+# Memo caches shared by converter processes (regen import names, scene lighting fits). They store results
+# the converter would compute from its declared inputs, so they are neither inputs nor outputs of a rule;
+# the lighting cache is written through '<name>.<pid>.tmp' and renamed.
+MEMO_CACHES = ('build/regen/import-names.json', 'build/regen/lighting-pair-fits.json')
+
+
+def memo_cache(path):
+    import posixpath
+    path = posixpath.normpath(path)
+    return any(path == name or (path.startswith(name + '.') and path.endswith('.tmp')) for name in MEMO_CACHES)
+
+
 def validate_accesses(rule, inputs, accesses, root=None):
     import posixpath
 
@@ -421,8 +433,8 @@ def validate_accesses(rule, inputs, accesses, root=None):
     undeclared_reads = {p for a in accesses for p in a['reads']
                         if not declared_input(p) and p not in INFRASTRUCTURE_MODULES
                         and p not in catalog_modules and not output(p)
-                        and not declared_absent_read(p)}
-    undeclared_writes = {p for a in accesses for p in a['writes'] if not output(p)}
+                        and not declared_absent_read(p) and not memo_cache(p)}
+    undeclared_writes = {p for a in accesses for p in a['writes'] if not output(p) and not memo_cache(p)}
     if undeclared_reads or undeclared_writes:
         raise ValueError(f'{rule.name}: undeclared converter accesses; add to regen_manifest.py: '
                          f'inputs={sorted(undeclared_reads)[:6]} ({len(undeclared_reads)} total), '
