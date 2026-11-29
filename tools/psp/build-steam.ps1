@@ -5,7 +5,7 @@ param([string]$SteamGame, [switch]$Check, [switch]$Route, [switch]$AllRooms, [Va
       [ValidateRange(1, 65535)][int]$AssetRipperPort, [string]$AssetRipperExe,
       [string]$IlspyExe, [string]$FreeTypeDll = $env:HKPSP_FREETYPE_DLL,
       [string]$Cecil, [string]$DotnetRoot = $(if ($IsWindows) { Join-Path $env:ProgramFiles 'dotnet' } else { '/usr/share/dotnet' }),
-      [string]$Prebuilt)
+      [string]$Prebuilt, [string]$SteamManifest)
 
 $ErrorActionPreference = 'Stop'
 # -AllRooms builds every PSP room (tools/psp/all-rooms.txt): the route exports
@@ -43,6 +43,8 @@ if ($SteamGame) {
         }
     }
 }
+# hkpsp_build.py passes a manifest naming the build it identified from the game files (issue #6).
+if ($SteamManifest) { $steamManifest = (Resolve-Path -LiteralPath $SteamManifest -ErrorAction Stop).Path }
 # The boss exporters record the Steam build ID from this manifest.
 if (-not (Test-Path -LiteralPath $steamManifest -PathType Leaf)) {
     throw 'The Steam appmanifest_367520.acf was not found. Pass the installed game folder with -SteamGame.'
@@ -230,6 +232,8 @@ $logs = Join-Path $repo 'build/psp/steam-build'
 $archiveManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
 if (-not (Test-Path -LiteralPath $archiveManifest -PathType Leaf)) {
     Copy-Item -LiteralPath $steamManifest -Destination $archiveManifest
+} elseif ($SteamManifest -and $steamManifest -ne (Resolve-Path -LiteralPath $archiveManifest).Path) {
+    Copy-Item -LiteralPath $steamManifest -Destination $archiveManifest -Force
 }
 if ($IlspyExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
