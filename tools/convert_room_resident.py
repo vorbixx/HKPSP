@@ -17,6 +17,10 @@ from PIL import Image
 from room_filtering import nearest_rgba4
 from tool_paths import TEX3DS as TEX3DS_EXE
 
+# Intermediate pages that tex3ds and the package step decode again: fast zlib, same pixels.
+# PNG compression was ~1.5 s of a room conversion on a 2-core Linux run (2026-11-29).
+FAST_PNG = 1
+
 PAGE = 1024
 PAGE_BYTES = PAGE * PAGE * 2
 
@@ -323,10 +327,10 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
     for i, atlas in enumerate(atlases):
         png = output/f'room-resident-page-{i}.png'
         texture = romfs/f'room-resident-page-{i}.t3x'
-        atlas.save(png)
+        atlas.save(png, compress_level=FAST_PNG)
         encoded_png = output/f'room-resident-page-{i}-encoded.png'
         encoded = atlas if formats[i] == 'rgba8' else nearest_rgba4(atlas)
-        encoded.save(encoded_png)
+        encoded.save(encoded_png, compress_level=FAST_PNG)
         tex3ds_cache.run([str(tex3ds), '-f', formats[i], '-z', 'lz11', '-o', str(texture), str(encoded_png)],
                        check=True, stdout=subprocess.DEVNULL)
     (romfs/'room-resident-visual.bin').write_bytes(metadata)
@@ -369,7 +373,7 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
     if old_atlases is not None:
         for i, atlas in enumerate(old_atlases):
             png = output/f'{old_prefix}page-{i}-rgba4.png'
-            nearest_rgba4(atlas).save(png)
+            nearest_rgba4(atlas).save(png, compress_level=FAST_PNG)
             tex3ds_cache.run([str(tex3ds), '-f', 'rgba4', '-z', 'lz11', '-o',
                              str(romfs/f'{old_prefix}page-{i}.t3x'), str(png)],
                             check=True, stdout=subprocess.DEVNULL)

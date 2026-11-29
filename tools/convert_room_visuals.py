@@ -25,6 +25,10 @@ from room_startup import world_translations, project_with_startup
 from room_border_masks import cutout_masks, border_parts
 from inspect_fsm import decode_fsm
 
+# Intermediate pages that tex3ds and the package step decode again: fast zlib, same pixels.
+# PNG compression was ~1.5 s of a room conversion on a 2-core Linux run (2026-11-29).
+FAST_PNG = 1
+
 
 def initial_fade_hidden(fsm):
     """Recognize a cosmetic Fade FSM that hides its own sprite on entry."""
@@ -235,7 +239,7 @@ def encode_pages(jobs, tex3ds):
         if texture_format == 'rgba4':
             encoded_png = png.with_name(png.stem+'-rgba4.png')
             with Image.open(png) as image:
-                nearest_rgba4(image.convert('RGBA')).save(encoded_png)
+                nearest_rgba4(image.convert('RGBA')).save(encoded_png, compress_level=FAST_PNG)
         tex3ds_cache.run([str(tex3ds),'-f',texture_format,'-z','none','-o',str(t3x),str(encoded_png)],check=True)
         shutil.copyfile(t3x,target)
 
@@ -661,7 +665,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     else:
         (output/'plant-artwork.json').unlink(missing_ok=True)
     for i,page in enumerate(pages):
-        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png)
+        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png, compress_level=FAST_PNG)
         job=(png,romfs/t3x.name,texture_format)
         if texture_jobs is None:encode_pages({t3x:job},tex3ds)
         else:texture_jobs[t3x]=job
