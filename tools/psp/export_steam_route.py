@@ -1,6 +1,7 @@
 """Export the primary route rooms from the private Windows game copy."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 from functools import cache, lru_cache
 from pathlib import Path
 import sys
@@ -170,13 +171,23 @@ def prepare(executable, game_data, scenes, jobs=1):
 
     # Each scene loads its own AssetRipper session on a free port, so several
     # rooms can export at once; every room writes only its own directory.
+    # '[n/N]' lines let the player builder show this step's percentage (issue #2).
+    finished = [0]
+    counter = threading.Lock()
+
+    def counted(scene):
+        export_scene(scene)
+        with counter:
+            finished[0] += 1
+            print(f'[{finished[0]}/{len(scenes)}] {scene}: finished', flush=True)
+
     if jobs <= 1:
         for scene in scenes:
-            export_scene(scene)
+            counted(scene)
         return
     failures = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(export_scene, scene): scene for scene in scenes}
+        futures = {pool.submit(counted, scene): scene for scene in scenes}
         for future in as_completed(futures):
             try:
                 future.result()

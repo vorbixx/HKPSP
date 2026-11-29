@@ -264,6 +264,7 @@ def main(argv=None):
         raise SystemExit(f'Unknown extra export jobs: {sorted(unknown)}')
     failed = []
     pending = [job for job in selected if not (stamps / f'{job.name}.ok').is_file()]
+    finished = []
     # Group session jobs so each set of scenes is loaded once.
     groups = {}
     for job in pending:
@@ -275,6 +276,8 @@ def main(argv=None):
                 failed.append(job.name)
             else:
                 (stamps / f'{job.name}.ok').write_text('ok\n', encoding='utf-8')
+            finished.append(job.name)
+            print(f'[{len(finished)}/{len(pending)}] {job.name}: {"failed" if code else "finished"}', flush=True)
         if kind == 'session':
             levels = scene_levels(args.game_data, jobs[0].scenes)
             try:

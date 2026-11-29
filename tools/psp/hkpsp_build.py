@@ -371,7 +371,7 @@ def heartbeat_line(started, folder, now=None, skip=''):
     return line
 
 
-def run_build(command, log_path, env, echo=print, heartbeat=300):
+def run_build(command, log_path, env, echo=print, heartbeat=300, poll=30):
     """Run the build, keep the full output in log_path, show progress lines; return the exit code.
 
     Some steps (the AssetRipper exports) print nothing for an hour, so every `heartbeat`
@@ -379,24 +379,55 @@ def run_build(command, log_path, env, echo=print, heartbeat=300):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started, done = time.time(), threading.Event()
 
+    state = {'stage': -1, 'log': None, 'count': None}
+    lock = threading.Lock()
+
+    def step_count():
+        # build-steam.ps1 sends each step's output to its own log ('Starting x. Log at <path>'), so the
+        # '[n/N]' counters never reach this pipe (laptop 2026-11-29: the percentage stood still for a
+        # whole step). Read the newest counter line from the end of the step log instead.
+        path = state['log']
+        if not path:
+            return None
+        try:
+            with open(path, 'rb') as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 65536))
+                tail = f.read().decode('utf-8', 'replace').splitlines()
+        except OSError:
+            return None
+        return next((l.strip() for l in reversed(tail) if COUNT_LINE.match(l.strip())), None)
+
     def beat():
-        while not done.wait(heartbeat):
-            # The resources step writes one log per converter under build/regen/logs (laptop 2026-11-27:
-            # steam-build looked idle for 20 min while converters ran).
-            echo(heartbeat_line(started, [log_path.parent, ROOT / 'build/regen/logs'], skip=log_path.name))
+        waited = 0
+        while not done.wait(poll):
+            waited += poll
+            with lock:
+                count = step_count()
+                if count and count != state['count']:
+                    state['count'] = count
+                    echo(progress_line(count, state['stage'])[0])
+            if waited >= heartbeat:
+                waited = 0
+                # The resources step writes one log per converter under build/regen/logs (laptop 2026-11-27:
+                # steam-build looked idle for 20 min while converters ran).
+                echo(heartbeat_line(started, [log_path.parent, ROOT / 'build/regen/logs'], skip=log_path.name))
 
     with open(log_path, 'w', encoding='utf-8', errors='replace') as log:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               env=env, text=True, encoding='utf-8', errors='replace') as process:
             ticker = threading.Thread(target=beat, daemon=True)
             ticker.start()
-            stage = -1
             try:
                 for line in process.stdout:
                     log.write(line)
                     log.flush()
                     if PROGRESS.match(line.strip()):
-                        shown, stage = progress_line(line.strip(), stage)
+                        with lock:
+                            shown, state['stage'] = progress_line(line.strip(), state['stage'])
+                            if line.startswith('Starting '):
+                                where = re.search(r'Log at (.+?)\.?\s*$', line.strip())
+                                state['log'], state['count'] = (where[1] if where else None), None
                         echo(shown)
             finally:
                 done.set()
