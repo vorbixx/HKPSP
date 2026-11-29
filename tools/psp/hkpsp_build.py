@@ -318,8 +318,20 @@ def build_command(tools, game, root=ROOT):
             ['-Prebuilt', str(tools['prebuilt'])] if 'prebuilt' in tools else [])
 
 
-# Lines worth showing the player; everything goes to the log.
-PROGRESS = re.compile(r'^(Starting \w+|\[\d+/\d+\]|Game package:|ERROR|Exception)')
+# Lines worth showing the player; everything goes to the log. Room package lines ('<scene>: 12 pages')
+# show the last step's progress too (issue #2: players asked for a progress display).
+PROGRESS = re.compile(r'^(Starting \w+|\[\d+/\d+\]|Game package:|ERROR|Exception|\w+: (unchanged, )?\d+ pages)')
+# Steps a full player build announces with 'Starting': managed, base, geo font, title, route, extras,
+# resources, psp, package. An approximate total: a resumed build may skip some exports silently.
+STAGES = 9
+
+
+def progress_line(line, stage):
+    """The line shown to the player and the new stage count; 'Starting' lines get 'Stage N of about 9'."""
+    if line.startswith('Starting '):
+        stage += 1
+        return f'Stage {min(stage, STAGES)} of about {STAGES}: {line}', stage
+    return line, stage
 
 
 def heartbeat_line(started, folder, now=None, skip=''):
@@ -355,12 +367,14 @@ def run_build(command, log_path, env, echo=print, heartbeat=300):
                               env=env, text=True, encoding='utf-8', errors='replace') as process:
             ticker = threading.Thread(target=beat, daemon=True)
             ticker.start()
+            stage = 0
             try:
                 for line in process.stdout:
                     log.write(line)
                     log.flush()
                     if PROGRESS.match(line.strip()):
-                        echo(line.rstrip())
+                        shown, stage = progress_line(line.strip(), stage)
+                        echo(shown)
             finally:
                 done.set()
                 ticker.join()
