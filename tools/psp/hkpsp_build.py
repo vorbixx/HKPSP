@@ -321,16 +321,39 @@ def build_command(tools, game, root=ROOT):
 # Lines worth showing the player; everything goes to the log. Room package lines ('<scene>: 12 pages')
 # show the last step's progress too (issue #2: players asked for a progress display).
 PROGRESS = re.compile(r'^(Starting \w+|\[\d+/\d+\]|Game package:|ERROR|Exception|\w+: (unchanged, )?\d+ pages)')
-# Steps a full player build announces with 'Starting': managed, base, geo font, title, route, extras,
-# resources, psp, package. An approximate total: a resumed build may skip some exports silently.
-STAGES = 9
+# Steps a full player build announces with 'Starting', in order, with their measured length in minutes
+# (2-CPU Colab-like run 2026-11-28) for an approximate overall percentage (issue #2).
+STAGE_MINUTES = {'managed-exports': 3, 'base-exports': 10, 'geo-font': 1, 'title': 2, 'route-exports': 30,
+                 'extra-exports': 25, 'resources': 84, 'psp': 24, 'package': 84}
+STAGE_ORDER = list(STAGE_MINUTES)
+STAGES = len(STAGE_ORDER)
+STAGE_LINE = re.compile(r'^Starting (?:export )?([\w-]+)')
+COUNT_LINE = re.compile(r'^\[(\d+)/(\d+)\]')
+
+
+def stage_key(name):
+    return 'title' if name.startswith('title-') else name
 
 
 def progress_line(line, stage):
-    """The line shown to the player and the new stage count; 'Starting' lines get 'Stage N of about 9'."""
-    if line.startswith('Starting '):
-        stage += 1
-        return f'Stage {min(stage, STAGES)} of about {STAGES}: {line}', stage
+    """The line shown to the player and the new stage index (-1 before the first step).
+
+    'Starting' lines get 'Stage N of 9, about P% done'; '[n/m]' counter lines get the step's and the
+    overall percentage. Earlier steps count as done when a later one starts, so a resumed build that
+    skips finished exports still shows the right share."""
+    total = sum(STAGE_MINUTES.values())
+    match = STAGE_LINE.match(line)
+    if match and stage_key(match[1]) in STAGE_MINUTES:
+        stage = STAGE_ORDER.index(stage_key(match[1]))
+        done = sum(STAGE_MINUTES[k] for k in STAGE_ORDER[:stage])
+        return f'Stage {stage + 1} of {STAGES}, about {100 * done // total}% done: {line}', stage
+    match = COUNT_LINE.match(line)
+    if match and stage >= 0 and int(match[2]) > 0:
+        part = min(1.0, int(match[1]) / int(match[2]))
+        done = sum(STAGE_MINUTES[k] for k in STAGE_ORDER[:stage]) + STAGE_MINUTES[STAGE_ORDER[stage]] * part
+        return f'{line} (step {int(100 * part)}%, overall about {min(99, int(100 * done / total))}%)', stage
+    if line.startswith('Game package:'):
+        return f'{line} (100%)', stage
     return line, stage
 
 
@@ -367,7 +390,7 @@ def run_build(command, log_path, env, echo=print, heartbeat=300):
                               env=env, text=True, encoding='utf-8', errors='replace') as process:
             ticker = threading.Thread(target=beat, daemon=True)
             ticker.start()
-            stage = 0
+            stage = -1
             try:
                 for line in process.stdout:
                     log.write(line)
