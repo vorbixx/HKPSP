@@ -292,6 +292,10 @@ def bundle_env(bundle_file, tools, base=None):
                HK3DS_REGEN_CACHE='0', HKPSP_TRIM_3DS_TEXTURES='1',
                HKPSP_FAST_CHECKPOINT='1',
                HKPSP_STUB_3DS_TEXTURES='1')
+    # .NET (pwsh, AssetRipper, ilspycmd) writes the terminal's keypad codes (ESC =) straight to a notebook's
+    # terminal on every start; Colab drew them as a row of boxes and '=' (user 2026-11-29). No terminal codes.
+    if sys.platform != 'win32':
+        env['TERM'] = 'dumb'
     try:
         entries = json.loads(bundle_file.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -500,6 +504,12 @@ def select_game(argument, roots):
 
 
 def main(argv=None):
+    # Through a pipe (the Colab cell's '| tee') Python holds output in 8 KB blocks, so progress lines came
+    # in bursts minutes late. One line at a time.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     parser = argparse.ArgumentParser(description='Build HKPSP game data from your Steam copy of Hollow Knight.')
     parser.add_argument('--game', help='Hollow Knight folder (found in Steam automatically when omitted)')
     parser.add_argument('--tools', default=str(ROOT / 'bundle.json'),
