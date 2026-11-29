@@ -30,7 +30,20 @@ def usable_cpus():
         return os.cpu_count() or 1
 
 
-WORKERS = max(1, min(6, usable_cpus() // 2))
+def total_ram_gb():
+    try:
+        with open('/proc/meminfo', encoding='ascii') as f:
+            for line in f:
+                if line.startswith('MemTotal:'):
+                    return int(line.split()[1]) / 1024 ** 2
+    except (OSError, ValueError, IndexError):
+        pass
+    return 16.0
+
+
+# 2026-11-28 Colab-like run (2 CPUs, 12 GB): cpus // 2 left one packer on one core, ~100 min for 356 rooms with
+# the second core idle (top: 91% idle). A packer peaked at 184 MB there; allow one per core, at most one per 2 GB.
+WORKERS = max(1, min(6, usable_cpus(), int(total_ram_gb() // 2)))
 
 SIDECARS = {"plants": "static-plants.bin", "dynamics": "static-room-dynamics.bin",
             "ambient": "static-room-ambient.bin", "grass": "static-grass.bin"}
