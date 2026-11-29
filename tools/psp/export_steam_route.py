@@ -1,6 +1,7 @@
 """Export the primary route rooms from the private Windows game copy."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import threading
 from functools import cache, lru_cache
 from pathlib import Path
@@ -32,6 +33,9 @@ GATE_OWNERS = {
     'Ruins1_05b': {'level93-539.json', 'level93-559.json'},
     'Ruins1_05c': {'level94-1555.json', 'level94-1385.json', 'level94-1493.json', 'level94-1258.json'},
 }
+
+# Rooms one AssetRipper session loads and exports (see prepare).
+BATCH = 6
 
 
 def scene_indices(game_data):
@@ -111,7 +115,7 @@ def prepare_route_resources(executable, game_data, scenes):
             publish_exports(client, research, tuple(row for _, row in resources))
 
 
-def prepare(executable, game_data, scenes, jobs=1):
+def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
     output = ROOT / '_private/research/crossroads-scenes'
     if output.resolve() != output:
         raise ValueError(f'Route exports require a checkout-local research directory: {output}')
@@ -121,20 +125,14 @@ def prepare(executable, game_data, scenes, jobs=1):
         raise ValueError(f'Rooms absent from original build settings: {", ".join(sorted(missing))}')
     prepare_route_resources(executable, game_data, scenes)
 
-    def export_source_terrain(scene):
+    def source_done(scene):
         # An additive scene has no SceneManager of its own; its room reads
         # only the additive terrain (Dung Defender's arena transforms).
         base = output / scene / 'terrain'
         mapping = read_json_object(base / 'terrain-map.json')
-        if valid_terrain_header(mapping, scene) and source_assets_present(mapping, base):
-            print(f'{scene}: existing terrain export', flush=True)
-            return
-        with game_session(executable, game_data, indices[scene], f'assetripper-{scene}.log') as client:
-            extract_terrain(client, base, f'level{indices[scene]}', scene)
+        return valid_terrain_header(mapping, scene) and source_assets_present(mapping, base)
 
-    def export_scene(scene):
-        if scene in SOURCE_ONLY:
-            return export_source_terrain(scene)
+    def locate(scene):
         canonical = (Path('_private/converted-psp/route-scenes-source') / scene
                      if scene in DREAM_SCENES else scene_source(scene))
         # These rooms have dedicated source roots whose directory still has
@@ -144,56 +142,111 @@ def prepare(executable, game_data, scenes, jobs=1):
         target = room_root / scene
         if target.resolve() != target:
             raise ValueError(f'Route scene output is linked outside its expected path: {target}')
-        complete = already_exported(target)
         owners = GATE_OWNERS.get(scene)
         variant = ROOT / canonical
-        recover_gate = owners and not (variant / 'visuals/tk2d/manifest.json').is_file()
-        if complete:
-            print(f'{scene}: existing export', flush=True)
-        if not complete or recover_gate:
-            print(f'{scene}: preparing level{indices[scene]}', flush=True)
-            with game_session(executable, game_data, indices[scene], f'assetripper-{scene}.log') as client:
-                client.search = cache(client.search)
-                client.request = lru_cache(maxsize=8192)(client.request)
-                if not complete:
-                    extract(client, scene, indices[scene], room_root)
-                if recover_gate:
-                    prepare_gate_room(client, target, variant, owners)
-            if not already_exported(target):
-                raise ValueError(f'Scene export is incomplete: {target}')
-        if scene == 'Crossroads_10':
-            additive = target / export_steam_false_knight.SNAPSHOT
-            visual_map = target / 'visuals/level48/room-visuals-map.json'
-            if not additive.is_file() or not visual_map.is_file():
-                with game_session(executable, game_data, 48, 'assetripper-false-knight.log') as client:
-                    export_steam_false_knight.prepare(client, game_data, target)
-            prepare_false_knight_assets(game_data)
+        recover_gate = bool(owners) and not (variant / 'visuals/tk2d/manifest.json').is_file()
+        return room_root, target, owners, variant, already_exported(target), recover_gate
 
-    # Each scene loads its own AssetRipper session on a free port, so several
-    # rooms can export at once; every room writes only its own directory.
+    def needs_session(scene):
+        if scene in SOURCE_ONLY:
+            return not source_done(scene)
+        _, _, _, _, complete, recover_gate = locate(scene)
+        return not complete or recover_gate
+
+    def export_in(client, scene):
+        if scene in SOURCE_ONLY:
+            extract_terrain(client, output / scene / 'terrain', f'level{indices[scene]}', scene)
+            return
+        room_root, target, owners, variant, complete, recover_gate = locate(scene)
+        print(f'{scene}: preparing level{indices[scene]}', flush=True)
+        if not complete:
+            extract(client, scene, indices[scene], room_root)
+        if recover_gate:
+            prepare_gate_room(client, target, variant, owners)
+        if not already_exported(target):
+            raise ValueError(f'Scene export is incomplete: {target}')
+
+    def finish(scene):
+        if scene != 'Crossroads_10':
+            return
+        target = locate(scene)[1]
+        additive = target / export_steam_false_knight.SNAPSHOT
+        visual_map = target / 'visuals/level48/room-visuals-map.json'
+        if not additive.is_file() or not visual_map.is_file():
+            with game_session(executable, game_data, 48, 'assetripper-false-knight.log') as client:
+                export_steam_false_knight.prepare(client, game_data, target)
+        prepare_false_knight_assets(game_data)
+
     # '[n/N]' lines let the player builder show this step's percentage (issue #2).
     finished = [0]
-    counter = threading.Lock()
+    lock = threading.Lock()
+    failures = {}
 
-    def counted(scene):
-        export_scene(scene)
-        with counter:
+    def report(scene, error=None):
+        with lock:
+            if error is not None:
+                failures[scene] = error
+                print(f'{scene}: FAILED {error!r}', flush=True)
+                return
             finished[0] += 1
             print(f'[{finished[0]}/{len(scenes)}] {scene}: finished', flush=True)
 
-    if jobs <= 1:
-        for scene in scenes:
-            counted(scene)
-        return
-    failures = {}
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(counted, scene): scene for scene in scenes}
-        for future in as_completed(futures):
+    def done_without_session(scene):
+        try:
+            print(f'{scene}: existing export', flush=True)
+            finish(scene)
+        except Exception as error:
+            return report(scene, error)
+        report(scene)
+
+    # Every AssetRipper session loads ~1.2 GB of shared game files (resources.assets,
+    # sharedassets0/1) before the room's own level; a session per room spent most of a
+    # 2-core Colab's time reloading them. A session now loads a batch of rooms and exports
+    # them one by one (24 rooms on 2 cores: 660 s with a session per room, 209 s with 4 sessions of 6 rooms).
+    # Every room still writes only its own directory, so a rerun resumes per room.
+    pending = deque()
+    for scene in scenes:
+        if needs_session(scene):
+            pending.append(scene)
+        else:
+            done_without_session(scene)
+
+    def worker():
+        while True:
+            with lock:
+                group = [pending.popleft() for _ in range(min(batch, len(pending)))]
+            if not group:
+                return
+            left = list(group)
             try:
+                with game_session(executable, game_data, [indices[scene] for scene in group],
+                                  f'assetripper-{group[0]}.log') as client:
+                    client.search = cache(client.search)
+                    client.request = lru_cache(maxsize=8192)(client.request)
+                    for scene in group:
+                        left.remove(scene)
+                        try:
+                            export_in(client, scene)
+                        except Exception as error:  # Report every failed room, not just the first.
+                            report(scene, error)
+                            continue
+                        try:
+                            finish(scene)
+                        except Exception as error:
+                            report(scene, error)
+                            continue
+                        report(scene)
+            except Exception as error:  # The session itself failed: its remaining rooms did not export.
+                for scene in left:
+                    report(scene, error)
+
+    workers = max(1, min(jobs, len(pending) and -(-len(pending) // batch)))
+    if workers == 1:
+        worker()
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for future in [pool.submit(worker) for _ in range(workers)]:
                 future.result()
-            except Exception as error:  # Report every failed room, not just the first.
-                failures[futures[future]] = error
-                print(f'{futures[future]}: FAILED {error!r}', flush=True)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
 
@@ -212,7 +265,8 @@ if __name__ == '__main__':
     parser.add_argument('--game-data', type=Path, required=not listing)
     parser.add_argument('--scene', action='append', help='Limit extraction to the named scene, repeatable')
     parser.add_argument('--all-rooms', action='store_true', help='Export every PSP room, not only the route')
-    parser.add_argument('--jobs', type=int, default=1, help='Rooms exported at once (one AssetRipper each)')
+    parser.add_argument('--jobs', type=int, default=1, help='AssetRipper sessions at once')
+    parser.add_argument('--batch', type=int, default=BATCH, help='Rooms one AssetRipper session exports')
     parser.add_argument('--list-rooms', action='store_true', help='Print every packaged room and exit')
     args = parser.parse_args()
     if args.list_rooms:
@@ -222,4 +276,4 @@ if __name__ == '__main__':
     # Source-only scenes that a room's conversion reads but that are not rooms.
     scenes = tuple(dict.fromkeys(extra for scene in scenes
                                  for extra in (scene, *SOURCE_SCENES.get(scene, ()))))
-    prepare(args.assetripper, args.game_data, scenes, max(1, args.jobs))
+    prepare(args.assetripper, args.game_data, scenes, max(1, args.jobs), max(1, args.batch))
