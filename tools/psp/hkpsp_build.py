@@ -5,6 +5,7 @@ and work path before any work, then runs the build. `--check` stops after the
 checks. Every failure ends with one message saying what to do.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,15 @@ GAME_FOLDER = 'Hollow Knight'
 # Steam build IDs whose files the converters were verified on.
 SUPPORTED_BUILDS = {
     '22529139': 'Steam 1.5.12620 (Windows)',
+}
+# SHA-256 of game files that identify a build when the Steam manifest is missing or wrong (issue #6:
+# a manifest rebuilt by a library-rescue tool says buildid 1 for an unchanged 1.5.12620 install).
+BUILD_FILES = {
+    '22529139': {
+        'globalgamemanagers.assets': '739eb09392ba3a397a7716886b7a19b3acefff232a8fc047da58376808ffacee',
+        'Managed/Assembly-CSharp.dll': 'e9048ef6a633970f735e01ec166d3959f610eaea7a88d827d48d67b1e5fb87bd',
+        'level1': 'd703af02904de33bdf67f7acd71bdbb813b9129a027ba403fecdfa030ad161f2',
+    },
 }
 # Files the converters read; a copy without them is not a complete install.
 REQUIRED_FILES = ('globalgamemanagers.assets', 'resources.assets', 'resources.assets.resS',
@@ -147,16 +157,61 @@ def check_game(game, manifest):
     if missing:
         raise BuildError(f'The game folder {game} is incomplete (missing {", ".join(missing)}). '
                          'In Steam use Properties > Installed Files > Verify integrity, then run again.')
+    build = manifest_build(manifest)
+    if build in SUPPORTED_BUILDS:
+        return build, SUPPORTED_BUILDS[build]
+    # The manifest is missing or names another build: the game files decide (issue #6).
+    known = files_build(data)
+    if known:
+        said = f'build {build}' if build else ('no build id' if manifest else 'missing')
+        return known, f'{SUPPORTED_BUILDS[known]}, identified by its game files (Steam manifest: {said})'
+    supported = ', '.join(f'{b} ({label})' for b, label in SUPPORTED_BUILDS.items())
+    raise BuildError(f'This Hollow Knight copy is Steam build {build or "unknown"} and its game files match no '
+                     f'supported version; the builder supports {supported}. Update the game in Steam '
+                     '(no beta branch), verify its files, or use a newer HKPSP release.')
+
+
+def manifest_build(manifest):
+    """buildid of a Steam appmanifest, '' when there is none."""
     if manifest is None:
-        raise BuildError(f'No Steam appmanifest_{APP_ID}.acf found next to {game}. '
-                         'Select the folder Steam opens with Manage > Browse local files.')
+        return ''
     state = parse_vdf(manifest.read_text(encoding='utf-8', errors='replace')).get('AppState', {})
-    build = state.get('buildid', '')
-    if build not in SUPPORTED_BUILDS:
-        supported = ', '.join(f'{b} ({label})' for b, label in SUPPORTED_BUILDS.items())
-        raise BuildError(f'This Hollow Knight copy is Steam build {build or "unknown"}; the builder supports '
-                         f'{supported}. Update the game in Steam (no beta branch) or use a newer HKPSP release.')
-    return build, SUPPORTED_BUILDS[build]
+    return state.get('buildid', '')
+
+
+def files_build(data):
+    """The supported build whose identifying files all match the game data folder, else None."""
+    for build, files in BUILD_FILES.items():
+        if all(sha256(data / name) == digest for name, digest in files.items()):
+            return build
+    return None
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as stream:
+            for block in iter(lambda: stream.read(1 << 20), b''):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def build_manifest(manifest, build, work):
+    """A manifest the build can use: the Steam one when it names `build`, else a copy saying `build`
+    in work/_private/original (the exporters read the build id from there)."""
+    if manifest is not None and manifest_build(manifest) == build:
+        return manifest
+    text = manifest.read_text(encoding='utf-8', errors='replace') if manifest else ''
+    if re.search(r'"buildid"\s+"[^"]*"', text):
+        text = re.sub(r'("buildid"\s+)"[^"]*"', lambda m: m[1] + f'"{build}"', text, count=1)
+    else:
+        text = f'"AppState"\n{{\n\t"appid"\t\t"{APP_ID}"\n\t"installdir"\t\t"{GAME_FOLDER}"\n\t"buildid"\t\t"{build}"\n}}\n'
+    target = work / f'_private/original/appmanifest_{APP_ID}.acf'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding='utf-8')
+    return target
 
 
 def mod_warning(game):
@@ -313,13 +368,14 @@ def bundle_env(bundle_file, tools, base=None):
     return env
 
 
-def build_command(tools, game, root=ROOT):
+def build_command(tools, game, root=ROOT, manifest=None):
     """The build-steam.ps1 call for a full game build with the bundled tools."""
     return [str(tools['pwsh']), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             str(root / 'tools/psp/build-steam.ps1'), '-SteamGame', str(game), '-UseInstalledFiles', '-AllRooms',
             '-AssetRipperExe', str(tools['assetripper']), '-IlspyExe', str(tools['ilspy']),
             '-FreeTypeDll', str(tools['freetype'])] + (
-            ['-Prebuilt', str(tools['prebuilt'])] if 'prebuilt' in tools else [])
+            ['-Prebuilt', str(tools['prebuilt'])] if 'prebuilt' in tools else []) + (
+            ['-SteamManifest', str(manifest)] if manifest else [])
 
 
 # Lines worth showing the player; everything goes to the log. Room package lines ('<scene>: 12 pages')
@@ -539,7 +595,8 @@ def main(argv=None):
         env = bundle_env(Path(args.tools), tools)
         started = time.time()
         print('Building; this takes a few hours. You can stop and run again later: finished steps are kept.')
-        code = run_build(build_command(tools, game), logs / 'hkpsp-build.log', env)
+        manifest = build_manifest(manifest, build, work)
+        code = run_build(build_command(tools, game, manifest=manifest), logs / 'hkpsp-build.log', env)
         if code != 0:
             raise BuildError(f'A build step failed (exit {code}).')
         package = ROOT / 'build/psp/package-game/PSP'
