@@ -67,6 +67,9 @@ class ActivationCompiler:
         self.inventory = []
         self._cache = {}
         self._resolved_refs = {}
+        # The same refs (owner chains) are read tens of thousands of times per room; Windows Path hashing
+        # made each lookup cost more than the read it skips (2026-11-29 profile). Plain-key fast path.
+        self._by_ref = {}
         self._source_hashes = {}
         self._canonical_hashes = None
         self._canonical_dirs = {}
@@ -89,6 +92,14 @@ class ActivationCompiler:
         return self._canonical_dirs[parent] / path.name
 
     def _read(self, ref):
+        hit = self._by_ref.get(ref)
+        if hit is not None:
+            return hit
+        value = self._read_ref(ref)
+        self._by_ref[ref] = value
+        return value
+
+    def _read_ref(self, ref):
         path = Path(ref)
         resolved = self._resolved_refs.get(path)
         if resolved is None:
