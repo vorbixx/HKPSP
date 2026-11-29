@@ -376,8 +376,10 @@ try {
         $arguments = $step.Value
         # Only regen.py (the resources step) reads the commit:N floor. validation-lock.ps1,
         # heavy-admission.ps1 and regen_memory.py in the psp and package steps parse a plain
-        # number; with commit:2 the psp step failed at once (laptop 2026-11-27).
-        $env:HK3DS_WRITE_MIN_FREE_GB = if ($step.Key -eq 'resources' -and -not $oldMinFree) { 'commit:2' } else { $oldMinFree }
+        # number; with commit:2 the psp step failed at once (laptop 2026-11-27). Without a number they
+        # fall back to 4 GB of free RAM, and the psp step of a 16 GB laptop with 3.4 GB free waited
+        # forever (2026-11-29), so player builds give them the 1 GB floor.
+        $env:HK3DS_WRITE_MIN_FREE_GB = if ($oldMinFree) { $oldMinFree } elseif ($step.Key -eq 'resources') { 'commit:2' } else { '1' }
         & $pwsh -NoProfile -File @arguments *> $log
         if ($LASTEXITCODE) {
             Get-Content -LiteralPath $log -Tail 12
