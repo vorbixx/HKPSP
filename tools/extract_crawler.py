@@ -17,10 +17,24 @@ from assetripper_client import Client, ROOT
 from inspect_fsm import decode_fsm
 
 
+_made_dirs = set()
+
+
 def write_asset(path, raw):
-    """Atomically replace one exported asset without mutating hardlink aliases."""
+    """Write one exported asset; an existing one is replaced atomically without mutating hardlink aliases."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent not in _made_dirs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _made_dirs.add(path.parent)
+    # A fresh export (every room of a player build) writes thousands of new files: create them in place,
+    # since a temporary file and a rename per asset took a third of a room's export time (2026-11-29).
+    # A run killed mid-write leaves no map listing the file, so the next run fetches and replaces it.
+    try:
+        with open(path, 'xb') as output:
+            output.write(raw)
+        return
+    except FileExistsError:
+        pass
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.',
                                               suffix='.tmp', dir=path.parent)
     try:
