@@ -103,6 +103,53 @@ def import_names(source: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+_IMPORT_CACHE = None
+
+
+def _import_cache(root: Path):
+    """Import names per file keyed by size and mtime, shared by every converter process of a build.
+
+    Each scene converter parsed ~126 modules with ast for its checkpoint signature: 1.5 s of a 16 s room
+    (2026-11-29 profile). A changed file changes its size or mtime and is parsed again."""
+    global _IMPORT_CACHE
+    if _IMPORT_CACHE is None:
+        path = root / 'build/regen/import-names.json'
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            _IMPORT_CACHE = (path, data if isinstance(data, dict) else {}, [False])
+        except (OSError, ValueError):
+            _IMPORT_CACHE = (path, {}, [False])
+    return _IMPORT_CACHE
+
+
+def _cached_import_names(root: Path, path: Path):
+    cache_path, entries, dirty = _import_cache(root)
+    stat = path.stat()
+    key = os.path.normcase(str(path))
+    token = f'{stat.st_size}:{stat.st_mtime_ns}'
+    hit = entries.get(key)
+    if isinstance(hit, list) and len(hit) == 2 and hit[0] == token and isinstance(hit[1], list):
+        return tuple(hit[1])
+    names = import_names(path.read_text(encoding='utf-8-sig'))
+    entries[key] = [token, list(names)]
+    dirty[0] = True
+    return names
+
+
+def _save_import_cache():
+    if _IMPORT_CACHE is None or not _IMPORT_CACHE[2][0]:
+        return
+    path, entries, dirty = _IMPORT_CACHE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+        temporary.write_text(json.dumps(entries), encoding='utf-8')
+        os.replace(temporary, path)
+        dirty[0] = False
+    except OSError:
+        pass
+
+
 def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
     """Include transitive local imports, including imports inside functions."""
     found = set()
@@ -115,10 +162,11 @@ def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
         path = root / relative
         if not path.is_file() or path.suffix != '.py':
             continue
-        for name in import_names(path.read_text(encoding='utf-8-sig')):
+        for name in _cached_import_names(root, path):
             candidate = path.parent / (name.split('.')[0] + '.py')
             if candidate.is_file():
                 pending.append(candidate.relative_to(root).as_posix())
+    _save_import_cache()
     return found
 
 
