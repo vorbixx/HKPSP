@@ -36,6 +36,8 @@ import math
 import os
 import re
 import struct
+
+import numpy as np
 import sys
 from array import array
 from pathlib import Path
@@ -186,26 +188,39 @@ _ENC = [round(255 * ((x / _ENC_STEPS) * 12.92 if x / _ENC_STEPS <= 0.0031308
                      else 1.055 * (x / _ENC_STEPS) ** (1 / 2.4) - 0.055)) for x in range(_ENC_STEPS + 1)]
 
 
+_LIN_NP = np.array(_LIN, dtype=np.float64)
+_ENC_NP = np.array(_ENC, dtype=np.uint8)
+
+
+def _pixels(image):
+    return np.frombuffer(image.tobytes(), dtype=np.uint8).reshape(-1, 4)
+
+
+def _floats(image):
+    return np.frombuffer(image.tobytes(), dtype=np.float32).astype(np.float64)
+
+
 def resample(Image, crop, size):
     """Area downscale in linear light on premultiplied alpha; returns RGBA image."""
     if crop.size == size:
         return crop
-    data = crop.tobytes()
-    alpha = array("f", (a / 255 for a in data[3::4]))
-    channels = []
-    for c in range(3):
-        lin = array("f", (_LIN[v] * a for v, a in zip(data[c::4], alpha)))
-        channels.append(Image.frombytes("F", crop.size, lin.tobytes()).resize(size, Image.BOX))
-    a_img = Image.frombytes("F", crop.size, alpha.tobytes()).resize(size, Image.BOX)
-    a_out = array("f", a_img.tobytes())
-    out = bytearray(4 * size[0] * size[1])
+    # numpy keeps the scalar loop's arithmetic: float32 planes, float64 maths, round half to even
+    # (2026-11-29: the Python loops were a third of a room package on a 2-core Colab).
+    data = _pixels(crop)
+    alpha = (data[:, 3] / 255).astype(np.float32)
+    a64 = alpha.astype(np.float64)
+    channels = [Image.frombytes("F", crop.size, (_LIN_NP[data[:, c]] * a64).astype(np.float32).tobytes())
+                .resize(size, Image.BOX) for c in range(3)]
+    a_out = _floats(Image.frombytes("F", crop.size, alpha.tobytes()).resize(size, Image.BOX))
+    out = np.zeros((size[0] * size[1], 4), dtype=np.uint8)
+    covered = a_out > 1e-6
     for c, img in enumerate(channels):
-        values = array("f", img.tobytes())
-        for i, (p, a) in enumerate(zip(values, a_out)):
-            out[4 * i + c] = _ENC[min(_ENC_STEPS, max(0, round(p / a * _ENC_STEPS)))] if a > 1e-6 else 0
-    for i, a in enumerate(a_out):
-        out[4 * i + 3] = min(255, max(0, round(a * 255)))
-    return Image.frombytes("RGBA", size, bytes(out))
+        values = _floats(img)
+        step = np.zeros_like(values)
+        step[covered] = np.rint(values[covered] / a_out[covered] * _ENC_STEPS)
+        out[:, c] = np.where(covered, _ENC_NP[np.clip(step, 0, _ENC_STEPS).astype(np.int64)], 0)
+    out[:, 3] = np.clip(np.rint(a_out * 255), 0, 255).astype(np.uint8)
+    return Image.frombytes("RGBA", size, out.tobytes())
 
 
 def blur_side(sprite, v, split):
@@ -265,22 +280,23 @@ def behind_factors(table, focal, swaps, transforms, scale_max, scaled):
 
 def gamma_channels(Image, image):
     """Floating premultiplied sRGB, avoiding coloured transparent fringes."""
-    data = image.tobytes()
-    alpha = array("f", (a / 255 for a in data[3::4]))
-    return [Image.frombytes("F", image.size, array("f", (v * a for v, a in
-            zip(data[c::4], alpha))).tobytes()) for c in range(3)] + [
-                Image.frombytes("F", image.size, array("f", (255 * a for a in alpha)).tobytes())]
+    data = _pixels(image)
+    alpha = (data[:, 3] / 255).astype(np.float32).astype(np.float64)
+    return [Image.frombytes("F", image.size, (data[:, c] * alpha).astype(np.float32).tobytes())
+            for c in range(3)] + [Image.frombytes("F", image.size, (255 * alpha).astype(np.float32).tobytes())]
 
 
 def gamma_image(Image, channels):
-    values = [array("f", ch.tobytes()) for ch in channels]
-    out = bytearray(4 * len(values[0]))
-    for i, alpha in enumerate(values[3]):
-        out[4*i+3] = min(255, max(0, round(alpha)))
-        if alpha > 1e-6:
-            for c in range(3):
-                out[4*i+c] = min(255, max(0, round(values[c][i] * 255 / alpha)))
-    return Image.frombytes("RGBA", channels[0].size, bytes(out))
+    values = [_floats(ch) for ch in channels]
+    alpha = values[3]
+    out = np.zeros((len(alpha), 4), dtype=np.uint8)
+    out[:, 3] = np.clip(np.rint(alpha), 0, 255).astype(np.uint8)
+    covered = alpha > 1e-6
+    for c in range(3):
+        level = np.zeros_like(alpha)
+        level[covered] = np.rint(values[c][covered] * 255 / alpha[covered])
+        out[:, c] = np.clip(level, 0, 255).astype(np.uint8)
+    return Image.frombytes("RGBA", channels[0].size, out.tobytes())
 
 
 def gamma_resize(Image, image, size, method):
@@ -422,12 +438,10 @@ def hpt1(width: int, height: int, palette_rgba: bytes, indices: bytes) -> bytes:
 
 
 def premultiplied_psnr(a: bytes, b: bytes) -> float:
-    total = 0
-    for i in range(0, len(a), 4):
-        aa, ab = a[i + 3], b[i + 3]
-        total += (aa - ab) ** 2
-        for c in range(3):
-            total += ((a[i + c] * aa - b[i + c] * ab) / 255) ** 2
+    pa = np.frombuffer(a, dtype=np.uint8).reshape(-1, 4).astype(np.int64)
+    pb = np.frombuffer(b, dtype=np.uint8).reshape(-1, 4).astype(np.int64)
+    colour = pa[:, :3] * pa[:, 3:] - pb[:, :3] * pb[:, 3:]
+    total = int(((pa[:, 3] - pb[:, 3]) ** 2).sum()) + int((colour * colour).sum()) / (255 * 255)
     mse = total / len(a)
     return 99.0 if mse == 0 else 10 * math.log10(255 * 255 / mse)
 
@@ -459,11 +473,17 @@ def quantize_page(Image, image):
             histogram[p] = histogram.get(p, 0) + count
     points = sorted(histogram)
 
+    # Exact integer sums in numpy (int64 cannot overflow here); the float steps stay in Python order.
+    point_array = np.array(points, dtype=np.int64).reshape(-1, 4)
+    mass_array = np.array([histogram[q] for q in points], dtype=np.int64)
+
     def box(ids):
-        count = sum(histogram[points[i]] for i in ids)
-        sums = [sum(points[i][c] * histogram[points[i]] for i in ids) for c in range(4)]
-        variance = [weights[c] * (sum(points[i][c]**2 * histogram[points[i]] for i in ids)
-                                 - sums[c]**2 / count) for c in range(4)]
+        sel = np.asarray(ids, dtype=np.int64)
+        pts, mass = point_array[sel], mass_array[sel]
+        count = int(mass.sum())
+        sums = [int(v) for v in (pts * mass[:, None]).sum(axis=0)]
+        squares = [int(v) for v in (pts * pts * mass[:, None]).sum(axis=0)]
+        variance = [weights[c] * (squares[c] - sums[c]**2 / count) for c in range(4)]
         return sum(variance), max(range(4), key=lambda c: variance[c]), count, sums
 
     boxes, heap = {}, []
@@ -527,11 +547,22 @@ def quantize_page(Image, image):
         visit(search)
         return best
 
-    indices = {p: nearest(p) for p in [(0, 0, 0, 0), *points]}
-    mapping = {bytes(c): indices[premul(c)] for _, c in colours}
-    data = image.tobytes()
+    del nearest, search
+    queries = np.array([(0, 0, 0, 0), *points], dtype=np.int64).reshape(-1, 4)
+    table = np.array(encoded, dtype=np.int64)
+    w = np.array(weights, dtype=np.int64)
+    best = np.empty(len(queries), dtype=np.int64)
+    for start in range(0, len(queries), 4096):
+        q = queries[start:start + 4096]
+        d = (((q[:, None, :] - table[None, :, :]) ** 2) * w).sum(axis=2)
+        best[start:start + 4096] = d.argmin(axis=1)
+    indices = {tuple(int(v) for v in row): int(i) for row, i in zip(queries, best)}
+    keys = np.array([int.from_bytes(bytes(c), 'little') for _, c in colours], dtype=np.uint32)
+    values = np.array([indices[premul(c)] for _, c in colours], dtype=np.uint8)
+    order = np.argsort(keys)
+    pixels = np.frombuffer(image.tobytes(), dtype='<u4')
     quant = Image.frombytes('P', image.size,
-                            bytes(mapping[data[i:i+4]] for i in range(0, len(data), 4)))
+                            values[order][np.searchsorted(keys[order], pixels)].tobytes())
     rgba = bytes(v for c in palette for v in c)
     quant.putpalette(rgba + bytes(1024-len(rgba)), rawmode='RGBA')
     return quant
