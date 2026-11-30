@@ -25,7 +25,12 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT_ROOT = '_private/research/crossroads-scenes'
 PACK_DIRECTORY = '_private/regen-cache/export-packs'
-MAGIC = b'HKXP1\0\0\0'
+MAGIC = b'HKXP2\0\0\0'
+# HKXP2 entries are (offset, stored, size, method): method 0 keeps the bytes as they are, 1 is zlib.
+# HKXP1 packs fail the magic check and are rebuilt. PNG exports are already compressed: zlib level 1
+# gains about 3% on them but was most of a pack's build time (2026-11-30, 4 rooms on one core:
+# 0.6-1.0 s per room with PNG entries, 0.2-0.4 s without).
+STORED_SUFFIXES = ('.png',)
 READ_MODES = ('r', 'rt', 'tr', 'rb', 'br')
 MIN_FREE_BYTES = 15 * 1024 ** 3
 _lock = threading.RLock()
@@ -64,7 +69,7 @@ class Pack:
         entry = self.index.get(name)
         if entry is None:
             return None
-        offset, stored, size = entry
+        offset, stored, size, method = entry
         with self.lock:
             # One handle per pack for the process: reopening it per entry would bring back the
             # per-open cost the pack exists to remove. A forked worker inherits the parent's
@@ -80,7 +85,7 @@ class Pack:
                 raw = self.handle.read(stored)
             if len(raw) != stored:
                 raise OSError(f'export pack {self.path}: {name} is truncated')
-            data = zlib.decompress(raw)
+            data = zlib.decompress(raw) if method else raw
         if len(data) != size:
             raise OSError(f'export pack {self.path}: {name} has {len(data)} bytes, expected {size}')
         return data
@@ -121,8 +126,9 @@ def build(directory: Path, path: Path, entries, expected: str):
                 data = handle.read()
             if len(data) != size:
                 return None
-            stored = zlib.compress(data, 1)
-            index[name] = (offset, len(stored), size)
+            method = 0 if name.lower().endswith(STORED_SUFFIXES) else 1
+            stored = zlib.compress(data, 1) if method else data
+            index[name] = (offset, len(stored), size, method)
             chunks.append(stored)
             offset += len(stored)
         if signature(listing(directory)) != expected:
