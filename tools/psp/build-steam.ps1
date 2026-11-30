@@ -295,19 +295,7 @@ if ($Route -and $AssetRipperExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'route-exports.log'
     "Starting export route-exports. Log at $log"
-    # 2026-11-30, 2 cores and 12 GB (Colab-like): parallel AssetRipper sessions evict each other's game files
-    # from the page cache (cores idle on I/O half the route). 24 rooms: 4 sessions x 6 took 186-201 s, one
-    # session 113 s; 48 rooms in one session 185 s (peak 5.1 GB), 100 rooms 529 s (peak 10.6 GB). With at most
-    # 16 GB RAM, one session exports 40 rooms at a time; larger machines keep the parallel sessions.
-    $routeJobs, $routeBatch = $Jobs, 6
-    if (-not $PSBoundParameters.ContainsKey('Jobs')) {
-        $routeRamGb = if ($IsWindows) { (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB } else {
-            [double]((Get-Content /proc/meminfo | Select-String '^MemTotal:\s+(\d+)').Matches[0].Groups[1].Value) / 1MB }
-        if ($routeRamGb -le 16) { $routeJobs, $routeBatch = 1, 40 }
-    }
-    "Route exports: $routeJobs AssetRipper session(s) at a time, $routeBatch rooms each."
-    $routeArgs = @('--assetripper', $AssetRipperExe, '--game-data', (Join-Path $archive 'hollow_knight_Data'),
-                   '--jobs', $routeJobs, '--batch', $routeBatch)
+    $routeArgs = @('--assetripper', $AssetRipperExe, '--game-data', (Join-Path $archive 'hollow_knight_Data'), '--jobs', $Jobs)
     if ($AllRooms) { $routeArgs += '--all-rooms' }
     & $python -I (Join-Path $PSScriptRoot 'export_steam_route.py') @routeArgs *> $log
     if ($LASTEXITCODE) {
