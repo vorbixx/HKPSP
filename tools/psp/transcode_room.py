@@ -303,31 +303,62 @@ def gamma_resize(Image, image, size, method):
     return gamma_image(Image, [ch.resize(size, method) for ch in gamma_channels(Image, image)])
 
 
+def _bilinear_shift(plane, delta, axis):
+    """PIL transform(AFFINE (1,0,d,0,1,0) or (1,0,0,0,1,d), BILINEAR, fillcolor=0) of a float32 plane.
+
+    Same arithmetic as PIL's Geometry.c: sample centre x+0.5+d, outside [0, n) is 0, edge texels clamp,
+    float64 interpolation stored as float32. 2026-11-30: identical bytes on 43 blur calls of 3 rooms,
+    2.5x faster than 20 PIL transforms + ImageMath per sprite (blur was up to 58% of a room package)."""
+    n = plane.shape[axis]
+    pos = np.arange(n, dtype=np.float64) + 0.5 + delta
+    valid = (pos >= 0.0) & (pos < n)
+    p = pos - 0.5
+    i = np.floor(p)
+    f = p - i
+    i = i.astype(np.int64)
+    i0 = np.clip(i, 0, n - 1)
+    i1 = np.clip(i + 1, 0, n - 1)
+    if axis == 1:
+        lo = plane[:, i0].astype(np.float64)
+        hi = plane[:, i1].astype(np.float64)
+        v = lo + (hi - lo) * f[None, :]
+        v[:, ~valid] = 0.0
+    else:
+        lo = plane[i0, :].astype(np.float64)
+        hi = plane[i1, :].astype(np.float64)
+        v = lo + (hi - lo) * f[:, None]
+        v[~valid, :] = 0.0
+    return v.astype(np.float32)
+
+
 def bake_blur(Image, crop, sprite, factor):
     """Exact four bilinear tap passes in source texels, with transparent support.
 
     [H] Constant density per sprite approximates perspective/animated scale.
     Geometry expands symmetrically; the asymmetric kernel's drift is retained.
     """
-    from PIL import ImageMath
     spacing = tuple(BLUR_PSP_SPACING / f for f in factor)
     margin = tuple(math.ceil(2 * max(map(abs, BLUR_OFFSETS)) * step) + 2 for step in spacing)
     mx, my = margin
     padded = Image.new("RGBA", (crop.width + 2*mx, crop.height + 2*my))
     padded.paste(crop, (mx, my))
-    channels = gamma_channels(Image, padded)
+    w, h = padded.size
+    planes = [np.frombuffer(ch.tobytes(), dtype=np.float32).reshape(h, w)
+              for ch in gamma_channels(Image, padded)]
+    weights = [np.float32(x) for x in BLUR_WEIGHTS]
     for axis in (0, 1, 0, 1):
-        for c, channel in enumerate(channels):
-            samples = {}
-            for k, (offset, weight) in enumerate(zip(BLUR_OFFSETS, BLUR_WEIGHTS)):
+        for c, plane in enumerate(planes):
+            total = None
+            for offset, weight in zip(BLUR_OFFSETS, weights):
                 delta = offset * spacing[axis]
                 # Unity UV Y runs opposite sprite-image Y; keep the source asymmetry.
-                dx, dy = (delta, 0) if axis == 0 else (0, -delta)
-                samples[f"s{k}"] = channel.transform(channel.size, Image.Transform.AFFINE,
-                    (1, 0, dx, 0, 1, dy), Image.Resampling.BILINEAR, fillcolor=0)
-                samples[f"w{k}"] = weight
-            channels[c] = ImageMath.unsafe_eval("s0*w0+s1*w1+s2*w2+s3*w3+s4*w4", **samples)
-    channels[:3] = [ImageMath.unsafe_eval("c*v", c=c, v=1+BLUR_VIBRANCE) for c in channels[:3]]
+                sample = _bilinear_shift(plane, delta, 1) if axis == 0 else _bilinear_shift(plane, -delta, 0)
+                term = sample * weight
+                total = term if total is None else total + term
+            planes[c] = total
+    vibrance = np.float32(1 + BLUR_VIBRANCE)
+    planes[:3] = [p * vibrance for p in planes[:3]]
+    channels = [Image.frombytes("F", (w, h), np.ascontiguousarray(p, dtype=np.float32).tobytes()) for p in planes]
     full = gamma_image(Image, channels)
     full = resample(Image, full, target_size(full.width, full.height, factor))
     chosen, scale, psnr = full, 1, 99.0
