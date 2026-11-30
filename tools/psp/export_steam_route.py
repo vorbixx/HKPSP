@@ -254,13 +254,28 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
                 for scene in left:
                     report(scene, error)
 
-    workers = max(1, min(jobs, len(pending) and -(-len(pending) // batch)))
-    if workers == 1:
-        worker()
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for future in [pool.submit(worker) for _ in range(workers)]:
-                future.result()
+    def run_sessions():
+        workers = max(1, min(jobs, len(pending) and -(-len(pending) // batch)))
+        if workers == 1:
+            worker()
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for future in [pool.submit(worker) for _ in range(workers)]:
+                    future.result()
+
+    run_sessions()
+    # 2026-11-30 Colab-like build: one AssetRipper session stopped answering (ConnectionRefusedError)
+    # and all 6 rooms of its batch failed, while the other 353 rooms exported. Failed rooms get one more
+    # try in fresh sessions; a room that fails again is reported as before.
+    if failures:
+        retry = sorted(failures)
+        print(f'Retrying {len(retry)} failed room(s) in new AssetRipper sessions: {", ".join(retry)}', flush=True)
+        failures.clear()
+        pending.extend(scene for scene in retry if needs_session(scene))
+        for scene in retry:
+            if scene not in pending:
+                done_without_session(scene)
+        run_sessions()
     packer.shutdown(wait=True)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
