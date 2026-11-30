@@ -188,7 +188,15 @@ def _wrap(original):
             if found is not None:
                 directory, name, path = found
                 pack = pack_for(directory)
-                data = pack.read(name) if pack is not None else None
+                try:
+                    data = pack.read(name) if pack is not None else None
+                except (OSError, zlib.error):
+                    # The pack is only a cache: a damaged entry is read from the export itself.
+                    # 2026-11-30 Colab-like build: two packs held one 16-byte block that differed
+                    # from their (intact) source PNG, and the scene failed on zlib's check.
+                    data = None
+                    with _lock:
+                        _packs[os.path.normcase(str(directory))] = None
                 if data is not None:
                     sys.audit('open', str(path), mode, os.O_RDONLY)
                     raw = io.BytesIO(data)
