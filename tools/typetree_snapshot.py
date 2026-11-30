@@ -13,6 +13,20 @@ from typetrees_22529139 import TYPE_TREES
 UNITY_VERSION = '6000.0.61f1'
 
 
+def record_missing(key, node):
+    """HKPSP_TYPETREE_RECORD=<file>: append a type the snapshot lacks (before alignment) as one JSON line,
+    so typetrees_22529139.py can be extended; HKPSP_TYPETREE_FORBID_NATIVE=1 fails instead (Colab check)."""
+    import json, os
+    if os.environ.get('HKPSP_TYPETREE_FORBID_NATIVE') == '1':
+        raise RuntimeError(f'type tree {key} is not in typetrees_22529139.py (native reader forbidden)')
+    path = os.environ.get('HKPSP_TYPETREE_RECORD')
+    if path:
+        rows = [[n.m_Level, n.m_Type, n.m_Name, n.m_MetaFlag] for n in node.traverse()]
+        with open(path, 'a', encoding='utf-8') as stream:
+            stream.write(json.dumps({key: rows}) + '\n')
+    return node
+
+
 class SnapshotGenerator:
     """The part of UnityPy's TypeTreeGenerator that ObjectReader uses (get_nodes_up)."""
 
@@ -29,11 +43,18 @@ class SnapshotGenerator:
         if key not in self.cache:
             rows = self.rows.get(key)
             if rows is None:
-                self.cache[key] = self._native().get_nodes_up(assembly, fullname)
+                self.cache[key] = record_missing(key, self._native().get_nodes_up(assembly, fullname))
             else:
                 from UnityPy.helpers.TypeTreeNode import TypeTreeNode
-                self.cache[key] = TypeTreeNode.from_list(
+                node = TypeTreeNode.from_list(
                     [TypeTreeNode(level, kind, name, 0, 0, m_MetaFlag=meta) for level, kind, name, meta in rows])
+                # Converters that swap in watcher_unity.AlignedGenerator get its corrections on stored trees too.
+                import importlib
+                swapped = importlib.import_module('UnityPy.helpers.TypeTreeGenerator').TypeTreeGenerator
+                if getattr(swapped, 'ALIGN_SNAPSHOT', False):
+                    from watcher_unity import align_node
+                    node = align_node(node)
+                self.cache[key] = node
         return self.cache[key]
 
     def _native(self):
@@ -43,9 +64,13 @@ class SnapshotGenerator:
 
 
 def native_generator(managed):
-    from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
+    import importlib
     from managed_dlls import load_managed
-    generator = TypeTreeGenerator(UNITY_VERSION)
+    # A converter may have swapped watcher_unity.AlignedGenerator into UnityPy; its base is the native class.
+    cls = importlib.import_module('UnityPy.helpers.TypeTreeGenerator').TypeTreeGenerator
+    while getattr(cls, 'ALIGN_SNAPSHOT', False):
+        cls = cls.__mro__[1]
+    generator = cls(UNITY_VERSION)
     load_managed(generator, managed)
     return generator
 
