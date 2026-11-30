@@ -3,23 +3,22 @@
 TypeTreeGeneratorAPI 0.0.10 (NativeAOT) crashes with a segmentation fault in TypeTreeGenerator_init on Google
 Colab CPUs (Intel Xeon @ 2.20 GHz, 2026-11-30), so the False Knight art and battle enemy exports could not run
 there. The type trees they read for the supported Steam build 22529139 are stored in
-psp/typetrees-22529139.json (recorded from the native generator); a type missing there still asks the native
+typetrees_22529139.py (recorded from the native generator); a type missing there still asks the native
 generator. HKPSP_TYPETREE_NATIVE=1 always uses the native generator (for comparisons).
 """
-import json
 import os
-from pathlib import Path
 
-SNAPSHOT = Path(__file__).resolve().parent / 'psp/typetrees-22529139.json'
+from typetrees_22529139 import TYPE_TREES
+
 UNITY_VERSION = '6000.0.61f1'
 
 
 class SnapshotGenerator:
     """The part of UnityPy's TypeTreeGenerator that ObjectReader uses (get_nodes_up)."""
 
-    def __init__(self, managed, snapshot=SNAPSHOT):
+    def __init__(self, managed, rows=TYPE_TREES):
         self.managed = managed
-        self.rows = json.loads(Path(snapshot).read_text(encoding='utf-8')) if Path(snapshot).is_file() else {}
+        self.rows = rows
         self.cache = {}
         self.native = None
 
