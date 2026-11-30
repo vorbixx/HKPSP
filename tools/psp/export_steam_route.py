@@ -23,6 +23,7 @@ from extract_terrain import extract as extract_terrain
 from eastern_rooms import scene_source
 from room_packages import DREAM_SCENES, census_itinerary
 from tool_paths import TEX3DS as TEX3DS_EXE
+import export_pack
 
 
 GATE_OWNERS = {
@@ -181,6 +182,18 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
     finished = [0]
     lock = threading.Lock()
     failures = {}
+    # One thread packs finished rooms while AssetRipper sessions export the next ones (tools/export_pack.py).
+    packer = ThreadPoolExecutor(max_workers=1)
+
+    def pack(scene):
+        target = locate(scene)[1]
+        if target.parent != output or scene in SOURCE_ONLY:
+            return
+        try:
+            if not export_pack.prebuild(target):
+                print(f'{scene}: export pack skipped', flush=True)
+        except OSError as error:  # Only a cache: the converters build or bypass it.
+            print(f'{scene}: export pack skipped ({error})', flush=True)
 
     def report(scene, error=None):
         with lock:
@@ -190,6 +203,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
                 return
             finished[0] += 1
             print(f'[{finished[0]}/{len(scenes)}] {scene}: finished', flush=True)
+        packer.submit(pack, scene)
 
     def done_without_session(scene):
         try:
@@ -247,6 +261,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for future in [pool.submit(worker) for _ in range(workers)]:
                 future.result()
+    packer.shutdown(wait=True)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
 

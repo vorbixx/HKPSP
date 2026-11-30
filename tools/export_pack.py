@@ -171,6 +171,21 @@ def pack_for(scene_directory: Path):
         return pack
 
 
+def prebuild(scene_directory: Path) -> bool:
+    """Write (or keep) the pack of one export directory outside a converter; True if a valid pack exists.
+
+    The route export calls this for each room it has just written, while the room's ~7-15k small
+    files are still in the page cache. Built lazily by the first converter instead, the same pack
+    read them cold: 2026-11-30, 79 terrain rules of a Colab-like build spent 794 s, 83 s with ready packs."""
+    global _original_open
+    if _original_open is None:
+        _original_open = io.open
+    entries = listing(scene_directory)
+    expected = signature(entries)
+    path = pack_root(scene_directory) / PACK_DIRECTORY / f'{scene_directory.name}.pack'
+    return (load(path, expected) or build(scene_directory, path, entries, expected)) is not None
+
+
 _EXPORT_PREFIX = os.path.normcase(str(ROOT / EXPORT_ROOT)) + os.sep
 _SCENE_DIRECTORIES: dict[str, Path] = {}
 
