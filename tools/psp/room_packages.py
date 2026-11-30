@@ -166,17 +166,38 @@ def source_package(source: Path, scene: str, assets=None) -> tuple[Path, str, st
 def input_key(source: Path, output: Path, scene: str, code: str) -> str:
     art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
     research = source / "_private/research/crossroads-scenes" / scene
-    files = [p for folder in (art, sidecar_root) if folder.is_dir() for p in folder.iterdir() if p.is_file()]
+    # Directory entries carry size and mtime (one scandir per folder instead of a stat per file): the
+    # research folder of a room holds 4-7k files, and rglob + stat cost ~0.8 s per room (2026-11-30).
+    entries = {}
+    for folder in (art, sidecar_root):
+        if folder.is_dir():
+            with os.scandir(folder) as found:
+                for entry in found:
+                    if entry.is_file():
+                        stat = entry.stat()
+                        entries[Path(entry.path).as_posix()] = (stat.st_size, stat.st_mtime_ns)
     if research.is_dir():
-        files += [p for p in research.rglob("*") if p.is_file()]
+        pending = [str(research)]
+        while pending:
+            with os.scandir(pending.pop()) as found:
+                for entry in found:
+                    if entry.is_dir(follow_symlinks=True):
+                        pending.append(entry.path)
+                    elif entry.is_file():
+                        stat = entry.stat()
+                        entries[Path(entry.path).as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    extra = []
     if scene == room.archive_particles.SCENE:
-        files += room.archive_particles.inputs(source)
+        extra += room.archive_particles.inputs(source)
     if scene == room.MATO_SCENE:
-        files += room.mato_inputs(source)
-    digest = hashlib.sha256("\n".join((code, visual, pattern, repr(sorted(sidecars.items())), "")).encode())
-    for path in sorted(set(files)):
+        extra += room.mato_inputs(source)
+    for path in extra:
         stat = path.stat()
-        digest.update("\t".join((path.as_posix(), str(stat.st_size), str(stat.st_mtime_ns))).encode() + b"\n")
+        entries[path.as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    digest = hashlib.sha256("\n".join((code, visual, pattern, repr(sorted(sidecars.items())), "")).encode())
+    for name in sorted(entries):
+        size, mtime = entries[name]
+        digest.update("\t".join((name, str(size), str(mtime))).encode() + b"\n")
     return digest.hexdigest()
 
 
