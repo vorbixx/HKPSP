@@ -176,6 +176,12 @@ def walk_directory(target: Path):
     """Files of a declared export directory plus a listing signature (names, sizes, mtimes).
 
     Directory entries carry size and mtime on Windows, so the signature opens no file."""
+    entries_found, signature = walk_entries(target)
+    return [Path(p) for p, _, _ in entries_found], signature
+
+
+def walk_entries(target: Path):
+    """(path, size, mtime_ns) of every file under target, sorted, and their listing signature."""
     if '__pycache__' in target.parts:
         return [], ''
     pending, entries_found = [str(target)], []
@@ -191,7 +197,15 @@ def walk_directory(target: Path):
                     entries_found.append((entry.path, stat.st_size, stat.st_mtime_ns))
     entries_found.sort()
     signature = hashlib.sha256('\n'.join(f'{p}\t{s}\t{m}' for p, s, m in entries_found).encode()).hexdigest()
-    return [Path(p) for p, _, _ in entries_found], signature
+    return entries_found, signature
+
+
+# Player builds identify the game exports in _private/research by size and mtime instead of hashing
+# them: the build writes each export once before the converters read it and never edits it while it
+# runs (the same premise as PLAYER_BUILD). 2026-11-30 Colab-like run: terrain-scene rules spent
+# 5,061 s preparing (hashing ~4-7k source files per room) against 3,513 s converting; a listing is
+# 30-100x cheaper (Crossroads_39: 0.02 s vs 2.24 s). Developer builds keep content digests.
+LISTED_SOURCES = '_private/research/'
 
 
 def expand(root: Path, pattern: str) -> list[Path]:
@@ -265,6 +279,22 @@ def fingerprint(root: Path, patterns, *, digest_cache=None) -> dict[str, str]:
     for pattern in sorted(set(patterns)):
         target = None if Path(pattern).is_absolute() else root / pattern
         if target is not None and target.is_dir():
+            if PLAYER_BUILD and pattern.replace(chr(92), '/').startswith(LISTED_SOURCES):
+                key = os.path.normcase(str(target))
+                entries, signature = walk_entries(target)
+                memo = _DIRECTORY_DIGESTS.get(key)
+                if memo and memo[0] == signature:
+                    result.update(memo[1])
+                    continue
+                prefix = str(root) + os.sep
+                listed = {(q[len(prefix):].replace(os.sep, '/') if q.startswith(prefix)
+                           else Path(q).relative_to(root).as_posix()): f'stat:{s}:{m}' for q, s, m in entries}
+                if not listed:
+                    result['missing:' + pattern] = ''
+                result.update(listed)
+                # Kept in this process only: a persisted memo would hand stat tokens to a developer build.
+                _DIRECTORY_DIGESTS[key] = (signature, listed)
+                continue
             paths, signature = walk_directory(target)
             key = os.path.normcase(str(target))
             memo = _DIRECTORY_DIGESTS.get(key)
