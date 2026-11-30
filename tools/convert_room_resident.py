@@ -372,6 +372,10 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
             print(f'Old room depth {depth}: {error}')
     if old_atlases is not None:
         for i, atlas in enumerate(old_atlases):
+            if tex3ds_cache.stubbing():
+                # Nothing reads the RGBA4 PNG but tex3ds; its player-build stub needs only the size.
+                tex3ds_cache.stub_texture(romfs/f'{old_prefix}page-{i}.t3x', 'rgba4', *atlas.size)
+                continue
             png = output/f'{old_prefix}page-{i}-rgba4.png'
             nearest_rgba4(atlas).save(png, compress_level=FAST_PNG)
             tex3ds_cache.run([str(tex3ds), '-f', 'rgba4', '-z', 'lz11', '-o',

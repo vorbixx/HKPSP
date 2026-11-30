@@ -236,7 +236,8 @@ def encode_pages(jobs, tex3ds):
     """Retain the source PNG; round RGBA4 inputs before tex3ds truncation."""
     for t3x, (png, target, texture_format) in jobs.items():
         encoded_png = png
-        if texture_format == 'rgba4':
+        # A player build's tex3ds stub reads only the PNG size, which the source page has too.
+        if texture_format == 'rgba4' and not tex3ds_cache.stubbing():
             encoded_png = png.with_name(png.stem+'-rgba4.png')
             with Image.open(png) as image:
                 nearest_rgba4(image.convert('RGBA')).save(encoded_png, compress_level=FAST_PNG)

@@ -39,6 +39,23 @@ FORMAT_CODES = {'rgba8': 0, 'rgb8': 1, 'rgba5551': 2, 'rgb565': 3, 'rgba4': 4, '
                 'l8': 7, 'a8': 8, 'la4': 9, 'l4': 10, 'a4': 11, 'etc1': 12, 'etc1a4': 13}
 
 
+def stubbing():
+    """Player build that writes .t3x headers instead of running tex3ds (see stub_output)."""
+    return os.environ.get('HKPSP_STUB_3DS_TEXTURES') == '1'
+
+
+def stub_texture(destination, texture_format, width, height):
+    """The trimmed .t3x header stub_output writes for a width x height PNG, without the PNG."""
+    code = FORMAT_CODES[texture_format.lower()]
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        destination.unlink()  # never write through a hardlink shared with another tree
+    def bits(size):
+        return max(0, min(7, (max(size, 8) - 1).bit_length() - 3))
+    destination.write_bytes(bytes((1, 0, bits(width) | bits(height) << 3, code)) + bytes(TRIM_BYTES - 4))
+
+
 def stub_output(command, cwd):
     """Player builds: write the trimmed .t3x header without running tex3ds.
 
@@ -55,9 +72,6 @@ def stub_output(command, cwd):
     source = Path(cwd) / args[-1]
     if code is None or destination.suffix.lower() != '.t3x' or not source.is_file():
         return None
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        destination.unlink()  # never write through a hardlink shared with another tree
     # Byte 2 holds log2(size)-3 of the power-of-two texture (width bits 0-2, height bits 3-5),
     # read by tools/check_memory_budget.py; take it from the PNG header as tex3ds does.
     with source.open('rb') as stream:
@@ -65,9 +79,7 @@ def stub_output(command, cwd):
     if png[:8] != bytes.fromhex('89504e470d0a1a0a'):
         return None
     width, height = int.from_bytes(png[16:20], 'big'), int.from_bytes(png[20:24], 'big')
-    def bits(size):
-        return max(0, min(7, (max(size, 8) - 1).bit_length() - 3))
-    destination.write_bytes(bytes((1, 0, bits(width) | bits(height) << 3, code)) + bytes(TRIM_BYTES - 4))
+    stub_texture(destination, args[args.index('-f') + 1], width, height)
     return subprocess.CompletedProcess(command, 0, b'', b'')
 
 
