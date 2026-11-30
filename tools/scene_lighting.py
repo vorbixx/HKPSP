@@ -42,44 +42,8 @@ def tev_curve(constants, value):
     return byte(2*v*x)
 
 
-_CURVE_CACHE = None
-
-
-def _curve_cache():
-    """Single-curve fits shared by every scene converter of a build, like the pair fits below.
-
-    The fit is deterministic in its input; it was 3.6 of 11.5 s of a player-mode scene conversion
-    on 2 cores (Crossroads_39, 2026-11-30), and rooms repeat the same SceneManager curves."""
-    global _CURVE_CACHE
-    if _CURVE_CACHE is None:
-        path = Path(__file__).resolve().parents[1] / 'build/regen/lighting-curve-fits.json'
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            data = {}
-        _CURVE_CACHE = (path, data if isinstance(data, dict) else {})
-    return _CURVE_CACHE
-
-
 @lru_cache(maxsize=32)
 def fit_curve(serialized):
-    path, entries = _curve_cache()
-    hit = entries.get(serialized)
-    if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], list) and len(hit[0]) == 3:
-        return tuple(hit[0]), hit[1]
-    result = _fit_curve(serialized)
-    entries[serialized] = [list(result[0]), result[1]]
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
-        temporary.write_text(json.dumps(entries), encoding='utf-8')
-        os.replace(temporary, path)
-    except OSError:
-        pass
-    return result
-
-
-def _fit_curve(serialized):
     """Fit source curves while retaining shadow detail in the bounded TEV pass."""
     keys=json.loads(serialized)
     if any(k.get('weightedMode',0) for k in keys):raise ValueError('Weighted scene curve')

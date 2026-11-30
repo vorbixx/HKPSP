@@ -417,8 +417,7 @@ def output_hashes(root: Path, rule: Rule, digest_cache=None):
 # Memo caches shared by converter processes (regen import names, scene lighting fits). They store results
 # the converter would compute from its declared inputs, so they are neither inputs nor outputs of a rule;
 # the lighting cache is written through '<name>.<pid>.tmp' and renamed.
-MEMO_CACHES = ('build/regen/import-names.json', 'build/regen/lighting-pair-fits.json',
-               'build/regen/lighting-curve-fits.json')
+MEMO_CACHES = ('build/regen/import-names.json', 'build/regen/lighting-pair-fits.json')
 
 
 def memo_cache(path):
