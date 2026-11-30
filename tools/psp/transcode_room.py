@@ -491,25 +491,21 @@ def quantize_page(Image, image):
     hidden RGB never consumes palette entries. All work is offline.
     """
     weights = (2, 3, 1, 2)  # gamma-space luminance emphasis plus alpha coverage
+    # 2026-11-30: whole-array numpy with the same integer sums, split order and ties as the per-colour loops
+    # (identical pages on 16 pages of 3 rooms); a key r<<24|g<<16|b<<8|a sorts like the (r, g, b, a) tuples.
+    pixels = np.frombuffer(image.tobytes(), dtype='<u4')
+    keys, counts = np.unique(pixels, return_counts=True)
+    rgba = np.stack([(keys >> s) & 255 for s in (0, 8, 16, 24)], axis=1).astype(np.int64)
+    alpha = rgba[:, 3:4]
+    pre = np.concatenate([(rgba[:, :3] * alpha + 127) // 255, alpha], axis=1)
+    packed = (pre[:, 0] << 24) | (pre[:, 1] << 16) | (pre[:, 2] << 8) | pre[:, 3]
+    shown = pre[:, 3] > 0
+    point_keys, inverse = np.unique(packed[shown], return_inverse=True)
+    mass_array = np.zeros(len(point_keys), dtype=np.int64)
+    np.add.at(mass_array, inverse.ravel(), counts[shown].astype(np.int64))
+    point_array = np.stack([(point_keys >> s) & 255 for s in (24, 16, 8, 0)], axis=1).astype(np.int64)
 
-    def premul(c):
-        r, g, b, a = c
-        return ((r*a+127)//255, (g*a+127)//255, (b*a+127)//255, a)
-
-    colours = image.getcolors(image.width * image.height)
-    histogram = {}
-    for count, colour in colours:
-        p = premul(colour)
-        if p[3]:
-            histogram[p] = histogram.get(p, 0) + count
-    points = sorted(histogram)
-
-    # Exact integer sums in numpy (int64 cannot overflow here); the float steps stay in Python order.
-    point_array = np.array(points, dtype=np.int64).reshape(-1, 4)
-    mass_array = np.array([histogram[q] for q in points], dtype=np.int64)
-
-    def box(ids):
-        sel = np.asarray(ids, dtype=np.int64)
+    def box(sel):
         pts, mass = point_array[sel], mass_array[sel]
         count = int(mass.sum())
         sums = [int(v) for v in (pts * mass[:, None]).sum(axis=0)]
@@ -518,68 +514,36 @@ def quantize_page(Image, image):
         return sum(variance), max(range(4), key=lambda c: variance[c]), count, sums
 
     boxes, heap = {}, []
-    def add(ids):
+    def add(sel):
         serial = len(boxes)
-        stats = box(ids)
-        boxes[serial] = (ids, stats)
-        if len(ids) > 1:
+        stats = box(sel)
+        boxes[serial] = (sel, stats)
+        if len(sel) > 1:
             heapq.heappush(heap, (-stats[0], serial))
 
-    if points:
-        add(list(range(len(points))))
+    if len(point_keys):
+        add(np.arange(len(point_keys), dtype=np.int64))
     leaves = set(boxes)
     while len(leaves) < 255 and heap:
         _, serial = heapq.heappop(heap)
-        ids, (_, axis, count, _) = boxes[serial]
-        ids = sorted(ids, key=lambda i: (points[i][axis], points[i]))
-        mass, split = 0, 1
-        for split in range(1, len(ids)):
-            mass += histogram[points[ids[split-1]]]
-            if mass * 2 >= count:
-                break
+        sel, (_, axis, count, _) = boxes[serial]
+        sel = sel[np.lexsort((sel, point_array[sel, axis]))]
+        mass = np.cumsum(mass_array[sel[:-1]])
+        hit = np.flatnonzero(mass * 2 >= count)
+        split = int(hit[0]) + 1 if len(hit) else len(sel) - 1
         leaves.remove(serial)
-        for part in (ids[:split], ids[split:]):
+        for part in (sel[:split], sel[split:]):
             add(part)
             leaves.add(len(boxes)-1)
     palette = [(0, 0, 0, 0)]  # exact transparent padding, including empty pages
     for serial in sorted(leaves):
         _, (_, _, count, sums) = boxes[serial]
-        alpha = max(1, round(sums[3] / count))
+        alpha_out = max(1, round(sums[3] / count))
         palette.append(tuple(min(255, max(0, round(sums[c] * 255 / sums[3])))
-                             for c in range(3)) + (alpha,))
-    encoded = [premul(c) for c in palette]
+                             for c in range(3)) + (alpha_out,))
+    encoded = [((r*a+127)//255, (g*a+127)//255, (b*a+127)//255, a) for r, g, b, a in palette]
 
-    def tree(ids):
-        if not ids:
-            return None
-        axis = max(range(4), key=lambda c: weights[c] *
-                   (max(encoded[i][c] for i in ids)-min(encoded[i][c] for i in ids))**2)
-        ids = sorted(ids, key=lambda i: (encoded[i][axis], i))
-        middle = len(ids)//2
-        return ids[middle], axis, tree(ids[:middle]), tree(ids[middle+1:])
-
-    search = tree(list(range(len(palette))))
-    def nearest(p):
-        best, distance = 0, float('inf')
-        def visit(node):
-            nonlocal best, distance
-            if node is None:
-                return
-            i, axis, left, right = node
-            q = encoded[i]
-            d = sum(w*(x-y)**2 for w, x, y in zip(weights, p, q))
-            if d < distance or (d == distance and i < best):
-                best, distance = i, d
-            delta = p[axis]-q[axis]
-            near, far = (left, right) if delta < 0 else (right, left)
-            visit(near)
-            if weights[axis]*delta*delta <= distance:
-                visit(far)
-        visit(search)
-        return best
-
-    del nearest, search
-    queries = np.array([(0, 0, 0, 0), *points], dtype=np.int64).reshape(-1, 4)
+    queries = np.concatenate([np.zeros((1, 4), dtype=np.int64), point_array])
     table = np.array(encoded, dtype=np.int64)
     w = np.array(weights, dtype=np.int64)
     best = np.empty(len(queries), dtype=np.int64)
@@ -587,15 +551,12 @@ def quantize_page(Image, image):
         q = queries[start:start + 4096]
         d = (((q[:, None, :] - table[None, :, :]) ** 2) * w).sum(axis=2)
         best[start:start + 4096] = d.argmin(axis=1)
-    indices = {tuple(int(v) for v in row): int(i) for row, i in zip(queries, best)}
-    keys = np.array([int.from_bytes(bytes(c), 'little') for _, c in colours], dtype=np.uint32)
-    values = np.array([indices[premul(c)] for _, c in colours], dtype=np.uint8)
-    order = np.argsort(keys)
-    pixels = np.frombuffer(image.tobytes(), dtype='<u4')
+    values = np.full(len(keys), best[0], dtype=np.int64)
+    values[shown] = best[1 + inverse.ravel()]
     quant = Image.frombytes('P', image.size,
-                            values[order][np.searchsorted(keys[order], pixels)].tobytes())
-    rgba = bytes(v for c in palette for v in c)
-    quant.putpalette(rgba + bytes(1024-len(rgba)), rawmode='RGBA')
+                            values.astype(np.uint8)[np.searchsorted(keys, pixels)].tobytes())
+    raw = bytes(v for c in palette for v in c)
+    quant.putpalette(raw + bytes(1024-len(raw)), rawmode='RGBA')
     return quant
 
 
