@@ -205,7 +205,6 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
     # them one by one (24 rooms on 2 cores: 660 s with a session per room, 209 s with 4 sessions of 6 rooms).
     # Every room still writes only its own directory, so a rerun resumes per room.
     pending = deque()
-    deferred = []
     for scene in scenes:
         if needs_session(scene):
             pending.append(scene)
@@ -231,10 +230,6 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
                         except Exception as error:  # Report every failed room, not just the first.
                             report(scene, error)
                             continue
-                        if scene == 'Crossroads_10':
-                            with lock:
-                                deferred.append(scene)
-                            continue
                         try:
                             finish(scene)
                         except Exception as error:
@@ -252,16 +247,6 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for future in [pool.submit(worker) for _ in range(workers)]:
                 future.result()
-    # Crossroads_10 opens its own AssetRipper session (False Knight) and runs the boss art converter.
-    # Inside the pool that was a fifth session beside the batch sessions; two Colab runs (2026-11-29/30)
-    # died there without a traceback. Run it after the batch sessions have closed.
-    for scene in deferred:
-        try:
-            finish(scene)
-        except Exception as error:
-            report(scene, error)
-            continue
-        report(scene)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
 
