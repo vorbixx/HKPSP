@@ -247,6 +247,39 @@ def work_data_gb(work):
     return total / 2**30
 
 
+def defender_warning(work, run=subprocess.run):
+    """Windows: Microsoft Defender scans every file the build reads and writes; with real-time protection on
+    and no exclusion the resources step ran several times slower on a test Windows machine (2026-12-01). Only a hint:
+    a user without administrator rights cannot read the exclusion list, so an unreadable list still warns."""
+    if os.name != 'nt':
+        return None
+    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    script = ('$s=Get-MpComputerStatus -ErrorAction Stop; $p=Get-MpPreference -ErrorAction Stop; '
+              '[pscustomobject]@{rt=[bool]$s.RealTimeProtectionEnabled; ex=@($p.ExclusionPath)} | ConvertTo-Json -Compress')
+    try:
+        result = run([str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
+                     capture_output=True, text=True, timeout=60)
+        info = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None  # another antivirus, or Defender status unavailable: nothing to suggest
+    if not isinstance(info, dict) or not info.get('rt'):
+        return None
+    folder = os.path.normcase(os.path.abspath(work)).rstrip(os.sep)
+    exclusions = info.get('ex') or []
+    if isinstance(exclusions, str):  # one exclusion may serialize as a plain string
+        exclusions = [exclusions]
+    for path in exclusions:
+        if not isinstance(path, str) or not path or path.startswith('N/A'):
+            continue
+        excluded = os.path.normcase(os.path.abspath(path)).rstrip(os.sep)
+        if folder == excluded or folder.startswith(excluded + os.sep):
+            return None
+    return ('Microsoft Defender real-time protection is on and this folder is not in its exclusions (or the '
+            'list cannot be read without administrator rights). Defender scans every file the build reads and '
+            'writes, which can make the build several times slower. To avoid this, run in PowerShell as '
+            f'administrator: Add-MpPreference -ExclusionPath "{os.path.abspath(work)}"')
+
+
 def check_work_dir(work, required_gb=REQUIRED_FREE_GB):
     """Return warnings; raise when the build cannot fit."""
     work.mkdir(parents=True, exist_ok=True)
@@ -587,6 +620,8 @@ def main(argv=None):
             summary.append('WARNING: ' + mod_warning(game))
         for warning in check_work_dir(work):
             summary.append('WARNING: ' + warning)
+        if defender_warning(work):
+            summary.append('WARNING: ' + defender_warning(work))
         tools = load_tools(Path(args.tools))
         print('\n'.join(summary))
         print('Checks passed.')

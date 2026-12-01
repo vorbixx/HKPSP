@@ -48,6 +48,9 @@ Steps:
    game folder: `"Build HKPSP.bat" --game "D:\SteamLibrary\steamapps\common\Hollow Knight"`
    (Linux: `./build-hkpsp.sh --game "<folder>"`). `--check` only runs the checks.
    You can stop the build and run it again later: finished steps are kept.
+   On Windows, Microsoft Defender can make the build several times slower; the builder
+   prints the PowerShell command (run as administrator) that adds the folder to the
+   Defender exclusions.
 3. When it says **Done**, copy the folder `build/psp/package-game/PSP/GAME/HKPSP`
    to `PSP/GAME/` on your memory stick, then start **HKPSP** from the Game menu.
 
