@@ -276,7 +276,11 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
             if scene not in pending:
                 done_without_session(scene)
         run_sessions()
-    packer.shutdown(wait=True)
+    # Packing must not hold up the route step. On Linux it keeps pace with the exports (2026-11-30:
+    # next step 10 s after the last room). On Windows with Defender scanning every small file it took
+    # about 70 s per room (2026-12-01 laptop: 81 of 355 packs 70 min after the last export), so rooms
+    # still queued are left to the converters, which build or bypass a missing pack as before.
+    packer.shutdown(wait=True, cancel_futures=True)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
 
