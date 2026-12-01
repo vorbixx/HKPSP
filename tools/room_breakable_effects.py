@@ -135,11 +135,17 @@ def compile_effects(mapping, source, read, tiles, ambient):
             geometry.append(bounds)
         return identities[identity]
 
+    decoded = {}
+
     def texture(key):
         # SpriteRenderer prefab textures are exported by the hierarchy pass;
         # ParticleSystem textures are exported by the effect dependency pass.
         name = media[key]['png'] if key in media else mapping['breakable_prefabs']['textures'][key]
-        return Image.open(source / name).convert('RGBA')
+        # Spell-hit and particle sprites of a room share a few atlases: decode each once
+        # (2026-12-01 profile: 110 decodes, 3.8 s of three scene conversions). Callers get a copy.
+        if name not in decoded:
+            decoded[name] = Image.open(source / name).convert('RGBA')
+        return decoded[name].copy()
 
     empty = dict(objects={})
     owner_source = SimpleNamespace(objects=objects, instance_transform=lambda owner, transforms: transforms)
