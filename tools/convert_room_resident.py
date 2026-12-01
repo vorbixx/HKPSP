@@ -28,6 +28,24 @@ PAGE_BYTES = PAGE * PAGE * 2
 class RoomTextureBudgetError(ValueError):
     """Valid room art exceeds the native texture page allowance."""
 
+def _uncontained(rectangles):
+    """Free rectangles (page, x, y, w, h) of one page that no other one contains, in input order.
+
+    The pairwise test was 3.9M Python generator steps for three rooms (2026-12-01 profile); numpy
+    does the same comparisons. Rectangles are distinct, so a rectangle never excludes itself."""
+    if len(rectangles) < 2:
+        return rectangles
+    import numpy as np
+    a = np.array(rectangles, dtype=np.int64)
+    x0, y0, x1, y1 = a[:, 1], a[:, 2], a[:, 1] + a[:, 3], a[:, 2] + a[:, 4]
+    # contained[i, j]: rectangle j contains rectangle i.
+    contained = ((x0[None, :] <= x0[:, None]) & (y0[None, :] <= y0[:, None])
+                 & (x1[:, None] <= x1[None, :]) & (y1[:, None] <= y1[None, :]))
+    np.fill_diagonal(contained, False)
+    keep = ~contained.any(axis=1)
+    return [r for r, k in zip(rectangles, keep.tolist()) if k]
+
+
 def pack_rectangles(sizes, page_size=PAGE, *, width_first=False,
                     height_first=False, perimeter_first=False, score='short'):
     """Deterministic non-rotating MaxRects; indices retain their source identity."""
@@ -83,10 +101,7 @@ def pack_rectangles(sizes, page_size=PAGE, *, width_first=False,
         by_page = {}
         for rectangle in unique:
             by_page.setdefault(rectangle[0], []).append(rectangle)
-        free = [r for rectangles in by_page.values() for r in rectangles if not any(
-            r != q and q[1] <= r[1] and q[2] <= r[2]
-            and r[1]+r[3] <= q[1]+q[3] and r[2]+r[4] <= q[2]+q[4]
-            for q in rectangles)]
+        free = [r for rectangles in by_page.values() for r in _uncontained(rectangles)]
     return placed
 
 
