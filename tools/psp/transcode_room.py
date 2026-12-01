@@ -546,11 +546,15 @@ def quantize_page(Image, image):
     queries = np.concatenate([np.zeros((1, 4), dtype=np.int64), point_array])
     table = np.array(encoded, dtype=np.int64)
     w = np.array(weights, dtype=np.int64)
+    # sum w*(q-t)^2 = sum w*q^2 + (sum w*t^2 - 2*(w*q).t): the first term is the same for every palette
+    # entry, so the argmin (first index on ties) only needs the rest, one matrix product per chunk. All
+    # terms are integers below 2**21, exact in float64, so the choice is the same as the integer form.
+    table_cost = (table * table * w).sum(axis=1).astype(np.float64)
+    table_t = table.T.astype(np.float64)
     best = np.empty(len(queries), dtype=np.int64)
     for start in range(0, len(queries), 4096):
-        q = queries[start:start + 4096]
-        d = (((q[:, None, :] - table[None, :, :]) ** 2) * w).sum(axis=2)
-        best[start:start + 4096] = d.argmin(axis=1)
+        q = (queries[start:start + 4096] * w).astype(np.float64)
+        best[start:start + 4096] = (table_cost - 2.0 * (q @ table_t)).argmin(axis=1)
     values = np.full(len(keys), best[0], dtype=np.int64)
     values[shown] = best[1 + inverse.ravel()]
     quant = Image.frombytes('P', image.size,
@@ -853,14 +857,23 @@ def white_wave_owners(research: Path | None, scene: str, owners) -> set[int]:
     scene_dir = research / scene / "visuals" if research is not None else None
     if scene_dir is None or not scene_dir.is_dir():
         return set()
-    levels = {m.group(1) for p in scene_dir.glob("level*-*.json")
-              if (m := re.fullmatch(r"level(\d+)-\d+\.json", p.name))}
+    # os.scandir instead of Path.glob, and a byte search before json.loads: a room has ~1500 owner dumps
+    # and only White Wave ones need parsing (2026-12-01: 2.8 s of 19 s warm, 8 s cold, on 4 rooms).
+    with os.scandir(scene_dir) as entries:
+        levels = {m.group(1) for e in entries if (m := re.fullmatch(r"level(\d+)-\d+\.json", e.name))}
     if len(levels) != 1:
         raise ValueError(f"{scene}: expected one level prefix in {scene_dir}, found {sorted(levels)}")
     level, = levels
     hidden = set()
+    needle = WHITE_WAVE.encode()
     for owner in sorted(set(owners)):
-        game_object = _object_dump(scene_dir, level, owner)
+        try:
+            data = (scene_dir / f"level{level}-{owner}.json").read_bytes()
+        except FileNotFoundError:
+            continue
+        if needle not in data:
+            continue
+        game_object = json.loads(data)
         if not game_object or game_object.get("m_Name") != WHITE_WAVE:
             continue
         parent_name = None
