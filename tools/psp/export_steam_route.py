@@ -1,5 +1,6 @@
 """Export the primary route rooms from the private Windows game copy."""
 import argparse
+import os
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import threading
@@ -24,6 +25,12 @@ from eastern_rooms import scene_source
 from room_packages import DREAM_SCENES, census_itinerary
 from tool_paths import TEX3DS as TEX3DS_EXE
 import export_pack
+
+# Route-time packing reads each room's exports while they are still cached. On Windows the real-time
+# antivirus scans every one of those ~7-15k small files: about 70 s per room on a test laptop
+# (2026-12-01), so packing there costs far more than it saves; converters pack lazily as before.
+# HKPSP_ROUTE_PACKS=1/0 forces it on or off.
+ROUTE_PACKING = {'1': True, '0': False}.get(os.environ.get('HKPSP_ROUTE_PACKS', ''), os.name != 'nt')
 
 
 GATE_OWNERS = {
@@ -203,7 +210,8 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
                 return
             finished[0] += 1
             print(f'[{finished[0]}/{len(scenes)}] {scene}: finished', flush=True)
-        packer.submit(pack, scene)
+        if ROUTE_PACKING:
+            packer.submit(pack, scene)
 
     def done_without_session(scene):
         try:
