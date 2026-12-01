@@ -16,6 +16,7 @@ Job kinds:
 import argparse
 from dataclasses import dataclass, field
 import os
+import re
 import tempfile
 import shutil
 from pathlib import Path
@@ -263,7 +264,18 @@ def main(argv=None):
     if unknown:
         raise SystemExit(f'Unknown extra export jobs: {sorted(unknown)}')
     failed = []
-    pending = [job for job in selected if not (stamps / f'{job.name}.ok').is_file()]
+    # A stamp records the game build ID the job exported from. Issue #7: an earlier run in the same
+    # folder, with a Steam manifest saying buildid 1, left sources marked done with build 1, and every
+    # later run failed on them. Stamps of another build (or older plain 'ok' stamps) run again.
+    manifest = ROOT / '_private/original/appmanifest_367520.acf'
+    found = (re.search(r'"buildid"\s+"(\d+)"', manifest.read_text(encoding='utf-8', errors='replace'))
+             if manifest.is_file() else None)
+    stamp_text = f'build {found.group(1) if found else "unknown"}\n'
+
+    def done(job):
+        path = stamps / f'{job.name}.ok'
+        return path.is_file() and path.read_text(encoding='utf-8', errors='replace') == stamp_text
+    pending = [job for job in selected if not done(job)]
     finished = []
     # Group session jobs so each set of scenes is loaded once.
     groups = {}
@@ -275,7 +287,7 @@ def main(argv=None):
             if code:
                 failed.append(job.name)
             else:
-                (stamps / f'{job.name}.ok').write_text('ok\n', encoding='utf-8')
+                (stamps / f'{job.name}.ok').write_text(stamp_text, encoding='utf-8')
             finished.append(job.name)
             print(f'[{len(finished)}/{len(pending)}] {job.name}: {"failed" if code else "finished"}', flush=True)
         if kind == 'session':
