@@ -4,6 +4,7 @@ The admission budget is a platform limit, never a camera route. Oversized rooms
 fail conversion instead of silently falling back to blocking gameplay streaming.
 """
 import converted_files  # Install hardlink copy-on-write before asset writes.
+import saved_images
 import argparse
 import hashlib
 import json
@@ -274,7 +275,7 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
     pages, _, _, _ = room_header(data)
     inputs = [source/'room-visual.bin']+[source/f'room-page-{i}.png' for i in range(pages)]
     grass_source = source/'grass.bin'
-    images = [Image.open(p).convert('RGBA') for p in inputs[1:]]
+    images = [saved_images.open_rgba(Image, p) for p in inputs[1:]]
     metadata, atlases = repack(data, images, max_bytes)
     switch_source = source/'room-visual.bin.switches'
     switches = switch_source.read_bytes() if switch_source.is_file() else b''

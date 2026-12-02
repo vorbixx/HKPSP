@@ -5,6 +5,7 @@ runtime perspective/parallax; general MeshRenderer animation is not reproduced.
 Validated solid Scenemap TileMap cells retain their exact geometric coverage.
 """
 import converted_files  # Install hardlink copy-on-write before asset writes.
+import saved_images
 import argparse
 import base64
 import hashlib
@@ -666,7 +667,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     else:
         (output/'plant-artwork.json').unlink(missing_ok=True)
     for i,page in enumerate(pages):
-        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png, compress_level=FAST_PNG)
+        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png, compress_level=FAST_PNG);saved_images.remember(png,page)
         job=(png,romfs/t3x.name,texture_format)
         if texture_jobs is None:encode_pages({t3x:job},tex3ds)
         else:texture_jobs[t3x]=job
