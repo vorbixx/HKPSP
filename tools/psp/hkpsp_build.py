@@ -247,7 +247,7 @@ def work_data_gb(work):
     return total / 2**30
 
 
-def defender_warning(work, run=subprocess.run):
+def defender_warning(work, run=subprocess.run, state=None):
     """Windows: Microsoft Defender scans every file the build reads and writes; with real-time protection on
     and no exclusion the resources step ran several times slower on a test Windows machine (2026-12-01). Only a hint:
     a user without administrator rights cannot read the exclusion list, so an unreadable list still warns."""
@@ -261,8 +261,16 @@ def defender_warning(work, run=subprocess.run):
                      capture_output=True, text=True, timeout=60)
         info = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None  # another antivirus, or Defender status unavailable: nothing to suggest
-    if not isinstance(info, dict) or not info.get('rt'):
+        info = None
+    # Issue #8 (2026-12-02): a 20-hour build's summary had no Defender line, so it was unknown whether
+    # Defender was off, the folder excluded or the status unreadable. The support summary now says which.
+    if not isinstance(info, dict):
+        if state is not None:
+            state.append('Defender status: unavailable (another antivirus, or Defender status could not be read)')
+        return None  # nothing to suggest
+    if not info.get('rt'):
+        if state is not None:
+            state.append('Defender status: real-time protection off')
         return None
     folder = os.path.normcase(os.path.abspath(work)).rstrip(os.sep)
     exclusions = info.get('ex') or []
@@ -273,7 +281,11 @@ def defender_warning(work, run=subprocess.run):
             continue
         excluded = os.path.normcase(os.path.abspath(path)).rstrip(os.sep)
         if folder == excluded or folder.startswith(excluded + os.sep):
+            if state is not None:
+                state.append('Defender status: build folder excluded')
             return None
+    if state is not None:
+        state.append('Defender status: real-time protection on, build folder not excluded')
     return ('Microsoft Defender real-time protection is on and this folder is not in its exclusions (or the '
             'list cannot be read without administrator rights). Defender scans every file the build reads and '
             'writes, which can make the build several times slower. To avoid this, run in PowerShell as '
@@ -644,8 +656,11 @@ def main(argv=None):
             summary.append('WARNING: ' + mod_warning(game))
         for warning in check_work_dir(work):
             summary.append('WARNING: ' + warning)
-        if defender_warning(work):
-            summary.append('WARNING: ' + defender_warning(work))
+        defender_state = []
+        defender = defender_warning(work, state=defender_state)  # one PowerShell query (up to 60 s)
+        summary += defender_state
+        if defender:
+            summary.append('WARNING: ' + defender)
         tools = load_tools(Path(args.tools))
         print('\n'.join(summary))
         print('Checks passed.')
