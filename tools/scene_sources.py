@@ -1,20 +1,42 @@
 """Discover complete standalone room exports without contacting AssetRipper."""
 import json
+import os
 import re
 from pathlib import Path
 
 REQUIRED = ('scene-manager.json', 'terrain/terrain-map.json', 'visuals/room-visuals-map.json')
 
 
+_SAVED = {}
+
+
 def saved_scenes(root):
+    # 2026-12-02: a scene conversion called this three times, each checking ~1,000 export folders
+    # (~1 s per call on a 2-core Colab-like build). One process now scans a root once; a change to
+    # the root folder itself (a room added or removed) rescans it.
     root = Path(root)
+    try:
+        stamp = os.stat(root).st_mtime_ns
+    except OSError:
+        return ()
     if not root.is_dir():
         return ()
-    return tuple(sorted(p.name for p in root.iterdir() if p.is_dir()
-                        and re.fullmatch(r'[A-Za-z0-9_]{1,31}', p.name)
-                        # GameManager loads _boss scenes additively inside their parent.
-                        and not p.name.endswith('_boss')
-                        and all((p / name).is_file() for name in REQUIRED)))
+    key = os.path.abspath(root)
+    cached = _SAVED.get(key)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    found = []
+    with os.scandir(root) as entries:
+        for entry in entries:
+            name = entry.name
+            if (entry.is_dir() and re.fullmatch(r'[A-Za-z0-9_]{1,31}', name)
+                    # GameManager loads _boss scenes additively inside their parent.
+                    and not name.endswith('_boss')
+                    and all(os.path.isfile(os.path.join(entry.path, required)) for required in REQUIRED)):
+                found.append(name)
+    result = tuple(sorted(found))
+    _SAVED[key] = (stamp, result)
+    return result
 
 
 def gate_catalog(source, scenes):
