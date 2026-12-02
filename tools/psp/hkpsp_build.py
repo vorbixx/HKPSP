@@ -553,11 +553,35 @@ def remove_tree(path):
         size = path.stat().st_size
         path.unlink()
         return size
-    freed = 0
-    with os.scandir(path) as entries:
-        for entry in entries:
-            freed += remove_tree(Path(entry.path))
-    path.rmdir()
+    # 2026-12-02: deleting 27.5 GB of work files one by one took 22 min of a 111 min Windows build.
+    # List the tree once (scandir already holds each file's size), then delete the files from several
+    # threads (the delete itself waits on the file system, not on Python) and the folders deepest first.
+    files, links, folders, freed = [], [], [], 0
+    pending = [os.fspath(path)]
+    while pending:
+        folder = pending.pop()
+        folders.append(folder)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink() or (hasattr(entry, 'is_junction') and entry.is_junction()):
+                    links.append(entry)
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+                else:
+                    freed += entry.stat(follow_symlinks=False).st_size
+                    files.append(entry.path)
+    for entry in links:
+        link = Path(entry.path)
+        os.rmdir(link) if os.name == 'nt' and link.is_dir() else link.unlink()
+    if len(files) > 64:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(os.unlink, files, chunksize=256))
+    else:
+        for file in files:
+            os.unlink(file)
+    for folder in reversed(folders):  # Every folder is listed after its parent.
+        os.rmdir(folder)
     return freed
 
 
