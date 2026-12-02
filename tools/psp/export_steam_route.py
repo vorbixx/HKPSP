@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 from functools import cache, lru_cache
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -44,6 +45,12 @@ GATE_OWNERS = {
 
 # Rooms one AssetRipper session loads and exports (see prepare).
 BATCH = 6
+# Marker lines a session process prints for the parent (see prepare).
+DONE, FAILED = '@@route-done ', '@@route-failed '
+# Each AssetRipper session gets its own Python process. With threads, the client side of all sessions
+# (HTTP parsing, JSON, file writes: about as much CPU as AssetRipper itself) shared one interpreter lock.
+# HKPSP_ROUTE_PROCESSES=0 keeps the threads.
+ROUTE_PROCESSES = os.environ.get('HKPSP_ROUTE_PROCESSES', '1') != '0'
 
 
 def scene_indices(game_data):
@@ -123,7 +130,7 @@ def prepare_route_resources(executable, game_data, scenes):
             publish_exports(client, research, tuple(row for _, row in resources))
 
 
-def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
+def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=None):
     output = ROOT / '_private/research/crossroads-scenes'
     if output.resolve() != output:
         raise ValueError(f'Route exports require a checkout-local research directory: {output}')
@@ -131,7 +138,8 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
     missing = set(scenes) - indices.keys()
     if missing:
         raise ValueError(f'Rooms absent from original build settings: {", ".join(sorted(missing))}')
-    prepare_route_resources(executable, game_data, scenes)
+    if session_group is None:
+        prepare_route_resources(executable, game_data, scenes)
 
     def source_done(scene):
         # An additive scene has no SceneManager of its own; its room reads
@@ -184,6 +192,21 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
             with game_session(executable, game_data, 48, 'assetripper-false-knight.log') as client:
                 export_steam_false_knight.prepare(client, game_data, target)
         prepare_false_knight_assets(game_data)
+
+    if session_group is not None:
+        # One session's rooms, run in its own process by the parent below; finish() and reports stay there.
+        with game_session(executable, game_data, [indices[scene] for scene in session_group],
+                          f'assetripper-{session_group[0]}.log') as client:
+            client.search = cache(client.search)
+            client.request = lru_cache(maxsize=8192)(client.request)
+            for scene in session_group:
+                try:
+                    export_in(client, scene)
+                except Exception as error:
+                    print(f'{FAILED}{scene} {error!r}', flush=True)
+                    continue
+                print(f'{DONE}{scene}', flush=True)
+        return
 
     # '[n/N]' lines let the player builder show this step's percentage (issue #2).
     finished = [0]
@@ -239,6 +262,9 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
                 group = [pending.popleft() for _ in range(min(batch, len(pending)))]
             if not group:
                 return
+            if ROUTE_PROCESSES:
+                run_group_process(group)
+                continue
             left = list(group)
             try:
                 with game_session(executable, game_data, [indices[scene] for scene in group],
@@ -261,6 +287,38 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH):
             except Exception as error:  # The session itself failed: its remaining rooms did not export.
                 for scene in left:
                     report(scene, error)
+
+    def run_group_process(group):
+        command = [sys.executable, '-I', str(Path(__file__).resolve()), '--assetripper', str(executable),
+                   '--game-data', str(game_data), '--session-group', ','.join(group)]
+        outcome = {}
+        try:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding='utf-8', errors='replace') as process:
+                for line in process.stdout:
+                    line = line.rstrip('\n')
+                    if line.startswith(DONE):
+                        outcome[line[len(DONE):]] = None
+                    elif line.startswith(FAILED):
+                        scene, _, error = line[len(FAILED):].partition(' ')
+                        outcome[scene] = error
+                    else:
+                        print(line, flush=True)
+            code = process.returncode
+        except OSError as error:
+            code = repr(error)
+        for scene in group:
+            if scene not in outcome:  # The session itself failed: its remaining rooms did not export.
+                report(scene, RuntimeError(f'AssetRipper session process failed ({code})'))
+            elif outcome[scene] is not None:
+                report(scene, RuntimeError(outcome[scene]))
+            else:
+                try:
+                    finish(scene)
+                except Exception as error:
+                    report(scene, error)
+                    continue
+                report(scene)
 
     def run_sessions():
         workers = max(1, min(jobs, len(pending) and -(-len(pending) // batch)))
@@ -310,7 +368,12 @@ if __name__ == '__main__':
     parser.add_argument('--jobs', type=int, default=1, help='AssetRipper sessions at once')
     parser.add_argument('--batch', type=int, default=BATCH, help='Rooms one AssetRipper session exports')
     parser.add_argument('--list-rooms', action='store_true', help='Print every packaged room and exit')
+    parser.add_argument('--session-group', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.session_group:
+        group = tuple(args.session_group.split(','))
+        prepare(args.assetripper, args.game_data, group, session_group=group)
+        raise SystemExit(0)
     if args.list_rooms:
         print(chr(10).join(('Tutorial_01', *all_rooms())))
         raise SystemExit(0)
