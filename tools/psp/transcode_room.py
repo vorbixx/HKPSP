@@ -331,6 +331,31 @@ def _bilinear_shift(plane, delta, axis):
     return v.astype(np.float32)
 
 
+def _shift_plan(n, delta):
+    """Sample indices, fractions and the valid mask of _bilinear_shift for one length and offset."""
+    pos = np.arange(n, dtype=np.float64) + 0.5 + delta
+    valid = (pos >= 0.0) & (pos < n)
+    p = pos - 0.5
+    i = np.floor(p)
+    f = p - i
+    i = i.astype(np.int64)
+    return np.clip(i, 0, n - 1), np.clip(i + 1, 0, n - 1), f, ~valid
+
+
+def _apply_shift(wide, plan, axis):
+    """_bilinear_shift of a plane already widened to float64, with a precomputed _shift_plan."""
+    i0, i1, f, invalid = plan
+    if axis == 1:
+        lo = wide[:, i0]
+        v = lo + (wide[:, i1] - lo) * f[None, :]
+        v[:, invalid] = 0.0
+    else:
+        lo = wide[i0, :]
+        v = lo + (wide[i1, :] - lo) * f[:, None]
+        v[invalid, :] = 0.0
+    return v.astype(np.float32)
+
+
 def bake_blur(Image, crop, sprite, factor):
     """Exact four bilinear tap passes in source texels, with transparent support.
 
@@ -347,13 +372,18 @@ def bake_blur(Image, crop, sprite, factor):
               for ch in gamma_channels(Image, padded)]
     weights = [np.float32(x) for x in BLUR_WEIGHTS]
     for axis in (0, 1, 0, 1):
+        # Unity UV Y runs opposite sprite-image Y; keep the source asymmetry.
+        # 2026-12-02: the sample positions depend only on the pass, so they are computed once per pass,
+        # and each plane is widened to float64 once instead of twice per tap; same arithmetic as
+        # _bilinear_shift (float32 -> float64 is exact), so the bytes do not change.
+        plans = [_shift_plan(w if axis == 0 else h, offset * spacing[axis] if axis == 0 else -offset * spacing[axis])
+                 for offset in BLUR_OFFSETS]
+        shift_axis = 1 if axis == 0 else 0
         for c, plane in enumerate(planes):
+            wide = plane.astype(np.float64)
             total = None
-            for offset, weight in zip(BLUR_OFFSETS, weights):
-                delta = offset * spacing[axis]
-                # Unity UV Y runs opposite sprite-image Y; keep the source asymmetry.
-                sample = _bilinear_shift(plane, delta, 1) if axis == 0 else _bilinear_shift(plane, -delta, 0)
-                term = sample * weight
+            for plan, weight in zip(plans, weights):
+                term = _apply_shift(wide, plan, shift_axis) * weight
                 total = term if total is None else total + term
             planes[c] = total
     vibrance = np.float32(1 + BLUR_VIBRANCE)
