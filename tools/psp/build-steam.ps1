@@ -295,6 +295,19 @@ if ($Route -and $AssetRipperExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'route-exports.log'
     "Starting export route-exports. Log at $log"
+    # Issue #8 (2026-12-02): a 4-core PC with 4 GB of RAM ran 4 AssetRipper sessions at once; each loads
+    # about 1.2 GB of shared game files first, so the PC ran out of memory, 31 requests timed out after
+    # an hour and 50 of 359 rooms failed after 20 hours. Measured 2026-12-03 (laptop WSL, one session,
+    # 3 rooms): AssetRipper peak 1.17 GB, 1.69 GB with Python and the rest. Without an explicit -Jobs a
+    # session gets 3 GB of RAM, which leaves room for the OS: 4 GB -> 1, 8 GB -> 2, 12 GB and more -> 4
+    # (Colab and 16 GB PCs keep 4).
+    # The session count only changes the order rooms are exported in, not the exported files.
+    if (-not $PSBoundParameters.ContainsKey('Jobs')) {
+        $routeRamGb = if ($IsWindows) { (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB } else {
+            [double]((Get-Content /proc/meminfo | Select-String '^MemTotal:\s+(\d+)').Matches[0].Groups[1].Value) / 1MB }
+        $Jobs = [int][Math]::Max(1, [Math]::Min($Jobs, [Math]::Floor(($routeRamGb + 0.5) / 3)))
+        "Room export runs $Jobs AssetRipper session(s) at a time ($([Math]::Round($routeRamGb)) GB RAM)."
+    }
     $routeArgs = @('--assetripper', $AssetRipperExe, '--game-data', (Join-Path $archive 'hollow_knight_Data'), '--jobs', $Jobs)
     if ($AllRooms) { $routeArgs += '--all-rooms' }
     & $python -I (Join-Path $PSScriptRoot 'export_steam_route.py') @routeArgs *> $log
