@@ -26,6 +26,7 @@ from eastern_rooms import scene_source
 from room_packages import DREAM_SCENES, census_itinerary
 from tool_paths import TEX3DS as TEX3DS_EXE
 import export_pack
+import white_wave_index
 
 # Route-time packing reads each room's exports while they are still cached. On Windows the real-time
 # antivirus scans every one of those ~7-15k small files: about 70 s per room on a test laptop
@@ -224,6 +225,10 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
                 print(f'{scene}: export pack skipped', flush=True)
         except OSError as error:  # Only a cache: the converters build or bypass it.
             print(f'{scene}: export pack skipped ({error})', flush=True)
+        try:  # Also only a cache, read by the package step's White Wave search (white_wave_index.py).
+            white_wave_index.write(target / 'visuals')
+        except OSError as error:
+            print(f'{scene}: White Wave index skipped ({error})', flush=True)
 
     def report(scene, error=None):
         with lock:

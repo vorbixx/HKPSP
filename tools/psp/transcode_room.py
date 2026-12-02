@@ -866,7 +866,13 @@ def white_wave_owners(research: Path | None, scene: str, owners) -> set[int]:
     level, = levels
     hidden = set()
     needle = WHITE_WAVE.encode()
+    # 2026-12-02: the route export indexes which dumps mention White Wave (tools/psp/white_wave_index.py);
+    # with a valid index only those are read, the rest cannot pass the byte test below anyway.
+    import white_wave_index
+    indexed = white_wave_index.candidates(scene_dir)
     for owner in sorted(set(owners)):
+        if indexed is not None and f"level{level}-{owner}.json" not in indexed:
+            continue
         try:
             data = (scene_dir / f"level{level}-{owner}.json").read_bytes()
         except FileNotFoundError:
