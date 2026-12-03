@@ -32,21 +32,24 @@ if ($FreeTypeDll) {
 $archive = Join-Path $repo '_private/original/Hollow Knight'
 if ($UseInstalledFiles -and -not $SteamGame) { throw '-UseInstalledFiles requires -SteamGame.' }
 $steam = if ($SteamGame) { (Resolve-Path -LiteralPath $SteamGame -ErrorAction Stop).Path } else { $archive }
-$steamManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
+$manifestPath = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
 if ($SteamGame) {
     # Steam keeps the manifest in steamapps, two folders above the game.
     $steamParent = Split-Path -Parent $steam
     foreach ($folder in @((Split-Path -Parent $steamParent), $steamParent)) {
         if ($folder) {
             $candidate = Join-Path $folder 'appmanifest_367520.acf'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $steamManifest = $candidate; break }
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $manifestPath = $candidate; break }
         }
     }
 }
 # hkpsp_build.py passes a manifest naming the build it identified from the game files (issue #6).
-if ($SteamManifest) { $steamManifest = (Resolve-Path -LiteralPath $SteamManifest -ErrorAction Stop).Path }
+# Issue #8 (2026-12-03): PowerShell variable names ignore case, so the working variable used to be the
+# -SteamManifest parameter itself: it was replaced by the Steam manifest (buildid 1 on the tester's PC),
+# which was then copied over the corrected copy and the boss exporters recorded build 1.
+if ($SteamManifest) { $manifestPath = (Resolve-Path -LiteralPath $SteamManifest -ErrorAction Stop).Path }
 # The boss exporters record the Steam build ID from this manifest.
-if (-not (Test-Path -LiteralPath $steamManifest -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw 'The Steam appmanifest_367520.acf was not found. Pass the installed game folder with -SteamGame.'
 }
 if ($Cecil) {
@@ -231,9 +234,9 @@ if ($linked) {
 $logs = Join-Path $repo 'build/psp/steam-build'
 $archiveManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
 if (-not (Test-Path -LiteralPath $archiveManifest -PathType Leaf)) {
-    Copy-Item -LiteralPath $steamManifest -Destination $archiveManifest
-} elseif ($SteamManifest -and $steamManifest -ne (Resolve-Path -LiteralPath $archiveManifest).Path) {
-    Copy-Item -LiteralPath $steamManifest -Destination $archiveManifest -Force
+    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest
+} elseif ($SteamManifest -and $manifestPath -ne (Resolve-Path -LiteralPath $archiveManifest).Path) {
+    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest -Force
 }
 if ($IlspyExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -276,7 +279,7 @@ if ($Cecil) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'title-capture.log'
     "Starting export title-capture. Log at $log"
-    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $steamManifest --dotnet $DotnetRoot --cecil $Cecil *> $log
+    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $manifestPath --dotnet $DotnetRoot --cecil $Cecil *> $log
     if ($LASTEXITCODE) {
         Get-Content -LiteralPath $log -Tail 12
         throw "Title capture failed. See $log."
