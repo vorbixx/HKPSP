@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import struct
+import shutil
 import subprocess
 import tex3ds_cache
 from pathlib import Path
@@ -345,8 +346,14 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
         texture = romfs/f'room-resident-page-{i}.t3x'
         atlas.save(png, compress_level=FAST_PNG)
         encoded_png = output/f'room-resident-page-{i}-encoded.png'
-        encoded = atlas if formats[i] == 'rgba8' else nearest_rgba4(atlas)
-        encoded.save(encoded_png, compress_level=FAST_PNG)
+        if formats[i] == 'rgba8':
+            # Same pixels and PNG settings as the page just saved: copy its bytes instead of encoding again.
+            encoded = atlas
+            shutil.copyfile(png, encoded_png)
+        else:
+            encoded = nearest_rgba4(atlas)
+            encoded.save(encoded_png, compress_level=FAST_PNG)
+        saved_images.remember(encoded_png, encoded)
         tex3ds_cache.run([str(tex3ds), '-f', formats[i], '-z', 'lz11', '-o', str(texture), str(encoded_png)],
                        check=True, stdout=subprocess.DEVNULL)
     (romfs/'room-resident-visual.bin').write_bytes(metadata)

@@ -108,7 +108,8 @@ def best_bands(spans, bands=BANDS):
 def load_alpha(directory, fmt, cache, index):
     if index not in cache:
         from PIL import Image
-        image = Image.open(Path(directory) / fmt.format(index)).convert('RGBA')
+        import saved_images  # Pages the resident converter saved in this process are reused unchanged.
+        image = saved_images.open_rgba(Image, Path(directory) / fmt.format(index))
         cache[index] = (image.getchannel('A').tobytes(), image.width, image.height)
     return cache[index]
 
