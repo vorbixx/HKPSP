@@ -38,10 +38,12 @@ class Job:
     command: tuple
     scenes: tuple = field(default=())
     port: int = DEFAULT_PORT
+    # Output folders the script only writes from scratch; removed before every run of the job.
+    fresh: tuple = field(default=())
 
 
-def session(name, script, *args, scenes=('Tutorial_01',), port=DEFAULT_PORT):
-    return Job(name, 'session', (script, *args), tuple(scenes), port)
+def session(name, script, *args, scenes=('Tutorial_01',), port=DEFAULT_PORT, fresh=()):
+    return Job(name, 'session', (script, *args), tuple(scenes), port, tuple(fresh))
 
 
 def unitypy(name, script, *args):
@@ -64,7 +66,7 @@ JOBS = (
     session('deepnest-ambient-particles', 'tools/psp/export_deepnest_ambient.py', '--port', '{port}'),
     session('conditional-events', 'tools/extract_conditional_events.py', '--port', '{port}'),
     session('decor-effects', 'tools/extract_decor_effects.py', '--port', '{port}',
-            scenes=('Tutorial_01', 'Menu_Title')),
+            scenes=('Tutorial_01', 'Menu_Title'), fresh=('_private/research/decor-effects',)),
     session('initial-fall', 'tools/extract_initial_fall.py'),
     session('bottom-map', 'tools/extract_map.py'),
     # Greenpath, Fungal Wastes, Ancient Basin and Deepnest map pieces (tools/psp/transcode_map.py).
@@ -76,7 +78,8 @@ JOBS = (
     session('grass-artwork-source', 'tools/psp/export_grass_source.py', '--port', '{port}'),
     session('room-dynamics', 'tools/extract_room_dynamics.py'),
     session('tutorial-borders', 'tools/psp/export_tutorial_borders.py', '--port', '{port}'),
-    session('breakable-owner-effects', 'tools/breakable_owner_effects.py', '--extract', '--port', '{port}'),
+    session('breakable-owner-effects', 'tools/breakable_owner_effects.py', '--extract', '--port', '{port}',
+            fresh=('_private/research/breakable-owner-effects-v2',)),
     # The crumble export reads the breakable owner manifest above.
     session('collapse-crumble', 'tools/extract_room_dynamics.py', '--crumble'),
     *(session(f'decor-research-{group}', 'tools/restore_decor_research.py', '--only', group,
@@ -235,6 +238,16 @@ def run_job(job, python, environment, log):
     # on sys.path for the exporters' sibling imports.
     command = [python, '-E', *(part.replace('{port}', str(job.port)) for part in job.command)]
     print(f'{job.name}: {" ".join(command[2:])}', flush=True)
+    # Issue #8: a folder from v0.2.3 had these jobs stamped with Steam's build 1, so v0.2.4 runs them
+    # again, and both scripts refuse an existing output folder. A rerun therefore starts them clean.
+    research = (ROOT / '_private/research').resolve()
+    for relative in job.fresh:
+        target = ROOT / relative
+        if not target.resolve().is_relative_to(research) or target.resolve() == research:
+            raise ValueError(f'{job.name}: fresh output must be a folder under _private/research: {relative}')
+        if target.exists():
+            shutil.rmtree(target)
+            print(f'{job.name}: removed the previous {relative}', flush=True)
     with log.open('ab') as stream:
         stream.write(f'\n== {job.name}: {" ".join(command[2:])}\n'.encode())
         stream.flush()
