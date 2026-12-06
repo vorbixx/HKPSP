@@ -28,4 +28,8 @@ void* allocateAligned(std::size_t bytes,Category category=Category::Textures);
 void releaseAligned(void* pointer) noexcept;
 void sample();
 void writeReport(const char* out);
+// Largest block malloc can give now (binary search in 64 KiB steps, malloc/free only, no new_handler).
+std::size_t largestFreeBlock();
+// Bytes the heap has handed out (mallinfo uordblks).
+std::size_t heapUsedBytes();
 }

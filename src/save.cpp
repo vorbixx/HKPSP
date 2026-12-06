@@ -31,10 +31,10 @@ std::uint32_t checksumPart(std::uint32_t crc,const unsigned char* data,unsigned 
     return crc;
 }
 std::uint32_t checksum(const unsigned char* data,unsigned n) {return ~checksumPart(0xffffffffu,data,n,0xedb88320u);}
-struct Record {char magic[4];std::uint32_t version,build,broken,flags,geo,crawlerKills,buzzerKills,shadePresent,shadeGeo;float shadeX,shadeY;std::uint32_t shadeHealth;ConditionalSave conditional;char scene[32],gate[32];RestSave resting;CollectibleProgress collectibles;CharmInventory charms;std::uint32_t watcherBattleActivated,watcherChandelier,uumuuEncountered,uumuuDefeated;SavedPlayerData playerData;CartographySave cartography;SceneBoolSave sceneBools;std::uint32_t crc;};
+struct Record {char magic[4];std::uint32_t version,build,broken,flags,geo,crawlerKills,buzzerKills,shadePresent,shadeGeo;float shadeX,shadeY;std::uint32_t shadeHealth;ConditionalSave conditional;char scene[32],gate[32];RestSave resting;CollectibleProgress collectibles;CharmInventory charms;std::uint32_t watcherBattleActivated,watcherChandelier,uumuuEncountered,uumuuDefeated;SavedPlayerData playerData;CartographySave cartography;SceneBoolSave sceneBools;std::uint32_t playTicks,crc;};
 static_assert(offsetof(Record,watcherBattleActivated)==772,"v8 save prefix");
 static_assert(offsetof(Record,playerData)==788,"combined save prefix");
-static_assert(offsetof(Record,cartography)==1300&&offsetof(Record,sceneBools)==1368&&offsetof(Record,crc)==1880&&sizeof(Record)==1884,"save format");
+static_assert(offsetof(Record,cartography)==1300&&offsetof(Record,sceneBools)==1368&&offsetof(Record,playTicks)==1880&&offsetof(Record,crc)==1884&&sizeof(Record)==1888,"save format");
 bool validShade(std::uint32_t present,std::uint32_t geo,float x,float y)
 {return present<=1&&geo<=9999999&&std::isfinite(x)&&std::isfinite(y)&&std::abs(x)<10000&&std::abs(y)<10000;}
 // Decodes one event record of any released layout; size is its exact length.
@@ -116,7 +116,10 @@ bool decodeRecord(const unsigned char* data,std::size_t size,Record& r)
         std::uint32_t crc;auto* bytes=reinterpret_cast<unsigned char*>(&r);
         std::memcpy(&crc,bytes+1368,4);ok &= crc==checksum(bytes,1368);r.sceneBools={};
     }
-    else ok &= size==sizeof(r)&&r.version==13&&r.crc==checksum(reinterpret_cast<const unsigned char*>(&r),sizeof(r)-4);
+    else if(size==1884&&r.version==13){
+        ok &= r.playTicks==checksum(data,1880);r.playTicks=0;
+    }
+    else ok &= size==sizeof(r)&&r.version==14&&r.crc==checksum(data,sizeof(r)-4);
     if(r.version<=8){
         r.watcherBattleActivated=r.watcherChandelier=r.uumuuEncountered=r.uumuuDefeated=0;
         r.playerData={};
@@ -264,7 +267,7 @@ bool TutorialSave::load(const char* path,SaveStorage& storage)
     broken=r.broken;flags=r.flags;geo=r.geo;crawlerKills=r.crawlerKills;buzzerKills=r.buzzerKills;
     shadePresent=r.shadePresent;shadeGeo=r.shadeGeo;shadeX=r.shadeX;shadeY=r.shadeY;shadeHealth=r.shadeHealth;conditional=r.conditional;
     std::memcpy(scene,r.scene,32);std::memcpy(gate,r.gate,32);charms=r.charms;resting=r.resting;collectibles=r.collectibles;
-    cartography=r.cartography;sceneBools=r.sceneBools;
+    cartography=r.cartography;sceneBools=r.sceneBools;playTicks=r.playTicks;
     watcherProgress={r.watcherBattleActivated!=0,r.watcherChandelier!=0};
     uumuuProgress={r.uumuuEncountered!=0,r.uumuuDefeated!=0};playerData=r.playerData;enemyDeaths.reset();return true;
 }
@@ -272,10 +275,11 @@ bool TutorialSave::write(const char* path,SaveCursor& cursor,SaveStorage& storag
 {
     if(broken>127||flags>validFlags||geo>9999999||!validShade(shadePresent,shadeGeo,shadeX,shadeY)||shadeHealth>10||(!shadeHealth&&shadePresent)||!conditional.valid())return false;
     if(!validSceneIdentifier(scene)||!validGateIdentifier(gate,true)||!resting.valid()||!collectibles.valid()||!charms.valid()||!playerData.valid()||!cartography.valid()||!sceneBools.valid())return false;
-    Slot slot{};Record& r=slot.record;std::memcpy(r.magic,"HKSV",4);r.version=13;r.build=22529139;
+    Slot slot{};Record& r=slot.record;std::memcpy(r.magic,"HKSV",4);r.version=14;r.build=22529139;
     r.broken=broken;r.flags=flags;r.geo=geo;r.crawlerKills=crawlerKills;r.buzzerKills=buzzerKills;
     r.shadePresent=shadePresent;r.shadeGeo=shadeGeo;r.shadeX=shadeX;r.shadeY=shadeY;r.shadeHealth=shadeHealth;
     r.conditional=conditional;r.resting=resting;r.collectibles=collectibles;r.charms=charms;r.playerData=playerData;r.cartography=cartography;r.sceneBools=sceneBools;
+    r.playTicks=playTicks;
     // Reuse v13 PersistentBoolItem storage; bench-reset deaths stay session-only.
     EnemyLifeState deaths;
     if(!deaths.restoreSnapshot(enemyDeaths)||!deaths.mergePersistent(r.sceneBools))return false;

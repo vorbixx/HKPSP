@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "animation.hpp"
 #include "combat.hpp"
 #include "conditional_save.hpp"
@@ -57,7 +58,7 @@ public:
     Vec2 mushroomPosition{36.36f,12.27f},grimmkinPosition{147.67f,5.59f};
     AnimationPlayer mushroomAnimation,grimmkinAnimation,flameAnimation,flashAnimation;
     std::array<EventProjectile,24> projectiles{};
-    std::array<EventParticle,128> particles{};
+    std::array<EventParticle,pools::eventParticles> particles{};
     // 50 impact + 250 blastoff + 20 lava + 25 smoke + 40 orbs <= 385.
     static constexpr unsigned sourceCapacity=400;
     const std::vector<HeroEffectParticle>& sourceParticles() const {return sourceParticles_;}

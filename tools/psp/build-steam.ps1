@@ -5,7 +5,7 @@ param([string]$SteamGame, [switch]$Check, [switch]$Route, [switch]$AllRooms, [Va
       [ValidateRange(1, 65535)][int]$AssetRipperPort, [string]$AssetRipperExe,
       [string]$IlspyExe, [string]$FreeTypeDll = $env:HKPSP_FREETYPE_DLL,
       [string]$Cecil, [string]$DotnetRoot = $(if ($IsWindows) { Join-Path $env:ProgramFiles 'dotnet' } else { '/usr/share/dotnet' }),
-      [string]$Prebuilt)
+      [string]$Prebuilt, [string]$SteamManifest)
 
 $ErrorActionPreference = 'Stop'
 # -AllRooms builds every PSP room (tools/psp/all-rooms.txt): the route exports
@@ -32,19 +32,24 @@ if ($FreeTypeDll) {
 $archive = Join-Path $repo '_private/original/Hollow Knight'
 if ($UseInstalledFiles -and -not $SteamGame) { throw '-UseInstalledFiles requires -SteamGame.' }
 $steam = if ($SteamGame) { (Resolve-Path -LiteralPath $SteamGame -ErrorAction Stop).Path } else { $archive }
-$steamManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
+$manifestPath = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
 if ($SteamGame) {
     # Steam keeps the manifest in steamapps, two folders above the game.
     $steamParent = Split-Path -Parent $steam
     foreach ($folder in @((Split-Path -Parent $steamParent), $steamParent)) {
         if ($folder) {
             $candidate = Join-Path $folder 'appmanifest_367520.acf'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $steamManifest = $candidate; break }
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $manifestPath = $candidate; break }
         }
     }
 }
+# hkpsp_build.py passes a manifest naming the build it identified from the game files (issue #6).
+# Issue #8 (2026-12-03): PowerShell variable names ignore case, so the working variable used to be the
+# -SteamManifest parameter itself: it was replaced by the Steam manifest (buildid 1 on the tester's PC),
+# which was then copied over the corrected copy and the boss exporters recorded build 1.
+if ($SteamManifest) { $manifestPath = (Resolve-Path -LiteralPath $SteamManifest -ErrorAction Stop).Path }
 # The boss exporters record the Steam build ID from this manifest.
-if (-not (Test-Path -LiteralPath $steamManifest -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw 'The Steam appmanifest_367520.acf was not found. Pass the installed game folder with -SteamGame.'
 }
 if ($Cecil) {
@@ -146,7 +151,7 @@ if ($Check) {
 }
 
 # A junction made by another Windows account is an untrusted mount point on Windows 11 24H2
-# (laptop 2026-11-27): it cannot be traversed, the hash check below failed and the build stopped.
+# (test PC 2026-11-27): it cannot be traversed, the hash check below failed and the build stopped.
 # When the link points at the same Steam folder, recreate only the link for this account.
 $sameLink = $false
 $existingLink = Get-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
@@ -229,7 +234,9 @@ if ($linked) {
 $logs = Join-Path $repo 'build/psp/steam-build'
 $archiveManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
 if (-not (Test-Path -LiteralPath $archiveManifest -PathType Leaf)) {
-    Copy-Item -LiteralPath $steamManifest -Destination $archiveManifest
+    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest
+} elseif ($SteamManifest -and $manifestPath -ne (Resolve-Path -LiteralPath $archiveManifest).Path) {
+    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest -Force
 }
 if ($IlspyExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -272,7 +279,7 @@ if ($Cecil) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'title-capture.log'
     "Starting export title-capture. Log at $log"
-    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $steamManifest --dotnet $DotnetRoot --cecil $Cecil *> $log
+    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $manifestPath --dotnet $DotnetRoot --cecil $Cecil *> $log
     if ($LASTEXITCODE) {
         Get-Content -LiteralPath $log -Tail 12
         throw "Title capture failed. See $log."
@@ -291,6 +298,19 @@ if ($Route -and $AssetRipperExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'route-exports.log'
     "Starting export route-exports. Log at $log"
+    # Issue #8 (2026-12-02): a 4-core PC with 4 GB of RAM ran 4 AssetRipper sessions at once; each loads
+    # about 1.2 GB of shared game files first, so the PC ran out of memory, 31 requests timed out after
+    # an hour and 50 of 359 rooms failed after 20 hours. Measured 2026-12-03 (test PC WSL, one session,
+    # 3 rooms): AssetRipper peak 1.17 GB, 1.69 GB with Python and the rest. Without an explicit -Jobs a
+    # session gets 3 GB of RAM, which leaves room for the OS: 4 GB -> 1, 8 GB -> 2, 12 GB and more -> 4
+    # (Colab and 16 GB PCs keep 4).
+    # The session count only changes the order rooms are exported in, not the exported files.
+    if (-not $PSBoundParameters.ContainsKey('Jobs')) {
+        $routeRamGb = if ($IsWindows) { (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB } else {
+            [double]((Get-Content /proc/meminfo | Select-String '^MemTotal:\s+(\d+)').Matches[0].Groups[1].Value) / 1MB }
+        $Jobs = [int][Math]::Max(1, [Math]::Min($Jobs, [Math]::Floor(($routeRamGb + 0.5) / 3)))
+        "Room export runs $Jobs AssetRipper session(s) at a time ($([Math]::Round($routeRamGb)) GB RAM)."
+    }
     $routeArgs = @('--assetripper', $AssetRipperExe, '--game-data', (Join-Path $archive 'hollow_knight_Data'), '--jobs', $Jobs)
     if ($AllRooms) { $routeArgs += '--all-rooms' }
     & $python -I (Join-Path $PSScriptRoot 'export_steam_route.py') @routeArgs *> $log
@@ -324,15 +344,15 @@ try {
     $env:HKPSP_PYTHON = $python
     $env:HK3DS_PYTHON = $python  # The shared resource graph still uses this variable name.
     # The converter scheduler starts a job only with this much RAM free (developer default 4 GB).
-    # A 16 GB laptop with a browser open had 2.8 GB free and waited forever without a word
+    # A 16 GB PC with a browser open had 2.8 GB free and waited forever without a word
     # (2026-11-27). Player builds run one job at a time down to 1 GB free.
     $oldMinFree = $env:HK3DS_WRITE_MIN_FREE_GB
     # Count the page file too (commit headroom): with 2.5 GB of free RAM the physical floor let
-    # only 1-2 of 6 converters run while the CPU sat at 1% (laptop 2026-11-27).
+    # only 1-2 of 6 converters run while the CPU sat at 1% (test PC 2026-11-27).
     if (-not $oldMinFree) { $env:HK3DS_WRITE_MIN_FREE_GB = 'commit:2' }
     # Parallel converters: one per logical core, but at most one per 2 GB of RAM so a weak PC is
-    # not overloaded. Measured peaks (laptop 2026-11-27): scene converters up to 575 MB, average
-    # 163 MB; the developer default (half the cores) left a 12-core laptop at 29% CPU.
+    # not overloaded. Measured peaks (test PC 2026-11-27): scene converters up to 575 MB, average
+    # 163 MB; the developer default (half the cores) left a 12-core PC at 29% CPU.
     $oldJobs = $env:HK3DS_REGEN_JOBS
     if (-not $oldJobs) {
         $ramGb = if ($IsWindows) { (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB } else {
@@ -376,8 +396,10 @@ try {
         $arguments = $step.Value
         # Only regen.py (the resources step) reads the commit:N floor. validation-lock.ps1,
         # heavy-admission.ps1 and regen_memory.py in the psp and package steps parse a plain
-        # number; with commit:2 the psp step failed at once (laptop 2026-11-27).
-        $env:HK3DS_WRITE_MIN_FREE_GB = if ($step.Key -eq 'resources' -and -not $oldMinFree) { 'commit:2' } else { $oldMinFree }
+        # number; with commit:2 the psp step failed at once (test PC 2026-11-27). Without a number they
+        # fall back to 4 GB of free RAM, and the psp step of a 16 GB PC with 3.4 GB free waited
+        # forever (2026-11-29), so player builds give them the 1 GB floor.
+        $env:HK3DS_WRITE_MIN_FREE_GB = if ($oldMinFree) { $oldMinFree } elseif ($step.Key -eq 'resources') { 'commit:2' } else { '1' }
         & $pwsh -NoProfile -File @arguments *> $log
         if ($LASTEXITCODE) {
             Get-Content -LiteralPath $log -Tail 12

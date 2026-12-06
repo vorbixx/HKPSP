@@ -24,8 +24,10 @@ struct Charms
     bool soulCatcher = false, soulEater = false, overcharmed = false;
     bool longnail = false, markOfPride = false;
     bool gatheringSwarm=false,compass=false,grubsong=false,baldurShell=false,fury=false;
-    bool thorns=false,lifebloodHeart=false,shamanStone=false,glowingWomb=false;
+    bool thorns=false,lifebloodHeart=false,shamanStone=false,glowingWomb=false,defendersCrest=false;
 };
+// PlayerData.UpdateBlueHealth for the charms the port has: Lifeblood Heart gives 2 blue masks.
+inline int charmBlueHealth(const Charms& c){return c.lifebloodHeart?2:0;}
 struct Vitals
 {
     int health = 5, maxHealth = 5, blueHealth = 0;
@@ -68,8 +70,26 @@ struct Hero
     float terrainNailTime = 0;
     Strike terrainNailDirection = Strike::Right;
     int nailDamage = 5; // PlayerData default; upgrades are separate progression data.
-    int effectiveNailDamage() const { return charms.fury&&vitals.health==1?(nailDamage*7+2)/4:nailDamage; }
+    // Fury of the Fallen: with the Knight's FSMs, the Multiplier Charm Effects / Fury sets in the slashes' damages_enemy
+    // (nailMultiplier, -1 without those FSMs); otherwise the native 1 HP rule.
+    float nailMultiplier = -1;
+    int effectiveNailDamage() const {
+        if (charmFsms && nailMultiplier >= 0) return int(float(nailDamage) * nailMultiplier + .5f);
+        return charms.fury&&vitals.health==1?(nailDamage*7+2)/4:nailDamage;
+    }
     unsigned shellHits=4,thornsSerial=0;
+    // Thorns of Agony (Charm Effects / Thorn Counter): THORN COUNTER when the damage recoil ends; the Knight is held
+    // in place, Thorn Hit is active from .06 s for .3 s. thornsCounterTime <0: idle. thornsSerial counts counters.
+    float thornsCounterTime=-1;
+    bool thornsHitActive=false;
+    // The Knight's own FSMs drive Baldur Shell and Thorns (TutorialSession::updateKnightFsms, romfs knight-fsms.bin):
+    // a blocked hit only counts blockerHitSerial (Blocker Control spends blockerHits), and the Thorn Counter FSM
+    // sets thornsHitActive and ends the counter. Without the table the native rules below run.
+    bool charmFsms=false;
+    unsigned blockerHitSerial=0;
+    // Spell Control / Focus Start (sends FOCUS START at once): counted so a focus that starts and is cut by a hit
+    // within one frame still reaches the Knight FSMs before that hit.
+    unsigned focusStartSerial=0;
     float shellCooldown=0;
     int nailHitDamage() const { return effectiveNailDamage(); }
     bool facingRight = true, walkZone = false, jumping = false, doubleJumping = false;
@@ -96,7 +116,9 @@ struct Hero
     int drained = 0, focusStartSoul = 0;
     bool refocusing = false;
     // Cast events are consumed by the fixed projectile pool, independent of input edges.
-    float castTime = 0, dialogueCastDelay = 0;
+    float castTime = 0, castAntic = 0, dialogueCastDelay = 0;
+    // Focus and casting run on the Knight's original Spell Control FSM (knight-fsms.bin); the native input path is off.
+    bool spellFsm = false;
     std::uint32_t spellSerial = 0;
     float lookTime = 0;
     bool lookUp = false, lookDown = false;
@@ -140,5 +162,7 @@ struct Hero
     void startDash();
     void startAttack();
     void updateFocus(float dt);
+    // Fireball Antic: when it ends the cast takes its Soul and fires (spellSerial).
+    void stepCast(float dt);
 };
 }

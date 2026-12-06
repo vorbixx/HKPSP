@@ -62,24 +62,34 @@ def best_bands(spans, bands=BANDS):
     best[0][0] = 0
     for i in range(1, rows + 1):
         best[0][i] = 0 if spans[i - 1] is None and best[0][i - 1] == 0 else inf
+    # Band candidates (j, area, lo, hi) per end row i, in the same descending-j order the search
+    # breaks ties in. They do not depend on k: computed once instead of once per band count
+    # (2026-12-01 profile: best_bands was 1.9 s of 27.6 s of three scene conversions).
+    candidates = []
+    for i in range(rows + 1):
+        row, lo, hi = [], None, None
+        for j in range(i - 1, -1, -1):
+            span = spans[j]
+            if span is None:
+                continue
+            lo = span[0] if lo is None or span[0] < lo else lo
+            hi = span[1] if hi is None or span[1] > hi else hi
+            row.append((j, (i - j) * (hi - lo), lo, hi))
+        candidates.append(row)
     for k in range(1, bands + 1):
+        previous, current, steps = best[k - 1], best[k], back[k]
         for i in range(0, rows + 1):
-            best[k][i] = best[k - 1][i]
-            back[k][i] = ('same',)
-            if i and spans[i - 1] is None and best[k][i - 1] < best[k][i]:
-                best[k][i] = best[k][i - 1]
-                back[k][i] = ('skip',)
-            lo, hi = None, None
-            for j in range(i - 1, -1, -1):
-                if spans[j] is not None:
-                    lo = spans[j][0] if lo is None else min(lo, spans[j][0])
-                    hi = spans[j][1] if hi is None else max(hi, spans[j][1])
-                if lo is None or spans[j] is None or best[k - 1][j] == inf:
+            value, step = previous[i], ('same',)
+            if i and spans[i - 1] is None and current[i - 1] < value:
+                value, step = current[i - 1], ('skip',)
+            for j, area, lo, hi in candidates[i]:
+                start = previous[j]
+                if start == inf:
                     continue
-                cost = best[k - 1][j] + (i - j) * (hi - lo)
-                if cost < best[k][i]:
-                    best[k][i] = cost
-                    back[k][i] = ('band', j, lo, hi)
+                cost = start + area
+                if cost < value:
+                    value, step = cost, ('band', j, lo, hi)
+            current[i], steps[i] = value, step
     strips, k, i = [], bands, rows
     while i > 0 or k > 0:
         step = back[k][i] if k else None
@@ -98,7 +108,8 @@ def best_bands(spans, bands=BANDS):
 def load_alpha(directory, fmt, cache, index):
     if index not in cache:
         from PIL import Image
-        image = Image.open(Path(directory) / fmt.format(index)).convert('RGBA')
+        import saved_images  # Pages the resident converter saved in this process are reused unchanged.
+        image = saved_images.open_rgba(Image, Path(directory) / fmt.format(index))
         cache[index] = (image.getchannel('A').tobytes(), image.width, image.height)
     return cache[index]
 

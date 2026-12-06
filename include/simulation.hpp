@@ -101,6 +101,7 @@ public:
                 if(roomActors.beforePhysics){SimulationScope timing(PerformanceSection::SimPhysicsCallbacks);roomActors.beforePhysics(roomActors.contactContext);}
                 if(roomActors.heroSimulated){PerformanceScope timing(PerformanceSection::SimHero);hero.fixedUpdate(static_cast<float>(tuning::physicsStep), world);}
                 if(roomActors.geo){PerformanceScope timing(PerformanceSection::SimParticles);roomActors.geo->fixedUpdate(static_cast<float>(tuning::physicsStep),world);}
+                if(combat&&roomActors.heroSimulated){SimulationScope timing(PerformanceSection::SimCombat);combat->hatchlingsFixedUpdate(hero,static_cast<float>(tuning::physicsStep),world);}
                 {PerformanceScope timing(PerformanceSection::SimEnemies);
                 for (std::size_t i=0;i<crawlerCount;++i) crawler[i].fixedUpdate(static_cast<float>(tuning::physicsStep),world,false);
                 for(std::size_t i=0;i<roomActors.buzzerCount;++i)roomActors.buzzers[i].fixedUpdate(static_cast<float>(tuning::physicsStep),hero,world);
@@ -108,7 +109,7 @@ public:
                 }
                 if(roomActors.afterPhysics){SimulationScope timing(PerformanceSection::SimPhysicsCallbacks);roomActors.afterPhysics(roomActors.contactContext);}
                 {SimulationScope timing(PerformanceSection::SimContacts);
-                if(roomActors.shade&&roomActors.heroSimulated){const int health=hero.vitals.health;
+                if(roomActors.shade&&roomActors.heroSimulated){SimulationScope shadeTiming(PerformanceSection::SimShade);const int health=hero.vitals.health;
                     roomActors.shade->fixedUpdate(static_cast<float>(tuning::physicsStep),hero,world);
                     if(hero.vitals.health<health)lastDamageSource=3001;
                     syncDamageFreeze();}
@@ -119,11 +120,12 @@ public:
                     if(roomActors.spellTargets&&roomActors.spellTargets!=combat&&roomActors.spellTargets!=roomActors.encounterCombat)
                         roomActors.spellTargets->superDashHit(hero);
                 }
-                if(roomActors.heroSimulated)spirits.fixedUpdate(static_cast<float>(tuning::physicsStep),hero,combat,roomActors.encounterCombat,roomActors.spellTargets,roomActors.spellGeometry,roomActors.contactContext);
-                if(roomActors.geo&&roomActors.heroSimulated){
+                if(roomActors.heroSimulated){SimulationScope spiritTiming(PerformanceSection::SimSpirits);spirits.fixedUpdate(static_cast<float>(tuning::physicsStep),hero,combat,roomActors.encounterCombat,roomActors.spellTargets,roomActors.spellGeometry,roomActors.contactContext);}
+                if(roomActors.geo&&roomActors.heroSimulated){SimulationScope geoTiming(PerformanceSection::SimGeoContact);
                     if(hero.charms.gatheringSwarm)roomActors.geo->gather(hero.position,float(tuning::physicsStep));
                     roomActors.geo->contactHero(boxBounds(hero.position,roomActors.heroBox,hero.facingRight?-1.0f:1.0f));
                 }
+                SimulationScope enemyContactTiming(PerformanceSection::SimEnemyContacts);
                 for (std::size_t i=0;i<crawlerCount;++i)
                 {
                     auto& enemy=crawler[i];

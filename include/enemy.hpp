@@ -65,6 +65,13 @@ public:
     void interpolate(float alpha);
     void contactHero(Hero& hero) const;
     WalkProbes probes(const World& world) const;
+    // The original Crawler FSM (Walk / Start L / Start R / Maintain, WalkLeftRight) runs in RoomFsms: walk speed,
+    // facing and the walk/turn clip come from its object; this keeps the body, health, recoil and hero contact.
+    void fsmDrive(bool on) { fsmDriven_=on; }
+    bool fsmDriven() const { return fsmDriven_; }
+    void fsmStep(float vx, float fsmScaleX, const char* clip, bool replay);
+    // Length of a clip of this crawler's bank (frames / fps), -1 when the bank has none.
+    float clipSeconds(const char* name) const;
     bool active() const { return object_!=nullptr; }
     bool alive() const { return active() && !object_->health.dead; }
     bool visible() const { return alive() || (corpseState!=CorpseState::Absent && corpseState!=CorpseState::Removed); }
@@ -97,6 +104,7 @@ private:
     // Keep elapsed deadlines in double so long-lived actors do not miss a tick.
     double time_=0;
     std::array<double,4> nextTurn_{};
+    bool fsmDriven_=false;
     float turnTime_=0, commandTime_=0, recoilTime_=0, landTime_=0, recoilMultiplier_=1;
     std::array<bool,4> entered_{};
     bool shouldTurn_=false, sweeping_=false, turnBeganInPhysics_=false, commandFresh_=false;
@@ -104,6 +112,9 @@ private:
     Vec2 previousPosition_{}, recoilDirection_{}, sampledDisplacement_{}, lastSamplePosition_{};
     float sampledSpeed_=0;
     unsigned sampleStep_=0, corpseContacts_=0;
+    // Rigidbody2D sleep of a landed corpse (Physics2DSettings m_TimeToSleep .5, m_LinearSleepTolerance .01),
+    // as for geo coins (PSP King's Pass perf, 2026-12-04).
+    float corpseStill_=0; bool corpseAsleep_=false;
     std::array<std::uint32_t,16> previousCorpseContacts_{};
     std::size_t previousCorpseCount_=0;
 };

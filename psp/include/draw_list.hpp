@@ -183,7 +183,9 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
                 const hk3ds::RoomSortBoundary* split=nullptr,bool afterSplit=false,
                 const hk3ds::RoomVisualBank* particles=nullptr,unsigned particleSprite=0,
                 const std::vector<RoomDrawRef>* selected=nullptr,const RoomSelection* selection=nullptr,
-                const hk3ds::RoomDrawRange* particleRange=nullptr);
+                const hk3ds::RoomDrawRange* particleRange=nullptr,
+                // Sorted particle indices this pass may admit; others are skipped without a test.
+                const std::vector<unsigned>* particleKeep=nullptr);
 void appendHero(DrawList& list,const hk3ds::AnimationBank& bank,
                 const hk3ds::AnimationPlayer& player,hk3ds::Vec2 position,
                 hk3ds::Vec2 camera,bool facingRight,unsigned firstPage,bool presentation,float flash=0);

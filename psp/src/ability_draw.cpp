@@ -131,8 +131,18 @@ void appendAbility(DrawList& list,const hk3ds::AbilityPickup& p,
         return;
     }
     if(p.kind==K::Spirit){
-        // Vengeful Spirit's Dialogue/Confirm text is the top-screen reading board,
-        // which the PSP does not draw yet. Only the granted Item panel is drawn here.
+        // Shaman Meeting: the 3DS shows this conversation on its top-screen reading board. The PSP drew nothing,
+        // so Listen looked like it vanished while the hero stood locked (user 2026-11-29). Draw it on the veil.
+        if(p.phase==P::Dialogue){
+            sprite(list,art,page,"bg",{240,136},.766f*ease(p.age*4));
+            float baseline=110;
+            for(unsigned row=0;row<3;++row){
+                const char* words=p.line(row);
+                if(words&&*words)baseline=text(list,fonts,0,words,baseline,1)+4;
+            }
+            if(p.age>.35f)sprite(list,art,page,"stop",{240,263},stopAlpha(p.age-.35f));
+            return;
+        }
         if(p.phase!=P::Item)return;
         const float top=ease(p.age-.5f),bottom=ease(p.age-2.5f);
         // The original spell board has an opaque black backdrop (the other boards use the .766 veil).

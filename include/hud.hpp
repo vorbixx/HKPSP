@@ -83,6 +83,9 @@ public:
     void reset(const HudSnapshot& snapshot);
     bool update(const HudSnapshot& snapshot,float seconds);
     const std::array<HudMask,maskCapacity>& masks() const { return masks_; }
+    // The mask's kind from its original health_display FSM (global-fsms.bin); a change starts the same break /
+    // refill animation as a snapshot change. Blue masks keep the snapshot's kind.
+    void setMaskKind(unsigned i,HudMaskKind kind);
     const HudSnapshot& snapshot() const { return snapshot_; }
     unsigned maximumMasks() const { return static_cast<unsigned>(snapshot_.maxHealth); }
     float soulFraction() const;
@@ -114,6 +117,7 @@ private:
     HudTiming timing_;
     HudSnapshot snapshot_{};
     std::array<HudMask,maskCapacity> masks_{};
+    std::uint32_t fsmMasks_=0;  // masks whose kind comes from their health_display FSM
     std::array<HudRefillParticle,refillCapacity> refill_{};
     std::array<LimiterFragment,limiterCapacity> limiter_{};
     float limiterBurstClock_=1;

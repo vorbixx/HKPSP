@@ -2,6 +2,12 @@
 #include "tutorial.hpp"
 #include "hero_tuning.hpp"
 #include "audio_gameplay_state.hpp"
+#ifdef __PSP__
+#include "../include/memory_report.hpp"
+#endif
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace hkpsp {
@@ -13,6 +19,42 @@ static_assert(audioTensionVoice==ndspChannelCount&&audioCaveNoisesVoice==ndspCha
               "Preserve shared voices and reserve PSP music and atmosphere voices");
 namespace {
 constexpr unsigned enemyId(EnemyClip clip){return 32+unsigned(clip);}
+// Room-local FSM clip slots between the resident cue catalog and the room streams (240..).
+constexpr unsigned fsmFirst=170,fsmCount=70,fsmBanks=4;
+struct SceneEnvironment {const char* scene;unsigned type;};
+constexpr SceneEnvironment sceneEnvironments[]={
+#define SCENE_ENVIRONMENT(scene,type) {scene,type},
+#include "scene_environment.inc"
+#undef SCENE_ENVIRONMENT
+};
+unsigned sceneEnvironment(const char* scene){
+    for(const auto& e:sceneEnvironments)if(!std::strcmp(e.scene,scene))return e.type;
+    return 0;
+}
+// checkEnvironment: 1 grass, 2 bone, 4 metal, 6 water, 7 grass (3 Spa uses the water clip); else stone (hero clip 4).
+unsigned runFootstepClip(unsigned surface){
+    switch(surface){
+    case 1: case 7: return enemyId(EnemyClip::HeroRunGrass);
+    case 2: return enemyId(EnemyClip::HeroRunBones);
+    case 4: return enemyId(EnemyClip::HeroRunMetal);
+    case 3: case 6: return enemyId(EnemyClip::HeroRunWater);
+    default: return 4;
+    }
+}
+static_assert(enemyId(EnemyClip::Count)<=fsmFirst&&fsmFirst+fsmCount<=240,"FSM clip slots overlap");
+// FSM AudioSource owners are GameObject ids; keep them apart from the pool's fixed cue owners.
+constexpr std::uint32_t fsmOwner(std::uint32_t go){return go|0x40000000u;}
+struct ClipHeads {unsigned catalog,room;};
+// User 2026-12-05: a PSP-1000 (whole heap, in use + largest free block, ~17 MB) keeps 125 ms heads and 60 ms for
+// FSM room clips; a PSP-2000/3000 (~50 MB) keeps 250 ms everywhere. Host builds keep 125 ms.
+ClipHeads clipHeads(){
+#ifdef __PSP__
+    static const bool small=memory_report::heapUsedBytes()+memory_report::largestFreeBlock()<std::size_t(32)<<20;
+    return small?ClipHeads{audioHeadFrames,audioShortHeadFrames}:ClipHeads{audioWideHeadFrames,audioWideHeadFrames};
+#else
+    return {audioHeadFrames,audioHeadFrames};
+#endif
+}
 constexpr unsigned uumuuOwner=1024;
 constexpr unsigned uumuuFirst=unsigned(EnemyClip::UumuuZapAntic);
 static_assert(unsigned(EnemyClip::UumuuExplode)-uumuuFirst==unsigned(UumuuSound::Explode));
@@ -24,6 +66,7 @@ FightAudio fightAudio(const CrossroadsBoss& boss){
 }
 }
 AudioScene::AudioScene(Platform& platform,bool diagnostic):device_(makeAudio(platform.audioOutput(),diagnostic)){
+    device_->clipHead(clipHeads().catalog);
     for(unsigned i=0;i<12;++i)device_->load(i,platform.path("audio-h"+std::to_string(i)+".pcm"));
 #define AUDIO_ASSET(key,name) device_->load(enemyId(EnemyClip::key),platform.path("audio-" #key ".pcm"));
 #include "audio_assets.inc"
@@ -41,7 +84,16 @@ AudioScene::AudioScene(Platform& platform,bool diagnostic):device_(makeAudio(pla
         else tails|=1u<<((i==1||i==4)?footstepChannel:i);
     }
     device_->tailVoices(tails);
+    {   // tools/psp/export_fsm_audio.py banks: rooms/fsm-audio-<n>/audio.pak (asset_path.hpp allows rooms/<dir>/<file>),
+        // admitted before the workers start.
+        std::vector<std::string> banks;
+        for(unsigned n=0;n<fsmBanks;++n){const auto bank=platform.path("rooms/fsm-audio-"+std::to_string(n)+"/audio.pak");
+            if(FILE* f=std::fopen(bank.c_str(),"rb")){std::fclose(f);banks.push_back(bank);}}
+        device_->reserveRoomClips(fsmFirst,fsmCount,banks,clipHeads().room);
+    }
+    platform_=&platform;
     device_->start();
+    hk3ds::setFsmAudio(this);
     if(diagnostic){
         gameplay_.reset(std::fopen((platform.audioOutput()+"/audio-gameplay.csv").c_str(),"w"));
         states_.reset(std::fopen((platform.audioOutput()+"/audio-states.log").c_str(),"w"));
@@ -86,7 +138,12 @@ bool AudioScene::footstepPlaying(unsigned frame)const{
     // lifetimes (65067/32000 would postpone the 61-frame running restart).
     const auto elapsed=std::uint64_t(frame-footstepFrame_);
     if(footstep_.clip()==1)return elapsed*44100<8197u*30;
-    if(footstep_.clip()==4)return elapsed*48000<97600u*30;
+    // Source lifetimes of the selected surface clip (frames/rate of the original decode).
+    if(footstep_.clip()==4){
+        if(surface_==2)return elapsed*44100<89965u*30;
+        if(surface_==3||surface_==6)return elapsed*44100<90205u*30;
+        return elapsed*48000<97600u*30;
+    }
     return false;
 }
 void AudioScene::play(unsigned clip,unsigned frame,float pitch){
@@ -102,7 +159,8 @@ void AudioScene::play(unsigned clip,unsigned frame,float pitch){
         if(slot==SlashAudioSlots::Invalid)throw std::runtime_error("Audio slash collision");
         voice=slashFirstChannel+slot;
     }
-    device_->play(voice,clip,false,centeredAudioGain(c.channels),pitch);
+    const unsigned id=clip==4?runFootstepClip(surface_):clip;
+    device_->play(voice,id,false,centeredAudioGain(device_->clip(id).channels),pitch);
 }
 void AudioScene::hero(const Hero& h,unsigned frame){
     if(observed_){
@@ -263,6 +321,27 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     pool.updateLoopMix(39,shadeLoopMix(t.shade.position.x-t.flow.camera.x,t.shade.position.y-t.flow.camera.y));
     events_.observeHeroDeath(t.death.active(),t.audioEpoch);
     events_.observeHeroDash(t.simulation.hero.dashing,t.audioEpoch);
+    {const auto& h=t.simulation.hero;
+        if(moveEpoch_!=t.audioEpoch){moveEpoch_=t.audioEpoch;slide_=slidePlaying_=false;slideTimer_=0;
+            wallLock_=h.wallLocked;doubleJump_=h.doubleJumping;shadeDash_=h.shadeDashing;}
+        // HeroController.Update: the mantis claw clip once per wall slide; the wall-slide clip after
+        // WALLSLIDE_CLIP_DELAY (.1 s, c1-20602), stopped as soon as the slide ends. One call per 30 Hz frame.
+        if(h.wallSliding){
+            if(!slide_)pool.playAtPitch(EnemyClip::HeroMantisClaw,220,1);
+            if(!slidePlaying_){if(slideTimer_<=.1f)slideTimer_+=1.f/30;
+                else{slideTimer_=0;pool.playAtPitch(EnemyClip::HeroWallSlide,221,1);slidePlaying_=true;}}
+        }else{if(slidePlaying_)pool.stopOwner(221);slidePlaying_=false;slideTimer_=0;}
+        slide_=h.wallSliding;
+        // DoWallJump: HeroSounds.WALLJUMP (Hero::startWallJump is the only setter of wallLocked).
+        if(h.wallLocked&&!wallLock_)pool.playAtPitch(EnemyClip::HeroWallJump,222,1);
+        wallLock_=h.wallLocked;
+        // DoDoubleJump: doubleJumpClip (hero_wings).
+        if(h.doubleJumping&&!doubleJump_)pool.playAtPitch(EnemyClip::HeroWings,223,1);
+        doubleJump_=h.doubleJumping;
+        // HeroDash: shadowDashClip, or sharpShadowClip with charm 16 equipped.
+        if(h.shadeDashing&&!shadeDash_)
+            pool.playAtPitch(h.charms.sharpShadow?EnemyClip::HeroSharpShadow:EnemyClip::HeroShadeDash,224,1);
+        shadeDash_=h.shadeDashing;}
     if(spirit_!=t.simulation.hero.spellSerial){spirit_=t.simulation.hero.spellSerial;pool.playAtPitch(EnemyClip::SpiritCast,205,1);}
     if(abilityFlash_!=t.abilityPickup.flashSerial){
         abilityFlash_=t.abilityPickup.flashSerial;pool.playAtPitch(EnemyClip::ShinyPickup,206,1);
@@ -294,9 +373,13 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     t.nailInteractions.dispatchAudio(pool,tinks_,t.flow.camera);
     for(unsigned i=0;i<generations_.size();++i){const auto& logical=pool.voices()[i];const auto voice=audioVoiceChannel(i);
         if(!logical.active){if(generations_[i])device_->stop(voice);generations_[i]=0;continue;}
-        if(logical.sourceId)throw std::runtime_error("Tutorial custom audio not admitted");
+        // Custom sources are FSM room clips (sourceId = slot + 1, AudioScene::play).
+        if(logical.sourceId&&(!roomReady_||logical.sourceId>roomPaths_.size())){pool.voices()[i].active=false;
+            if(generations_[i]){device_->stop(voice);}
+            generations_[i]=0;continue;}
         if(generations_[i]!=logical.generation){
-            device_->play(voice,enemyId(logical.clip),logical.loop,logical.gain,logical.pitch,logical.pan);
+            device_->play(voice,logical.sourceId?fsmFirst+logical.sourceId-1:enemyId(logical.clip),
+                          logical.loop,logical.gain,logical.pitch,logical.pan);
             generations_[i]=logical.generation;
             const auto owner=logical.owner;
             if(states_&&owner>=uumuuOwner&&owner<uumuuOwner+UumuuAudioEvents::capacity&&
@@ -321,6 +404,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
 // hero/decor/plant/enemy observations once per presented committed game frame.
 void AudioScene::update(const TutorialSession& game,unsigned frame){
     capture(game,frame);
+    surface_=sceneEnvironment(game.sceneName());
     hero(game.simulation.hero,frame);
     const auto decor=game.decorEffects.decorSoundSerial(),plant=game.decorEffects.plantSoundSerial();
     if(decor>decor_)play(10,frame,game.decorEffects.soundPitch());
@@ -329,8 +413,62 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
     if(plant>plant_)play(11,frame,game.decorEffects.plantSoundPitch());
     if(!plant&&plant_)device_->stop(11);
     plant_=plant;
+    {   // Stream rings only while the room's area plays streams (Deepnest_Spider_Town: none, ~0.5 MB back for its
+        // room FSMs on PSP-1000; Crossroads: 8 at once).
+        const auto& profile=hk3ds::sceneAudioProfile(hk3ds::sceneAudioId(game.sceneName()));
+        bool streams=false;for(const auto* f:profile.files)streams=streams||f;
+        device_->streamRings(streams?8u:0u);
+    }
     room_.update(*device_,game.sceneName(),game.audioEpoch,game.flow.transition?game.flow.transition->scene:nullptr,
                  bodyBounds(game.simulation.hero.position),fightAudio(game.crossroadsBoss));
-    enemies(game,frame);device_->frame(frame);
+    enemies(game,frame);
+    cameraX_=game.flow.camera.x;cameraY_=game.flow.camera.y;
+    if(roomScene_!=game.sceneName()){roomScene_=game.sceneName();roomReady_=false;loadRoomClips(game.sceneName());}
+    // Returns false while a voice still plays an old room clip; it stops them, the next frame reloads.
+    if(!roomReady_)roomReady_=device_->reloadRoomClips(roomPaths_);
+    device_->frame(frame);
 }
+AudioScene::~AudioScene(){if(&hk3ds::fsmAudio()==this)hk3ds::setFsmAudio(nullptr);}
+void AudioScene::loadRoomClips(const char* scene){
+    // HRA1 (tools/psp/export_fsm_audio.py): <4s I> magic, count; count x <40s I I> asset, path id, clip index.
+    roomClips_.clear();roomPaths_.clear();
+    FILE* f=std::fopen(platform_->path(std::string("scenes/")+scene+"/room-audio.bin").c_str(),"rb");
+    if(!f)return;
+    unsigned char header[8]{};unsigned count=0;
+    if(std::fread(header,1,8,f)==8&&!std::memcmp(header,"HRA1",4))std::memcpy(&count,header+4,4);
+    for(unsigned i=0;i<count;++i){
+        unsigned char record[48]{};if(std::fread(record,1,48,f)!=48)break;
+        if(roomClips_.size()>=fsmCount){++fsmDropped_;continue;}
+        record[39]=0;std::uint32_t pathId=0,index=0;std::memcpy(&pathId,record+40,4);std::memcpy(&index,record+44,4);
+        char leaf[48];std::snprintf(leaf,sizeof leaf,"rooms/fsm-audio-%u/f%04u.pcm",unsigned(index/256),unsigned(index));
+        roomClips_.push_back({reinterpret_cast<const char*>(record),pathId});roomPaths_.push_back(platform_->path(leaf));
+    }
+    std::fclose(f);
+}
+bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
+                      float x,float y,bool positional){
+    // One-shots on the shared pool (custom sources); looping is not applied yet. Positional sources pan with
+    // the enemies' approximation (src/audio.cpp sourceSpatialMix: equal power, horizontal direction cosine,
+    // camera depth 38.1); the gain keeps the action volume because the sources' rolloff is not exported.
+    (void)loop;(void)oneShot;
+    if(!roomReady_||!clip.valid()){++fsmMisses_;return false;}
+    for(unsigned i=0;i<roomClips_.size();++i){
+        if(roomClips_[i].pathId!=clip.pathId||roomClips_[i].asset!=clip.asset)continue;
+        const auto& c=device_->clip(fsmFirst+i);
+        if(!c.frames||!std::isfinite(volume)||volume<0||!std::isfinite(pitch)||pitch<=0)return false;
+        auto& pool=events_.voices();
+        const auto index=pool.playCustom(i+1,fsmOwner(owner),centeredAudioGain(c.channels,std::min(volume,4.f)),
+                                         std::min(pitch,4.f));
+        if(index==hk3ds::AudioVoices::VoiceCount)return false;
+        if(positional&&std::isfinite(x)&&std::isfinite(y)){
+            const float dx=x-cameraX_,dy=y-cameraY_,distance=std::sqrt(dx*dx+dy*dy+38.1f*38.1f);
+            const float direction=std::clamp(dx/distance,-1.f,1.f);
+            const float left=std::sqrt((1-direction)*.5f),right=std::sqrt((1+direction)*.5f);
+            pool.voices()[index].pan=(right-left)/(right+left);
+        }
+        return true;
+    }
+    ++fsmMisses_;return false;
+}
+void AudioScene::stop(std::uint32_t owner){events_.voices().stopCustomOwner(fsmOwner(owner));}
 }

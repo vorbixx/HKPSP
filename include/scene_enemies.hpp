@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "scene.hpp"
 #include "crossroads_enemy.hpp"
 #include "enemy_b.hpp"
@@ -50,8 +51,10 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=64,bankCount=15;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
+    // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
+    int failLine=0;
     bool bind(const SceneBank&,const char* root,const NailBank&,const AnimationBank& crawlerArt,
               const CrawlerConfig&,EnemyRandom,const World&,std::uint32_t flags,CrossroadsBoss&,
               WatcherProgress={},unsigned nailSmithUpgrades=0,const char* sceneName="",EnemyLifeState* life=nullptr,const SceneActivationState* activation=nullptr,SceneBoolSave* sceneBools=nullptr,bool mantisDefeated=false,BrokenVesselProgress brokenProgress={},bool cityCrestSpent=false);
@@ -65,6 +68,45 @@ public:
     bool usesBank(unsigned i)const{return used_[i];}
     const char* encounterArtStem()const{return mantisRoom_?"mantis":brokenRoom_?"broken-vessel":"watcher";}
     unsigned count()const{return count_;}
+    // Every bound scene crawler with its owner (diagnostics: native and FSM-run crawlers side by side).
+    template<class F> void eachCrawler(F f){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Crawler)f(slots_[i].owner,crawlers_[slots_[i].actor]);}
+    // Every bound scene Gruzzer with its owner (diagnostics: native and FSM-run side by side).
+    template<class F> void eachGruzzer(F f){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Gruzzer)f(slots_[i].owner,a_[slots_[i].actor]);}
+    // The native Wandering Husk / Hornhead on `owner` (nullptr for other enemies).
+    EnemyB* husk(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::Wandering||slots_[i].kind==SceneEnemyKind::Hornhead))
+            return b_[slots_[i].actor].active()?&b_[slots_[i].actor]:nullptr;
+        return nullptr;}
+    // A scene Spitter run on its FSM, by owner: body state in, FSM drive out.
+    bool spitterBody(std::uint32_t owner,Vec2& p,Vec2& v,Rect& b,bool& alive){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Spitter){
+            const auto& a=spitters_[slots_[i].actor];p=a.position;v=a.velocity;b=objects_[i].bounds;alive=!objects_[i].health.dead;return true;}
+        return false;}
+    bool spitterDrive(std::uint32_t owner,bool on){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Spitter){spitters_[slots_[i].actor].fsmDriven=on;return true;}
+        return false;}
+    void spitterStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool fire,bool dribble){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Spitter){
+            auto& a=spitters_[slots_[i].actor];if(objects_[i].health.dead)return;
+            a.fsmVelocity={vx,vy};a.scaleX=scaleX<0?-1.f:1.f;a.fsmFire=a.fsmFire||fire;a.fsmDribble=a.fsmDribble||dribble;
+            if(replay&&clip)if(const auto* c=banks_[9].find(clip))a.animation.play(c,0,true);
+            return;}
+    }
+    float spitterClipSeconds(const char* name)const{const auto* c=banks_[9].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    // The native Gruzzer on `owner` (nullptr when that enemy is not a scene Gruzzer).
+    CrossroadsEnemy* gruzzer(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Gruzzer)return &a_[slots_[i].actor];
+        return nullptr;}
+    // The native Vengefly flight body on `owner` (nullptr when that enemy is not a scene Vengefly).
+    Buzzer* vengefly(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Vengefly)return a_[slots_[i].actor].vengefly();
+        return nullptr;}
+    // The native crawler on `owner` (nullptr when that enemy is not a scene crawler).
+    Crawler* crawler(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Crawler)return &crawlers_[slots_[i].actor];
+        return nullptr;}
     // Native play-on-awake sources; FSMActivator only disables FSMs, not audio.
     SceneEnemyMovementAudio movementAudio(unsigned slot)const;
     CombatScene& combat(){return combat_;}
@@ -86,6 +128,10 @@ public:
     const char* roomArtStem()const{return encounterArtStem();}
     void restoreBrokenVesselProgress(BrokenVesselProgress p){brokenProgress_=p;}
     SceneBattle battle;
+    // Room scripts that talk to a gate FSM directly (Shaman Killed Blocker sends OPEN to the Bone Gate).
+    void gateFsmEvent(const char* name){gateFsms_.event(name);}
+    const SceneGateFsms::Gate* gateFsm(unsigned owner)const{return gateFsms_.gate(owner);}
+    const char* gateFsmState(unsigned owner)const{return gateFsms_.state(owner);}
     void restoreWatcherProgress(WatcherProgress p){watcherProgress_=p;}
 private:
     struct Slot {SceneEnemyKind kind=SceneEnemyKind::Unsupported;unsigned actor=0,bank=0,spawn=0;float scaleY=1;bool active=true;std::uint32_t owner=0;EnemyRewardConfig reward{};float goamRotation=0;std::uint32_t cSerial=0;};
@@ -102,9 +148,9 @@ private:
     std::uint32_t nextAudioSerial_=0;
     double audioSeconds_=0;
     void activateMovementAudio(unsigned slot);
-    std::array<CrossroadsEnemy,32> a_{};
-    std::array<EnemyB,24> b_{};
-    std::array<Crawler,16> crawlers_{};
+    std::array<CrossroadsEnemy,pools::sceneEnemiesA> a_{};
+    std::array<EnemyB,pools::sceneEnemiesB> b_{};
+    std::array<Crawler,pools::sceneCrawlers> crawlers_{};
     // Save-driven spawns can grow count_; encounter objects keep fixed slots.
     static constexpr unsigned watcherObjectBegin=capacity+CrossroadsBoss::objectCapacity;
     std::array<CombatObject,watcherObjectBegin+WatcherEncounter::capacity> objects_{};
@@ -156,11 +202,15 @@ private:
         AnimationPlayer animation;
         float timer=0,scaleX=1,shotAngle=0,idleWait=0,rangeOutTimer=0;
         bool fired=false,spread=false;
+        // Run on its original spitter FSM (TutorialSession::bindFsmEnemies): velocity, facing and clip come from the
+        // FSM; its Fire / Fire Dribble states fire the native shots (fsmFire / fsmDribble), the body stays native.
+        bool fsmDriven=false,fsmFire=false,fsmDribble=false;Vec2 fsmVelocity{};
         bool bind(CombatObject&,const AnimationBank&,Vec2,float);
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
         void shoot(const AnimationBank&,float,float);
     };
-    std::array<Spitter,4> spitters_{};
+    // Crossroads_22 (the Aspid arena) places 12 Spitters; every other room at most 4.
+    std::array<Spitter,pools::sceneSpitters> spitters_{};
     struct FungusFlyer {
         enum class Phase { Sleep, Idle, Antic, Spit, Recover, Cooldown, Dead };
         struct Gas {
@@ -175,10 +225,41 @@ private:
         PresentationPosition presentation;
         AnimationPlayer animation,effect;
         float timer=0,scaleX=1,nextGas=0;
+        // Run on its original Fungus Flyer FSM: velocity, facing and clip come from it; while the FSM is in Spit the
+        // native gas is emitted (FlingObjectsFromGlobalPoolTime), and in Sleep the body is still (kinematic).
+        bool fsmDriven=false,fsmSpit=false,fsmAwake=false;Vec2 fsmVelocity{};
         bool bind(CombatObject&,const AnimationBank&,Vec2,float);
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
     };
     std::array<FungusFlyer,4> flyers_{};
+public:
+    // A scene Fungus Flyer (Ambloom) run on its FSM, by owner.
+    bool flyerBody(std::uint32_t owner,Vec2& p,Vec2& v,Rect& b,bool& alive){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){
+            const auto& a=flyers_[slots_[i].actor];p=a.position;v=a.velocity;b=objects_[i].bounds;alive=!objects_[i].health.dead;return true;}
+        return false;}
+    bool flyerDrive(std::uint32_t owner,bool on){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){flyers_[slots_[i].actor].fsmDriven=on;return true;}
+        return false;}
+    void flyerStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool spit,bool awake){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){
+            auto& a=flyers_[slots_[i].actor];if(objects_[i].health.dead)return;
+            a.fsmVelocity={vx,vy};a.scaleX=scaleX<0?-1.f:1.f;a.fsmSpit=spit;a.fsmAwake=awake;
+            if(replay&&clip)if(const auto* c=banks_[10].find(clip))a.animation.play(c,0,true);
+            return;}
+    }
+    // What the Ambloom's C# Wake Region (56 x 32 on the flyer) and its Attack R / Attack L triggers report for this hero
+    // box: the FSM gets WAKE / SLEEP and HERO ENTER R / L from them (the trigger children are not in the FSM table).
+    bool flyerSenses(std::uint32_t owner,Rect hero,bool& wake,bool& right,bool& left)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){
+            const auto& a=flyers_[slots_[i].actor];
+            const Rect attack{-.05581f,-8.80893f,3.66158f,-.64966f};
+            wake=overlaps(boxBounds(a.position,{-28,-16,28,16}),hero);
+            right=overlaps(boxBounds(a.position,attack),hero);left=overlaps(boxBounds(a.position,attack,-1),hero);
+            return true;}
+        return false;}
+    float flyerClipSeconds(const char* name)const{const auto* c=banks_[10].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+private:
     struct Jellyfish {
         enum class Phase { Sleep, Idle, Jump, Corpse, Startle, Chase, Dead };
         Phase phase=Phase::Sleep;
@@ -187,12 +268,25 @@ private:
         PresentationPosition presentation;
         AnimationPlayer animation;
         float timer=0,scaleX=1;
+        // A Jellyfish Baby run on its original FSM (Init / Randomise / Idle IdleBuzzV2): velocity and facing come
+        // from it; the body still moves and collides here.
+        bool fsmDriven=false;Vec2 fsmVelocity{};
         bool bind(CombatObject&,const AnimationBank&,SceneEnemyKind,Vec2,float,EnemyRandom);
         Rect body()const;
         void die(CombatObject&,const AnimationBank&,EnemyRandom);
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
     };
     std::array<Jellyfish,capacity> jellyfish_{};
+public:
+    // A scene Jellyfish Baby (or its inert variant) run on its FSM, by owner.
+    Jellyfish* jellyBaby(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::JellyfishBaby||slots_[i].kind==SceneEnemyKind::JellyfishInert))return &jellyfish_[slots_[i].actor];
+        return nullptr;}
+    bool jellyBabyAlive(std::uint32_t owner,Rect& b)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::JellyfishBaby||slots_[i].kind==SceneEnemyKind::JellyfishInert)){b=objects_[i].bounds;return !objects_[i].health.dead;}
+        return false;}
+    float jellyBabyClipSeconds(const char* name)const{const auto* c=banks_[11].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+private:
     struct FungoonBaby {
         enum class Phase { Sleep, Awake, Dead };
         Phase phase=Phase::Sleep;
@@ -202,11 +296,26 @@ private:
         PresentationPosition presentation;
         AnimationPlayer animation;
         float timer=0,scaleX=1;
+        // Run on its original Fungoon baby FSM: velocity, facing and clip come from it; the body still moves and
+        // collides here and reports the sides it bumps (fsmBonks: 2 right, 8 left) for CheckCollisionSideEnter.
+        bool fsmDriven=false,fsmAwake=false;Vec2 fsmVelocity{};unsigned fsmBonks=0;
         bool bind(CombatObject&,const AnimationBank&,Vec2,float);
         Rect body()const;
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
     };
     std::array<FungoonBaby,capacity> fungoonBabies_{};
+public:
+    // A scene Fungoon Baby run on its FSM, by owner.
+    FungoonBaby* fungoon(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungoonBaby)return &fungoonBabies_[slots_[i].actor];
+        return nullptr;}
+    bool fungoonAlive(std::uint32_t owner,Rect& b)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungoonBaby){b=objects_[i].bounds;return !objects_[i].health.dead;}
+        return false;}
+    void fungoonClip(std::uint32_t owner,const char* clip){
+        if(auto* f=fungoon(owner))if(const auto* c=banks_[12].find(clip))f->animation.play(c,0,true);}
+    float fungoonClipSeconds(const char* name)const{const auto* c=banks_[12].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+private:
     SceneBoolSave* sceneBools_=nullptr;
     bool elderPlacement_=false;
     bool elderDefeated()const;
@@ -229,6 +338,8 @@ private:
     std::uint32_t gateFsmBits_=0;
     void updateGateFsms(float dt);
     bool gateFsmCollider(unsigned collider,bool& enabled)const;
+    bool roomFsmCollider(unsigned collider)const{return std::binary_search(roomFsmColliders_.begin(),roomFsmColliders_.end(),collider);}
+    std::vector<unsigned> roomFsmColliders_;
     WatcherProgress watcherProgress_{};
     BrokenVesselProgress brokenProgress_{};
     unsigned nailSmithUpgrades_=0;

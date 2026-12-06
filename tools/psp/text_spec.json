@@ -189,6 +189,48 @@
   "entry": "TOLLBOOTH_STAG",
   "sheet": "Prompts"
  },
+ "Shaman/SHAMAN_FIREBALL2": {
+  "edits": [
+   [
+    4,
+    5,
+    "'"
+   ],
+   [
+    56,
+    57,
+    "'"
+   ],
+   [
+    135,
+    136,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_FIREBALL2",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_KILLED_BLOCKER_1": {
+  "edits": [
+   [
+    10,
+    11,
+    "'"
+   ],
+   [
+    27,
+    28,
+    "'"
+   ],
+   [
+    301,
+    302,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_KILLED_BLOCKER_1",
+  "sheet": "Shaman"
+ },
  "Shaman/SHAMAN_KILLED_BLOCKER_2": {
   "edits": [
    [
@@ -218,22 +260,53 @@
  "Shaman/SHAMAN_MEET": {
   "edits": [
    [
-    0,
-    72,
-    ""
+    54,
+    55,
+    "'"
    ],
    [
-    73,
-    349,
-    ""
+    182,
+    183,
+    "'"
    ],
    [
-    375,
-    427,
-    ""
+    202,
+    203,
+    "'"
+   ],
+   [
+    237,
+    238,
+    "'"
+   ],
+   [
+    306,
+    307,
+    "'"
+   ],
+   [
+    378,
+    379,
+    "'"
    ]
   ],
   "entry": "SHAMAN_MEET",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_OPENED_GATE": {
+  "edits": [
+   [
+    24,
+    25,
+    "'"
+   ],
+   [
+    55,
+    56,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_OPENED_GATE",
   "sheet": "Shaman"
  },
  "Shaman/SHAMAN_OPEN_GATE": {
@@ -250,6 +323,190 @@
    ]
   ],
   "entry": "SHAMAN_OPEN_GATE",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_QUAKE": {
+  "edits": [
+   [
+    8,
+    9,
+    "'"
+   ],
+   [
+    48,
+    49,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_QUAKE",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_QUAKE2": {
+  "edits": [
+   [
+    27,
+    28,
+    "'"
+   ],
+   [
+    69,
+    70,
+    "'"
+   ],
+   [
+    234,
+    235,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_QUAKE2",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_RETURN": {
+  "edits": [
+   [
+    77,
+    78,
+    "'"
+   ],
+   [
+    101,
+    102,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_RETURN",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_SCREAM": {
+  "edits": [
+   [
+    17,
+    18,
+    "'"
+   ],
+   [
+    51,
+    52,
+    "'"
+   ],
+   [
+    84,
+    85,
+    "'"
+   ],
+   [
+    195,
+    196,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_SCREAM",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_SCREAM2": {
+  "edits": [
+   [
+    49,
+    50,
+    "'"
+   ],
+   [
+    153,
+    154,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_SCREAM2",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_SUMMONED_1": {
+  "edits": [
+   [
+    3,
+    4,
+    "'"
+   ],
+   [
+    112,
+    113,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_SUMMONED_1",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_SUMMONED_2": {
+  "edits": [
+   [
+    8,
+    9,
+    "'"
+   ],
+   [
+    27,
+    28,
+    "'"
+   ],
+   [
+    108,
+    109,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_SUMMONED_2",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_TRAPPED_1": {
+  "edits": [
+   [
+    8,
+    9,
+    "'"
+   ],
+   [
+    200,
+    201,
+    "'"
+   ],
+   [
+    324,
+    325,
+    "'"
+   ],
+   [
+    526,
+    527,
+    "'"
+   ],
+   [
+    574,
+    575,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_TRAPPED_1",
+  "sheet": "Shaman"
+ },
+ "Shaman/SHAMAN_TRAPPED_2": {
+  "edits": [
+   [
+    67,
+    68,
+    "'"
+   ],
+   [
+    192,
+    193,
+    "'"
+   ],
+   [
+    212,
+    213,
+    "'"
+   ]
+  ],
+  "entry": "SHAMAN_TRAPPED_2",
   "sheet": "Shaman"
  },
  "UI/CHARM_DESC_1": {

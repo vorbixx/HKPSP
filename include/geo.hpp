@@ -1,5 +1,7 @@
 #pragma once
+#include "build_config.hpp"
 #include "enemy.hpp"
+#include <string_view>
 namespace hk3ds {
 enum class JournalEnemy : unsigned { Crawler, Buzzer };
 struct GeoEnemyConfig { Vec2 effectOrigin{}; char journalKey[48]{}; };
@@ -36,21 +38,41 @@ struct GeoCoin {
     float sampleSpeed=0;
     std::array<unsigned,16> contactIds{};
     unsigned contactCount=0;
+    // Gathering Swarm (GeoControl.Getter): seconds until the getter bug holds the coin (<0: not drawn yet);
+    // once attracted the coin is a gravity-free trigger pulled to the hero.
+    float getterTime=-1;
+    bool attracted=false;
+    // Rigidbody2D sleep (user 2026-12-04, PSP King's Pass perf): a coin resting in contact below the
+    // linear sleep tolerance for the time to sleep stops integrating; contacts stay as they were.
+    // Physics2DSettings (globalgamemanagers 15, gravity (0,-60)): m_TimeToSleep .5, m_LinearSleepTolerance .01.
+    float stillTime=0;
+    bool asleep=false;
 };
 class GeoBank {
     friend struct SimulationStateHash;
 public:
     // Native bounded room capacity. Overflow rejects the whole drop, never truncates.
-    static constexpr unsigned capacity=256;
+    static constexpr unsigned capacity=pools::geoCoins;
     bool bind(const GeoConfig&,EnemyRandom);
+    bool bindRoom(const GeoConfig& c,EnemyRandom r,const char* scene){
+        if(!bind(c,r))return false;
+        getterAllowed=!scene||std::string_view(scene)!="Crossroads_38";
+        return true;
+    }
     bool spawn(unsigned count,JournalEnemy,Vec2 enemyPosition,float scaleX=1);
     // Position already includes HealthManager.effectOrigin; no journal offset.
     bool spawnReward(unsigned small,unsigned medium,unsigned large,Vec2 position,bool megaFling=false);
+    // FlingObjectsFromGlobalPool of Geo Small from a room FSM (Geo Rock): its own speed, angle and origin spread.
+    bool fling(unsigned count,Vec2 position,float speedMin,float speedMax,float angleMin,float angleMax,
+               float variationX,float variationY);
     void update(float scaledDt);
     void fixedUpdate(float dt,const World&);
+    // GeoControl.OnEnable starts Getter only outside COLOSSEUM and Crossroads_38; set per room after bind().
+    bool getterAllowed=true;
     // Returns newly collected value. HeroBox trigger Enter is required after delay;
     // overlapping before the delay does not turn into a synthetic Stay pickup.
     unsigned contactHero(Rect heroBox);
+    // Gathering Swarm, per physics step: GeoControl.Getter delay, then FixedUpdate AddForce toward the hero.
     void gather(Vec2 hero,float dt);
     Rect bounds(unsigned index) const;
     const std::array<GeoCoin,capacity>& coins() const { return coins_; }

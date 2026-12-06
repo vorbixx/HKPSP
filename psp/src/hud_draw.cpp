@@ -83,6 +83,29 @@ void liquid(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,P
         // Invalidate before allocation/sampling so a failed rebuild cannot reuse a
         // partial list. Uncached callers remain the independent production oracle.
         if(cache){cache->frame=nullptr;cache->spans.clear();}
+        // King's Pass PSP-1000 (2026-12-05): each liquid animation frame re-sampled the fixed Soul Mask too,
+        // a 3.5 ms HUD frame every ~2.5 s in combat. Keep the mask's own samples; same floats, same spans.
+        const std::array<float,8> shapeKey{{shape.positions[0].x,shape.positions[0].y,shape.positions[2].x,shape.positions[2].y,
+            shape.u0,shape.v0,shape.u1,shape.v1}};
+        if(cache&&(cache->shapeKey!=shapeKey||cache->shapeSampling!=std::array<unsigned,2>{{shape.page,shape.clut}}||
+                   cache->shapeTextures!=list.textures||cache->shapeAlpha.empty())){
+            cache->shapeAlpha.clear();
+            const int sx0=int(std::floor(shape.positions[0].x)),sy0=int(std::floor(shape.positions[0].y));
+            const int sx1=int(std::ceil(shape.positions[2].x)),sy1=int(std::ceil(shape.positions[2].y));
+            if(sx1-sx0>256||sy1-sy0>256||sx1<=sx0||sy1<=sy0)throw std::runtime_error("HUD soul mask bounds exceeded");
+            cache->shapeAlpha.resize(std::size_t(sx1-sx0)*std::size_t(sy1-sy0));
+            for(int y=sy0;y<sy1;++y)for(int x=sx0;x<sx1;++x)
+                cache->shapeAlpha[std::size_t(y-sy0)*std::size_t(sx1-sx0)+std::size_t(x-sx0)]=
+                    sampleAlpha(shape,list.textures->at(shape.page),x+.5f,y+.5f);
+            cache->shapeKey=shapeKey;cache->shapeSampling={{shape.page,shape.clut}};cache->shapeTextures=list.textures;
+            cache->shapeX0=sx0;cache->shapeY0=sy0;cache->shapeX1=sx1;cache->shapeY1=sy1;
+        }
+        // Outside its box sampleAlpha is 0 (centres x+.5 lie outside the quad), so the table is exact.
+        const auto shapeAt=[&](int x,int y){
+            if(!cache)return sampleAlpha(shape,list.textures->at(shape.page),x+.5f,y+.5f);
+            if(x<cache->shapeX0||x>=cache->shapeX1||y<cache->shapeY0||y>=cache->shapeY1)return 0.f;
+            return cache->shapeAlpha[std::size_t(y-cache->shapeY0)*std::size_t(cache->shapeX1-cache->shapeX0)+std::size_t(x-cache->shapeX0)];
+        };
         for(int y=y0;y<y1;++y){
             int start=x0;unsigned previous=0;
             const auto span=[&](int end){
@@ -90,9 +113,10 @@ void liquid(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,P
                 if(cache)cache->spans.push_back({std::uint16_t(start),std::uint16_t(end),std::uint16_t(y),std::uint8_t(previous)});
             };
             for(int x=x0;x<=x1;++x){
-                const unsigned alpha=x==x1?256:unsigned(std::lround(255*
-                    sampleAlpha(shape,list.textures->at(shape.page),x+.5f,y+.5f)*
-                    sampleAlpha(q,list.textures->at(q.page),x+.5f,y+.5f)));
+                // A zero mask sample makes the product 0 for any finite liquid sample: skip that sample.
+                const float mask=x==x1?0.f:shapeAt(x,y);
+                const unsigned alpha=x==x1?256:mask==0?0u:unsigned(std::lround(255*
+                    mask*sampleAlpha(q,list.textures->at(q.page),x+.5f,y+.5f)));
                 if(x!=x0&&alpha!=previous){span(x);start=x;}
                 previous=alpha;
             }

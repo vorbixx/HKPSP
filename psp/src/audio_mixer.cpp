@@ -8,7 +8,7 @@ namespace hkpsp {
 namespace {
 unsigned u32(const unsigned char* p){return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);}
 }
-void AudioClip::load(const std::string& filename,bool streaming){
+void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     const auto slash=filename.find_last_of("/\\");
     const auto name=filename.substr(slash==std::string::npos?0:slash+1);
     const auto pack=filename.substr(0,slash==std::string::npos?0:slash+1)+"audio.pak";
@@ -58,8 +58,9 @@ void AudioClip::load(const std::string& filename,bool streaming){
         ok=size==unsigned((end+audioSectorBytes-1)/audioSectorBytes*audioSectorBytes)&&
             std::fseek(f,long(pcmOffset),SEEK_SET)==0;
     }
+    this->head=std::min(head,audioWideHeadFrames);
     if(ok&&!streaming){
-        const unsigned resident=frames>audioLongFrames?audioHeadFrames+1:frames;
+        const unsigned resident=frames>audioLongFrames?this->head+1:frames;
         pcm.resize(resident*channels);ok=std::fread(pcm.data(),2,pcm.size(),f)==pcm.size();
     }
     std::fclose(f);
@@ -98,7 +99,7 @@ void AudioMixer::render(std::int16_t* stereo,unsigned frames,AudioStream* const*
         AudioTail* tail=nullptr;
         if(c.tail()){
             if(!tails||!tails[v])throw std::runtime_error("Missing voice tail reader");
-            tail=tails[v];tail->prepare(s.clip,unsigned(position_[v]>>16));
+            tail=tails[v];tail->prepare(s.clip,unsigned(position_[v]>>16),s.loop);
         }
         // Spatially silent loops still keep phase, without interpolating PCM.
         if(!s.left&&!s.right){position_[v]+=std::uint64_t(frames)*s.step;
@@ -120,10 +121,10 @@ void AudioMixer::render(std::int16_t* stereo,unsigned frames,AudioStream* const*
         std::array<const std::int16_t*,audioTailPages> pages{};
         std::array<unsigned,audioTailPages> tags;tags.fill(~0u);
         const auto point=[&](unsigned frame)->const std::int16_t*{
-            if(!tail||frame<=audioHeadFrames)return c.pcm.data()+frame*c.channels;
-            const unsigned page=(frame-audioHeadFrames)/audioTailPageFrames,slot=page%audioTailPages;
+            if(!tail||frame<=c.head)return c.pcm.data()+frame*c.channels;
+            const unsigned page=(frame-c.head)/audioTailPageFrames,slot=page%audioTailPages;
             if(tags[slot]!=page){tags[slot]=page;pages[slot]=tail->page(page);}
-            return pages[slot]?pages[slot]+((frame-audioHeadFrames)%audioTailPageFrames)*c.channels:nullptr;
+            return pages[slot]?pages[slot]+((frame-c.head)%audioTailPageFrames)*c.channels:nullptr;
         };
         if(tail&&s.step==65536&&!(position_[v]&65535)){
             unsigned frame=unsigned(position_[v]>>16);

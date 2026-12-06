@@ -13,16 +13,24 @@ constexpr unsigned audioActionVoice=28;
 constexpr unsigned audioSurfaceWindVoice=29,audioSurfaceGateVoice=30;
 constexpr unsigned audioRate=32000,audioVoiceCount=audioSurfaceGateVoice+1,audioClipCount=256;
 static_assert(audioVoiceCount<32,"AudioDevice tail voice mask capacity");
-// Keep an immediate 250 ms head; longer cues use the existing per-voice tail
+// Keep an immediate 125 ms head; longer cues use the existing per-voice tail
 // cache rather than retaining up to two seconds per clip across room loads.
-constexpr unsigned audioLongFrames=audioRate/2,audioHeadFrames=audioRate/4;
+// 2026-12-03: was 250 ms / 500 ms; the halved heads give the PSP-1000 page pool the slots
+// King's Pass needs (29 pages; 22 slots re-read pages from the stick every frame).
+constexpr unsigned audioLongFrames=audioRate/4,audioHeadFrames=audioRate/8;
+// PSP-1000 FSM room clips (user 2026-12-05): 60 ms heads, worst room Ruins2_03 ~243 KB instead of ~455 KB.
+constexpr unsigned audioShortHeadFrames=audioRate*60/1000;
+// PSP-2000/3000 (user 2026-12-05 option 1): 250 ms heads, no tail page waits under stick contention.
+constexpr unsigned audioWideHeadFrames=audioRate/4;
 constexpr unsigned audioTailPageFrames=4096,audioTailPages=3;
 constexpr unsigned audioPcmOffset=2048,audioSectorBytes=512;
 struct AudioClip {
-    unsigned channels=0,frames=0;bool stream=false;float gain=1,pitch=1;
+    unsigned channels=0,frames=0,head=audioHeadFrames;bool stream=false;float gain=1,pitch=1;
     std::string path;std::vector<std::int16_t> pcm;
     unsigned pcmOffset=audioPcmOffset; // Absolute PCM offset in loose HPA1 or shared HPK1.
-    void load(const std::string& filename,bool streaming);
+    // head: resident frames before the tail pages of a clip longer than audioLongFrames, or a stream's
+    // retained prefix (<= audioWideHeadFrames).
+    void load(const std::string& filename,bool streaming,unsigned head=audioHeadFrames);
     bool tail()const{return !stream&&pcm.size()<std::size_t(frames)*channels;}
 };
 // Q16 pitch and stereo coefficients make host/Allegrex accumulation identical.
@@ -43,7 +51,8 @@ public:
 class AudioTail {
 public:
     virtual ~AudioTail()=default;
-    virtual void prepare(unsigned clip,unsigned frame)=0;
+    // loop: the voice restarts at frame 0 after the clip end, so the window wraps to the first pages.
+    virtual void prepare(unsigned clip,unsigned frame,bool loop)=0;
     virtual const std::int16_t* page(unsigned page)=0;
 };
 class AudioMixer {

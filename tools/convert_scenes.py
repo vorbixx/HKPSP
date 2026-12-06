@@ -34,7 +34,7 @@ from scene_checkpoint import convert_cached, _remove_tree
 from scene_activation import ActivationCompiler, export_scene
 
 # Source-owned exports stay read-only; newly recovered route data belongs here.
-CHECKOUT_SCENES = {'Dream_Nailcollection': 394}
+CHECKOUT_SCENES = {'Dream_Nailcollection': 394, 'Dream_Guardian_Hegemol': 400, 'Dream_Guardian_Lurien': 401}
 SCENES = {**EXPORTED_SCENES, **GREENPATH_SCENES, **DEEPNEST_SCENES, **CHECKOUT_SCENES}
 from scene_sources import saved_scenes
 from convert_breakable import room_breakables
@@ -46,6 +46,8 @@ PLACED_ACTORS=re.compile(r'^(?:Crawler|Climber|Fly|Buzzer|Hatcher Baby|Zombie Ru
 MAX_WATER_REGIONS=32
 GOAM_PREFAB=re.compile(r'^Worm(?: \d+| \(\d+\))?$')
 
+
+from room_fsm_scenes import ROOM_FSM_SCENES  # noqa: E402  rooms whose FSMs run on the shared runtime
 
 def text(s):
     b=s.encode('ascii')
@@ -419,11 +421,63 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     _sys.path.insert(0,str(ROOT/'tools/psp'))
     from export_gate_fsms import gate_fsms as _gate_fsms
     from compile_fsm_table import Table as _Table
-    _found=_gate_fsms(root) if scene=='Crossroads_10' else []
+    # Crossroads_ShamanTemple: the Bone Gate (GameObject 2144) runs its own 'Bone Gate' FSM; the shaman's
+    # conversation sends it OPEN (Shaman Killed Blocker / Open gate).
+    _found=(_gate_fsms(root) if scene=='Crossroads_10' else
+            _gate_fsms(root,owners={2144}) if scene=='Crossroads_ShamanTemple' else [])
     _t=_Table()
     for _go,_name,_fsm in _found:_t.add_fsm(_fsm)
     _owners=[_go for _go,_,_ in _found]
     (target/'battle-gate-fsms.bin').write_bytes(b'HGF1'+struct.pack(f'<I{len(_owners)}I',len(_owners),*_owners)+_t.pack())
+    # General room approach (docs/psp/best-port-plan.md section 3): rooms in ROOM_FSM_SCENES export every FSM
+    # (templates included) and the room object table, and the build log reports each action type the PSP FSM
+    # runtime does not run yet, so an unported object shows up at build time instead of silently missing.
+    if scene in ROOM_FSM_SCENES:
+        import export_room_fsms as _erf, export_room_objects as _ero
+        _templates=ROOT/'_private/fsm-templates'
+        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates)
+        # Prefabs the FSMs spawn with no scene twin and a Rigidbody2D (projectiles: the Shroom Turret's Spore Bomb)
+        # get a small pool of instances with their own FSMs (tools/psp/room_prefab_pool.py).
+        import room_spawns as _rs, room_prefab_pool as _rpp
+        _pf,_prows,_pspawns=_rpp.pool(source/'visuals',_templates,[])
+        # Enemies listed in scene.bin run natively and the game disables their FSMs and their children's
+        # (src/tutorial.cpp RoomFsms::disable): leave those FSMs out of the table instead of loading them unused
+        # (Deepnest_Spider_Town: 90 of 243 FSMs, std::bad_alloc on PSP-1000).
+        _native={int(_e['owner']) for _e in spawns}
+        if _native:
+            _par={_r['owner']:_r['parent'] for _r in _ero.objects(source,[_x[0] for _x in _rf])}
+            def _under(_go):
+                for _ in range(64):
+                    if _go in _native:return True
+                    _go=_par.get(_go,0)
+                    if not _go:return False
+                return False
+            import fsm_enemies as _fe  # tools/psp: enemy FSMs the game runs (bindFsmEnemies)
+            _rf=[_x for _x in _rf if not _under(_x[0]) or _fe.keep(_x,_native,scene)]
+        _rf=list(_rf)+_pf
+        _rt=_Table()
+        for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
+        _ro=[_go for _go,_,_,_ in _rf]
+        (target/'room-fsms.bin').write_bytes(b'HRF1'+struct.pack(f'<I{len(_ro)}I',len(_ro),*_ro)+_rt.pack())
+        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE])
+        _twins=_rs.table(source/'visuals',_objs)
+        _tw={(_a,_p) for _a,_p,_ in _twins}
+        _objs=list(_objs)+_prows
+        (target/'room-objects.bin').write_bytes(_ero.pack(_objs))
+        # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
+        import export_room_health as _erh
+        _hp=_erh.health(source,{_o['owner'] for _o in _objs})
+        if _hp:(target/'room-health.bin').write_bytes(_erh.pack(_hp))
+        else:(target/'room-health.bin').unlink(missing_ok=True)
+        # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
+        _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]
+        if _sp:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp))
+        else:(target/'room-spawns.bin').unlink(missing_ok=True)
+        _audit=_erf.audit(_rf,_missing,_erf.supported_actions([ROOT/'include/fsm_table.hpp',ROOT/'include/scene_gate_fsms.hpp',ROOT/'include/room_fsms.hpp']))
+        (target/'room-fsm-audit.json').write_text(json.dumps(_audit,indent=1,ensure_ascii=False),encoding='utf-8')
+        print(f"ROOM FSM AUDIT {scene}: {_audit['fsms']} FSMs ({_audit['templated']} from templates, "
+              f"{len(_missing)} templates missing), unsupported action types {len(_audit['unsupported'])}: "
+              + ', '.join(list(_audit['unsupported'])[:20]),flush=True)
 
     remasks=observe_scene_remasks(source/'visuals')
     stag=stag_config(source,scene)
@@ -509,7 +563,22 @@ def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=N
         if scene == 'Fungus2_21':
             from scene_city_gate import export_city_gate
             export_city_gate(staging)
-        staging.rename(target)
+        _rename_retry(staging,target)
+
+
+def _rename_retry(source,target,attempts=8):
+    """Move a finished staging folder into place. On Windows the rename is briefly denied while another process
+    (antivirus scanning the new files, a parallel converter's search) holds one of its files; a player PC
+    lost 4 of 786 steps to WinError 5 on 2026-11-29. Wait and retry instead of failing the whole build."""
+    import time
+    for attempt in range(attempts):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(min(8.0, 0.5 * 2 ** attempt))
 
 
 def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
@@ -573,6 +642,9 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
                 stale.unlink()
     for name in ('room-particles.bin', 'room-breakable-fx.bin'):
         shutil.copyfile(output/'art'/name,target/name)
+    # FSM tk2d clips (tools/room_fsm_animation.py) index the same room sprites; loaded as a scene sidecar.
+    if (output/'art'/'room-fsm-anims.bin').is_file():shutil.copyfile(output/'art'/'room-fsm-anims.bin',target/'room-fsm-anims.bin')
+    else:(target/'room-fsm-anims.bin').unlink(missing_ok=True)
     manifest_path=output/'manifest.json'
     manifest=json.loads(manifest_path.read_text())
     manifest['texture_scale']=1
@@ -617,6 +689,8 @@ def main(argv=None):
     compiler.append(ROOT/'tools/scene_battle.py')
     compiler.append(ROOT/'tools/psp/export_gate_fsms.py')
     compiler.append(ROOT/'tools/psp/compile_fsm_table.py')
+    compiler.append(ROOT/'tools/psp/export_room_fsms.py')
+    compiler.append(ROOT/'tools/psp/export_room_objects.py')
     compiler.append(Path(TEX3DS_EXE))
     compiler.append(ROOT/'include/render_memory.hpp')
     if not a.collectibles_only:

@@ -166,9 +166,10 @@ def decode(data):
     return channels, frames, stream, gain, pitch, data[PCM_OFFSET:end]
 
 
-def resident_frames(frames, stream):
-    # Runtime AudioClip::load policy; one extra frame preserves interpolation.
-    return 0 if stream else 8001 if frames > RATE//2 else frames
+def resident_frames(frames, stream, head=RATE//8):
+    # Runtime AudioClip::load policy (psp/include/audio_mixer.hpp: audioLongFrames RATE/4, audioHeadFrames RATE/8
+    # since 2026-12-03; FSM room clips on a PSP-1000 keep head RATE*60//1000); one extra frame preserves interpolation.
+    return 0 if stream else head + 1 if frames > RATE//4 else frames
 
 
 def convert(source, output, ffmpeg=None):
@@ -192,7 +193,15 @@ def convert(source, output, ffmpeg=None):
                 'CityLiftActivate': 'sharedassets79.assets:5', 'CityLiftArrive': 'sharedassets79.assets:6',
                 'CityLiftClose': 'sharedassets79.assets:7', 'CityLiftOpen': 'sharedassets7.assets:112',
                 'JijiKeyTurn': 'sharedassets7.assets:108', 'JijiOpenAntic': 'sharedassets7.assets:107',
-                'JijiOpenSlamEnd': 'sharedassets7.assets:98'}
+                'JijiOpenSlamEnd': 'sharedassets7.assets:98',
+                # HeroAudioController / HeroController movement clips (2026-12-05, players asked for sounds).
+                'HeroWallSlide': 'resources.assets:1324', 'HeroMantisClaw': 'resources.assets:1250',
+                'HeroWallJump': 'resources.assets:1302', 'HeroWings': 'resources.assets:1347',
+                'HeroShadeDash': 'resources.assets:1153', 'HeroSharpShadow': 'resources.assets:1306',
+                'HeroRunGrass': 'resources.assets:1194',
+                'HeroRunBones': 'resources.assets:1310',
+                'HeroRunMetal': 'resources.assets:1312',
+                'HeroRunWater': 'resources.assets:1263'}
     # These original clips are absent from the upstream WAV export.
     extractor = Path(__file__).with_name('extract_movement_audio.py')
     # The extractors need UnityPy: run them under this converter's own Python
@@ -230,8 +239,8 @@ def convert(source, output, ffmpeg=None):
         else:
             path = output/'source-wav'/f'{name}.wav' if key in movement else root/f'{name}.wav'
         entries.append((f'audio-{key}.pcm', path, 0, 1., 1.))
-    if len(keys) != 115:
-        raise ValueError('PSP audio catalog must contain 115 cues')
+    if len(keys) != 125:
+        raise ValueError('PSP audio catalog must contain 125 cues')
     streams = scene_streams()
     for _, name, original in streams:
         local = local_streams.get(original)

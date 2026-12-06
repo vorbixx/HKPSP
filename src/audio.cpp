@@ -208,6 +208,11 @@ bool AudioVoices::start(EnemyClip clip, std::uint32_t owner, std::uint32_t rando
     switch (clip)
     {
     case EnemyClip::HeroDash: case EnemyClip::TownLeverHit: gain=centeredAudioGain(1);break;
+    // Knight AudioSource13908 (PlayOneShot volume 1): claw, wings, shade dash; HeroAudioController
+    // wallslide source13874 volume 1, walljump source13901 volume .5.
+    case EnemyClip::HeroMantisClaw: case EnemyClip::HeroWings: gain=centeredAudioGain(1);break;
+    case EnemyClip::HeroWallJump: gain=centeredAudioGain(1,.5f);break;
+    case EnemyClip::HeroWallSlide: case EnemyClip::HeroShadeDash: case EnemyClip::HeroSharpShadow: gain=centeredAudioGain(2);break;
     case EnemyClip::GrimmPickup: gain=.75f;break;
     case EnemyClip::Buzzer: gain = 0.8f; pitch = 1.0f; break;
     case EnemyClip::EnemyDamage:
@@ -304,6 +309,12 @@ void AudioVoices::stopOwner(std::uint32_t owner)
 {
     for (auto& voice : voices_)
         if (voice.active && voice.loop && voice.owner == owner) voice.active = false;
+}
+
+void AudioVoices::stopCustomOwner(std::uint32_t owner)
+{
+    for (auto& voice : voices_)
+        if (voice.active && voice.sourceId && voice.owner == owner) voice.active = false;
 }
 
 void AudioVoices::updatePitch(std::uint32_t owner, float pitch)

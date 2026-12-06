@@ -166,17 +166,38 @@ def source_package(source: Path, scene: str, assets=None) -> tuple[Path, str, st
 def input_key(source: Path, output: Path, scene: str, code: str) -> str:
     art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
     research = source / "_private/research/crossroads-scenes" / scene
-    files = [p for folder in (art, sidecar_root) if folder.is_dir() for p in folder.iterdir() if p.is_file()]
+    # Directory entries carry size and mtime (one scandir per folder instead of a stat per file): the
+    # research folder of a room holds 4-7k files, and rglob + stat cost ~0.8 s per room (2026-11-30).
+    entries = {}
+    for folder in (art, sidecar_root):
+        if folder.is_dir():
+            with os.scandir(folder) as found:
+                for entry in found:
+                    if entry.is_file():
+                        stat = entry.stat()
+                        entries[Path(entry.path).as_posix()] = (stat.st_size, stat.st_mtime_ns)
     if research.is_dir():
-        files += [p for p in research.rglob("*") if p.is_file()]
+        pending = [str(research)]
+        while pending:
+            with os.scandir(pending.pop()) as found:
+                for entry in found:
+                    if entry.is_dir(follow_symlinks=True):
+                        pending.append(entry.path)
+                    elif entry.is_file():
+                        stat = entry.stat()
+                        entries[Path(entry.path).as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    extra = []
     if scene == room.archive_particles.SCENE:
-        files += room.archive_particles.inputs(source)
+        extra += room.archive_particles.inputs(source)
     if scene == room.MATO_SCENE:
-        files += room.mato_inputs(source)
-    digest = hashlib.sha256("\n".join((code, visual, pattern, repr(sorted(sidecars.items())), "")).encode())
-    for path in sorted(set(files)):
+        extra += room.mato_inputs(source)
+    for path in extra:
         stat = path.stat()
-        digest.update("\t".join((path.as_posix(), str(stat.st_size), str(stat.st_mtime_ns))).encode() + b"\n")
+        entries[path.as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    digest = hashlib.sha256("\n".join((code, visual, pattern, repr(sorted(sidecars.items())), "")).encode())
+    for name in sorted(entries):
+        size, mtime = entries[name]
+        digest.update("\t".join((name, str(size), str(mtime))).encode() + b"\n")
     return digest.hexdigest()
 
 
@@ -195,7 +216,20 @@ def cached_manifest(destination: Path, key: str):
     return result
 
 
+def room_source(source: Path, scene: str) -> Path:
+    """This checkout when it converted the room itself, else `source`.
+
+    room.source_root() falls back to the HK3DS checkout when this one has no tutorial-room.bin; the
+    Shaman temple package was then built from HK3DS art of 2026-11-14 without the Bone Gate and the
+    Shamans (user 2026-11-30). A room this checkout converted always wins."""
+    local = room.REPO
+    if source.resolve() != local.resolve() and (local / "_private/converted/scenes" / scene / "art/room-visual.bin").is_file():
+        return local
+    return source
+
+
 def convert_room(source: Path, output: Path, scene: str, key: str):
+    source = room_source(source, scene)
     art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
     destination = output / scene
     destination.mkdir(parents=True, exist_ok=True)
@@ -216,7 +250,7 @@ def convert(source: Path, output: Path, stage: Path, legs=None, rooms=None) -> d
     manifests = {}
     # Validate every input before spending time on any conversion.
     for scene in scenes:
-        art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
+        art, visual, pattern, sidecar_root, sidecars = source_package(room_source(source, scene), scene, output)
         table = room.RoomTable((art / visual).read_bytes())
         for name in sidecars.values():
             if not (sidecar_root / name).is_file():
@@ -227,7 +261,7 @@ def convert(source: Path, output: Path, stage: Path, legs=None, rooms=None) -> d
     code = regen_stamp.code_hash(Path(__file__))
     todo = []
     for scene in scenes:
-        key = input_key(source, output, scene, code)
+        key = input_key(room_source(source, scene), output, scene, code)
         cached = cached_manifest(output / scene, key)
         if cached is None:
             todo.append((scene, key))

@@ -68,7 +68,9 @@ bool Resting::update(const Input& in,Hero& h,const std::vector<RestPoint>& point
         // Original Bench Control: hero = bench transform + Adjust Vector (0, 0.1, 0).
         // The saved anchor stays the bench transform for respawn and bench lookup.
         standPosition_=h.position;sitting=true;h.gravityEnabled=false;h.position={p.position.x,p.position.y+seatAdjustY};
-        h.vitals.health=h.vitals.maxHealth;
+        // HeroController.MaxHealth -> PlayerData.MaxHealth also resets blue masks (MaxHealthKeepBlue exists to keep them).
+        // PlayerData.MaxHealth: health, blockerHits = 4 (Baldur Shell) and UpdateBlueHealth.
+        h.vitals.health=h.vitals.maxHealth;h.vitals.blueHealth=charmBlueHealth(h.charms);h.shellHits=4;
         std::snprintf(saved.benchScene,32,"%s",scene);saved.benchX=p.position.x;saved.benchY=p.position.y;
     }return true;
 }

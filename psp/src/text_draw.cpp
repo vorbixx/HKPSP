@@ -513,8 +513,10 @@ void TextCanvas::focus(const hk3ds::TutorialPrompts& prompts){
 }
 static bool questDialogueBoxOpen(const hk3ds::TutorialSession& game){
     const auto event=game.dialogueQuest().definition().event;
+    // Rooms with their own FSMs (room-fsms.bin, Shaman temple) open the same box from their conversations.
+    // PSP 2026-11-29: without this the hero froze facing up at the Shaman and no dialogue was drawn.
     return game.worldQuestDialogue.visible()&&
-           (game.cityCrest.controlsHero()||
+           (game.roomFsmsDriveDialogue()||game.cityCrest.controlsHero()||
             (game.dialogueQuest().present()&&(game.talkingToTiso||
              event==hk3ds::WorldQuestEvent::Elderbug||event==hk3ds::WorldQuestEvent::Quirrel||
              event==hk3ds::WorldQuestEvent::Seer||event==hk3ds::WorldQuestEvent::Lemm)));

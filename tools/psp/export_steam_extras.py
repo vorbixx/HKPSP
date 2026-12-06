@@ -16,6 +16,7 @@ Job kinds:
 import argparse
 from dataclasses import dataclass, field
 import os
+import re
 import tempfile
 import shutil
 from pathlib import Path
@@ -37,10 +38,12 @@ class Job:
     command: tuple
     scenes: tuple = field(default=())
     port: int = DEFAULT_PORT
+    # Output folders the script only writes from scratch; removed before every run of the job.
+    fresh: tuple = field(default=())
 
 
-def session(name, script, *args, scenes=('Tutorial_01',), port=DEFAULT_PORT):
-    return Job(name, 'session', (script, *args), tuple(scenes), port)
+def session(name, script, *args, scenes=('Tutorial_01',), port=DEFAULT_PORT, fresh=()):
+    return Job(name, 'session', (script, *args), tuple(scenes), port, tuple(fresh))
 
 
 def unitypy(name, script, *args):
@@ -63,7 +66,7 @@ JOBS = (
     session('deepnest-ambient-particles', 'tools/psp/export_deepnest_ambient.py', '--port', '{port}'),
     session('conditional-events', 'tools/extract_conditional_events.py', '--port', '{port}'),
     session('decor-effects', 'tools/extract_decor_effects.py', '--port', '{port}',
-            scenes=('Tutorial_01', 'Menu_Title')),
+            scenes=('Tutorial_01', 'Menu_Title'), fresh=('_private/research/decor-effects',)),
     session('initial-fall', 'tools/extract_initial_fall.py'),
     session('bottom-map', 'tools/extract_map.py'),
     # Greenpath, Fungal Wastes, Ancient Basin and Deepnest map pieces (tools/psp/transcode_map.py).
@@ -75,7 +78,8 @@ JOBS = (
     session('grass-artwork-source', 'tools/psp/export_grass_source.py', '--port', '{port}'),
     session('room-dynamics', 'tools/extract_room_dynamics.py'),
     session('tutorial-borders', 'tools/psp/export_tutorial_borders.py', '--port', '{port}'),
-    session('breakable-owner-effects', 'tools/breakable_owner_effects.py', '--extract', '--port', '{port}'),
+    session('breakable-owner-effects', 'tools/breakable_owner_effects.py', '--extract', '--port', '{port}',
+            fresh=('_private/research/breakable-owner-effects-v2',)),
     # The crumble export reads the breakable owner manifest above.
     session('collapse-crumble', 'tools/extract_room_dynamics.py', '--crumble'),
     *(session(f'decor-research-{group}', 'tools/restore_decor_research.py', '--only', group,
@@ -164,7 +168,7 @@ def link_legacy_inputs(game_data):
     for relative in LEGACY_INPUTS:
         link = ROOT / relative
         # A junction made by another Windows account is an untrusted mount point on Windows 11 24H2
-        # (WinError 448, laptop 2026-11-27): exists() raises or the folder cannot be listed. Recreate
+        # (WinError 448, test PC 2026-11-27): exists() raises or the folder cannot be listed. Recreate
         # only the link for this account; the game files it points at are never touched.
         try:
             if link.exists():
@@ -234,6 +238,16 @@ def run_job(job, python, environment, log):
     # on sys.path for the exporters' sibling imports.
     command = [python, '-E', *(part.replace('{port}', str(job.port)) for part in job.command)]
     print(f'{job.name}: {" ".join(command[2:])}', flush=True)
+    # Issue #8: a folder from v0.2.3 had these jobs stamped with Steam's build 1, so v0.2.4 runs them
+    # again, and both scripts refuse an existing output folder. A rerun therefore starts them clean.
+    research = (ROOT / '_private/research').resolve()
+    for relative in job.fresh:
+        target = ROOT / relative
+        if not target.resolve().is_relative_to(research) or target.resolve() == research:
+            raise ValueError(f'{job.name}: fresh output must be a folder under _private/research: {relative}')
+        if target.exists():
+            shutil.rmtree(target)
+            print(f'{job.name}: removed the previous {relative}', flush=True)
     with log.open('ab') as stream:
         stream.write(f'\n== {job.name}: {" ".join(command[2:])}\n'.encode())
         stream.flush()
@@ -263,7 +277,18 @@ def main(argv=None):
     if unknown:
         raise SystemExit(f'Unknown extra export jobs: {sorted(unknown)}')
     failed = []
-    pending = [job for job in selected if not (stamps / f'{job.name}.ok').is_file()]
+    # A stamp records the game build ID the job exported from. Issue #7: an earlier run in the same
+    # folder, with a Steam manifest saying buildid 1, left sources marked done with build 1, and every
+    # later run failed on them. Stamps of another build (or older plain 'ok' stamps) run again.
+    manifest = ROOT / '_private/original/appmanifest_367520.acf'
+    found = (re.search(r'"buildid"\s+"(\d+)"', manifest.read_text(encoding='utf-8', errors='replace'))
+             if manifest.is_file() else None)
+    stamp_text = f'build {found.group(1) if found else "unknown"}\n'
+
+    def done(job):
+        path = stamps / f'{job.name}.ok'
+        return path.is_file() and path.read_text(encoding='utf-8', errors='replace') == stamp_text
+    pending = [job for job in selected if not done(job)]
     finished = []
     # Group session jobs so each set of scenes is loaded once.
     groups = {}
@@ -275,7 +300,7 @@ def main(argv=None):
             if code:
                 failed.append(job.name)
             else:
-                (stamps / f'{job.name}.ok').write_text('ok\n', encoding='utf-8')
+                (stamps / f'{job.name}.ok').write_text(stamp_text, encoding='utf-8')
             finished.append(job.name)
             print(f'[{len(finished)}/{len(pending)}] {job.name}: {"failed" if code else "finished"}', flush=True)
         if kind == 'session':

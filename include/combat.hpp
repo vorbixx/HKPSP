@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "hero.hpp"
 #include <array>
 #include <cstdint>
@@ -74,6 +75,9 @@ struct EnemyHealth
     bool blocksDirection(Strike direction) const;
     HitOutcome hit(const NailHit& hit, Vitals& heroVitals, const Charms& charms,
                    const AcceptedHit& accepted = {});
+    // ExtraDamageable.RecieveExtraDamage -> HealthManager.ApplyExtraDamage (dung, spores): skipped while invincible
+    // unless Spell Vulnerable; ignores evasion and blocking and grants no Soul.
+    HitOutcome extraDamage(int amount);
 };
 struct CombatObject
 {
@@ -128,17 +132,46 @@ struct CombatTrace
 };
 // Read-only diagnostic AABBs of the registered geometry; never mutates contacts.
 std::size_t copyDiagnosticBounds(const CombatObject*,std::size_t,Rect*,std::size_t);
+// Thorns of Agony: is (x, y), relative to the Thorn Hit origin, inside one of the four Thorn Hit fans?
+bool insideThornFans(float x,float y);
 class CombatScene
 {
     friend struct SimulationStateHash;
 public:
     // A native room capacity, not an observed Hollow Knight limit. No allocations
     // occur during contacts; oversized rooms are rejected, never truncated.
-    static constexpr std::size_t capacity = 128;
+    static constexpr std::size_t capacity = pools::combatObjects;
     bool bind(CombatObject* objects, std::size_t count, const NailBank* bank);
     void update(const Hero& hero, float dt);
     void fixedUpdate(Hero& hero);
     void charmEffects(Hero& hero,float dt);
+    // Glowing Womb: Charm Effects / Hatchling Spawn (every 4 s, 8 Soul, at most 4) and each Knight Hatchling's
+    // KnightHatchling (C#, decompiled 2026-12-02): hatch fling, Follow (DoChase + DoBuzz), Tele, Attack within the
+    // 10.99 Enemy Range, DamageEnemies 9 (+5 with Fury) on its .39 Damager, HIT LANDED -> Burst -> recycle.
+    // Runs once per physics step.
+    void hatchlingsFixedUpdate(Hero& hero,float dt,const World& world);
+    // Defender's Crest: Charm Effects / Dung (Emit Pause .5 s, then SpawnObjectFromGlobalPoolOverTime every .75 s)
+    // spawns a Knight Dung Trail at the hero: trigger circle r 2.25 for 1.1 s whose DamageEffectTicker deals Dung
+    // extra damage (1) every .3 s to each enemy inside, at most once per frame per enemy. Runs per frame.
+    void dungTrails(const Hero& hero,float dt);
+    struct DungTrail { bool active=false; Vec2 position{}; float age=0,tick=0; };
+    static constexpr unsigned dungTrailMax=4;
+    const std::array<DungTrail,dungTrailMax>& trails() const { return dungTrails_; }
+    // A Knight Dung Trail from the Knight's Dung / Control FSM (hero.charmFsms); the native timer then stays off.
+    void spawnDungTrail(Vec2 at){for(auto& d:dungTrails_)if(!d.active){d=DungTrail{};d.active=true;d.position=at;break;}}
+    struct Hatchling {
+        bool active=false;
+        int state=0,lastState=0;   // KnightHatchling.State: 0 None, 1 Follow, 2 Tele, 3 Attack; 10 hatching, 11 tele end, 12 exploding
+        Vec2 position{},velocity{},offset{};
+        float timer=0,targetRadius=0,awayTimer=0,startX=0,startY=0,accelX=0,accelY=0,waitTime=0;
+        int target=-1,damage=0;
+        bool solid=true;           // Terrain Detector collider (off while teleporting)
+    };
+    static constexpr unsigned hatchlingMax=4;
+    const std::array<Hatchling,hatchlingMax>& hatchlings() const { return hatchlings_; }
+    unsigned hatchlingCount() const;
+    // A Knight Hatchling from Charm Effects / Hatchling Spawn (hero.charmFsms); the native 4 s timer then stays off.
+    void spawnHatchling(Vec2 at);
     // A projectile may pierce distinct targets, but each health owner is hit once.
     void spellHit(Rect sweptBounds, Strike direction, std::array<bool,capacity>& hit, Hero& hero, int damage);
     void superDashHit(Hero& hero);
@@ -165,6 +198,11 @@ private:
     CombatObject* objects_ = nullptr;
     unsigned observedThorns_=0;
     float hatchlingTime_=0;
+    std::array<Hatchling,hatchlingMax> hatchlings_{};
+    std::array<DungTrail,dungTrailMax> dungTrails_{};
+    float dungEmit_=0;bool dungEquipped_=false;
+    std::uint32_t hatchlingRandom_=0x9e3779b9u;  // Unity RNG draws are not replicated (docs/approximations.md)
+    float hatchRandom(float lo,float hi);
     std::size_t count_ = 0;
     const NailBank* bank_ = nullptr;
     std::array<std::array<bool,capacity>,nailVariantCount> sent_{};

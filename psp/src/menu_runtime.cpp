@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include "boot_steps.hpp"
 
 namespace hkpsp {
 void MenuRuntime::loadInput(const std::string& path){
@@ -40,11 +41,12 @@ struct Widget {float u,v,width,height;};
 constexpr Widget headingFleur{24,0,184,16},profileFrame{0,28,254,27},
     profileSelection{0,55,254,35},pauseTop{0,92,107,31},pauseBottom{112,92,76,17},
     audioHandle{192,92,15,32};
-void widget(DrawList& list,unsigned page,Widget art,float left,float top){
+void widget(DrawList& list,unsigned page,Widget art,float left,float top,float alpha=1.f){
     Quad quad;quad.page=page;
     quad.u0=art.u;quad.v0=art.v;quad.u1=art.u+art.width;quad.v1=art.v+art.height;
     const float right=left+art.width,bottom=top+art.height;
     quad.positions={{{left,top},{right,top},{right,bottom},{left,bottom}}};
+    quad.rgba[3]=alpha;
     quad.order=list.nextOrder();list.quads.push_back(quad);
 }
 }
@@ -92,9 +94,29 @@ void row(DrawList& list,unsigned page,Canvas canvas,const char* label,float y,bo
 }
 struct SlotSummary {
     const char* area=nullptr;
-    unsigned geo=0,masks=0;
+    unsigned geo=0,masks=0,playTicks=0;
 };
 using Slots=std::array<SlotSummary,hk3ds::saveSlotCount>;
+constexpr unsigned profilePage=4;
+void savedSlot(DrawList& list,Canvas canvas,const SlotSummary& slot,float y,std::uint32_t color){
+    const float band=!std::strcmp(slot.area,"King's Pass")?0.f:!std::strcmp(slot.area,"Greenpath")?32.f:
+                     !std::strcmp(slot.area,"Dirtmouth")?96.f:64.f;
+    widget(list,profilePage,{0,band,184,29},129,y+3);
+    widget(list,profilePage,{216,0,27,17},97,y+6);
+    widget(list,profilePage,{192,0,20,20},98,y+7);
+    for(unsigned mask=0;mask<slot.masks;++mask)
+        widget(list,profilePage,{192,24,6,8},125.f+8.f*mask,y+7);
+    widget(list,profilePage,{204,24,8,8},125,y+23);
+    char geo[12],time[24];
+    const auto minutes=slot.playTicks/3600;
+    if(minutes>=60)std::snprintf(time,sizeof(time),"%uh %um",minutes/60,minutes%60);
+    else std::snprintf(time,sizeof(time),"%um",minutes);
+    std::snprintf(geo,sizeof(geo),"%u",slot.geo);
+    constexpr auto size=Size::Compact;
+    canvas.text(canvas.user,geo,136,y+21,size,color);
+    canvas.text(canvas.user,slot.area,312-canvas.measure(canvas.user,slot.area,size),y+10,size,color);
+    canvas.text(canvas.user,time,312-canvas.measure(canvas.user,time,size),y+22,size,color);
+}
 void appendTitleMenu(DrawList& list,const MenuState& state,Canvas canvas,const Slots& slots){
     using Page=hk3ds::TitlePage;
     const auto selected=state.title.navigation.selected;
@@ -112,8 +134,9 @@ void appendTitleMenu(DrawList& list,const MenuState& state,Canvas canvas,const S
             const float y=61.f+i*41.f;
             const bool focused=!clearing&&i==selected;
             const auto color=focused?white:secondary;
+            if(focused)widget(list,0,profileSelection,65,y,.45f);
+            if(slot.area&&!(clearing&&i==state.title.selectedSlot))savedSlot(list,canvas,slot,y,color);
             if(focused){
-                widget(list,0,profileSelection,65,y);
                 appendMenuArrow(list,0,39,y+11,false);
                 appendMenuArrow(list,0,325,y+11,true);
             }
@@ -136,12 +159,8 @@ void appendTitleMenu(DrawList& list,const MenuState& state,Canvas canvas,const S
             char number[4];
             std::snprintf(number,sizeof(number),"%u.",i+1);
             canvas.text(canvas.user,number,76,y+12,Size::Heading,color);
-            canvas.text(canvas.user,slot.area?slot.area:"New Game",104,y+12,Size::Heading,color);
-            if(slot.area&&focused){
-                char detail[64];
-                std::snprintf(detail,sizeof(detail),"%u Geo    %u Masks",slot.geo,slot.masks);
-                centered(canvas,detail,230,Size::Compact,secondary);
-            }
+            if(!slot.area)canvas.text(canvas.user,"New Game",104,y+12,Size::Heading,color);
+            else if(focused)canvas.text(canvas.user,"Clear Save",365,y+12,Size::Compact,white);
         }
         row(list,0,canvas,"Back",250,!clearing&&selected==slots.size());
     }else{
@@ -241,7 +260,7 @@ bool presentTitle(Platform& platform,MenuRuntime& menus,unsigned frames){
         auto saved=std::make_unique<hk3ds::TutorialSave>();
         occupied[slot]=!path.empty()&&saved->load(path.c_str());
         if(occupied[slot])slots[slot]={hk3ds::saveAreaName(saved->scene),saved->geo,
-                                     5u+unsigned(saved->collectibles.maskShards/4)};
+                                     5u+unsigned(saved->collectibles.maskShards/4),saved->playTicks};
     }
     loadGameText(platform);  // Checks the data format before any other data file.
     std::vector<Texture> textures;
@@ -249,6 +268,7 @@ bool presentTitle(Platform& platform,MenuRuntime& menus,unsigned frames){
     textures.push_back(readTexture(platform.path("title-background.hpt")));
     textures.push_back(readTexture(platform.path("title-logo.hpt")));
     textures.push_back(readTexture(platform.path("title-mote.hpt")));
+    textures.push_back(readTexture(platform.path("title-profiles.hpt")));
     const auto fonts=readFonts(platform.path("fonts.bin"));
     const auto fontPage=unsigned(textures.size());
     for(unsigned i=0;i<fonts.pageCount;++i){
@@ -293,7 +313,7 @@ bool presentTitle(Platform& platform,MenuRuntime& menus,unsigned frames){
         appendTitleMotes(list,3,float(menus.presented-firstTitleFrame)/30.f);
         if(menus.state.title.page==hk3ds::TitlePage::Title)image(2,90,24,300,123,1);
         appendTitleMenu(list,action==MenuState::Action::StartGame?previous:menus.state,text.canvas(),slots);
-        platform.beginFrame();platform.submit(list);platform.endFrame();++menus.presented;
+        platform.beginFrame();platform.submit(list);platform.endFrame();++menus.presented;bootFirstFrame();
         if(action==MenuState::Action::StartGame){platform.releaseRoomAssets(0);return true;}
     }
     platform.releaseRoomAssets(0);return false;

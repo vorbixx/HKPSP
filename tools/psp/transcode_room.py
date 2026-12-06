@@ -36,6 +36,8 @@ import math
 import os
 import re
 import struct
+
+import numpy as np
 import sys
 from array import array
 from pathlib import Path
@@ -186,26 +188,39 @@ _ENC = [round(255 * ((x / _ENC_STEPS) * 12.92 if x / _ENC_STEPS <= 0.0031308
                      else 1.055 * (x / _ENC_STEPS) ** (1 / 2.4) - 0.055)) for x in range(_ENC_STEPS + 1)]
 
 
+_LIN_NP = np.array(_LIN, dtype=np.float64)
+_ENC_NP = np.array(_ENC, dtype=np.uint8)
+
+
+def _pixels(image):
+    return np.frombuffer(image.tobytes(), dtype=np.uint8).reshape(-1, 4)
+
+
+def _floats(image):
+    return np.frombuffer(image.tobytes(), dtype=np.float32).astype(np.float64)
+
+
 def resample(Image, crop, size):
     """Area downscale in linear light on premultiplied alpha; returns RGBA image."""
     if crop.size == size:
         return crop
-    data = crop.tobytes()
-    alpha = array("f", (a / 255 for a in data[3::4]))
-    channels = []
-    for c in range(3):
-        lin = array("f", (_LIN[v] * a for v, a in zip(data[c::4], alpha)))
-        channels.append(Image.frombytes("F", crop.size, lin.tobytes()).resize(size, Image.BOX))
-    a_img = Image.frombytes("F", crop.size, alpha.tobytes()).resize(size, Image.BOX)
-    a_out = array("f", a_img.tobytes())
-    out = bytearray(4 * size[0] * size[1])
+    # numpy keeps the scalar loop's arithmetic: float32 planes, float64 maths, round half to even
+    # (2026-11-29: the Python loops were a third of a room package on a 2-core Colab).
+    data = _pixels(crop)
+    alpha = (data[:, 3] / 255).astype(np.float32)
+    a64 = alpha.astype(np.float64)
+    channels = [Image.frombytes("F", crop.size, (_LIN_NP[data[:, c]] * a64).astype(np.float32).tobytes())
+                .resize(size, Image.BOX) for c in range(3)]
+    a_out = _floats(Image.frombytes("F", crop.size, alpha.tobytes()).resize(size, Image.BOX))
+    out = np.zeros((size[0] * size[1], 4), dtype=np.uint8)
+    covered = a_out > 1e-6
     for c, img in enumerate(channels):
-        values = array("f", img.tobytes())
-        for i, (p, a) in enumerate(zip(values, a_out)):
-            out[4 * i + c] = _ENC[min(_ENC_STEPS, max(0, round(p / a * _ENC_STEPS)))] if a > 1e-6 else 0
-    for i, a in enumerate(a_out):
-        out[4 * i + 3] = min(255, max(0, round(a * 255)))
-    return Image.frombytes("RGBA", size, bytes(out))
+        values = _floats(img)
+        step = np.zeros_like(values)
+        step[covered] = np.rint(values[covered] / a_out[covered] * _ENC_STEPS)
+        out[:, c] = np.where(covered, _ENC_NP[np.clip(step, 0, _ENC_STEPS).astype(np.int64)], 0)
+    out[:, 3] = np.clip(np.rint(a_out * 255), 0, 255).astype(np.uint8)
+    return Image.frombytes("RGBA", size, out.tobytes())
 
 
 def blur_side(sprite, v, split):
@@ -265,26 +280,80 @@ def behind_factors(table, focal, swaps, transforms, scale_max, scaled):
 
 def gamma_channels(Image, image):
     """Floating premultiplied sRGB, avoiding coloured transparent fringes."""
-    data = image.tobytes()
-    alpha = array("f", (a / 255 for a in data[3::4]))
-    return [Image.frombytes("F", image.size, array("f", (v * a for v, a in
-            zip(data[c::4], alpha))).tobytes()) for c in range(3)] + [
-                Image.frombytes("F", image.size, array("f", (255 * a for a in alpha)).tobytes())]
+    data = _pixels(image)
+    alpha = (data[:, 3] / 255).astype(np.float32).astype(np.float64)
+    return [Image.frombytes("F", image.size, (data[:, c] * alpha).astype(np.float32).tobytes())
+            for c in range(3)] + [Image.frombytes("F", image.size, (255 * alpha).astype(np.float32).tobytes())]
 
 
 def gamma_image(Image, channels):
-    values = [array("f", ch.tobytes()) for ch in channels]
-    out = bytearray(4 * len(values[0]))
-    for i, alpha in enumerate(values[3]):
-        out[4*i+3] = min(255, max(0, round(alpha)))
-        if alpha > 1e-6:
-            for c in range(3):
-                out[4*i+c] = min(255, max(0, round(values[c][i] * 255 / alpha)))
-    return Image.frombytes("RGBA", channels[0].size, bytes(out))
+    values = [_floats(ch) for ch in channels]
+    alpha = values[3]
+    out = np.zeros((len(alpha), 4), dtype=np.uint8)
+    out[:, 3] = np.clip(np.rint(alpha), 0, 255).astype(np.uint8)
+    covered = alpha > 1e-6
+    for c in range(3):
+        level = np.zeros_like(alpha)
+        level[covered] = np.rint(values[c][covered] * 255 / alpha[covered])
+        out[:, c] = np.clip(level, 0, 255).astype(np.uint8)
+    return Image.frombytes("RGBA", channels[0].size, out.tobytes())
 
 
 def gamma_resize(Image, image, size, method):
     return gamma_image(Image, [ch.resize(size, method) for ch in gamma_channels(Image, image)])
+
+
+def _bilinear_shift(plane, delta, axis):
+    """PIL transform(AFFINE (1,0,d,0,1,0) or (1,0,0,0,1,d), BILINEAR, fillcolor=0) of a float32 plane.
+
+    Same arithmetic as PIL's Geometry.c: sample centre x+0.5+d, outside [0, n) is 0, edge texels clamp,
+    float64 interpolation stored as float32. 2026-11-30: identical bytes on 43 blur calls of 3 rooms,
+    2.5x faster than 20 PIL transforms + ImageMath per sprite (blur was up to 58% of a room package)."""
+    n = plane.shape[axis]
+    pos = np.arange(n, dtype=np.float64) + 0.5 + delta
+    valid = (pos >= 0.0) & (pos < n)
+    p = pos - 0.5
+    i = np.floor(p)
+    f = p - i
+    i = i.astype(np.int64)
+    i0 = np.clip(i, 0, n - 1)
+    i1 = np.clip(i + 1, 0, n - 1)
+    if axis == 1:
+        lo = plane[:, i0].astype(np.float64)
+        hi = plane[:, i1].astype(np.float64)
+        v = lo + (hi - lo) * f[None, :]
+        v[:, ~valid] = 0.0
+    else:
+        lo = plane[i0, :].astype(np.float64)
+        hi = plane[i1, :].astype(np.float64)
+        v = lo + (hi - lo) * f[:, None]
+        v[~valid, :] = 0.0
+    return v.astype(np.float32)
+
+
+def _shift_plan(n, delta):
+    """Sample indices, fractions and the valid mask of _bilinear_shift for one length and offset."""
+    pos = np.arange(n, dtype=np.float64) + 0.5 + delta
+    valid = (pos >= 0.0) & (pos < n)
+    p = pos - 0.5
+    i = np.floor(p)
+    f = p - i
+    i = i.astype(np.int64)
+    return np.clip(i, 0, n - 1), np.clip(i + 1, 0, n - 1), f, ~valid
+
+
+def _apply_shift(wide, plan, axis):
+    """_bilinear_shift of a plane already widened to float64, with a precomputed _shift_plan."""
+    i0, i1, f, invalid = plan
+    if axis == 1:
+        lo = wide[:, i0]
+        v = lo + (wide[:, i1] - lo) * f[None, :]
+        v[:, invalid] = 0.0
+    else:
+        lo = wide[i0, :]
+        v = lo + (wide[i1, :] - lo) * f[:, None]
+        v[invalid, :] = 0.0
+    return v.astype(np.float32)
 
 
 def bake_blur(Image, crop, sprite, factor):
@@ -293,25 +362,33 @@ def bake_blur(Image, crop, sprite, factor):
     [H] Constant density per sprite approximates perspective/animated scale.
     Geometry expands symmetrically; the asymmetric kernel's drift is retained.
     """
-    from PIL import ImageMath
     spacing = tuple(BLUR_PSP_SPACING / f for f in factor)
     margin = tuple(math.ceil(2 * max(map(abs, BLUR_OFFSETS)) * step) + 2 for step in spacing)
     mx, my = margin
     padded = Image.new("RGBA", (crop.width + 2*mx, crop.height + 2*my))
     padded.paste(crop, (mx, my))
-    channels = gamma_channels(Image, padded)
+    w, h = padded.size
+    planes = [np.frombuffer(ch.tobytes(), dtype=np.float32).reshape(h, w)
+              for ch in gamma_channels(Image, padded)]
+    weights = [np.float32(x) for x in BLUR_WEIGHTS]
     for axis in (0, 1, 0, 1):
-        for c, channel in enumerate(channels):
-            samples = {}
-            for k, (offset, weight) in enumerate(zip(BLUR_OFFSETS, BLUR_WEIGHTS)):
-                delta = offset * spacing[axis]
-                # Unity UV Y runs opposite sprite-image Y; keep the source asymmetry.
-                dx, dy = (delta, 0) if axis == 0 else (0, -delta)
-                samples[f"s{k}"] = channel.transform(channel.size, Image.Transform.AFFINE,
-                    (1, 0, dx, 0, 1, dy), Image.Resampling.BILINEAR, fillcolor=0)
-                samples[f"w{k}"] = weight
-            channels[c] = ImageMath.unsafe_eval("s0*w0+s1*w1+s2*w2+s3*w3+s4*w4", **samples)
-    channels[:3] = [ImageMath.unsafe_eval("c*v", c=c, v=1+BLUR_VIBRANCE) for c in channels[:3]]
+        # Unity UV Y runs opposite sprite-image Y; keep the source asymmetry.
+        # 2026-12-02: the sample positions depend only on the pass, so they are computed once per pass,
+        # and each plane is widened to float64 once instead of twice per tap; same arithmetic as
+        # _bilinear_shift (float32 -> float64 is exact), so the bytes do not change.
+        plans = [_shift_plan(w if axis == 0 else h, offset * spacing[axis] if axis == 0 else -offset * spacing[axis])
+                 for offset in BLUR_OFFSETS]
+        shift_axis = 1 if axis == 0 else 0
+        for c, plane in enumerate(planes):
+            wide = plane.astype(np.float64)
+            total = None
+            for plan, weight in zip(plans, weights):
+                term = _apply_shift(wide, plan, shift_axis) * weight
+                total = term if total is None else total + term
+            planes[c] = total
+    vibrance = np.float32(1 + BLUR_VIBRANCE)
+    planes[:3] = [p * vibrance for p in planes[:3]]
+    channels = [Image.frombytes("F", (w, h), np.ascontiguousarray(p, dtype=np.float32).tobytes()) for p in planes]
     full = gamma_image(Image, channels)
     full = resample(Image, full, target_size(full.width, full.height, factor))
     chosen, scale, psnr = full, 1, 99.0
@@ -422,12 +499,10 @@ def hpt1(width: int, height: int, palette_rgba: bytes, indices: bytes) -> bytes:
 
 
 def premultiplied_psnr(a: bytes, b: bytes) -> float:
-    total = 0
-    for i in range(0, len(a), 4):
-        aa, ab = a[i + 3], b[i + 3]
-        total += (aa - ab) ** 2
-        for c in range(3):
-            total += ((a[i + c] * aa - b[i + c] * ab) / 255) ** 2
+    pa = np.frombuffer(a, dtype=np.uint8).reshape(-1, 4).astype(np.int64)
+    pb = np.frombuffer(b, dtype=np.uint8).reshape(-1, 4).astype(np.int64)
+    colour = pa[:, :3] * pa[:, 3:] - pb[:, :3] * pb[:, 3:]
+    total = int(((pa[:, 3] - pb[:, 3]) ** 2).sum()) + int((colour * colour).sum()) / (255 * 255)
     mse = total / len(a)
     return 99.0 if mse == 0 else 10 * math.log10(255 * 255 / mse)
 
@@ -446,94 +521,76 @@ def quantize_page(Image, image):
     hidden RGB never consumes palette entries. All work is offline.
     """
     weights = (2, 3, 1, 2)  # gamma-space luminance emphasis plus alpha coverage
+    # 2026-11-30: whole-array numpy with the same integer sums, split order and ties as the per-colour loops
+    # (identical pages on 16 pages of 3 rooms); a key r<<24|g<<16|b<<8|a sorts like the (r, g, b, a) tuples.
+    pixels = np.frombuffer(image.tobytes(), dtype='<u4')
+    keys, counts = np.unique(pixels, return_counts=True)
+    rgba = np.stack([(keys >> s) & 255 for s in (0, 8, 16, 24)], axis=1).astype(np.int64)
+    alpha = rgba[:, 3:4]
+    pre = np.concatenate([(rgba[:, :3] * alpha + 127) // 255, alpha], axis=1)
+    packed = (pre[:, 0] << 24) | (pre[:, 1] << 16) | (pre[:, 2] << 8) | pre[:, 3]
+    shown = pre[:, 3] > 0
+    point_keys, inverse = np.unique(packed[shown], return_inverse=True)
+    mass_array = np.zeros(len(point_keys), dtype=np.int64)
+    np.add.at(mass_array, inverse.ravel(), counts[shown].astype(np.int64))
+    point_array = np.stack([(point_keys >> s) & 255 for s in (24, 16, 8, 0)], axis=1).astype(np.int64)
 
-    def premul(c):
-        r, g, b, a = c
-        return ((r*a+127)//255, (g*a+127)//255, (b*a+127)//255, a)
-
-    colours = image.getcolors(image.width * image.height)
-    histogram = {}
-    for count, colour in colours:
-        p = premul(colour)
-        if p[3]:
-            histogram[p] = histogram.get(p, 0) + count
-    points = sorted(histogram)
-
-    def box(ids):
-        count = sum(histogram[points[i]] for i in ids)
-        sums = [sum(points[i][c] * histogram[points[i]] for i in ids) for c in range(4)]
-        variance = [weights[c] * (sum(points[i][c]**2 * histogram[points[i]] for i in ids)
-                                 - sums[c]**2 / count) for c in range(4)]
+    def box(sel):
+        pts, mass = point_array[sel], mass_array[sel]
+        count = int(mass.sum())
+        sums = [int(v) for v in (pts * mass[:, None]).sum(axis=0)]
+        squares = [int(v) for v in (pts * pts * mass[:, None]).sum(axis=0)]
+        variance = [weights[c] * (squares[c] - sums[c]**2 / count) for c in range(4)]
         return sum(variance), max(range(4), key=lambda c: variance[c]), count, sums
 
     boxes, heap = {}, []
-    def add(ids):
+    def add(sel):
         serial = len(boxes)
-        stats = box(ids)
-        boxes[serial] = (ids, stats)
-        if len(ids) > 1:
+        stats = box(sel)
+        boxes[serial] = (sel, stats)
+        if len(sel) > 1:
             heapq.heappush(heap, (-stats[0], serial))
 
-    if points:
-        add(list(range(len(points))))
+    if len(point_keys):
+        add(np.arange(len(point_keys), dtype=np.int64))
     leaves = set(boxes)
     while len(leaves) < 255 and heap:
         _, serial = heapq.heappop(heap)
-        ids, (_, axis, count, _) = boxes[serial]
-        ids = sorted(ids, key=lambda i: (points[i][axis], points[i]))
-        mass, split = 0, 1
-        for split in range(1, len(ids)):
-            mass += histogram[points[ids[split-1]]]
-            if mass * 2 >= count:
-                break
+        sel, (_, axis, count, _) = boxes[serial]
+        sel = sel[np.lexsort((sel, point_array[sel, axis]))]
+        mass = np.cumsum(mass_array[sel[:-1]])
+        hit = np.flatnonzero(mass * 2 >= count)
+        split = int(hit[0]) + 1 if len(hit) else len(sel) - 1
         leaves.remove(serial)
-        for part in (ids[:split], ids[split:]):
+        for part in (sel[:split], sel[split:]):
             add(part)
             leaves.add(len(boxes)-1)
     palette = [(0, 0, 0, 0)]  # exact transparent padding, including empty pages
     for serial in sorted(leaves):
         _, (_, _, count, sums) = boxes[serial]
-        alpha = max(1, round(sums[3] / count))
+        alpha_out = max(1, round(sums[3] / count))
         palette.append(tuple(min(255, max(0, round(sums[c] * 255 / sums[3])))
-                             for c in range(3)) + (alpha,))
-    encoded = [premul(c) for c in palette]
+                             for c in range(3)) + (alpha_out,))
+    encoded = [((r*a+127)//255, (g*a+127)//255, (b*a+127)//255, a) for r, g, b, a in palette]
 
-    def tree(ids):
-        if not ids:
-            return None
-        axis = max(range(4), key=lambda c: weights[c] *
-                   (max(encoded[i][c] for i in ids)-min(encoded[i][c] for i in ids))**2)
-        ids = sorted(ids, key=lambda i: (encoded[i][axis], i))
-        middle = len(ids)//2
-        return ids[middle], axis, tree(ids[:middle]), tree(ids[middle+1:])
-
-    search = tree(list(range(len(palette))))
-    def nearest(p):
-        best, distance = 0, float('inf')
-        def visit(node):
-            nonlocal best, distance
-            if node is None:
-                return
-            i, axis, left, right = node
-            q = encoded[i]
-            d = sum(w*(x-y)**2 for w, x, y in zip(weights, p, q))
-            if d < distance or (d == distance and i < best):
-                best, distance = i, d
-            delta = p[axis]-q[axis]
-            near, far = (left, right) if delta < 0 else (right, left)
-            visit(near)
-            if weights[axis]*delta*delta <= distance:
-                visit(far)
-        visit(search)
-        return best
-
-    indices = {p: nearest(p) for p in [(0, 0, 0, 0), *points]}
-    mapping = {bytes(c): indices[premul(c)] for _, c in colours}
-    data = image.tobytes()
+    queries = np.concatenate([np.zeros((1, 4), dtype=np.int64), point_array])
+    table = np.array(encoded, dtype=np.int64)
+    w = np.array(weights, dtype=np.int64)
+    # sum w*(q-t)^2 = sum w*q^2 + (sum w*t^2 - 2*(w*q).t): the first term is the same for every palette
+    # entry, so the argmin (first index on ties) only needs the rest, one matrix product per chunk. All
+    # terms are integers below 2**21, exact in float64, so the choice is the same as the integer form.
+    table_cost = (table * table * w).sum(axis=1).astype(np.float64)
+    table_t = table.T.astype(np.float64)
+    best = np.empty(len(queries), dtype=np.int64)
+    for start in range(0, len(queries), 4096):
+        q = (queries[start:start + 4096] * w).astype(np.float64)
+        best[start:start + 4096] = (table_cost - 2.0 * (q @ table_t)).argmin(axis=1)
+    values = np.full(len(keys), best[0], dtype=np.int64)
+    values[shown] = best[1 + inverse.ravel()]
     quant = Image.frombytes('P', image.size,
-                            bytes(mapping[data[i:i+4]] for i in range(0, len(data), 4)))
-    rgba = bytes(v for c in palette for v in c)
-    quant.putpalette(rgba + bytes(1024-len(rgba)), rawmode='RGBA')
+                            values.astype(np.uint8)[np.searchsorted(keys, pixels)].tobytes())
+    raw = bytes(v for c in palette for v in c)
+    quant.putpalette(raw + bytes(1024-len(raw)), rawmode='RGBA')
     return quant
 
 
@@ -830,14 +887,29 @@ def white_wave_owners(research: Path | None, scene: str, owners) -> set[int]:
     scene_dir = research / scene / "visuals" if research is not None else None
     if scene_dir is None or not scene_dir.is_dir():
         return set()
-    levels = {m.group(1) for p in scene_dir.glob("level*-*.json")
-              if (m := re.fullmatch(r"level(\d+)-\d+\.json", p.name))}
+    # os.scandir instead of Path.glob, and a byte search before json.loads: a room has ~1500 owner dumps
+    # and only White Wave ones need parsing (2026-12-01: 2.8 s of 19 s warm, 8 s cold, on 4 rooms).
+    with os.scandir(scene_dir) as entries:
+        levels = {m.group(1) for e in entries if (m := re.fullmatch(r"level(\d+)-\d+\.json", e.name))}
     if len(levels) != 1:
         raise ValueError(f"{scene}: expected one level prefix in {scene_dir}, found {sorted(levels)}")
     level, = levels
     hidden = set()
+    needle = WHITE_WAVE.encode()
+    # 2026-12-02: the route export indexes which dumps mention White Wave (tools/psp/white_wave_index.py);
+    # with a valid index only those are read, the rest cannot pass the byte test below anyway.
+    import white_wave_index
+    indexed = white_wave_index.candidates(scene_dir)
     for owner in sorted(set(owners)):
-        game_object = _object_dump(scene_dir, level, owner)
+        if indexed is not None and f"level{level}-{owner}.json" not in indexed:
+            continue
+        try:
+            data = (scene_dir / f"level{level}-{owner}.json").read_bytes()
+        except FileNotFoundError:
+            continue
+        if needle not in data:
+            continue
+        game_object = json.loads(data)
         if not game_object or game_object.get("m_Name") != WHITE_WAVE:
             continue
         parent_name = None

@@ -366,7 +366,9 @@ void appendSpirits(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page
     for(const auto& spirit:g.simulation.spirits.actors)appendSpiritProjectile(list,bank,page,spirit,time,camera);
     // Snail Shaman beside the Vengeful Spirit pickup (Shaman Meeting transform).
     const auto& pickup=g.abilityPickup;
-    if(pickup.kind==hk3ds::AbilityPickup::Kind::Spirit&&pickup.available){
+    // In a room on its own FSMs the Shaman Meeting object (npc_control, Check Active: DestroySelf after the spell) is the
+    // Shaman; this hand-made copy stayed after the spell and the gate (user 2026-12-02: a second Shaman at the meeting spot).
+    if(g.spellShamanActor()){
         if(const auto* clip=bank.find("Shaman Idle")){
             hk3ds::AnimationPlayer player;player.play(clip);player.advance(pickup.seconds);
             ActorPose pose;pose.position=pickup.position;pose.depth=.01f;

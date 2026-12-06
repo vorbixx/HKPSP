@@ -53,6 +53,9 @@ void retag(const void* pointer,Category category){
     if(h->category==untracked)return;
     live[h->category]-=h->charged;h->category=unsigned(category);add(h->category,h->charged);
 }
+// Return address of the failing operator new (2026-12-03: an unexplained 5.5 MB request on the PSP-1000).
+// Written relative to recordFailure so `nm` on the unrelocated PRX ELF names the caller.
+const void* volatile pendingCaller=nullptr;
 void recordFailure(std::size_t requested){
     failureSize=requested;failureHeap=static_cast<std::size_t>(mallinfo().uordblks);
     failureFree=static_cast<unsigned>(sceKernelMaxFreeMemSize());failed=true;
@@ -60,10 +63,25 @@ void recordFailure(std::size_t requested){
     char path[320],text[256];
     std::snprintf(path,sizeof path,"%s/error.txt",outputDirectory);
     const int length=std::snprintf(text,sizeof text,
-        "hkpsp: allocation failed\ncategory=unknown\nrequested_bytes=%u\nheap_used_bytes=%u\nmax_free_block_bytes=%u\n",
-        unsigned(failureSize),unsigned(failureHeap),failureFree);
+        "hkpsp: allocation failed\ncategory=unknown\nrequested_bytes=%u\nheap_used_bytes=%u\nmax_free_block_bytes=%u\n"
+        "caller_minus_record_failure=%d\n",
+        unsigned(failureSize),unsigned(failureHeap),failureFree,
+        int(reinterpret_cast<std::intptr_t>(pendingCaller)-reinterpret_cast<std::intptr_t>(&recordFailure)));
     const int fd=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
     if(fd>=0){sceIoWrite(fd,text,length);sceIoClose(fd);}
+    // Stack words that look like code addresses (within 8 MiB of this function), as offsets from
+    // recordFailure: addr2line on the PRX ELF gives the call chain that requested the failing block.
+    const auto* sp=static_cast<const unsigned*>(__builtin_frame_address(0));
+    const std::intptr_t anchor=reinterpret_cast<std::intptr_t>(&recordFailure);
+    char stack[2048];int used=0;
+    for(unsigned i=0;i<2048&&used<int(sizeof stack)-24;++i){
+        const std::intptr_t delta=std::intptr_t(sp[i])-anchor;
+        if((sp[i]&3)==0&&delta>-0x800000&&delta<0x800000)
+            used+=std::snprintf(stack+used,sizeof stack-used,"%u %d%c",i,int(delta),10);
+    }
+    std::snprintf(path,sizeof path,"%s/stack.txt",outputDirectory);
+    const int sfd=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
+    if(sfd>=0){sceIoWrite(sfd,stack,used);sceIoClose(sfd);}
 }
 void allocationHandler(){recordFailure(pendingSize);throw std::bad_alloc();}
 
@@ -94,6 +112,10 @@ std::size_t probeTotal(){
 }
 
 std::size_t heapUsed(){return static_cast<std::size_t>(mallinfo().uordblks);}
+}
+std::size_t largestFreeBlock(){return probeHeap();}
+std::size_t heapUsedBytes(){return heapUsed();}
+namespace {
 
 class ReportedPlatform final:public Platform {
     Platform& platform;const char* output;bool report;
@@ -177,6 +199,7 @@ public:
     std::string audioOutput()const override{return platform.audioOutput();}
     bool audioDiagnostics()const override{return platform.audioDiagnostics();}
     const RenderPose* renderPose()const override{return platform.renderPose();}
+    const RenderPose* startPose()const override{return platform.startPose();}
     bool roomGeEnabled()const override{return platform.roomGeEnabled();}
     std::string sceneRoot()const override{return platform.sceneRoot();}
     std::string sceneEnemyRoot()const override{return platform.sceneEnemyRoot();}
@@ -386,17 +409,19 @@ std::string failureText(const std::exception& error){
         text+="heap_used_bytes="+std::to_string(failed?failureHeap:heapUsed())+"\n";
         text+="max_free_block_bytes="+std::to_string(failed?failureFree:static_cast<unsigned>(sceKernelMaxFreeMemSize()))+"\n";
         text+="heap_used_after_unwind_bytes="+std::to_string(heapUsed())+"\n";
+        text+="caller_minus_record_failure="+std::to_string(int(reinterpret_cast<std::intptr_t>(pendingCaller)-
+            reinterpret_cast<std::intptr_t>(&recordFailure)))+"\n";
     }
     return text;
 }
 }
-void* operator new(std::size_t n){return hkpsp::memory_report::allocate(n,16);}
+void* operator new(std::size_t n){hkpsp::memory_report::pendingCaller=__builtin_return_address(0);return hkpsp::memory_report::allocate(n,16);}
 void* operator new[](std::size_t n){return ::operator new(n);}
 void operator delete(void* p)noexcept{hkpsp::memory_report::release(p);}
 void operator delete[](void* p)noexcept{::operator delete(p);}
 void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
 void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
-void* operator new(std::size_t n,std::align_val_t a){return hkpsp::memory_report::allocate(n,std::size_t(a));}
+void* operator new(std::size_t n,std::align_val_t a){hkpsp::memory_report::pendingCaller=__builtin_return_address(0);return hkpsp::memory_report::allocate(n,std::size_t(a));}
 void* operator new[](std::size_t n,std::align_val_t a){return ::operator new(n,a);}
 void operator delete(void* p,std::align_val_t)noexcept{::operator delete(p);}
 void operator delete[](void* p,std::align_val_t)noexcept{::operator delete(p);}

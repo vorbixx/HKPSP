@@ -164,8 +164,8 @@ void CrossroadsEnemy::update(float dt,const Hero& hero,const World& world)
         sync();
     }
     if(alive()&&config_.kind==CrossroadsEnemyKind::Gruzzer){
-        // Fly 2/FaceDirection runs in Update, including during recoil.
-        scaleX=velocity.x>0?-1.f:1.f;
+        // Fly 2/FaceDirection runs in Update, including during recoil (the FSM's own FaceDirection when it runs).
+        if(!fsmDriven_)scaleX=velocity.x>0?-1.f:1.f;
         if(gruzzerStaySides_)gruzzerTouching(world,true,true);
         sync();
     }
@@ -241,8 +241,21 @@ void CrossroadsEnemy::gruzzerDirection(float angle)
     flightVelocity_={std::cos(radians)*config_.speed,std::sin(radians)*config_.speed};
     velocity=flightVelocity_;
 }
+void CrossroadsEnemy::fsmStep(float vx,float vy,float fsmScaleX,const char* clip,bool replay)
+{
+    if(!alive())return;
+    if(recoil_<=0)velocity={vx,vy};
+    if((fsmScaleX<0)!=(scaleX<0))scaleX=-scaleX;
+    if(replay&&clip)if(const auto* c=bank_->find(clip))animation_.play(c,0,true);
+}
+float CrossroadsEnemy::clipSeconds(const char* name)const
+{
+    const auto* c=bank_?bank_->find(name):nullptr;
+    return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
+}
 void CrossroadsEnemy::gruzzerBounce(unsigned side)
 {
+    if(fsmDriven_){fsmBonks_|=side;return;}
     // Bouncer Control: Hit Up/Down use Facing Right; Left/Right use Angle < 180.
     const bool right=flightAngle_<90||flightAngle_>=270,up=flightAngle_<180;
     float low=0,high=0;
@@ -326,7 +339,7 @@ void CrossroadsEnemy::fixedUpdate(float dt,const Hero& hero,const World& world)
     else if(config_.kind==CrossroadsEnemyKind::Gruzzer){
         // level43:6380, Bouncer Control: Fly 2 reapplies Angle/Speed;
         // Hit Up/Down branch on Facing Right, Hit Left/Right on Angle < 180.
-        velocity=flightVelocity_;
+        if(!fsmDriven_)velocity=flightVelocity_;
         const auto contacts=moveBox(position,velocity,local,dt,world);
         if(world.contact.enabled)gruzzerContacts(contacts,world);
         else{
@@ -475,7 +488,8 @@ void Crawler::update(float scaled,float unscaled,const World& world)
     if (!active()) return;
     time_+=scaled;
     animation.advance(scaled);
-    if (alive())
+    if (alive() && fsmDriven_) syncBounds();
+    else if (alive())
     {
         if (turning)
         {
@@ -513,6 +527,19 @@ bool translateRecoil(Vec2& rigidbody,Vec2& transform,Rect box,Vec2 direction,flo
     }
     return blocked;
 }
+void Crawler::fsmStep(float vx,float fsmScaleX,const char* clip,bool replay)
+{
+    if (!alive()) return;
+    velocity.x=vx;
+    if ((fsmScaleX<0)!=(scaleX<0)) scaleX=-scaleX;
+    turning=clip && !std::strcmp(clip,"turn");
+    if (replay && clip) if (const auto* c=bank_->find(clip)) animation.play(c,0,true);
+}
+float Crawler::clipSeconds(const char* name) const
+{
+    const auto* c=bank_?bank_->find(name):nullptr;
+    return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
+}
 void Crawler::interpolate(float alpha)
 {
     transformPosition=interpolatePosition(previousPosition_,position,alpha);
@@ -541,7 +568,7 @@ void Crawler::fixedUpdate(float dt,const World& world,bool resumeWalk)
 void Crawler::afterPhysics(const World& world)
 {
     // The source Walk coroutine resumes after physics and collider callbacks.
-    if (alive())
+    if (alive() && !fsmDriven_)
     {
         const bool wasTurning=turning;walk(world);
         if(!wasTurning && turning)turnBeganInPhysics_=true;
@@ -573,7 +600,7 @@ void Crawler::hit(const NailHit& hit,HitOutcome outcome)
     }
     constexpr float radians=3.14159265358979323846f/180;
     corpseVelocity={std::cos(angle*radians)*speed,std::sin(angle*radians)*speed};
-    corpseState=CorpseState::InAir; animation.play(bank_->require("Death Air"),0,true);
+    corpseState=CorpseState::InAir; corpseStill_=0; corpseAsleep_=false; animation.play(bank_->require("Death Air"),0,true);
 }
 void Crawler::contactHero(Hero& hero) const
 {
@@ -584,6 +611,7 @@ void Crawler::contactHero(Hero& hero) const
 void Crawler::corpsePhysics(float dt,const World& world)
 {
     if (corpseState==CorpseState::Absent || corpseState==CorpseState::Removed) return;
+    if (corpseAsleep_) return;
     if (++sampleStep_==4)
     {
         sampledDisplacement_={corpsePosition.x-lastSamplePosition_.x,corpsePosition.y-lastSamplePosition_.y};
@@ -632,6 +660,10 @@ void Crawler::corpsePhysics(float dt,const World& world)
         corpseState=CorpseState::PendingLandEffects; landTime_=1;
         animation.play(bank_->require("Death Land"),0,true);
     }
+    constexpr float timeToSleep=.5f,linearSleepTolerance=.01f;
+    const bool still=corpseState!=CorpseState::InAir&&c.count&&corpseVelocity.x*corpseVelocity.x+corpseVelocity.y*corpseVelocity.y<=linearSleepTolerance*linearSleepTolerance;
+    corpseStill_=still?corpseStill_+dt:0;
+    if (corpseStill_>=timeToSleep) { corpseAsleep_=true; corpseVelocity={}; }
 }
 void KillFreeze::start(float currentScale)
 { phase=1; elapsed=0; startScale=scale=currentScale; }

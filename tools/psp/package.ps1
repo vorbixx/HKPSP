@@ -77,14 +77,28 @@ if ($Rooms) {
 }
 & $python -I (Join-Path $PSScriptRoot 'room_stage.py') @stageArgs
 if ($LASTEXITCODE -ne 0) { throw "Route dependency staging failed: $LASTEXITCODE" }
+# The original PlayMaker audio clips of the staged room, Knight and global FSM tables (user goal "fix sounds",
+# 2026-12-06): without this step the room FSMs run but play nothing. Reads the archived Steam files only.
+function Export-FsmAudio([string]$Data) {
+    $gameData = Join-Path $repo '_private/original/Hollow Knight/hollow_knight_Data'
+    if (-not (Test-Path -LiteralPath $gameData -PathType Container)) { throw "FSM audio: missing game files $gameData" }
+    $log = Join-Path $repo 'build/psp/logs/fsm-audio.log'
+    & $python -I (Join-Path $PSScriptRoot 'export_fsm_audio.py') --tables $Data --game $gameData --out $Data *> $log
+    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log -Tail 20; throw "FSM audio export failed: $LASTEXITCODE (log $log)" }
+    # The manifest is a build report, not game data.
+    Move-Item -LiteralPath (Join-Path $Data 'fsm-audio-manifest.json') -Destination (Join-Path $repo 'build/psp/logs/fsm-audio-manifest.json') -Force
+    "FSM audio: $((Get-Content -LiteralPath $log -Tail 1))"
+}
 if ($GameOnly) {
     & (Join-Path $PSScriptRoot 'stage-data.ps1') -Trace $routeTrace -GameOnly
     $game = Join-Path $repo 'build/psp/package-game/PSP/GAME/HKPSP'
+    Export-FsmAudio (Join-Path $game 'data')
     Copy-Item -LiteralPath $gameEboot -Destination (Join-Path $game 'EBOOT.PBP') -Force
     "Game package: $game"
     return
 }
 & (Join-Path $PSScriptRoot 'stage-data.ps1') -Trace $routeTrace
+Export-FsmAudio (Join-Path $repo 'build/psp/data')
 $package=[IO.Path]::GetFullPath((Join-Path $repo 'build/psp/package'))
 if ($package -ne [IO.Path]::GetFullPath("$repo/build/psp/package")) { throw 'Unsafe package path' }
 if (Test-Path -LiteralPath $package) { Remove-Item -LiteralPath $package -Recurse -Force }

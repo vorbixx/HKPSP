@@ -11,13 +11,21 @@
 #include "wind_audio.hpp"
 #include "room_audio.hpp"
 #include "scene_enemies.hpp"
+#include "fsm_audio.hpp"
 #include <cstdio>
+#include <string>
+#include <vector>
 
 namespace hk3ds {class TutorialSession;struct Hero;}
 namespace hkpsp {
-class AudioScene {
+class AudioScene final:public hk3ds::FsmAudio {
 public:
     AudioScene(Platform& platform,bool diagnostic);
+    ~AudioScene()override;
+    // hk3ds::FsmAudio: the original PlayMaker audio actions (room clips of scenes/<Scene>/room-audio.bin).
+    bool play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
+              float x,float y,bool positional)override;
+    void stop(std::uint32_t owner)override;
     void volumes(unsigned music,unsigned sound,unsigned master){device_->volumes(music,sound,master);}
     void update(const hk3ds::TutorialSession& game,unsigned frame);
     void finish();
@@ -56,7 +64,17 @@ private:
     std::array<std::uint32_t,hk3ds::SceneEnemies::movementCapacity> movementPlays_{};
     bool observed_=false,ground_=false,jumping_=false;
     unsigned nail_=0,decor_=0,plant_=0,epoch_=0,spirit_=0,abilityFlash_=0;
+    // HeroController movement sounds: edges of the hero state, wall-slide clip timer.
+    std::uint32_t moveEpoch_=0;bool slide_=false,slidePlaying_=false,wallLock_=false,doubleJump_=false,shadeDash_=false;float slideTimer_=0;
     int health_=5;
+    // FSM room clips: device slots fsmFirst.. hold this room's clips once reloadRoomClips succeeded.
+    struct RoomClip {std::string asset;std::uint32_t pathId=0;};
+    Platform* platform_=nullptr;
+    std::vector<RoomClip> roomClips_;std::vector<std::string> roomPaths_;
+    std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0;
+    unsigned surface_=0; // SceneManager.environmentType of the current scene (footstep clip).
+    float cameraX_=0,cameraY_=0; // Last presented camera: FSM sounds start during the next simulation step.
+    void loadRoomClips(const char* scene);
     bool footstepPlaying(unsigned frame)const;
     void hero(const hk3ds::Hero& hero,unsigned frame);
     void play(unsigned clip,unsigned frame,float pitch=1);

@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "animation.hpp"
 #include "combat.hpp"
 #include "enemy.hpp"
@@ -38,7 +39,7 @@ public:
         float hitOpacity()const;
         Vec2 renderPosition(PresentationTime t)const{return history.sample(position,t);}
     };
-    static constexpr unsigned particleCapacity=512;
+    static constexpr unsigned particleCapacity=pools::shadeParticles;
     void bind(const ShadeConfig&,const AnimationBank*,CombatObject&,Vec2 spawn,int hp,EnemyRandom);
     void clear();
     void update(float dt,const Hero&,const World&);

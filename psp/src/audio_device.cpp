@@ -3,6 +3,7 @@
 #include "perf.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <bitset>
 #include <chrono>
 #include <cmath>
@@ -100,7 +101,7 @@ template<class Call> int audioCall(IoOperation operation,Call call){
 // failed reads close their own handle; interleaved clips cannot reopen each other.
 class AudioFile {
     struct Entry {
-        const AudioClip* clip=nullptr;unsigned position=0,used=0;
+        const AudioClip* clip=nullptr;unsigned position=0,used=0;std::string path;
 #ifdef __PSP__
         int file=-1;
 #else
@@ -109,6 +110,17 @@ class AudioFile {
     };
     std::array<Entry,audioClipCount> files_{};
     const AudioClip* previous_=nullptr;unsigned tick_=0;
+    // King's Pass PSP-1000 (2026-12-05): a quarter of combat audio reads repeated one of the last four
+    // (a replayed effect re-reads its first tail page). Clip files are immutable, so the bytes are the same.
+    static constexpr unsigned cacheSlots=4,cacheBytes=audioTailPageFrames*4+audioSectorBytes;
+    // Keyed by the admitted entry, not a copied path: the I/O thread must not allocate (PSP-1000 King's Pass
+    // route froze on a hit in the heaviest room with a few KB of heap left, 2026-12-05). An entry keeps its path.
+    struct Cached {const void* entry=nullptr;unsigned offset=0,bytes=0;bool valid=false;};
+    std::array<Cached,cacheSlots> cached_{};unsigned cacheNext_=0;
+    // Static, like audioTransfer: a lazy heap block taken by the I/O thread after the room's page pool was sized
+    // from free heap left texture opens without memory (King's Pass route, PSP-1000, 2026-12-05).
+    alignas(64) static inline unsigned char cacheData_[cacheSlots*cacheBytes];
+    void clearCache(){for(auto& c:cached_)c.valid=false;}
     // Production clips share one HPK1 handle, opened at admission. Keep the
     // eight-file LRU bound for standalone loose-HPA1 tools and synthetic banks.
     static constexpr unsigned maxOpen=8;
@@ -136,8 +148,8 @@ class AudioFile {
     }
     Entry* admit(const AudioClip& clip){
         Entry* empty=nullptr;
-        for(auto& entry:files_){if(entry.clip&&entry.clip->path==clip.path)return &entry;if(!entry.clip&&!empty)empty=&entry;}
-        if(empty)empty->clip=&clip;
+        for(auto& entry:files_){if(!entry.path.empty()&&entry.path==clip.path)return &entry;if(entry.path.empty()&&!empty)empty=&entry;}
+        if(empty){empty->clip=&clip;empty->path=clip.path;}
         return empty;
     }
     bool open(Entry& entry){
@@ -149,9 +161,9 @@ class AudioFile {
             if(count>=maxOpen&&oldest)close(*oldest);
         }
 #ifdef __PSP__
-        if(entry.file<0)entry.file=audioCall(IoOperation::Open,[&]{return sceIoOpen(entry.clip->path.c_str(),PSP_O_RDONLY,0);});
+        if(entry.file<0)entry.file=audioCall(IoOperation::Open,[&]{return sceIoOpen(entry.path.c_str(),PSP_O_RDONLY,0);});
 #else
-        if(!entry.file){entry.file=std::fopen(entry.clip->path.c_str(),"rb");if(entry.file)std::setvbuf(entry.file,nullptr,_IONBF,0);}
+        if(!entry.file){entry.file=std::fopen(entry.path.c_str(),"rb");if(entry.file)std::setvbuf(entry.file,nullptr,_IONBF,0);}
 #endif
         if(!isOpen(entry))return false;
         peakOpenFiles=std::max(peakOpenFiles,++openCount_);
@@ -183,7 +195,13 @@ public:
     AudioFile(const AudioFile&)=delete;
     AudioFile& operator=(const AudioFile&)=delete;
     bool prepare(const AudioClip& clip){auto* entry=admit(clip);return entry&&open(*entry);}
-    void close(){for(auto& entry:files_)close(entry);previous_=nullptr;}
+    // Before start: admit a bank whose clips are loaded later, so the I/O worker never sees a new entry.
+    bool reserve(const std::string& path){
+        for(auto& e:files_)if(e.path==path)return true;
+        for(auto& e:files_)if(e.path.empty()){e.path=path;return true;}
+        return false;
+    }
+    void close(){for(auto& entry:files_)close(entry);previous_=nullptr;clearCache();}
     void wake(){
 #ifdef __PSP__
         if(event_>=0)sceKernelSetEventFlag(event_,1);
@@ -212,6 +230,17 @@ public:
         const unsigned stride=clip.channels*2,offset=clip.pcmOffset+frame*stride;
         const unsigned aligned=offset/audioSectorBytes*audioSectorBytes,prefix=offset-aligned;
         const unsigned bytes=(prefix+frames*stride+audioSectorBytes-1)/audioSectorBytes*audioSectorBytes;
+        const unsigned first=std::min(frames,firstFrames);
+        const auto deliver=[&](const unsigned char* source){
+            std::memcpy(pcm,source+prefix,first*stride);
+            if(first<frames)std::memcpy(wrapped,source+prefix+first*stride,(frames-first)*stride);
+        };
+        if(bytes<=cacheBytes)for(unsigned k=0;k<cacheSlots;++k){const auto& c=cached_[k];
+            if(c.valid&&c.entry==entry&&c.offset==aligned&&c.bytes==bytes){
+                HKPSP_PROFILE(perf::audioAdd(perf::AudioRepeat4);)
+                deliver(cacheData_+k*cacheBytes);return true;
+            }
+        }
         bool ok=true;
         if(entry->position!=aligned){
 #ifdef __PSP__
@@ -233,9 +262,12 @@ public:
 #endif
             if(count==int(bytes)){
                 entry->position+=bytes;
-                const unsigned first=std::min(frames,firstFrames);
-                std::memcpy(pcm,audioTransfer+prefix,first*stride);
-                if(first<frames)std::memcpy(wrapped,audioTransfer+prefix+first*stride,(frames-first)*stride);
+                deliver(audioTransfer);
+                if(bytes<=cacheBytes){
+                    auto& c=cached_[cacheNext_];c.valid=false;
+                    std::memcpy(cacheData_+cacheNext_*cacheBytes,audioTransfer,bytes);
+                    c.entry=entry;c.offset=aligned;c.bytes=bytes;c.valid=true;cacheNext_=(cacheNext_+1)%cacheSlots;
+                }
                 return true;
             }
             noteFailure(4,count,bytes,aligned);
@@ -256,19 +288,37 @@ class TailStream final:public AudioTail {
     std::array<Page,audioTailPages> pages_{};
     std::atomic<unsigned> wanted_{~0u};unsigned clip_=~0u;
     AudioFile& file_;
+    // wanted_: clip*1024 + first page of the window, plus loopBit for a looping voice.
+    static constexpr unsigned loopBit=1u<<30;
+    static unsigned pageCount(const AudioClip& c){
+        return c.frames>c.head?(c.frames-c.head+audioTailPageFrames-1)/audioTailPageFrames:0;
+    }
+    // Page i of the window: past the clip end a looping voice continues on the first pages (~0u: none).
+    static unsigned windowPage(unsigned first,unsigned i,bool loop,unsigned count){
+        const unsigned q=first+i;
+        return q<count?q:loop&&q-count<first?q-count:~0u;
+    }
+    bool inWindow(unsigned key,unsigned wanted)const{
+        const unsigned clip=(wanted&~loopBit)/1024;
+        if(key/1024!=clip)return false;
+        const unsigned count=pageCount(clips_[clip]);
+        for(unsigned i=0;i<audioTailPages;++i)if(windowPage(wanted%1024,i,wanted&loopBit,count)==key%1024)return true;
+        return false;
+    }
 public:
     std::atomic<bool> failed{false};unsigned underruns=0,reopens=0;
     TailStream(const std::array<AudioClip,audioClipCount>& clips,AudioFile& file):clips_(clips),file_(file){}
-    void prepare(unsigned clip,unsigned frame)override{
+    void prepare(unsigned clip,unsigned frame,bool loop)override{
         clip_=clip;
-        const unsigned page=frame>audioHeadFrames?(frame-audioHeadFrames)/audioTailPageFrames:0;
-        const unsigned key=clip*1024+page;
+        const unsigned head=clips_[clip].head;
+        const unsigned page=frame>head?(frame-head)/audioTailPageFrames:0;
+        const unsigned key=(clip*1024+page)|(loop?loopBit:0u);
         bool changed=wanted_.load(std::memory_order_relaxed)!=key;
         wanted_.store(key,std::memory_order_release);
-        for(auto& p:pages_)if(p.ready.load(std::memory_order_acquire)&&
-            (p.key<key||p.key>=key+audioTailPages)){p.ready.store(false,std::memory_order_release);changed=true;}
+        for(auto& p:pages_)if(p.ready.load(std::memory_order_acquire)&&!inWindow(p.key,key)){
+            p.ready.store(false,std::memory_order_release);changed=true;}
         HKPSP_PROFILE(unsigned ready=0;
-            for(const auto& p:pages_)if(p.ready.load(std::memory_order_acquire)&&p.key>=key&&p.key<key+audioTailPages)++ready;
+            for(const auto& p:pages_)if(p.ready.load(std::memory_order_acquire)&&inWindow(p.key,key))++ready;
             perf::audioLow(perf::AudioTailLow,ready);)
         // Signal after retirement: a worker preempting before then could find
         // no free page. Repeated prepares also retire a late stale publication.
@@ -280,10 +330,12 @@ public:
     bool pump(){
         const unsigned wanted=wanted_.load(std::memory_order_acquire);
         if(wanted==~0u||failed.load())return false;
-        const unsigned clip=wanted/1024;const auto& c=clips_[clip];
-        for(unsigned key=wanted;key<wanted+audioTailPages;++key){
-            const unsigned frame=audioHeadFrames+(key%1024)*audioTailPageFrames;
-            if(frame>=c.frames)return false;
+        const unsigned clip=(wanted&~loopBit)/1024;const auto& c=clips_[clip];
+        const unsigned count=pageCount(c);
+        for(unsigned i=0;i<audioTailPages;++i){
+            const unsigned q=windowPage(wanted%1024,i,wanted&loopBit,count);
+            if(q==~0u)return false;
+            const unsigned key=clip*1024+q,frame=c.head+q*audioTailPageFrames;
             bool found=false;Page* empty=nullptr;
             for(auto& p:pages_){
                 if(p.ready.load(std::memory_order_acquire)){if(p.key==key)found=true;}
@@ -302,6 +354,12 @@ public:
             return true; // Round-robin across voices before doing more file work.
         }
         return false;
+    }
+    // Room clip replacement (main thread; no voice plays these clips): drop the request and every page.
+    void forget(unsigned first,unsigned end){
+        const unsigned w=wanted_.load();
+        if(w!=~0u&&(w&~loopBit)/1024>=first&&(w&~loopBit)/1024<end)wanted_.store(~0u);
+        for(auto& p:pages_)if(p.ready.load()&&p.key/1024>=first&&p.key/1024<end)p.ready.store(false);
     }
     const std::int16_t* page(unsigned page)override{
         const unsigned key=clip_*1024+page;
@@ -348,6 +406,7 @@ class Device final:public AudioDevice {
     std::array<std::unique_ptr<TailStream>,audioVoiceCount> tails_{};
     std::array<AudioTail*,audioVoiceCount> tailReaders_{};
     std::uint32_t tailVoices_=(1u<<audioVoiceCount)-1;
+    unsigned roomFirst_=0,roomEnd_=0,roomHead_=audioHeadFrames,clipHead_=audioHeadFrames;
     AudioMixer mixer_{clips_};AudioState state_{};
     std::bitset<audioClipCount> musicClips_;
     unsigned musicVolume_=100,soundVolume_=100;
@@ -361,7 +420,7 @@ class Device final:public AudioDevice {
     std::array<Packet,queueSize> queue_{};
     std::atomic<unsigned> logged_{0};
     std::atomic<unsigned> head_{0},tail_{0};
-    std::atomic<bool> quit_{false},logQuit_{false};std::atomic<int> error_{0};
+    std::atomic<bool> quit_{false},logQuit_{false},ioBusy_{false};std::atomic<int> error_{0};
     int mixThread_=-1,ioThread_=-1,logThread_=-1;bool reserved_=false;
     alignas(64) std::int16_t buffers_[2][outputFrames*2]{};
     static int mixEntry(SceSize,void* data){return (*static_cast<Device**>(data))->mixLoop();}
@@ -393,12 +452,14 @@ class Device final:public AudioDevice {
             if(result<0){error_.store(result);break;}
             if(quit_.load(std::memory_order_acquire))break;
             HKPSP_PROFILE(perf::audioWake();)
+            ioBusy_.store(true);
             bool work;
             do{
                 work=false;
                 for(auto& stream:streams_)if(stream){work=stream->pump()||work;if(stream->failed)error_.store(-1);}
                 for(auto& tail:tails_)if(tail){work=tail->pump()||work;if(tail->failed)error_.store(-1);}
             }while(work&&!quit_.load(std::memory_order_acquire));
+            ioBusy_.store(false);
         }return 0;
     }
     int mixLoop(){
@@ -494,12 +555,56 @@ public:
     }
     void load(unsigned id,const std::string& path,bool stream)override{
         if(started_||id>=clips_.size()||clips_[id].frames)throw std::runtime_error("Audio load state");
-        clips_[id].load(path,stream);
+        clips_[id].load(path,stream,clipHead_);
         HKPSP_PROFILE(perf::preloadBytes+=clips_[id].frames*clips_[id].channels*2;)
         if((stream||clips_[id].tail())&&!input_.prepare(clips_[id]))throw std::runtime_error("Audio retained open: "+path);
         if(stream){streams_[id]=std::make_unique<FileStream>(clips_[id],input_);readers_[id]=streams_[id].get();}
     }
     const AudioClip& clip(unsigned id)const override{return clips_.at(id);}
+    void clipHead(unsigned head)override{
+        if(started_)throw std::runtime_error("Audio clip head after start");
+        clipHead_=std::min(head,audioWideHeadFrames);
+    }
+    void reserveRoomClips(unsigned first,unsigned count,const std::vector<std::string>& banks,unsigned head)override{
+        if(started_||first+count>clips_.size())throw std::runtime_error("Audio room clip reservation");
+        for(const auto& bank:banks)if(!input_.reserve(bank))throw std::runtime_error("Audio room bank admission: "+bank);
+        roomFirst_=first;roomEnd_=first+count;roomHead_=std::min(head,audioWideHeadFrames);
+    }
+    bool reloadRoomClips(const std::vector<std::string>& paths)override{
+        if(!started_||paths.size()>roomEnd_-roomFirst_)throw std::runtime_error("Audio room clip reload");
+        // A voice still on a room clip: stop it now; the reload waits for the next frame, whose packet
+        // carries the stop to the mixer.
+        bool busy=false;
+        for(unsigned v=0;v<state_.size();++v)if(state_[v].clip>=roomFirst_&&state_[v].clip<roomEnd_){stop(v);busy=true;}
+        if(busy)return false;
+#ifdef __PSP__
+        // Every submitted packet applied: the mixer samples none of these clips any more.
+        for(unsigned waited=0;tail_.load(std::memory_order_acquire)!=head_.load(std::memory_order_relaxed);waited+=500){
+            if(waited>=500000)throw std::runtime_error("Audio room reload: mixer did not drain");
+            sceKernelDelayThread(500);
+        }
+#endif
+        for(auto& tail:tails_)if(tail)tail->forget(roomFirst_,roomEnd_);
+#ifdef __PSP__
+        // A refill pass that read a room clip before forget() may still publish its page: wait for the pass
+        // to end, then drop such a page too.
+        for(unsigned waited=0;ioBusy_.load();waited+=500){
+            if(waited>=500000)throw std::runtime_error("Audio room reload: I/O did not idle");
+            sceKernelDelayThread(500);
+        }
+        for(auto& tail:tails_)if(tail)tail->forget(roomFirst_,roomEnd_);
+#endif
+        for(unsigned id=roomFirst_;id<roomEnd_;++id){
+            HKPSP_PROFILE(perf::preloadBytes-=unsigned(clips_[id].pcm.size()*2);)
+            clips_[id]=AudioClip{};
+        }
+        for(unsigned i=0;i<paths.size();++i){
+            auto& c=clips_[roomFirst_+i];c.load(paths[i],false,roomHead_);
+            HKPSP_PROFILE(perf::preloadBytes+=unsigned(c.pcm.size()*2);)
+            if(c.tail()&&!input_.prepare(c))throw std::runtime_error("Audio room clip open: "+paths[i]);
+        }
+        return true;
+    }
     void play(unsigned voice,unsigned id,bool loop,float gain,float pitch,float pan)override{
         if(voice>=state_.size()||id>=clips_.size()||!clips_[id].frames)throw std::runtime_error("Unadmitted audio voice/clip");
         if(clips_[id].tail()&&!(tailVoices_&(1u<<voice)))throw std::runtime_error("Unreserved audio tail voice");
@@ -557,7 +662,10 @@ public:
 #ifdef HKPSP_PERF
             cpu::config().ioPriority;
 #else
-            0x22;
+            // 2026-12-03: above main (0x20). With 125 ms resident heads a tail read waiting behind a
+            // 25 ms game frame came too late on the PSP-1000 (3623 underruns on the six-room route).
+            // The thread blocks in sceIoRead almost all the time, so it takes little game CPU.
+            0x1E;
 #endif
         ioThread_=sceKernelCreateThread("HKPSP audio I/O",ioEntry,ioPriority,32768,PSP_THREAD_ATTR_USER,nullptr);
         if(mixThread_<0||ioThread_<0)throw std::runtime_error("Audio thread creation");
@@ -574,6 +682,7 @@ public:
 #endif
     }
     void musicClip(unsigned clip)override{musicClips_.set(clip);}
+    void streamRings(unsigned n)override{resizeStreamRings(n);}
     void volumes(unsigned music,unsigned sound,unsigned master)override{
         master=std::min(master,10u);
         musicVolume_=master*std::min(music,10u);soundVolume_=master*std::min(sound,10u);
@@ -629,7 +738,8 @@ public:
         for(const auto& c:clips_){resident+=unsigned(c.pcm.size()*2);if(c.tail())++longClips;}
         for(const auto& t:tails_)if(t)tailBytes+=audioTailPages*audioTailPageFrames*2*2;
         unsigned prefixBytes=0;
-        for(const auto& s:streams_)if(s){ambienceBytes+=(ringFrames+audioHeadFrames)*2*2;prefixBytes+=audioHeadFrames*2*2;}
+        for(const auto& s:streams_)if(s){ambienceBytes+=s->prefixFrames()*2*2;prefixBytes+=s->prefixFrames()*2*2;}
+        for(const auto& r:streamRingPool)if(r.load())ambienceBytes+=ringFrames*2*2;  // shared ring pool (audio_file_stream.inc)
         FILE* f=open("audio-summary.txt");std::fprintf(f,"rate=%u\nvoices=%u\nsubmitted=%u\napplied=%u\nrendered_samples=%u\nblocks=%u\nmix_us=%llu\nmix_us_per_game_frame=%.3f\npeak=%u\nclipped=%u\nunderruns=%u\nreopens=%u\nqueue_peak=%u\n",
             audioRate,audioVoiceCount,submitted_,applied_,totalSamples_,mixBlocks_,mixUs_,submitted_?double(mixUs_)/submitted_:0.,mixer_.peak,mixer_.clipped,underruns,reopens,queuePeak_);
         std::fprintf(f,"stream_underruns=%u\ntail_underruns=%u\n",streamUnderruns,underruns-streamUnderruns);

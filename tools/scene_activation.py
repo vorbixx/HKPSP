@@ -5,6 +5,7 @@ PlayMaker initial bool tests whose branches activate known children/components.
 Unknown actions remain visible in the inventory instead of being guessed.
 """
 import hashlib
+import functools
 import json
 import os
 import struct
@@ -48,7 +49,9 @@ def fnv1a32(text):
     return value
 
 
+@functools.lru_cache(maxsize=None)
 def owner_id(source_ref):
+    # Pure and called ~300k times per room (2026-11-29 Linux profile: 3 s of a 24 s scene).
     parts = Path(source_ref).stem.rsplit('-', 1)
     # Synthetic/static asset fixtures need no serialized Unity owner ID.
     return int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 0
@@ -58,6 +61,9 @@ class ActivationCompiler:
     """Source maps and extracted Unity records -> activation expressions."""
     def __init__(self, sources, maps):
         self.sources = [Path(os.path.abspath(p)) for p in sources]
+        # String forms for ref resolution: Path joins and is_relative_to cost more than the reads (2026-11-29).
+        self._source_text = [str(s) for s in self.sources]
+        self._source_folded = [os.path.normcase(t) for t in self._source_text]
         self.maps = [m if isinstance(m, dict) else json.loads(Path(m).read_text(encoding='utf-8')) for m in maps]
         self.nodes = []
         self._node_ids = {}
@@ -67,6 +73,9 @@ class ActivationCompiler:
         self.inventory = []
         self._cache = {}
         self._resolved_refs = {}
+        # The same refs (owner chains) are read tens of thousands of times per room; Windows Path hashing
+        # made each lookup cost more than the read it skips (2026-11-29 profile). Plain-key fast path.
+        self._by_ref = {}
         self._source_hashes = {}
         self._canonical_hashes = None
         self._canonical_dirs = {}
@@ -89,14 +98,26 @@ class ActivationCompiler:
         return self._canonical_dirs[parent] / path.name
 
     def _read(self, ref):
+        hit = self._by_ref.get(ref)
+        if hit is not None:
+            return hit
+        value = self._read_ref(ref)
+        self._by_ref[ref] = value
+        return value
+
+    def _read_ref(self, ref):
         path = Path(ref)
         resolved = self._resolved_refs.get(path)
         if resolved is None:
-            if not path.is_absolute():
-                path = next((s / ref for s in self.sources if _source_exists(s / ref)), self.sources[0] / ref)
-            path = Path(os.path.abspath(path))
-            resolved = path
-            if not any(path.is_relative_to(source) for source in self.sources):
+            text = os.fspath(ref)
+            if not os.path.isabs(text):
+                text = next((joined for s in self._source_text
+                             if _source_exists(Path(joined := os.path.join(s, text)))),
+                            os.path.join(self._source_text[0], text))
+            text = os.path.abspath(text)
+            path = resolved = Path(text)
+            folded = os.path.normcase(text)
+            if not any(folded == s or folded.startswith(s + os.sep) for s in self._source_folded):
                 # An external absolute alias is rare. Resolve its directory once,
                 # retaining hash validation without resolving every source entry.
                 resolved = self._canonical_path(path)
@@ -167,18 +188,25 @@ class ActivationCompiler:
         """Return target node for an owner path, None when purely static."""
         return self.combine(expr for owner in owners for expr in self.owner_conditions.get(owner_id(owner), ()))
 
+    def _inventory_rows(self, target):
+        # Rows by owner, in map then row order: one pass instead of one per target.
+        index = getattr(self, '_rows_by_owner', None)
+        if index is None:
+            index = self._rows_by_owner = {}
+            for mapping in self.maps:
+                for row in mapping.get('inventory', []):
+                    index.setdefault(owner_id(row.get('go', '')), []).append(row)
+        return index.get(target, ())
+
     def _initial_component_active(self, target, kind, objects):
-        for mapping in self.maps:
-            for row in mapping.get('inventory', []):
-                if owner_id(row.get('go', '')) != target:
-                    continue
-                components = row.get('components', {})
-                if isinstance(components, list):
-                    components = components[0] if components else {}
-                for name, refs in components.items():
-                    if ((kind == 'collider' and name.endswith('Collider2D')) or
-                            (kind == 'renderer' and name in ('SpriteRenderer', 'MeshRenderer'))):
-                        return bool(self._read(refs[0]).get('m_Enabled', True))
+        for row in self._inventory_rows(target):
+            components = row.get('components', {})
+            if isinstance(components, list):
+                components = components[0] if components else {}
+            for name, refs in components.items():
+                if ((kind == 'collider' and name.endswith('Collider2D')) or
+                        (kind == 'renderer' and name in ('SpriteRenderer', 'MeshRenderer'))):
+                    return bool(self._read(refs[0]).get('m_Enabled', True))
         return bool(objects.get(target, {}).get('m_IsActive', True))
 
     def _inventory_component_refs(self):

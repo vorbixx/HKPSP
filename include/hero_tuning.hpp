@@ -38,6 +38,9 @@ constexpr int spiritCost = 33, spiritDamage = 15;
 // HeroController.PreventCastByDialogueEnd, copied build 22529139.
 constexpr float dialogueCastDelay = .3f;
 // FAST MODE estimates until the Spell Control / Fireball FSM export is available.
+// Spell Control Fireball Antic: the Knight clip "Fireball Antic" (3 frames at 30 fps) before Fireball 1 takes the
+// Soul and spawns the spell (knight-fsms export, 2026-12-05).
+constexpr float spiritAntic = .1f;
 constexpr float spiritRecovery = .3f, spiritSpeed = 40.f, spiritLife = .7f;
 // Build22529139 Fireball2 Top20711 and Spiral22074/13716: speed, active wait,
 // shrink wait and collider. Acquisition still uses the shared cast recovery.

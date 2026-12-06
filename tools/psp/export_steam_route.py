@@ -1,9 +1,12 @@
 """Export the primary route rooms from the private Windows game copy."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import threading
 from functools import cache, lru_cache
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -22,9 +25,18 @@ from extract_terrain import extract as extract_terrain
 from eastern_rooms import scene_source
 from room_packages import DREAM_SCENES, census_itinerary
 from tool_paths import TEX3DS as TEX3DS_EXE
+import export_pack
+import white_wave_index
+
+# Route-time packing reads each room's exports while they are still cached. On Windows the real-time
+# antivirus scans every one of those ~7-15k small files: about 70 s per room on a test PC
+# (2026-12-01), so packing there costs far more than it saves; converters pack lazily as before.
+# HKPSP_ROUTE_PACKS=1/0 forces it on or off.
+ROUTE_PACKING = {'1': True, '0': False}.get(os.environ.get('HKPSP_ROUTE_PACKS', ''), os.name != 'nt')
 
 
 GATE_OWNERS = {
+    'Crossroads_ShamanTemple': {'level76-2144.json'},
     'Fungus2_14': {'level178-434.json', 'level178-2415.json'},
     'Fungus2_15': {'level179-247.json', 'level179-2722.json'},
     'Fungus2_18': {'level183-1248.json', 'level183-3194.json'},
@@ -32,6 +44,15 @@ GATE_OWNERS = {
     'Ruins1_05b': {'level93-539.json', 'level93-559.json'},
     'Ruins1_05c': {'level94-1555.json', 'level94-1385.json', 'level94-1493.json', 'level94-1258.json'},
 }
+
+# Rooms one AssetRipper session loads and exports (see prepare).
+BATCH = 6
+# Marker lines a session process prints for the parent (see prepare).
+DONE, FAILED = '@@route-done ', '@@route-failed '
+# Each AssetRipper session gets its own Python process. With threads, the client side of all sessions
+# (HTTP parsing, JSON, file writes: about as much CPU as AssetRipper itself) shared one interpreter lock.
+# HKPSP_ROUTE_PROCESSES=0 keeps the threads.
+ROUTE_PROCESSES = os.environ.get('HKPSP_ROUTE_PROCESSES', '1') != '0'
 
 
 def scene_indices(game_data):
@@ -111,89 +132,229 @@ def prepare_route_resources(executable, game_data, scenes):
             publish_exports(client, research, tuple(row for _, row in resources))
 
 
-def prepare(executable, game_data, scenes, jobs=1):
-    output = ROOT / '_private/research/crossroads-scenes'
+def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=None, out=None):
+    # out: a checkout-local folder for scenes the shared research folder must not get
+    # (2026-12-06: Tutorial_01 for the room-FSM table, into _private/converted-psp/route-scenes-source).
+    output = Path(out).absolute() if out else ROOT / '_private/research/crossroads-scenes'
     if output.resolve() != output:
         raise ValueError(f'Route exports require a checkout-local research directory: {output}')
     indices = scene_indices(game_data)
     missing = set(scenes) - indices.keys()
     if missing:
         raise ValueError(f'Rooms absent from original build settings: {", ".join(sorted(missing))}')
-    prepare_route_resources(executable, game_data, scenes)
+    if session_group is None:
+        prepare_route_resources(executable, game_data, scenes)
 
-    def export_source_terrain(scene):
+    def source_done(scene):
         # An additive scene has no SceneManager of its own; its room reads
         # only the additive terrain (Dung Defender's arena transforms).
         base = output / scene / 'terrain'
         mapping = read_json_object(base / 'terrain-map.json')
-        if valid_terrain_header(mapping, scene) and source_assets_present(mapping, base):
-            print(f'{scene}: existing terrain export', flush=True)
-            return
-        with game_session(executable, game_data, indices[scene], f'assetripper-{scene}.log') as client:
-            extract_terrain(client, base, f'level{indices[scene]}', scene)
+        return valid_terrain_header(mapping, scene) and source_assets_present(mapping, base)
 
-    def export_scene(scene):
-        if scene in SOURCE_ONLY:
-            return export_source_terrain(scene)
+    def locate(scene):
         canonical = (Path('_private/converted-psp/route-scenes-source') / scene
                      if scene in DREAM_SCENES else scene_source(scene))
         # These rooms have dedicated source roots whose directory still has
         # the authored scene name. Gate-specific variant rooms retain their
         # separate recovery step after the primary export.
-        room_root = ROOT / canonical.parent if canonical.name == scene else output
+        room_root = output if out else (ROOT / canonical.parent if canonical.name == scene else output)
         target = room_root / scene
         if target.resolve() != target:
             raise ValueError(f'Route scene output is linked outside its expected path: {target}')
-        complete = already_exported(target)
         owners = GATE_OWNERS.get(scene)
         variant = ROOT / canonical
-        recover_gate = owners and not (variant / 'visuals/tk2d/manifest.json').is_file()
-        if complete:
-            print(f'{scene}: existing export', flush=True)
-        if not complete or recover_gate:
-            print(f'{scene}: preparing level{indices[scene]}', flush=True)
-            with game_session(executable, game_data, indices[scene], f'assetripper-{scene}.log') as client:
-                client.search = cache(client.search)
-                client.request = lru_cache(maxsize=8192)(client.request)
-                if not complete:
-                    extract(client, scene, indices[scene], room_root)
-                if recover_gate:
-                    prepare_gate_room(client, target, variant, owners)
-            if not already_exported(target):
-                raise ValueError(f'Scene export is incomplete: {target}')
-        if scene == 'Crossroads_10':
-            additive = target / export_steam_false_knight.SNAPSHOT
-            visual_map = target / 'visuals/level48/room-visuals-map.json'
-            if not additive.is_file() or not visual_map.is_file():
-                with game_session(executable, game_data, 48, 'assetripper-false-knight.log') as client:
-                    export_steam_false_knight.prepare(client, game_data, target)
-            prepare_false_knight_assets(game_data)
+        recover_gate = bool(owners) and not (variant / 'visuals/tk2d/manifest.json').is_file()
+        return room_root, target, owners, variant, already_exported(target), recover_gate
 
-    # Each scene loads its own AssetRipper session on a free port, so several
-    # rooms can export at once; every room writes only its own directory.
+    def needs_session(scene):
+        if scene in SOURCE_ONLY:
+            return not source_done(scene)
+        _, _, _, _, complete, recover_gate = locate(scene)
+        return not complete or recover_gate
+
+    def export_in(client, scene):
+        if scene in SOURCE_ONLY:
+            extract_terrain(client, output / scene / 'terrain', f'level{indices[scene]}', scene)
+            return
+        room_root, target, owners, variant, complete, recover_gate = locate(scene)
+        print(f'{scene}: preparing level{indices[scene]}', flush=True)
+        if not complete:
+            extract(client, scene, indices[scene], room_root)
+        if recover_gate:
+            prepare_gate_room(client, target, variant, owners)
+        if not already_exported(target):
+            raise ValueError(f'Scene export is incomplete: {target}')
+
+    def finish(scene):
+        if scene != 'Crossroads_10':
+            return
+        target = locate(scene)[1]
+        additive = target / export_steam_false_knight.SNAPSHOT
+        visual_map = target / 'visuals/level48/room-visuals-map.json'
+        if not additive.is_file() or not visual_map.is_file():
+            with game_session(executable, game_data, 48, 'assetripper-false-knight.log') as client:
+                export_steam_false_knight.prepare(client, game_data, target)
+        prepare_false_knight_assets(game_data)
+
+    if session_group is not None:
+        # One session's rooms, run in its own process by the parent below; finish() and reports stay there.
+        with game_session(executable, game_data, [indices[scene] for scene in session_group],
+                          f'assetripper-{session_group[0]}.log') as client:
+            client.search = cache(client.search)
+            client.request = lru_cache(maxsize=8192)(client.request)
+            for scene in session_group:
+                try:
+                    export_in(client, scene)
+                except Exception as error:
+                    print(f'{FAILED}{scene} {error!r}', flush=True)
+                    continue
+                print(f'{DONE}{scene}', flush=True)
+        return
+
     # '[n/N]' lines let the player builder show this step's percentage (issue #2).
     finished = [0]
-    counter = threading.Lock()
+    lock = threading.Lock()
+    failures = {}
+    # One thread packs finished rooms while AssetRipper sessions export the next ones (tools/export_pack.py).
+    packer = ThreadPoolExecutor(max_workers=1)
 
-    def counted(scene):
-        export_scene(scene)
-        with counter:
+    def pack(scene):
+        target = locate(scene)[1]
+        if target.parent != output or scene in SOURCE_ONLY:
+            return
+        try:
+            if not export_pack.prebuild(target):
+                print(f'{scene}: export pack skipped', flush=True)
+        except OSError as error:  # Only a cache: the converters build or bypass it.
+            print(f'{scene}: export pack skipped ({error})', flush=True)
+        try:  # Also only a cache, read by the package step's White Wave search (white_wave_index.py).
+            white_wave_index.write(target / 'visuals')
+        except OSError as error:
+            print(f'{scene}: White Wave index skipped ({error})', flush=True)
+
+    def report(scene, error=None):
+        with lock:
+            if error is not None:
+                failures[scene] = error
+                print(f'{scene}: FAILED {error!r}', flush=True)
+                return
             finished[0] += 1
             print(f'[{finished[0]}/{len(scenes)}] {scene}: finished', flush=True)
+        if ROUTE_PACKING:
+            packer.submit(pack, scene)
 
-    if jobs <= 1:
-        for scene in scenes:
-            counted(scene)
-        return
-    failures = {}
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(counted, scene): scene for scene in scenes}
-        for future in as_completed(futures):
+    def done_without_session(scene):
+        try:
+            print(f'{scene}: existing export', flush=True)
+            finish(scene)
+        except Exception as error:
+            return report(scene, error)
+        report(scene)
+
+    # Every AssetRipper session loads ~1.2 GB of shared game files (resources.assets,
+    # sharedassets0/1) before the room's own level; a session per room spent most of a
+    # 2-core Colab's time reloading them. A session now loads a batch of rooms and exports
+    # them one by one (24 rooms on 2 cores: 660 s with a session per room, 209 s with 4 sessions of 6 rooms).
+    # Every room still writes only its own directory, so a rerun resumes per room.
+    pending = deque()
+    for scene in scenes:
+        if needs_session(scene):
+            pending.append(scene)
+        else:
+            done_without_session(scene)
+
+    def worker():
+        while True:
+            with lock:
+                group = [pending.popleft() for _ in range(min(batch, len(pending)))]
+            if not group:
+                return
+            if ROUTE_PROCESSES:
+                run_group_process(group)
+                continue
+            left = list(group)
             try:
-                future.result()
-            except Exception as error:  # Report every failed room, not just the first.
-                failures[futures[future]] = error
-                print(f'{futures[future]}: FAILED {error!r}', flush=True)
+                with game_session(executable, game_data, [indices[scene] for scene in group],
+                                  f'assetripper-{group[0]}.log') as client:
+                    client.search = cache(client.search)
+                    client.request = lru_cache(maxsize=8192)(client.request)
+                    for scene in group:
+                        left.remove(scene)
+                        try:
+                            export_in(client, scene)
+                        except Exception as error:  # Report every failed room, not just the first.
+                            report(scene, error)
+                            continue
+                        try:
+                            finish(scene)
+                        except Exception as error:
+                            report(scene, error)
+                            continue
+                        report(scene)
+            except Exception as error:  # The session itself failed: its remaining rooms did not export.
+                for scene in left:
+                    report(scene, error)
+
+    def run_group_process(group):
+        command = [sys.executable, '-I', str(Path(__file__).resolve()), '--assetripper', str(executable),
+                   '--game-data', str(game_data), '--session-group', ','.join(group)] + (['--out', str(output)] if out else [])
+        outcome = {}
+        try:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding='utf-8', errors='replace') as process:
+                for line in process.stdout:
+                    line = line.rstrip('\n')
+                    if line.startswith(DONE):
+                        outcome[line[len(DONE):]] = None
+                    elif line.startswith(FAILED):
+                        scene, _, error = line[len(FAILED):].partition(' ')
+                        outcome[scene] = error
+                    else:
+                        print(line, flush=True)
+            code = process.returncode
+        except OSError as error:
+            code = repr(error)
+        for scene in group:
+            if scene not in outcome:  # The session itself failed: its remaining rooms did not export.
+                report(scene, RuntimeError(f'AssetRipper session process failed ({code})'))
+            elif outcome[scene] is not None:
+                report(scene, RuntimeError(outcome[scene]))
+            else:
+                try:
+                    finish(scene)
+                except Exception as error:
+                    report(scene, error)
+                    continue
+                report(scene)
+
+    def run_sessions():
+        workers = max(1, min(jobs, len(pending) and -(-len(pending) // batch)))
+        if workers == 1:
+            worker()
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for future in [pool.submit(worker) for _ in range(workers)]:
+                    future.result()
+
+    run_sessions()
+    # 2026-11-30 Colab-like build: one AssetRipper session stopped answering (ConnectionRefusedError)
+    # and all 6 rooms of its batch failed, while the other 353 rooms exported. Failed rooms get one more
+    # try in fresh sessions; a room that fails again is reported as before.
+    if failures:
+        retry = sorted(failures)
+        print(f'Retrying {len(retry)} failed room(s) in new AssetRipper sessions: {", ".join(retry)}', flush=True)
+        failures.clear()
+        pending.extend(scene for scene in retry if needs_session(scene))
+        for scene in retry:
+            if scene not in pending:
+                done_without_session(scene)
+        run_sessions()
+    # Packing must not hold up the route step. On Linux it keeps pace with the exports (2026-11-30:
+    # next step 10 s after the last room). On Windows with Defender scanning every small file it took
+    # about 70 s per room (2026-12-01 test PC: 81 of 355 packs 70 min after the last export), so rooms
+    # still queued are left to the converters, which build or bypass a missing pack as before.
+    packer.shutdown(wait=True, cancel_futures=True)
     if failures:
         raise RuntimeError(f'{len(failures)} scene exports failed: {", ".join(sorted(failures))}')
 
@@ -212,9 +373,16 @@ if __name__ == '__main__':
     parser.add_argument('--game-data', type=Path, required=not listing)
     parser.add_argument('--scene', action='append', help='Limit extraction to the named scene, repeatable')
     parser.add_argument('--all-rooms', action='store_true', help='Export every PSP room, not only the route')
-    parser.add_argument('--jobs', type=int, default=1, help='Rooms exported at once (one AssetRipper each)')
+    parser.add_argument('--jobs', type=int, default=1, help='AssetRipper sessions at once')
+    parser.add_argument('--batch', type=int, default=BATCH, help='Rooms one AssetRipper session exports')
     parser.add_argument('--list-rooms', action='store_true', help='Print every packaged room and exit')
+    parser.add_argument('--session-group', help=argparse.SUPPRESS)
+    parser.add_argument('--out', type=Path, help='checkout-local scene output folder instead of the research folder')
     args = parser.parse_args()
+    if args.session_group:
+        group = tuple(args.session_group.split(','))
+        prepare(args.assetripper, args.game_data, group, session_group=group, out=args.out)
+        raise SystemExit(0)
     if args.list_rooms:
         print(chr(10).join(('Tutorial_01', *all_rooms())))
         raise SystemExit(0)
@@ -222,4 +390,4 @@ if __name__ == '__main__':
     # Source-only scenes that a room's conversion reads but that are not rooms.
     scenes = tuple(dict.fromkeys(extra for scene in scenes
                                  for extra in (scene, *SOURCE_SCENES.get(scene, ()))))
-    prepare(args.assetripper, args.game_data, scenes, max(1, args.jobs))
+    prepare(args.assetripper, args.game_data, scenes, max(1, args.jobs), max(1, args.batch), out=args.out)

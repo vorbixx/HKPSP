@@ -5,10 +5,12 @@ and work path before any work, then runs the build. `--check` stops after the
 checks. Every failure ends with one message saying what to do.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -23,6 +25,15 @@ GAME_FOLDER = 'Hollow Knight'
 # Steam build IDs whose files the converters were verified on.
 SUPPORTED_BUILDS = {
     '22529139': 'Steam 1.5.12620 (Windows)',
+}
+# SHA-256 of game files that identify a build when the Steam manifest is missing or wrong (issue #6:
+# a manifest rebuilt by a library-rescue tool says buildid 1 for an unchanged 1.5.12620 install).
+BUILD_FILES = {
+    '22529139': {
+        'globalgamemanagers.assets': '739eb09392ba3a397a7716886b7a19b3acefff232a8fc047da58376808ffacee',
+        'Managed/Assembly-CSharp.dll': 'e9048ef6a633970f735e01ec166d3959f610eaea7a88d827d48d67b1e5fb87bd',
+        'level1': 'd703af02904de33bdf67f7acd71bdbb813b9129a027ba403fecdfa030ad161f2',
+    },
 }
 # Files the converters read; a copy without them is not a complete install.
 REQUIRED_FILES = ('globalgamemanagers.assets', 'resources.assets', 'resources.assets.resS',
@@ -147,16 +158,61 @@ def check_game(game, manifest):
     if missing:
         raise BuildError(f'The game folder {game} is incomplete (missing {", ".join(missing)}). '
                          'In Steam use Properties > Installed Files > Verify integrity, then run again.')
+    build = manifest_build(manifest)
+    if build in SUPPORTED_BUILDS:
+        return build, SUPPORTED_BUILDS[build]
+    # The manifest is missing or names another build: the game files decide (issue #6).
+    known = files_build(data)
+    if known:
+        said = f'build {build}' if build else ('no build id' if manifest else 'missing')
+        return known, f'{SUPPORTED_BUILDS[known]}, identified by its game files (Steam manifest: {said})'
+    supported = ', '.join(f'{b} ({label})' for b, label in SUPPORTED_BUILDS.items())
+    raise BuildError(f'This Hollow Knight copy is Steam build {build or "unknown"} and its game files match no '
+                     f'supported version; the builder supports {supported}. Update the game in Steam '
+                     '(no beta branch), verify its files, or use a newer HKPSP release.')
+
+
+def manifest_build(manifest):
+    """buildid of a Steam appmanifest, '' when there is none."""
     if manifest is None:
-        raise BuildError(f'No Steam appmanifest_{APP_ID}.acf found next to {game}. '
-                         'Select the folder Steam opens with Manage > Browse local files.')
+        return ''
     state = parse_vdf(manifest.read_text(encoding='utf-8', errors='replace')).get('AppState', {})
-    build = state.get('buildid', '')
-    if build not in SUPPORTED_BUILDS:
-        supported = ', '.join(f'{b} ({label})' for b, label in SUPPORTED_BUILDS.items())
-        raise BuildError(f'This Hollow Knight copy is Steam build {build or "unknown"}; the builder supports '
-                         f'{supported}. Update the game in Steam (no beta branch) or use a newer HKPSP release.')
-    return build, SUPPORTED_BUILDS[build]
+    return state.get('buildid', '')
+
+
+def files_build(data):
+    """The supported build whose identifying files all match the game data folder, else None."""
+    for build, files in BUILD_FILES.items():
+        if all(sha256(data / name) == digest for name, digest in files.items()):
+            return build
+    return None
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as stream:
+            for block in iter(lambda: stream.read(1 << 20), b''):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def build_manifest(manifest, build, work):
+    """A manifest the build can use: the Steam one when it names `build`, else a copy saying `build`
+    in work/_private/original (the exporters read the build id from there)."""
+    if manifest is not None and manifest_build(manifest) == build:
+        return manifest
+    text = manifest.read_text(encoding='utf-8', errors='replace') if manifest else ''
+    if re.search(r'"buildid"\s+"[^"]*"', text):
+        text = re.sub(r'("buildid"\s+)"[^"]*"', lambda m: m[1] + f'"{build}"', text, count=1)
+    else:
+        text = f'"AppState"\n{{\n\t"appid"\t\t"{APP_ID}"\n\t"installdir"\t\t"{GAME_FOLDER}"\n\t"buildid"\t\t"{build}"\n}}\n'
+    target = work / f'_private/original/appmanifest_{APP_ID}.acf'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding='utf-8')
+    return target
 
 
 def mod_warning(game):
@@ -190,6 +246,51 @@ def work_data_gb(work):
                 except OSError:
                     pass
     return total / 2**30
+
+
+def defender_warning(work, run=subprocess.run, state=None):
+    """Windows: Microsoft Defender scans every file the build reads and writes; with real-time protection on
+    and no exclusion the resources step ran several times slower on a test Windows machine (2026-12-01). Only a hint:
+    a user without administrator rights cannot read the exclusion list, so an unreadable list still warns."""
+    if os.name != 'nt':
+        return None
+    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    script = ('$s=Get-MpComputerStatus -ErrorAction Stop; $p=Get-MpPreference -ErrorAction Stop; '
+              '[pscustomobject]@{rt=[bool]$s.RealTimeProtectionEnabled; ex=@($p.ExclusionPath)} | ConvertTo-Json -Compress')
+    try:
+        result = run([str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
+                     capture_output=True, text=True, timeout=60)
+        info = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        info = None
+    # Issue #8 (2026-12-02): a 20-hour build's summary had no Defender line, so it was unknown whether
+    # Defender was off, the folder excluded or the status unreadable. The support summary now says which.
+    if not isinstance(info, dict):
+        if state is not None:
+            state.append('Defender status: unavailable (another antivirus, or Defender status could not be read)')
+        return None  # nothing to suggest
+    if not info.get('rt'):
+        if state is not None:
+            state.append('Defender status: real-time protection off')
+        return None
+    folder = os.path.normcase(os.path.abspath(work)).rstrip(os.sep)
+    exclusions = info.get('ex') or []
+    if isinstance(exclusions, str):  # one exclusion may serialize as a plain string
+        exclusions = [exclusions]
+    for path in exclusions:
+        if not isinstance(path, str) or not path or path.startswith('N/A'):
+            continue
+        excluded = os.path.normcase(os.path.abspath(path)).rstrip(os.sep)
+        if folder == excluded or folder.startswith(excluded + os.sep):
+            if state is not None:
+                state.append('Defender status: build folder excluded')
+            return None
+    if state is not None:
+        state.append('Defender status: real-time protection on, build folder not excluded')
+    return ('Microsoft Defender real-time protection is on and this folder is not in its exclusions (or the '
+            'list cannot be read without administrator rights). Defender scans every file the build reads and '
+            'writes, which can make the build several times slower. To avoid this, run in PowerShell as '
+            f'administrator: Add-MpPreference -ExclusionPath "{os.path.abspath(work)}"')
 
 
 def check_work_dir(work, required_gb=REQUIRED_FREE_GB):
@@ -292,6 +393,10 @@ def bundle_env(bundle_file, tools, base=None):
                HK3DS_REGEN_CACHE='0', HKPSP_TRIM_3DS_TEXTURES='1',
                HKPSP_FAST_CHECKPOINT='1',
                HKPSP_STUB_3DS_TEXTURES='1')
+    # .NET (pwsh, AssetRipper, ilspycmd) writes the terminal's keypad codes (ESC =) straight to a notebook's
+    # terminal on every start; Colab drew them as a row of boxes and '=' (user 2026-11-29). No terminal codes.
+    if sys.platform != 'win32':
+        env['TERM'] = 'dumb'
     try:
         entries = json.loads(bundle_file.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -309,13 +414,14 @@ def bundle_env(bundle_file, tools, base=None):
     return env
 
 
-def build_command(tools, game, root=ROOT):
+def build_command(tools, game, root=ROOT, manifest=None):
     """The build-steam.ps1 call for a full game build with the bundled tools."""
     return [str(tools['pwsh']), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             str(root / 'tools/psp/build-steam.ps1'), '-SteamGame', str(game), '-UseInstalledFiles', '-AllRooms',
             '-AssetRipperExe', str(tools['assetripper']), '-IlspyExe', str(tools['ilspy']),
             '-FreeTypeDll', str(tools['freetype'])] + (
-            ['-Prebuilt', str(tools['prebuilt'])] if 'prebuilt' in tools else [])
+            ['-Prebuilt', str(tools['prebuilt'])] if 'prebuilt' in tools else []) + (
+            ['-SteamManifest', str(manifest)] if manifest else [])
 
 
 # Lines worth showing the player; everything goes to the log. Room package lines ('<scene>: 12 pages')
@@ -384,7 +490,7 @@ def run_build(command, log_path, env, echo=print, heartbeat=300, poll=30):
 
     def step_count():
         # build-steam.ps1 sends each step's output to its own log ('Starting x. Log at <path>'), so the
-        # '[n/N]' counters never reach this pipe (laptop 2026-11-29: the percentage stood still for a
+        # '[n/N]' counters never reach this pipe (test PC 2026-11-29: the percentage stood still for a
         # whole step). Read the newest counter line from the end of the step log instead.
         path = state['log']
         if not path:
@@ -409,7 +515,7 @@ def run_build(command, log_path, env, echo=print, heartbeat=300, poll=30):
                     echo(progress_line(count, state['stage'])[0])
             if waited >= heartbeat:
                 waited = 0
-                # The resources step writes one log per converter under build/regen/logs (laptop 2026-11-27:
+                # The resources step writes one log per converter under build/regen/logs (test PC 2026-11-27:
                 # steam-build looked idle for 20 min while converters ran).
                 echo(heartbeat_line(started, [log_path.parent, ROOT / 'build/regen/logs'], skip=log_path.name))
 
@@ -450,21 +556,62 @@ def is_link(path):
     return path.is_symlink() or (hasattr(os.path, 'isjunction') and os.path.isjunction(path))
 
 
+def _writable_retry(remove, path):
+    """Windows refuses to delete a read-only file or folder (WinError 5; issue #8, a read-only
+    decompiled .cs stopped the final cleanup): clear the flag on this entry only and retry."""
+    try:
+        remove(path)
+    except PermissionError:
+        if os.name != 'nt':
+            raise
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if path.is_dir() else 0))
+        remove(path)
+
+
+def _unlink_writable(file):
+    _writable_retry(Path.unlink, Path(file))
+
+
 def remove_tree(path):
     """Delete a folder without following links inside it (the Steam game is reached through a
-    junction in _private/original); return the bytes freed."""
+    junction in _private/original); return the bytes freed. Links are removed as links, so a
+    read-only flag is only ever cleared on the player's own work files."""
     if is_link(path):
         os.rmdir(path) if os.name == 'nt' and path.is_dir() else path.unlink()
         return 0
     if not path.is_dir():
         size = path.stat().st_size
-        path.unlink()
+        _writable_retry(Path.unlink, path)
         return size
-    freed = 0
-    with os.scandir(path) as entries:
-        for entry in entries:
-            freed += remove_tree(Path(entry.path))
-    path.rmdir()
+    # 2026-12-02: deleting 27.5 GB of work files one by one took 22 min of a 111 min Windows build.
+    # List the tree once (scandir already holds each file's size), then delete the files from several
+    # threads (the delete itself waits on the file system, not on Python) and the folders deepest first.
+    files, links, folders, freed = [], [], [], 0
+    pending = [os.fspath(path)]
+    while pending:
+        folder = pending.pop()
+        folders.append(folder)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink() or (hasattr(entry, 'is_junction') and entry.is_junction()):
+                    links.append(entry)
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+                else:
+                    freed += entry.stat(follow_symlinks=False).st_size
+                    files.append(entry.path)
+    for entry in links:
+        link = Path(entry.path)
+        os.rmdir(link) if os.name == 'nt' and link.is_dir() else link.unlink()
+    if len(files) > 64:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(_unlink_writable, files, chunksize=256))
+    else:
+        for file in files:
+            _unlink_writable(file)
+    for folder in reversed(folders):  # Every folder is listed after its parent.
+        _writable_retry(Path.rmdir, Path(folder))
     return freed
 
 
@@ -500,6 +647,12 @@ def select_game(argument, roots):
 
 
 def main(argv=None):
+    # Through a pipe (the Colab cell's '| tee') Python holds output in 8 KB blocks, so progress lines came
+    # in bursts minutes late. One line at a time.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     parser = argparse.ArgumentParser(description='Build HKPSP game data from your Steam copy of Hollow Knight.')
     parser.add_argument('--game', help='Hollow Knight folder (found in Steam automatically when omitted)')
     parser.add_argument('--tools', default=str(ROOT / 'bundle.json'),
@@ -521,6 +674,11 @@ def main(argv=None):
             summary.append('WARNING: ' + mod_warning(game))
         for warning in check_work_dir(work):
             summary.append('WARNING: ' + warning)
+        defender_state = []
+        defender = defender_warning(work, state=defender_state)  # one PowerShell query (up to 60 s)
+        summary += defender_state
+        if defender:
+            summary.append('WARNING: ' + defender)
         tools = load_tools(Path(args.tools))
         print('\n'.join(summary))
         print('Checks passed.')
@@ -529,7 +687,8 @@ def main(argv=None):
         env = bundle_env(Path(args.tools), tools)
         started = time.time()
         print('Building; this takes a few hours. You can stop and run again later: finished steps are kept.')
-        code = run_build(build_command(tools, game), logs / 'hkpsp-build.log', env)
+        manifest = build_manifest(manifest, build, work)
+        code = run_build(build_command(tools, game, manifest=manifest), logs / 'hkpsp-build.log', env)
         if code != 0:
             raise BuildError(f'A build step failed (exit {code}).')
         package = ROOT / 'build/psp/package-game/PSP'

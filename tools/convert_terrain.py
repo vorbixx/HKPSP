@@ -281,9 +281,13 @@ def observe(source, region):
         local=row['components'][0]
         flags=int(c['m_IsTrigger']) | (2 if 'NonSlider' in local or 'Roof' in local else 0)
         if g['m_Layer']==25:
-            # Hero nail terrain mask is 8|25; actor contacts and crawler rays
-            # only consume layer 8. Retain these contours for nail queries.
-            flags |= 32 | 128
+            # Crawler terrain rays only consume layer 8 (128). Actor contact follows Physics2DSettings: the hero
+            # (layer 9) and enemies (layer 11) collide with layer 25, so a layer-25 solid such as the Shaman
+            # temple's Bone Gate is a wall. Every layer-25 shape used to be query-only (32), and the PSP hero
+            # walked through the closed gate (user 2026-11-30).
+            flags |= 128
+            if not any(physics['m_LayerCollisionMatrix'][body] & (1 << 25) for body in (9, 11)):
+                flags |= 32
         if is_lift:
             flags |= 512
         if is_wall:

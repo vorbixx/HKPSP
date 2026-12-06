@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "uumuu_room.hpp"
 #include "monomon_room.hpp"
 #include "cartographer.hpp"
@@ -29,6 +30,8 @@
 #include "great_door.hpp"
 #include "save.hpp"
 #include "world_quests.hpp"
+#include "room_fsms.hpp"
+#include "room_fsm_animation.hpp"
 #include "sly_shop.hpp"
 #include "fury_chest.hpp"
 #include "plant.hpp"
@@ -156,18 +159,27 @@ public:
     bool bindSceneEnemies(const SceneBank& scene,const char* root,const SavedPlayerData* dreamArrival=nullptr,
                           bool loadLegacyCityGate=true){
         std::snprintf(sceneAssetRoot_,sizeof(sceneAssetRoot_),"%s",root);
-        if(!std::strcmp(sceneName(),"Room_shop")&&!slyShop.loadRegion(root))return false;
+        // Names the part that failed for the game's error message (PSP 2026-11-29 showed only "Scene enemies failed").
+        const auto fail=[&](const char* part){sceneBindFailure=part;return false;};
+        sceneBindFailure="";
+        if(!std::strcmp(sceneName(),"Room_shop")&&!slyShop.loadRegion(root))return fail("shop");
         const bool tollPaid=!std::strcmp(sceneName(),"Crossroads_49b")?playerData_.get("cityLift1")!=0:
                             collectibles.saved().contains(!std::strcmp(sceneName(),"Fungus1_31")?158001811:272000380);
         if(!routeTolls.load(root,sceneName(),*terrain_,tollPaid,
-                            !std::strcmp(sceneName(),"Crossroads_49b"),collectibles.saved().contains(158000686)))return false;
-        if(loadLegacyCityGate&&!cityGate.load(root,sceneName(),*terrain_,playerData_.get("openedCityGate")!=0,playerData_.get("cityGateClosed")!=0))return false;
+                            !std::strcmp(sceneName(),"Crossroads_49b"),collectibles.saved().contains(158000686)))return fail("tolls");
+        if(loadLegacyCityGate&&!cityGate.load(root,sceneName(),*terrain_,playerData_.get("openedCityGate")!=0,playerData_.get("cityGateClosed")!=0))return fail("city gate");
         greenpath.setLifecycle(&enemyLife,sceneName(),scene.enemies);
-        return sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
-                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0)&&
-               uumuu.enter(root,sceneName(),*nails_,random_,uumuuProgress)&&
-               monomon.enter(root,sceneName(),*nails_,dreamArrival?*dreamArrival:playerData_)&&bindSceneBreakables(root);
+        if(!bindRoomFsms(scene))return fail("room fsms");
+        if(!sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
+                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
+        bindFsmEnemies();
+        if(!uumuu.enter(root,sceneName(),*nails_,random_,uumuuProgress))return fail("uumuu");
+        if(!monomon.enter(root,sceneName(),*nails_,dreamArrival?*dreamArrival:playerData_))return fail("monomon");
+        if(!bindSceneBreakables(root)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"breakables, breakable.cpp:%d id %u",breakableFailLine,breakableFailId);return fail(enemyFailure_);}
+        return true;
     }
+    const char* sceneBindFailure="";
+    char enemyFailure_[48]={};
     void bindBossArt(const AnimationBank* bank){bossBank_=bank;if(crossroadsBoss.active())crossroadsBoss.bindArt(bank);}
     bool startBossArena(unsigned kind);
     bool startGreenpathArena(unsigned kind);
@@ -176,6 +188,8 @@ public:
     bool testBreakDecor(unsigned owner,AttackType type=AttackType::Nail);
     unsigned testDecorBreaks() const;
     void presentPlants();
+    // Scenes present no plants on the PSP; the room FSM clips still advance (presentPlants does both otherwise).
+    void presentRoomFsmAnimation(){roomFsmAnimation.present(plantSeconds_,roomFsms);plantSeconds_=0;}
     bool ambientEnabled() const{return !sceneActive_||sceneAmbient_;}
     void presentAmbient(){if(ambientEnabled())ambientParticles.present(presentationTime());}
     void setSceneAmbient(bool enabled,unsigned zone=5,const char* config=nullptr){
@@ -199,6 +213,16 @@ public:
     Vec2 cameraRenderPosition() const {return testFrameCaptureActive_?flow.camera:flow.renderCamera(accumulator_);}
     bool visible(unsigned owner) const;
     float visualAlpha(unsigned owner) const;
+    float visualAlphaFilters(unsigned owner) const;
+    // The port layer that hides or dims an owner (test dumps: which hand-made system disagrees with a room FSM).
+    const char* visualAlphaLayer(unsigned owner) const;
+    float fsmOpacity(unsigned owner) const { return roomFsmOpacity(owner); }
+    // The hand-made Snail Shaman drawn beside the legacy spell pickup (psp/src/actors.cpp). In a room on its own FSMs the
+    // Shaman Meeting object is the Shaman, so this copy stays off (user 2026-12-02: a second Shaman at the meeting spot).
+    bool spellShamanActor() const {
+        return abilityPickup.kind==AbilityPickup::Kind::Spirit&&abilityPickup.available&&!roomFsms.count();
+    }
+    const RoomFsmAnimation& fsmAnimation() const { return roomFsmAnimation; }
     void captureVisualAlphaInputs(const std::vector<unsigned>& owners,std::vector<VisualAlphaInput>& output) const;
     // Exact original PlayerData names; progression adapters can grant flags here.
     bool setPlayerData(const char* field,std::int32_t value);
@@ -232,6 +256,30 @@ public:
     WorldQuests& dialogueQuest(){return talkingToTiso?tiso:worldQuests;}
     const WorldQuests& dialogueQuest() const{return talkingToTiso?tiso:worldQuests;}
     WorldQuestDialogue worldQuestDialogue;
+    // The room's own PlayMaker FSMs (room-fsms.bin); they drive NPC conversations, gates and PlayerData in rooms
+    // that have them, through the dialogue box above (general room approach, include/room_fsms.hpp).
+    RoomFsms roomFsms;
+    // The Knight's own FSMs (romfs knight-fsms.bin: Blocker Shield / Control, Charm Effects / Thorn Counter). Empty
+    // when the table is not loaded; the hero then keeps its native charm rules.
+    RoomFsms knightFsms;
+    // The global FSMs the game runs (romfs global-fsms.bin + global-objects.bin, tools/psp/export_global_fsms_table.py):
+    // GameCameras CameraParent / CameraShake, which takes the shake events room and Knight FSMs send.
+    RoomFsms globalFsms;
+    bool loadGlobalFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects);
+    // CameraParent's offset from its start while CameraShake shakes it (world units; the game adds it to the camera).
+    Vec2 cameraShake() const;
+    // Alpha of the global HUD Blanker (Blanker Control), 0 when it is hidden or not loaded.
+    float hudBlanker() const;
+    float hudBlankerWhite() const;  // GameCameras' white sheet (Blanker White), drawn over the black fades
+    // Kind of HUD mask i from its original health_display FSM: -1 the snapshot decides (not loaded, or a load /
+    // charm state), 0 hidden, 1 empty, 2 full.
+    int hudMaskFromFsm(unsigned i) const;
+    // Test counters: events sent to the Knight FSMs and frames the Thorn Hit was active from them.
+    // Last hero clip a room FSM played that the hero bank lacks (the hero then kept his own animation); for checks.
+    char missingHeroClip[48]{};
+    unsigned knightThornCounters=0,knightBlockerHits=0,knightThornFrames=0,knightShellSpent=0,knightBlocksWhileShelled=0;
+    bool loadKnightFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects={});
+    const char* lastRoomConversation() const {return roomFsmBridge_.last;}
     // Diagnostic fixture uses the ordinary transition loader, without grants.
     bool testWorldQuestRoom() {
         if(!worldQuests.definition().sourceId)return false;
@@ -317,7 +365,7 @@ public:
     unsigned rejectedDrops=0;
     unsigned floorHits=0;
     bool floorBroken=false;
-    std::array<Crawler,16> crawlers;
+    std::array<Crawler,pools::sessionCrawlers> crawlers;
     std::array<BreakableDoor,16> doors;
     std::array<BreakableDecor,DecorBank::capacity> decor;
     std::array<BreakablePlant,4> plantBreaks;
@@ -338,6 +386,168 @@ private:
     bool worldQuestCallbackAllowed() const;
     bool commitWorldQuest(WorldQuestEvent,bool beginTalk);
     void updateWorldQuest(float seconds);
+    // RoomFsmGame over this session: hero, input, PlayerData, scene bools and the dialogue box.
+    struct RoomFsmBridge final : RoomFsmGame {
+        TutorialSession* s=nullptr;
+        float vx=0;
+        bool control=true,held=false,upHeld=false,leftHeld=false,rightHeld=false,battleDone=false,item=false;
+        const char* clip=nullptr;
+        char pending[96]{};
+        char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
+        Box heroBox() override;
+        float clipSeconds(std::uint32_t object,const char* clip) override;
+        // Walker on an enemy run on its FSM (Zombie Swipe: StopWalker / StartWalker / SetWalkerFacing).
+        void walkerStart(std::uint32_t owner,int facing) override;
+        void walkerStop(std::uint32_t owner) override;
+        void walkerFacing(std::uint32_t owner,int facing) override;
+        bool heroFacingRight() override;
+        bool terrainRay(float x,float y,float dx,float dy,float length,float& distance) override;
+        bool positioned=true;  // the hero stands at this room's entry (cleared while a room loads)
+        bool heroInPosition() override {return positioned;}
+        void setHeroFacing(bool right) override;
+        void setHeroPosition(float x,float y) override;
+        void setHeroVelocityX(float x) override {vx=x;}
+        void heroControl(bool enabled) override {control=enabled;if(enabled)vx=0;}
+        void heroAnimation(const char* name) override {clip=name;}
+        unsigned pressed() override;
+        bool heldButtons(unsigned& buttons) override;
+        float axis(const char* name) override;
+        int playerInt(const char* name) override;
+        void setPlayerInt(const char* name,int value) override;
+        void conversation(const char* sheet,const char* key) override;
+        void dialogueBox(bool up) override;
+        bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
+        bool sceneBool(const char* object) override;
+        void setSceneBool(const char* object,bool value) override;
+        void itemMessage(std::uint32_t owner) override;
+        // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y); not saved yet.
+        struct Float { char name[32]{}; float value=0; };
+        std::array<Float,8> floats{};
+        float playerFloat(const char* name) override;
+        void setPlayerFloat(const char* name,float value) override;
+        void cameraFade(std::uint32_t owner,bool out) override;
+        void cameraParentEvent(const char* event) override;
+        void hudBlankerEvent(const char* event) override;
+        void hudBlankerFloat(const char* variable,float value) override;
+        void hudBlankerWhiteEvent(const char* event) override;
+        void hudBlankerWhiteFloat(const char* variable,float value) override;
+        void sceneTransition(std::uint32_t owner,const char* scene,const char* gate,float entryDelay) override;
+        int sceneInt(const char* object,int fallback) override;
+        void setSceneInt(const char* object,int value) override;
+        void fling(const char* asset,int prefab,float x,float y,int count,float speedMin,float speedMax,
+                   float angleMin,float angleMax,float variationX,float variationY) override;
+    };
+    // GeoRock hitsLeft per scene object for this session (SceneData); a broken rock is also a saved scene bool.
+    struct RoomInt { std::uint32_t scene=0,object=0; int value=0; };
+    std::vector<RoomInt> roomInts_;
+    // Objects a nail slash is tested against (Geo Rock FSMs) and the slash serial that last hit each.
+    struct RoomFsmTarget { std::uint32_t owner=0,serial=0; };
+    std::vector<RoomFsmTarget> roomFsmTargets_;
+    // Gate index -> owner of its running Door Control FSM (0: the native door handles it).
+    std::vector<std::uint32_t> fsmDoorOwners_;
+    int fsmDoorGate(std::uint32_t owner) const;
+    RoomFsmBridge roomFsmBridge_;
+    struct KnightFsmBridge final : RoomFsmGame {
+        TutorialSession* s=nullptr;
+        int playerInt(const char* name) override;
+        void setPlayerInt(const char* name,int value) override;
+        void cameraParentEvent(const char* event) override;
+        unsigned pressed() override;
+        bool heldButtons(unsigned& buttons) override;
+        bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
+        bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
+        int tagCount(const char* tag) override;
+        void heroMessage(const char* function,float value) override;
+    };
+    KnightFsmBridge knightFsmBridge_;
+    struct GlobalFsmBridge final : RoomFsmGame {
+        TutorialSession* s=nullptr;
+        int playerInt(const char* name) override;
+        bool playerBool(const char* name) override;
+        bool heroRespawning() override;
+    };
+    GlobalFsmBridge globalFsmBridge_;
+    std::array<std::uint32_t,11> healthMasks_{};
+    std::vector<std::uint8_t> globalFsmBytes_,globalObjectBytes_;
+    std::uint32_t cameraParent_=0,hudBlanker_=0,hudBlankerWhite_=0;
+    void sendCameraParent(const char* event);
+    std::vector<std::uint8_t> knightFsmBytes_,knightObjectBytes_;
+    int knightHealth_=-1,knightBlue_=-1;  // HERO DAMAGED / HEALED / ADD BLUE HEALTH edges for Charm Effects / Fury
+    bool knightFocus_=false,knightThorns_=false,knightCharm5_=false,knightCharm12_=false,knightCharm10_=false,knightCharm19_=false,knightStarted_=false;
+    unsigned knightBlockSerial_=0,knightFocusSerial_=0;
+    void updateKnightFsms(float seconds);
+    void knightSpellDamage();
+    void knightSpellPhase();
+    // HeroController MP drain for Knight / Spell Control (StartMPDrain / StopMPDrain, decompiled): dormant until
+    // Spell Control is in the Knight run list (docs/tasks/spell-control-fsm.md).
+    bool knightDrain_=false,knightSpellFsm_=false;char knightSpellState_[40]{};float knightDrainTime_=0,knightDrainTimer_=0;int knightDrained_=0;std::uint32_t knightOwner_=0;
+    std::vector<unsigned> roomFsmHidden_;
+    std::vector<std::uint8_t> roomFsmHiddenBits_;
+    // Owners with a room FSM: their own FSM decides visibility, so the compiled scene activation (initial-state
+    // predicates, tools/scene_activation.py) must not re-hide them when PlayerData changes mid-visit.
+    std::vector<std::uint8_t> roomFsmOwnerBits_;
+    // Objects in the room FSM table and the scene activation as it was when the table started. The original evaluates
+    // these predicates once (an FSM's Check state or a C# Awake); a later PlayerData write must not hide a table object
+    // (Abyss_17: Cloth's Emerge sets savedCloth, and the port's re-evaluation hid her Club).
+    std::vector<std::uint8_t> roomFsmTableBits_;
+    SceneActivationState roomFsmStartActivation_;
+    bool visualActivated(unsigned owner) const;
+    // Objects whose opacity a room-FSM component drives (RoomFsms::Object::alpha, e.g. WaveEffectControl).
+    std::vector<std::uint8_t> roomFsmAlphaBits_;
+    // Opacity room FSMs set by fading (iTweenFadeTo, includeChildren): the product over the object and its ancestors,
+    // refreshed when an FSM changes an object. Owners below 1 are listed so they reset and feed the alpha cache.
+    std::vector<float> roomFsmFade_;
+    std::vector<unsigned> roomFsmFaded_;
+    // Objects a room FSM governs (an FSM on the object or an ancestor): the port's own secret, remask and reveal fades
+    // give way to the FSM (Crossroads_ShamanTemple Secret Mask: its unmasker FSM showed it, a remask rule hid it).
+    std::vector<std::uint8_t> roomFsmGovernedBits_;
+    // Opacity the room FSMs give an object: WaveEffectControl (live) times fades on it and its ancestors.
+    float roomFsmOpacity(unsigned owner) const {
+        float a=1;
+        if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=o->active?o->alpha:0.f;
+        if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
+        return a<0?0.f:a>1?1.f:a;
+    }
+    bool roomFsmGoverned(unsigned owner) const { return owner<roomFsmGovernedBits_.size()&&roomFsmGovernedBits_[owner]; }
+    std::uint32_t roomFsmRevision_=0;  // RoomFsms::revision() applyRoomFsmObjects last saw  // indexed by owner: 1 when in roomFsmHidden_
+public:
+    RoomFsmAnimation roomFsmAnimation;  // FSM tk2d clips swapped into baked draws (room-fsm-anims.bin)
+private:  // room FSM objects with a renderer not shown in hierarchy, sorted
+    bool bindRoomFsms(const SceneBank& scene);
+    // Scene enemies the exported room table gives their original FSM (tools/psp/fsm_enemies.py): the FSM runs, the
+    // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
+public:
+    // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
+    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false;char state[24]{};};
+    const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
+    const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
+    const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}
+    const EnemyB* fsmHusk(const FsmEnemy& e)const{return e.kind==0?const_cast<TutorialSession*>(this)->sceneEnemies.husk(e.owner):nullptr;}
+    const CrossroadsEnemy* fsmGruzzer(const FsmEnemy& e)const{return e.kind==0?const_cast<TutorialSession*>(this)->sceneEnemies.gruzzer(e.owner):nullptr;}
+    // King's Pass: only its enemies run their original FSMs (user 2026-12-06 option 1; tools/psp/
+    // export_kings_pass_enemy_fsms.py). Called after every bind of Tutorial_01; the rest of the room stays native, so
+    // the room-FSM dialogue path stays off (roomFsmsDriveDialogue).
+    bool bindEnemyOnlyFsms(const std::vector<std::uint8_t>& fsms,const std::vector<std::uint8_t>& objects);
+    bool roomFsmsDriveDialogue()const{return !roomFsms.empty()&&!enemyOnlyFsms_;}
+private:
+    // Children of an FSM-run enemy (Attack Range, Alert Range, TileDetector): their table boxes follow the body, as
+    // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.
+    struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};};
+    std::vector<FsmEnemyChild> fsmEnemyChildren_;
+    void bindFsmEnemyChildren();
+    bool enemyOnlyFsms_=false;
+    Crawler* fsmCrawler(const FsmEnemy& e);
+    Buzzer* fsmBuzzer(const FsmEnemy& e);
+    void stepEnemyOnlyFsms(float seconds);
+    std::uint32_t fsmCrawlerOwner(unsigned index)const;
+    std::vector<FsmEnemy> fsmEnemies_;
+    void bindFsmEnemies();
+    void syncFsmEnemiesIn();
+    void syncFsmEnemiesOut();
+    void updateRoomFsms(float seconds);
+    void applyRoomFsmObjects();
+    bool roomBattleDone() const;
+    void roomBattleWon();
     void resetWorldQuest();
     bool sceneActive_=false;
     bool sceneAmbient_=false;

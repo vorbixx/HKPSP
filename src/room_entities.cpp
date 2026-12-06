@@ -79,8 +79,16 @@ void Buzzer::face(float dt,const Hero& hero) {
  scaleX=next;pause=.5f;
  if(animations_)animation.play(animations_->require(index==0?"TurnToIdle":"TurnToFly"),0,true);
 }
+void Buzzer::fsmStep(float vx,float vy,float fsmScaleX,const char* clip,bool replay){
+ if(!alive())return;
+ velocity={vx,vy};
+ if((fsmScaleX<0)!=(scaleX<0))scaleX=-scaleX;
+ if(replay&&clip&&animations_)if(const auto* c=animations_->find(clip))animation.play(c,0,true);
+}
+float Buzzer::clipSeconds(const char* name)const{const auto* c=animations_?animations_->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
 void Buzzer::update(float dt,const Hero&h,const World&w) {
  if(!alive())return;
+ if(fsmDriven_){animation.advance(dt);sync();return;}
  float dx=h.position.x-position.x,dy=h.position.y-(position.y+config_.alertOffsetY);
  Rect hero=boxBounds(h.position,config_.heroHurtbox);float cx=std::max(hero.left,std::min(position.x,hero.right));float cy=std::max(hero.bottom,std::min(position.y+config_.alertOffsetY,hero.top));
  dx=cx-position.x;dy=cy-position.y-config_.alertOffsetY;sees_=dx*dx+dy*dy<=config_.alertRadius*config_.alertRadius&&visible(position,h.position,w);
@@ -118,10 +126,10 @@ void Buzzer::fixedUpdate(float dt,const Hero&h,const World&w){
   if(soundCorpsePosition_.y<-10)soundCorpseActive_=false;
  }
  if(!alive())return;
- if(recoil_>0){if(recoilSweeping_){Vec2 transform=position;recoilSweeping_=!translateRecoil(position,transform,config_.body,recoilDirection_,config_.recoilSpeed*recoilMagnitude_*dt,w);}recoil_=std::max(0.0f,recoil_-dt);}if(state==BuzzerState::Idle)buzz(dt);else if(state==BuzzerState::ChaseInSight||state==BuzzerState::ChaseOutOfSight)chase(h);else if(state==BuzzerState::Stop){auto slow=[&](float v){return v<0?std::min(0.0f,v+config_.stopDeceleration):std::max(0.0f,v-config_.stopDeceleration);};velocity.x=slow(velocity.x);velocity.y=slow(velocity.y);}moveBox(position,velocity,config_.body,dt,w);sync();}
+ if(recoil_>0){if(recoilSweeping_){Vec2 transform=position;recoilSweeping_=!translateRecoil(position,transform,config_.body,recoilDirection_,config_.recoilSpeed*recoilMagnitude_*dt,w);}recoil_=std::max(0.0f,recoil_-dt);}if(fsmDriven_){}else if(state==BuzzerState::Idle)buzz(dt);else if(state==BuzzerState::ChaseInSight||state==BuzzerState::ChaseOutOfSight)chase(h);else if(state==BuzzerState::Stop){auto slow=[&](float v){return v<0?std::min(0.0f,v+config_.stopDeceleration):std::max(0.0f,v-config_.stopDeceleration);};velocity.x=slow(velocity.x);velocity.y=slow(velocity.y);}moveBox(position,velocity,config_.body,dt,w);sync();}
 void Buzzer::contactHero(Hero&h)const{if(alive()&&overlaps(bounds(),boxBounds(h.position,config_.heroHurtbox)))h.takeDamage(static_cast<int>(config_.damage),h.position.x<position.x?1:-1);}
 void Buzzer::receive(void*self,const NailHit&h,HitOutcome o){static_cast<Buzzer*>(self)->hit(h,o);}
-void Buzzer::hit(const NailHit&h,HitOutcome o){if(o!=HitOutcome::Damaged&&o!=HitOutcome::Killed)return;++injurySerial;if(o==HitOutcome::Killed){if(state==BuzzerState::Idle)++startleSerial;++killSerial;state=BuzzerState::Dead;soundCorpsePosition_=position;soundCorpseVelocity_=velocity;soundCorpseActive_=true;velocity={};killFreezeRequested=true;geoReleased=config_.smallGeo;}else{if(state==BuzzerState::Idle)enter(BuzzerState::Startle);if(recoil_>0){sync();return;}recoil_=config_.recoilDuration;recoilMagnitude_=h.recoilMultiplier;recoilSweeping_=true;recoilDirection_={};switch(h.direction){case Strike::Right:recoilDirection_.x=1;break;case Strike::Left:recoilDirection_.x=-1;break;case Strike::Up:recoilDirection_.y=1;break;case Strike::Down:recoilDirection_.y=-1;break;default:break;}}sync();}
+void Buzzer::hit(const NailHit&h,HitOutcome o){if(o!=HitOutcome::Damaged&&o!=HitOutcome::Killed)return;++injurySerial;if(o==HitOutcome::Killed){if(state==BuzzerState::Idle)++startleSerial;++killSerial;state=BuzzerState::Dead;soundCorpsePosition_=position;soundCorpseVelocity_=velocity;soundCorpseActive_=true;velocity={};killFreezeRequested=true;geoReleased=config_.smallGeo;}else{if(state==BuzzerState::Idle&&!fsmDriven_)enter(BuzzerState::Startle);if(recoil_>0){sync();return;}recoil_=config_.recoilDuration;recoilMagnitude_=h.recoilMultiplier;recoilSweeping_=true;recoilDirection_={};switch(h.direction){case Strike::Right:recoilDirection_.x=1;break;case Strike::Left:recoilDirection_.x=-1;break;case Strike::Up:recoilDirection_.y=1;break;case Strike::Down:recoilDirection_.y=-1;break;default:break;}}sync();}
 bool Stalactite::bind(const StalactiteConfig&c,CombatObject&o){if(c.vertexCount<3||c.vertexCount>16||c.embeddedVertexCount<3||c.embeddedVertexCount>16||c.hitSpeed<=0)return false;*this=Stalactite{};config_=c;position=c.spawn;object_=&o;o={};o.name="Stalactite";o.layer=c.layer;o.receiver=this;o.onHit=receive;sync();return true;}
 std::size_t Stalactite::polygon(Vec2*v)const{float radians=rotation*0.017453292519943295f,s=std::sin(radians),c=std::cos(radians);unsigned count=state==StalactiteState::Embedded?config_.embeddedVertexCount:config_.vertexCount;for(unsigned i=0;i<count;++i){auto p=state==StalactiteState::Embedded?config_.embeddedVertices[i]:config_.vertices[i];if(state==StalactiteState::Embedded){p.x+=config_.embeddedOffset.x;p.y+=config_.embeddedOffset.y;}v[i]={position.x+p.x*c-p.y*s,position.y+p.x*s+p.y*c};}return count;}
 Rect Stalactite::bounds()const{Vec2 p[16];auto n=polygon(p);Rect r{p[0].x,p[0].y,p[0].x,p[0].y};for(std::size_t i=1;i<n;++i){r.left=std::min(r.left,p[i].x);r.right=std::max(r.right,p[i].x);r.bottom=std::min(r.bottom,p[i].y);r.top=std::max(r.top,p[i].y);}return r;}

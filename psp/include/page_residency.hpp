@@ -63,7 +63,7 @@ public:
     // The backend lends an uncached, 16-byte-aligned region disjoint from all
     // display/composition targets. T4 pages are fixed; one T8 slot follows them.
     void initialize(const std::vector<Texture>& textures,unsigned slotLimit=~0u,
-                    void* vram=nullptr,unsigned vramBytes=0);
+                    void* vram=nullptr,unsigned vramBytes=0,unsigned heapBytes=~0u);
     unsigned slots()const;
     unsigned poolBytes()const;
     bool fixed(const Page& page)const;
@@ -75,7 +75,19 @@ public:
     void describePages(std::vector<Page>&,const std::vector<Texture>&);
     void load(Page& page,const Texture& texture,unsigned id,const std::vector<Page>& pages);
 };
-inline constexpr unsigned pagePoolBudget=21*(512*512+3072);
+// 2026-12-03: 21 -> 31 slots, so a scene's whole page set can stay resident (King's Pass uses 29);
+// the free heap (initialize's heapBytes) is the real limit on a PSP-1000.
+inline constexpr unsigned pagePoolBudget=31*(512*512+3072);
+// Heap left free after the page pool for room loads (2026-12-03: a PSP-1000 under PSPLINK grants 15.27 MB
+// and 10.07 MB is used at the first frame, so the fixed 21-slot pool did not fit).
+// 2026-12-05 PSP-2000/3000 King's Pass route [M]: with 1.5 MB the pool got 26 slots and the lowest free heap on the
+// six-room route was ~1.0 MB (arena 16.31 of 17.30 MB), while King's Pass needs 27 pooled pages (page-0 and
+// shared-page-5 reloaded each other at frames 1544/1779/3012). 1.25 MB gives one more slot; PSP-1000 333 MHz route
+// 2026-12-05 [M]: 27 slots, ~0.96 MB still free at the tightest point, six rooms passed.
+// 2026-12-05 PSP-1000 main a12cdc311: the temple door route (Tutorial_01 -> Crossroads_06 -> ShamanTemple) ran out
+// of heap loading the temple with 1.25 MB; the retained pool does not shrink at a room change. Back to 1.5 MB: the
+// 27th King's Pass slot measured no frame-rate change (2793 vs 2795-2890 of 3303 at 30 fps, PSP-1000 333 MHz).
+inline constexpr unsigned pagePoolHeapReserve=1536u*1024u;
 // Borrowed page lookup for mixed CPU/world streams; ~0u denotes no bank page.
 struct PageSequence {
     const void* context;

@@ -69,7 +69,12 @@ def objref(v):
     if not isinstance(v, dict):
         return None
     pid = int(v.get('m_PathID', v.get('fileID', 0)) or 0)
-    return {'go': pid} if pid else None
+    if not pid:
+        return None
+    # m_FileID != 0: an asset in another file (a prefab such as the temple's spawned Shaman Trapped,
+    # sharedassets76.assets path 69). Keep the file index: as a bare path id it named an unrelated room object.
+    fid = int(v.get('m_FileID', 0) or 0)
+    return {'go': pid, 'file': fid} if fid else {'go': pid}
 
 
 def used(d):
@@ -188,6 +193,34 @@ def decode_actions(ad):
                     'fsmName': {'var': fn['name']} if used(fn) and fn.get('name') else fn.get('value'),
                     'go': go, 'children': bool(num((d.get('sendToChildren') or {}).get('value') or 0)),
                     'exclude': bool(num((d.get('excludeSelf') or {}).get('value') or 0))}
+        if t == 'FunctionCall':
+            # SendMessage / CallMethod: FunctionName with one parameter of parameterType (a literal or an FSM variable)
+            # (Hatchling Spawn Hatch: TakeMP with the int variable Soul Cost).
+            lst = L('functionCallParams'); d = lst[p] if p < len(lst) else None
+            if not d:
+                return None
+            kind = d.get('parameterType') or 'None'
+            out = {'function': d.get('FunctionName') or '', 'parameterType': kind}
+            field = {'int': 'IntParameter', 'float': 'FloatParameter', 'bool': 'BoolParameter',
+                     'string': 'StringParameter'}.get(kind)
+            if field:
+                v = d.get(field) or {}
+                out['value'] = {'var': v['name']} if used(v) and v.get('name') else (
+                    v.get('value') if kind == 'string' else num(v.get('value') or 0))
+            return out
+        if t == 'FsmProperty':
+            # SetProperty / GetProperty: a component property by reflection (TargetObject's TargetTypeName.PropertyName),
+            # with the value in the parameter of its type (a literal or an FSM variable).
+            lst = L('fsmPropertyParams'); d = lst[p] if p < len(lst) else None
+            if not d:
+                return None
+            obj = d.get('TargetObject') or {}
+            out = {'type': (d.get('TargetTypeName') or '').rsplit('.', 1)[-1], 'property': d.get('PropertyName') or '',
+                   'object': {'var': obj['name']} if used(obj) and obj.get('name') else objref(obj.get('value'))}
+            for key, field in (('b', 'BoolParameter'), ('f', 'FloatParameter'), ('i', 'IntParameter'), ('s', 'StringParameter')):
+                v = d.get(field) or {}
+                out[key] = {'var': v['name']} if used(v) and v.get('name') else (v.get('value') if key == 's' else num(v.get('value')))
+            return out
         if t == 'ObjectReference':
             lst = L('unityObjectParams')
             return objref(lst[p] if p < len(lst) else None)
@@ -249,8 +282,9 @@ def decode_fsm(f, owner):
             'variables': vars_, 'states': states}
 
 
-def gate_fsms(scene_dir, tag='Battle Gate'):
-    """FSMs on GameObjects with this tag, ordered by owner path id: [(owner_id, owner_name, fsm_json)]."""
+def gate_fsms(scene_dir, tag='Battle Gate', owners=None):
+    """FSMs on GameObjects with this tag (or, when owners is given, on exactly those GameObject path ids), ordered by
+    owner path id: [(owner_id, owner_name, fsm_json)]."""
     found = []
     for p in sorted(Path(scene_dir).glob('*-*.json')):
         j = json.loads(p.read_text(encoding='utf-8'))
@@ -263,7 +297,7 @@ def gate_fsms(scene_dir, tag='Battle Gate'):
         if not go or not g.exists():
             continue
         gj = json.loads(g.read_text(encoding='utf-8'))
-        if gj.get('m_TagString') != tag:
+        if (go not in owners) if owners else (gj.get('m_TagString') != tag):
             continue
         if objref(s.get('fsmTemplate')):
             warnings.warn(f'{p.name}: templated FSM on {gj.get("m_Name")} skipped (template not exported)')
@@ -280,9 +314,10 @@ def main(argv=None):
     a.add_argument('--out', type=Path, required=True)
     a.add_argument('--json', type=Path)
     a.add_argument('--tag', default='Battle Gate')
+    a.add_argument('--owner', type=int, action='append', help='select FSMs on this GameObject path id instead of by tag')
     a.add_argument('--sidecar', type=Path, help='write battle-gate-fsms.bin: HGF1, u32 n, u32 owner[n], HFT1')
     args = a.parse_args(argv)
-    found = gate_fsms(args.scene_dir, args.tag)
+    found = gate_fsms(args.scene_dir, args.tag, set(args.owner or ()))
     table = Table()
     for go, name, fsm in found:
         table.add_fsm(fsm)

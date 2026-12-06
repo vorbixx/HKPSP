@@ -10,6 +10,7 @@ def extract(source, output):
     import UnityPy
     data = source/'_private/original/Hollow Knight/hollow_knight_Data'
     output.mkdir(parents=True, exist_ok=True)
+    envs = {}
     for bundle, path_id, name in [('sharedassets37.assets', 30, 'climer'),
                                   ('sharedassets33.assets', 22, 'fly_flying'),
                                   ('sharedassets32.assets', 63, 'zombie_five_footstep'),
@@ -22,12 +23,28 @@ def extract(source, output):
                                   ('sharedassets7.assets', 112, 'ruins_big_lift_gate_door_thingy_open'),
                                   ('sharedassets7.assets', 108, 'manhole_key_turn'),
                                   ('sharedassets7.assets', 107, 'jiji_door_open_pt_1'),
-                                  ('sharedassets7.assets', 98, 'jiji_door_open_pt_2')]:
-        env = UnityPy.load(str(data/bundle))
+                                  ('sharedassets7.assets', 98, 'jiji_door_open_pt_2'),
+                                  # HeroController / HeroAudioController movement (Knight, resources.assets).
+                                  ('resources.assets', 1324, 'hero_wall_slide'),
+                                  ('resources.assets', 1250, 'hero_mantis_claw'),
+                                  ('resources.assets', 1302, 'hero_wall_jump'),
+                                  ('resources.assets', 1347, 'hero_wings'),
+                                  ('resources.assets', 1153, 'hero_shade_dash_1'),
+                                  ('resources.assets', 1306, 'hero_shade_dash_2'),
+                                  ('resources.assets', 1194, 'hero_run_footsteps_grass'),
+                                  ('resources.assets', 1310, 'hero_run_footsteps_bones'),
+                                  ('resources.assets', 1312, 'hero_run_footsteps_metal'),
+                                  ('resources.assets', 1263, 'hero_run_footsteps_water')]:
+        if bundle not in envs:
+            envs[bundle] = UnityPy.load(str(data/bundle))
+        env = envs[bundle]
         clip = next(obj for obj in env.objects if obj.path_id == path_id).read()
         stereo = name in {'toll_machine_activate', 'ruins_big_lift_activate', 'ruins_big_lift_arrive',
-                          'jiji_door_open_pt_1', 'jiji_door_open_pt_2'}
-        if clip.m_Name != name or clip.m_Channels != (2 if stereo else 1) or clip.m_Frequency != 44100:
+                          'jiji_door_open_pt_1', 'jiji_door_open_pt_2', 'hero_wall_slide', 'hero_shade_dash_1',
+                          'hero_shade_dash_2', 'hero_run_footsteps_grass', 'hero_run_footsteps_metal'}
+        rate = 48000 if name in {'hero_shade_dash_1', 'hero_shade_dash_2', 'hero_run_footsteps_grass',
+                                 'hero_run_footsteps_metal'} else 44100
+        if clip.m_Name != name or clip.m_Channels != (2 if stereo else 1) or clip.m_Frequency != rate:
             raise ValueError(f'Original clip identity changed: {bundle}:{path_id}')
         samples = clip.samples
         if set(samples) != {name+'.wav'}:

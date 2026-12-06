@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "presentation.hpp"
 #include "room_visual.hpp"
 #include "combat.hpp"
@@ -66,6 +67,8 @@ struct DecorConfig
     std::array<Vec2,4> vertices{};
 };
 bool validDecor(const DecorConfig&);
+extern int breakableFailLine;
+extern unsigned breakableFailId;
 struct DecorBank
 {
     static constexpr unsigned capacity=32;
@@ -224,8 +227,11 @@ class DecorEffects
 {
     friend struct SimulationStateHash;
 public:
-    // Combined source pool bound 7697, rounded to 128 slots.
-    static constexpr unsigned capacity=7808;
+    // Combined source pool bound 7697, rounded to 128 slots: the authored room data must fit it (load checks).
+    static constexpr unsigned sourceBound=7808;
+    // Live particle slots. The same as sourceBound except where a build chooses a smaller pool (HK_SMALL_POOLS:
+    // the emitters then skip particles while it is full, as they already do at sourceBound).
+    static constexpr unsigned capacity=pools::decorParticles;
     static constexpr unsigned sharedEmitterCapacity=107,roomEmitterCapacity=256;
     static constexpr unsigned emitterCapacity=sharedEmitterCapacity+roomEmitterCapacity,profileCapacity=26,grassProfileCapacity=41;
     bool load(const char* config,const char* artwork);
@@ -353,6 +359,22 @@ private:
     bool doorReady_=false;
     Vec2 viewCamera_{};
     float viewAspect_=0;
+    // One terrain move per moving particle, prepared in particle order, solved as a batch, then applied in
+    // the same order (PSP King's Pass 2026-12-04: the batch is what the Media Engine can take over).
+    struct MoveJob {
+        unsigned index=0;bool resting=false,collide=false,contact=false;
+        float step=0,radius=0,bounce=0,retention=0;
+        Vec2 destination{},contactPosition{},contactVelocity{};
+        std::array<float,3> position{},total{};
+    };
+    std::vector<MoveJob> moveJobs_;
+    // Coprocessor results, in their own 64-byte aligned lines (no cache line shared with main CPU writes).
+    struct MoveResult {Vec2 position{},velocity{};unsigned contact=0;};
+    std::vector<MoveResult> moveResults_;
+    // Decor draws built per particle (main CPU head, Media Engine tail in its own aligned lines).
+    struct BuiltDraw {RoomDraw draw;unsigned target=0;};
+    void buildDraw(unsigned i,unsigned layers,BuiltDraw& out) const;
+    std::vector<BuiltDraw> builtDraws_,meDraws_;
     std::array<float,2> dustSorting_{};
     std::array<std::array<float,2>,2> flashSorting_{};
     std::array<bool,profileCapacity> broken_{};
@@ -368,9 +390,9 @@ private:
         bool owned=false;
         unsigned basis=0;
     };
-    std::array<DustEmission,profileCapacity+127> emissions_{};
+    std::array<DustEmission,profileCapacity+pools::dustEmissions> emissions_{};
     // Independent of one-shot scenery profiles: rocks can be struck repeatedly.
-    std::array<DustEmission,64> geoEmissions_{};
+    std::array<DustEmission,pools::geoDustEmissions> geoEmissions_{};
     std::array<DustEmission,54> platformEmissions_{};
     std::array<DustEmission,36> ownerEmissions_{};
     std::array<DustEmission,32> doorEmissions_{};

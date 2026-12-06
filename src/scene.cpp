@@ -164,6 +164,17 @@ bool loadGateFsms(const char* scenePath,std::vector<std::uint8_t>& bytes){
     if(ok&&bytes.size()>=8&&!bytes[4]&&!bytes[5]&&!bytes[6]&&!bytes[7]){bytes.clear();bytes.shrink_to_fit();}
     return ok;
 }
+// Optional whole-file sidecar; a missing file leaves bytes empty.
+bool loadSidecarBytes(const char* scenePath,const char* leaf,std::vector<std::uint8_t>& bytes,std::size_t limit){
+    char path[512];if(!sidecarPath(path,sizeof(path),scenePath,leaf))return false;
+    auto* f=std::fopen(path,"rb");if(!f)return true;
+    std::uint8_t buffer[4096];bool ok=true;
+    for(std::size_t n;ok&&(n=std::fread(buffer,1,sizeof(buffer),f))>0;){
+        bytes.insert(bytes.end(),buffer,buffer+n);ok=bytes.size()<=limit;
+    }
+    ok=ok&&!std::ferror(f);std::fclose(f);
+    return ok;
+}
 bool loadBossRoom(const char* scenePath,SceneBossRoom& room){
     char path[512];if(!sidecarPath(path,sizeof(path),scenePath,"boss-room.bin"))return false;
     auto* f=std::fopen(path,"rb");if(!f)return true;
@@ -488,6 +499,12 @@ bool SceneBank::load(const char* path) {
     if(!loadBossRoom(path,next.bossRoom))return false;
     if(!loadBattle(path,next.battle))return false;
     if(!loadGateFsms(path,next.gateFsms))return false;
+    // room-objects.bin: 512 KiB (Room_Colosseum_Gold, 3,893 objects, is 295,876 B); PSP-1000 memory is checked per room.
+    if(!loadSidecarBytes(path,"room-fsms.bin",next.roomFsms,1u<<20)||
+       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,512u<<10)||
+       !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
+       !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,16u<<10)||
+       !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
     *this=std::move(next);return true;
 }
 bool SceneBank::enter(const char* name,const Vec2* checkpoint) {

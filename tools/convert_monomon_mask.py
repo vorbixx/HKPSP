@@ -53,6 +53,8 @@ def extract():
         sprites[str(ident)] = dict(geometry=[-pivot.x*rect.width/ppu, -pivot.y*rect.height/ppu,
             (1-pivot.x)*rect.width/ppu, (1-pivot.y)*rect.height/ppu], size=list(image.size))
     (SNAPSHOT.parent/'sprites.json').write_text(json.dumps(sprites, indent=2)+'\n', encoding='utf-8')
+    # The room's GameObjects (mask draw positions, the mask root's children) come from
+    # tools/export_boss_room_source.py 403 (_private/minimum-bosses/uumuu/level403-source.json).
 
 
 OWNER = 0x6d000000

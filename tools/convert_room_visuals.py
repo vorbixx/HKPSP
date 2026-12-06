@@ -5,6 +5,7 @@ runtime perspective/parallax; general MeshRenderer animation is not reproduced.
 Validated solid Scenemap TileMap cells retain their exact geometric coverage.
 """
 import converted_files  # Install hardlink copy-on-write before asset writes.
+import saved_images
 import argparse
 import base64
 import hashlib
@@ -24,6 +25,10 @@ from room_blur import split_depth
 from room_startup import world_translations, project_with_startup
 from room_border_masks import cutout_masks, border_parts
 from inspect_fsm import decode_fsm
+
+# Intermediate pages that tex3ds and the package step decode again: fast zlib, same pixels.
+# PNG compression was ~1.5 s of a room conversion on a 2-core Linux run (2026-11-29).
+FAST_PNG = 1
 
 
 def initial_fade_hidden(fsm):
@@ -68,6 +73,10 @@ def starts_visible(item):
 
 def hidden_at_start(components, read):
     if any(read(key).get('m_Enabled', 1) for key in components.get('DreamPlantOrb', ())):
+        return True
+    # WaveEffectControl: a one-shot light wave that grows, fades and switches itself off (pickup glint, Shiny Item
+    # White Wave). Baked as a static sprite it glowed for good over the item (user 2026-12-01, Shaman temple).
+    if components.get('WaveEffectControl'):
         return True
     for key in components.get('PlayMakerFSM', ()):
         component = read(key)
@@ -232,10 +241,11 @@ def encode_pages(jobs, tex3ds):
     """Retain the source PNG; round RGBA4 inputs before tex3ds truncation."""
     for t3x, (png, target, texture_format) in jobs.items():
         encoded_png = png
-        if texture_format == 'rgba4':
+        # A player build's tex3ds stub reads only the PNG size, which the source page has too.
+        if texture_format == 'rgba4' and not tex3ds_cache.stubbing():
             encoded_png = png.with_name(png.stem+'-rgba4.png')
             with Image.open(png) as image:
-                nearest_rgba4(image.convert('RGBA')).save(encoded_png)
+                nearest_rgba4(image.convert('RGBA')).save(encoded_png, compress_level=FAST_PNG)
         tex3ds_cache.run([str(tex3ds),'-f',texture_format,'-z','none','-o',str(t3x),str(encoded_png)],check=True)
         shutil.copyfile(t3x,target)
 
@@ -335,6 +345,32 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         for item in mapping['inventory']:
             if remnant_roots.intersection(item.get('owners',[])):
                 item['_include_inactive']=True
+    from room_fsm_scenes import ROOM_FSM_SCENES
+    if mapping['scene'] in ROOM_FSM_SCENES:
+        # Room FSMs switch serialized-inactive objects on (Vengeful Spirit orb, lights, item flashes): bake their
+        # renderers like HK3DS keeps every object live; the runtime hides each one until its FSM activates it
+        # (room-objects.bin covers FSM owners and everything below them).
+        from room_tk2d_artwork import runtime_owned
+        def has_fsm(go_key):
+            go=read(go_key); prefix=go_key.rsplit('-',1)[0]
+            for entry in go.get('m_Component') or go.get('m_Components') or []:
+                ref=entry.get('component') or entry.get('m_Component') or entry
+                if not isinstance(ref,dict) or ref.get('m_FileID') or not ref.get('m_PathID'):continue
+                name=f"{prefix}-{ref['m_PathID']}.json"
+                if not (source/name).is_file():continue
+                c=read(name)
+                if 'fsm' in c or 'fsm' in (c.get('m_Structure') or {}):return True
+            return False
+        fsm_hosts={}
+        for item in mapping['inventory']:
+            # Native actors (Breakable, PersistentIntItem, NPC...) keep their own visuals; an FSM that switches the
+            # renderer (DestroySelf, SetMeshRenderer) is the room FSM runtime's job here, not a reason to drop it.
+            # PersistentBoolItem on an FSM host is the FSM's saved "Activated" (RoomFsms keeps it per scene): the
+            # Shiny Items behind Fungus2_05's battle reward would otherwise stay undrawn.
+            native={k:v for k,v in item.get('components',{}).items() if k not in ('PlayMakerFSM','PersistentBoolItem')}
+            if item['active'] or not item.get('sprite') or runtime_owned(native):continue
+            if any(fsm_hosts.setdefault(o,has_fsm(o)) for o in item.get('owners',[])):
+                item['_include_inactive']=True
     from candle_glow_artwork import prepare as prepare_candles, animate_chain, compile_bank as compile_candles
     candle_profile=prepare_candles(source,mapping,read)
     startup_offsets=world_translations(mapping,read)
@@ -351,6 +387,15 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     from scene_levers import gate_artwork, bind_gate_artwork
     gate_profile,gate_sprites=gate_artwork(mapping,source,read)
     artwork.update(gate_sprites)
+    from room_fsm_animation import artwork as fsm_animation_artwork, bind as bind_fsm_animation
+    fsm_animation_profile,fsm_animation_sprites=fsm_animation_artwork(mapping,source,read)
+    # In a room-FSM scene the object's own FSM plays its clips (Crossroads_06 Pillar Control); the hand-made lever
+    # gate table gives way. Elsewhere the lever gate keeps the object.
+    fsm_owners={entry['owner'] for entry in fsm_animation_profile}
+    gate_profile=[gate for gate in gate_profile if gate['gate'] not in fsm_owners]
+    lever_gates={gate['gate'] for gate in gate_profile}
+    fsm_animation_profile=[entry for entry in fsm_animation_profile if entry['owner'] not in lever_gates]
+    artwork.update(fsm_animation_sprites)
     from scene_shrooms import artwork as shroom_artwork, bind_artwork as bind_shroom_artwork
     shroom_profile,shroom_sprites=shroom_artwork(mapping,source,read)
     artwork.update(shroom_sprites)
@@ -380,6 +425,9 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     whole_sprites=set(dynamics_whole) | {row['sprite'] for row in tk2d_inventory}
     whole_sprites.update(gate_sprites)
     whole_sprites.update(shroom_sprites)
+    # FSM clip frames swap whole sprites into one draw (room_fsm_animation.bind): never compact-split them.
+    whole_sprites.update(fsm_animation_sprites)
+    whole_sprites.update(e['authored'] for e in fsm_animation_profile)
     if plant_profile is not None:
         from plant_artwork import sprite_key
         whole_sprites.update(sprite_key(name,key) for name,clip in plant_profile['clips'].items() for key in clip['keys'])
@@ -391,6 +439,12 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         animation_sprites.setdefault(owner_names[owner],set()).update(keys)
     for gate in gate_profile:
         add_frames(gate['gate'],gate['frames'])
+    if dynamics_profile is not None:
+        # Cave spikes animate through room-dynamics.bin: one animator per draw.
+        spike_owners={spike['owner'] for spike in dynamics_profile['spikes']}
+        fsm_animation_profile=[entry for entry in fsm_animation_profile if entry['owner'] not in spike_owners]
+    for entry in fsm_animation_profile:
+        add_frames(entry['owner'],(key for clip in entry['clips'] for key in clip['frames']))
     for shroom in shroom_profile:
         add_frames(shroom['owner'],(key for clip in shroom['clips'] for key in clip['frames']))
     if plant_profile is not None:
@@ -403,6 +457,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     footprints=sprite_footprints(mapping,lambda name: artwork[name][1] if name in artwork else read(name),
                                  project,animation_sprites)
     textures={}; tiles=[]; by_sprite={}; omitted=[]
+    fsm_frame_keys=set(fsm_animation_sprites)|{e['authored'] for e in fsm_animation_profile}; fsm_frames_scaled=[]
     grass_sprite_keys={f'resources.assets-{i}.json' for i in (grass_sources or {})
                        if f'resources.assets-{i}.json' not in mapping['sprites']}
     for key,(texture,sprite) in artwork.items():
@@ -420,6 +475,13 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             from room_quality import SOFT_SPRITES, HALF_SIZE_SPRITES, trim_fringe, resize_background
             if key in SOFT_SPRITES:image=trim_fringe(image)
             if key in HALF_SIZE_SPRITES and not preserve_source_dimensions:image=resize_background(image)
+        # FSM clip frames swap one draw's single tile (room_fsm_animation.bind): a frame wider or taller than a 512 page
+        # at full texture scale (Fungus2_05 BG Close/Open, Mantis battle gates) is scaled into one tile; its world
+        # geometry is unchanged. [A] those frames lose resolution.
+        if key in fsm_frame_keys and max(image.size)>512:
+            k=512/max(image.size)
+            image=image.resize((max(1,int(image.width*k)),max(1,int(image.height*k))),Image.Resampling.LANCZOS)
+            fsm_frames_scaled.append(key)
         left,bottom,right,top=geometry;by_sprite[key]=[]
         if compact_tiles and key not in whole_sprites:
             from room_tiling import compact_parts
@@ -538,7 +600,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     for item in mapping['inventory']:
         if not starts_visible(item) or item['sprite'] not in by_sprite:continue
         if hidden_at_start(item['components'], read) or hidden_initial_material(item['components'], read):continue
-        if mapping['scene']!='Tutorial_01' and any(k=='HealthManager' or k.startswith('NPC') or k in ('DialogueBox','ShopMenuStock') for k in item['components']):
+        if mapping['scene']!='Tutorial_01' and not item.get('_fsm_actor') and any(k=='HealthManager' or k.startswith('NPC') or k in ('DialogueBox','ShopMenuStock') for k in item['components']):
             continue
         owner=draw_owner_id(item)
         if owner in cut_owners or owner in mantis_owners:continue
@@ -649,6 +711,11 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     else:
         (output/'room-shrooms.bin').unlink(missing_ok=True)
         (romfs/'room-shrooms.bin').unlink(missing_ok=True)
+    if fsm_animation_profile:
+        (output/'room-fsm-anims.bin').write_bytes(bind_fsm_animation(fsm_animation_profile,by_sprite,draws))
+        shutil.copyfile(output/'room-fsm-anims.bin',romfs/'room-fsm-anims.bin')
+    else:
+        (output/'room-fsm-anims.bin').unlink(missing_ok=True); (romfs/'room-fsm-anims.bin').unlink(missing_ok=True)
     if gate_profile:
         (output/'room-levers.bin').write_bytes(bind_gate_artwork(gate_profile,by_sprite,draws))
         shutil.copyfile(output/'room-levers.bin',romfs/'room-levers.bin')
@@ -661,7 +728,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     else:
         (output/'plant-artwork.json').unlink(missing_ok=True)
     for i,page in enumerate(pages):
-        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png)
+        png=output/f'room-page-{i}.png';t3x=output/f'room-page-{i}.t3x';page.save(png, compress_level=FAST_PNG);saved_images.remember(png,page)
         job=(png,romfs/t3x.name,texture_format)
         if texture_jobs is None:encode_pages({t3x:job},tex3ds)
         else:texture_jobs[t3x]=job

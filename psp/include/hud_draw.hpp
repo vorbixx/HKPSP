@@ -29,6 +29,12 @@ struct HudTextCache {
         const std::vector<Texture>* textures=nullptr;
         float soul=-1;
         unsigned rebuilds=0;
+        // Soul Mask alpha per pixel over its screen box: the mask is fixed while the liquid moves and animates.
+        std::vector<float> shapeAlpha;
+        std::array<float,8> shapeKey{};
+        std::array<unsigned,2> shapeSampling{~0u,~0u};
+        const std::vector<Texture>* shapeTextures=nullptr;
+        int shapeX0=0,shapeY0=0,shapeX1=0,shapeY1=0;
     } liquid;
     struct Entry {
         std::string text;

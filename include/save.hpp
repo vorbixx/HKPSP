@@ -43,6 +43,7 @@ struct TutorialSave
     WatcherProgress watcherProgress{};
     UumuuProgress uumuuProgress{};
     SceneBoolSave sceneBools{};
+    std::uint32_t playTicks=0;
     bool load(const char* path);
     bool load(const char* path,SaveStorage& storage);
     // Stateless: reads the file to find the slot to overwrite.

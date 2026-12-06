@@ -2341,6 +2341,11 @@
         add(v.objects_);
         add(v.observedThorns_);
         add(v.hatchlingTime_);
+        for(const auto& k:v.hatchlings_){add(k.active);add(k.state);add(k.lastState);add(k.position.x);add(k.position.y);
+            add(k.velocity.x);add(k.velocity.y);add(k.timer);add(k.target);add(k.damage);add(k.awayTimer);}
+        add(v.hatchlingRandom_);
+        for(const auto& d:v.dungTrails_){add(d.active);add(d.position.x);add(d.position.y);add(d.age);add(d.tick);}
+        add(v.dungEmit_);add(v.dungEquipped_);
         add(v.count_);
         add(v.bank_);
         add(v.sent_);
@@ -3186,6 +3191,11 @@
         add(v.nailDamage);
         add(v.shellHits);
         add(v.thornsSerial);
+        add(v.thornsCounterTime);
+        add(v.thornsHitActive);
+        add(v.charmFsms);
+        add(v.blockerHitSerial);
+        add(v.focusStartSerial);
         add(v.shellCooldown);
         add(v.facingRight);
         add(v.walkZone);
@@ -3245,6 +3255,7 @@
         add(v.focusStartSoul);
         add(v.refocusing);
         add(v.castTime);
+        add(v.castAntic);
         add(v.dialogueCastDelay);
         add(v.spellSerial);
         add(v.lookTime);
@@ -3300,6 +3311,7 @@
         add(v.fury);
         add(v.thorns);
         add(v.lifebloodHeart);
+        add(v.defendersCrest);
         add(v.shamanStone);
         add(v.glowingWomb);
     }

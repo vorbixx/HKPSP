@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 
 #include "presentation.hpp"
 #include "room_visual.hpp"
@@ -13,13 +14,18 @@ class AmbientParticles
 {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=512;
+    // Authored scene data must fit sourceBound (load checks); the live pool is capacity, smaller only where a build
+    // chooses so (HK_SMALL_POOLS): emitters then skip particles while it is full.
+    static constexpr unsigned sourceBound=512;
+    static constexpr unsigned capacity=pools::ambientParticles;
     bool load(const char* config,unsigned spriteOverride=~0u);
     unsigned spriteIndex() const {return sprite_;}
     // Select the recovered controller bank for an authored zone. Missing banks
     // leave the current configuration intact and return false.
     bool selectZone(unsigned zone);
     bool bindVisuals(const RoomVisualBank& decorVisuals,bool roomTextures=false);
+    // Why the last bindVisuals failed (atlas size, emitter, sprite, frames, spriteCount); empty when it bound.
+    char bindFailure[96]{};
     void reset(unsigned seed=1);
     void clear();
     void prewarm(Vec2 camera);

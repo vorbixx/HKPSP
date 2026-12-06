@@ -3,7 +3,15 @@
 #include "camera_color.hpp"
 
 namespace hkpsp {
-inline unsigned char lookByte(float value){return static_cast<unsigned char>(std::clamp(std::lround(value*255),0l,255l));}
+// Same result as clamp(lround(value*255),0,255) wherever lround fits the PSP's 32-bit long (checked over every
+// such float, 2026-12-05), without the libm call: it runs ~2,300 times per grade palette set and 4 times per quad.
+inline unsigned char lookByte(float value){
+    const float t=value*255;
+    if(!(t>0))return 0;
+    if(t>=255)return 255;
+    const int i=int(t);
+    return static_cast<unsigned char>(i+(t-float(i)>=.5f));
+}
 inline bool cameraGrade(Blend blend){return blend>=Blend::GradeGreen&&blend<=Blend::GradeBlue;}
 // Fixed 480x272 grade geometry: UVs and positions are native screen pixels.
 // The backend instantiates this once with its GU vertex layout, outside frames.

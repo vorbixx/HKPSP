@@ -236,17 +236,15 @@ def convert(args, aliases=ALIASES, stem="boss", component_scenes=None, split_ove
     if args.packages:
         sys.path.insert(0, str(args.packages))
     import UnityPy
-    from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
     source = args.source.resolve()
     output = args.output.absolute()
     if not converted_files.private_output(output, ROOT):
         raise ValueError('Original resources must remain private')
     output.mkdir(parents=True, exist_ok=True)
     env = UnityPy.Environment(path=str(source))
-    generator = TypeTreeGenerator('6000.0.61f1')
-    from managed_dlls import load_managed
-    load_managed(generator, str(source / 'Managed'))
-    env.typetree_generator = generator
+    # A stored type tree snapshot: the native generator crashes on Colab (typetree_snapshot.py).
+    from typetree_snapshot import generator as typetree_generator
+    env.typetree_generator = typetree_generator(str(source / 'Managed'))
     files, hashes = {}, {}
 
     def load(name):

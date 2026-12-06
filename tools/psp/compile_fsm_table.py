@@ -21,7 +21,11 @@ TAGS = dict(null=0, false=1, true=2, f32=3, i32=4, str=5, list=6, map=7)
 
 
 class Table:
-    def __init__(self):
+    def __init__(self, share=False):
+        # share: FSMs with identical states and global transitions (40 charm_show_if_collected, 18 equip_position...)
+        # point at one copy of their state/transition/action records and keep only their own variables. The runtime
+        # reads them through each FSM record's firstState / firstGlobal and keeps per-FSM state in the instance.
+        self.share, self.bodies = share, {}
         self.strings, self.index = [], {}
         self.fsms, self.states, self.trans, self.actions = [], [], [], []
         self.values = bytearray()
@@ -55,6 +59,13 @@ class Table:
     def add_fsm(self, d):
         states = d.get('states') or []
         local = {st.get('name'): i for i, st in enumerate(states)}
+        key = json.dumps([states, d.get('global'), d.get('start')], sort_keys=True, default=str) if self.share else None
+        if key in self.bodies:
+            first_state, first_global, n_global = self.bodies[key]
+            var_offset = len(self.values); self.value(d.get('variables'))
+            self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
+                              first_global, n_global, var_offset))
+            return
         first_state, first_global = len(self.states), len(self.trans)
         for t in d.get('global') or []:
             self.trans.append((self.s(t.get('event')), local.get(t.get('to'), 0xffff)))
@@ -69,6 +80,8 @@ class Table:
                 self.actions.append((self.s(a.get('type')), 1 if a.get('enabled', True) else 0, offset))
             self.states.append((self.s(st.get('name')), first_tr, len(self.trans) - first_tr,
                                 first_act, len(self.actions) - first_act))
+        if key is not None:
+            self.bodies[key] = (first_state, first_global, n_global)
         var_offset = len(self.values); self.value(d.get('variables'))
         self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
                           first_global, n_global, var_offset))

@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "animation.hpp"
 #include <array>
 
@@ -21,7 +22,7 @@ struct FocusParticle {
 class FocusEffects {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=128,maxSprites=5,maxEmitters=4;
+    static constexpr unsigned capacity=pools::focusParticles,maxSprites=5,maxEmitters=4;
     bool load(const char* path,const AnimationBank& bank);
     void reset();
     void update(float seconds,const Hero& hero);

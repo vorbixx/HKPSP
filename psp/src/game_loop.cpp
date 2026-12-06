@@ -40,9 +40,12 @@
 #include <new>
 #include <optional>
 #include <stdexcept>
+#include "boot_steps.hpp"
 
 namespace hkpsp {
 namespace {
+// Room-alpha cache entries found stale by the renderer (test dump; see updateAlphaInputs).
+unsigned staleAlphaCount=0,staleAlphaOwner=0;
 template<class T> void load(T& bank,Platform& platform,const std::string& name){
     const auto path=platform.path(name);
     if(!bank.load(path.c_str()))throw std::runtime_error("Failed asset: "+path);
@@ -123,9 +126,36 @@ class RoomIndex {
             }
         }
         previousAlphaInputs.swap(alphaInputs);
+        // Every owner once a second: cached owner alpha that no longer matches the session (a missed invalidation shows
+        // a hidden object, or hides a shown one). Test dumps report the first such owner. A 60th of the owners per frame:
+        // all at once cost the King's Pass PSP route a ~10 ms frame every second (2026-12-05 [M]: the simulation-to-submit
+        // gap was 20-29 ms on frames 2338, 2398 ... 3298, 11 ms median).
+        const unsigned share=unsigned(owners.size()+59)/60;
+        for(unsigned n=0;n<share&&!owners.empty();++n){
+            if(staleCheckOwner>=owners.size())staleCheckOwner=0;
+            const unsigned i=staleCheckOwner++;
+            if(denseAlpha[i]<0)continue;
+            const float now=game.visualAlpha(owners[i]);
+            if((now>0)!=(denseAlpha[i]>0)){++staleAlphaCount;if(!staleAlphaOwner)staleAlphaOwner=owners[i];}
+        }
     }
+    unsigned staleCheckOwner=0;
     const hk3ds::RoomVisualBank* particles=nullptr;
     unsigned particleFrame=~0u;bool particlesOrdered=false;
+    // PSP-1000 perf 2026-11-28: ~200 particles a frame reached the clip test only to fail the blur split.
+    // Flat particles (no depth slope) are split once per frame into background/foreground lists.
+    std::array<std::vector<unsigned>,2> particleKeep;unsigned keepFrame=~0u;
+    const std::vector<unsigned>* keepList(const FrameInfo& info,const hk3ds::RoomVisualBank& room,bool background){
+        if(!particles)return nullptr;
+        if(keepFrame!=info.frame){keepFrame=info.frame;
+            for(auto& k:particleKeep)k.clear();
+            const auto& d=particles->draws;
+            for(unsigned i=0;i<d.size();++i){const auto& v=d[i].values;
+                const bool flat=v[13]==0&&v[14]==0,behind=v[6]>=room.blurSplitDepth;
+                if(!flat||behind)particleKeep[0].push_back(i);
+                if(!flat||!behind)particleKeep[1].push_back(i);}}
+        return &particleKeep[background?0:1];
+    }
     // 2026-11-28 PSP-1000: every pass walked all ambient particles and rejected those of the other hero side
     // or split (~1,200 rejects/frame). When the bank is in painter order, give each pass only its range.
     bool particleRange(const FrameInfo& info,unsigned p,const hk3ds::RoomSortBoundary* split,bool afterSplit,
@@ -194,7 +224,8 @@ public:
               const hk3ds::RoomDynamicsBank& dynamics,const hk3ds::PlantBank& plants,const hk3ds::GrassBank& grass,
               const hk3ds::RoomAmbient& ambientState,
               const hk3ds::RoomVisualBank* ambient=nullptr,
-              const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false):
+              const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false,
+              const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr):
               worldGeometry(ge),particles(ambient){
 #ifdef HKPSP_ROOM_GE_OFF
         worldGeometry=false;
@@ -220,6 +251,9 @@ public:
         for(unsigned i=0;i<room.draws.size();++i){
             include(i,room.draws[i],false);
             if(actors&&actors->dynamic(i))dynamic[i]=true;
+            // Room-FSM clips swap the sprite and flip/move the draw every frame; the static and GE caches would
+            // keep the authored pose (user 2026-12-02: the Shamans did not animate on the PSP).
+            if(fsmAnimation&&fsmAnimation->animates(room.draws[i].owner))dynamic[i]=true;
             if(hk3ds::MantisLords::gateOwner(room.draws[i].owner)){
                 dynamic[i]=true;
                 mantisGates.emplace_back(i,room.draws[i].values[5]);
@@ -479,7 +513,7 @@ public:
             HKPSP_PROFILE(if(value<=0)++perf::current[perf::OwnerRejects];)
             return value;
         },&ownerAlpha,split,afterSplit,particles,0,&candidates,cpu::roomCandidates?&selection:nullptr,
-            particleRange(list.info,p,split,afterSplit,particleCut)?&particleCut:nullptr);
+            particleRange(list.info,p,split,afterSplit,particleCut)?&particleCut:nullptr,keepList(list.info,room,p<2));
 #ifndef __PSP__
         static_assert(sizeof(Quad)==sizeof(unsigned)*5+sizeof(float)*21,"Quad equality requires no padding");
         if(list.quads.size()!=expected.quads.size()||
@@ -569,6 +603,34 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     crawlerConfig.bodyMaterial=terrain.actorMaterial;crawlerConfig.corpseMaterial=terrain.corpseMaterial;
     std::uint32_t seed=1;
     auto session=std::make_unique<hk3ds::TutorialSession>();auto& game=*session;
+    // The Knight's own FSMs (tools/psp/export_knight_fsms_table.py): Baldur Shell and Thorns run from them.
+    if(FILE* f=std::fopen(platform.path("knight-fsms.bin").c_str(),"rb")){
+        std::vector<std::uint8_t> bytes;std::fseek(f,0,SEEK_END);const long n=std::ftell(f);std::fseek(f,0,SEEK_SET);
+        if(n>0){bytes.resize(std::size_t(n));if(std::fread(bytes.data(),1,bytes.size(),f)!=bytes.size())bytes.clear();}
+        std::fclose(f);
+        std::vector<std::uint8_t> objects;
+        if(FILE* o=std::fopen(platform.path("knight-objects.bin").c_str(),"rb")){
+            std::fseek(o,0,SEEK_END);const long m=std::ftell(o);std::fseek(o,0,SEEK_SET);
+            if(m>0){objects.resize(std::size_t(m));if(std::fread(objects.data(),1,objects.size(),o)!=objects.size())objects.clear();}
+            std::fclose(o);
+        }
+        if(bytes.empty()||!game.loadKnightFsms(std::move(bytes),std::move(objects)))std::fprintf(stderr,"%s%c","knight-fsms.bin: load failed",10);
+    }
+    // The global FSMs (tools/psp/export_global_fsms_table.py): GameCameras CameraParent / CameraShake.
+    {
+        const auto read=[&](const char* name){
+            std::vector<std::uint8_t> b;
+            if(FILE* f=std::fopen(platform.path(name).c_str(),"rb")){
+                std::fseek(f,0,SEEK_END);const long n=std::ftell(f);std::fseek(f,0,SEEK_SET);
+                if(n>0){b.resize(std::size_t(n));if(std::fread(b.data(),1,b.size(),f)!=b.size())b.clear();}
+                std::fclose(f);
+            }
+            return b;
+        };
+        auto bytes=read("global-fsms.bin");
+        if(!bytes.empty()&&!game.loadGlobalFsms(std::move(bytes),read("global-objects.bin")))
+            std::fprintf(stderr,"%s%c","global-fsms.bin: load failed",10);
+    }
     actorArt->bindTerrain(platform,game,terrain);
     // ConditionalEvents opens these siblings itself; include them in the host
     // dependency trace so the same binding also succeeds in staged PSP data.
@@ -578,6 +640,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     if(!game.bind(rules,terrain,hero,crawler,crawlerConfig,nails,entities,{&seed,randomUnit},
                   &door,&geo,&buzzer,&decor,float(screenWidth)/screenHeight,false,&plants,&shadeConfig,&shade))
         throw std::runtime_error("Tutorial_01 bind failed");
+    // King's Pass enemy FSMs (tools/psp/export_kings_pass_enemy_fsms.py); absent files keep the native enemies.
+    const auto readAll=[&](const char* name){std::vector<std::uint8_t> b;
+        if(FILE* f=std::fopen(platform.path(name).c_str(),"rb")){std::fseek(f,0,SEEK_END);const long n=std::ftell(f);std::fseek(f,0,SEEK_SET);
+            if(n>0){b.resize(std::size_t(n));if(std::fread(b.data(),1,b.size(),f)!=b.size())b.clear();}std::fclose(f);}
+        return b;};
+    const auto kingsPassFsms=readAll("kings-pass-fsms.bin"),kingsPassObjects=readAll("kings-pass-objects.bin");
+    if(!game.bindEnemyOnlyFsms(kingsPassFsms,kingsPassObjects))throw std::runtime_error("King's Pass enemy FSMs failed");
     game.bindLighting(&lighting);
     // main.cpp:1462-1467,1513-1517,1530: static package indices address the PSR1 bank.
     hk3ds::RoomDynamicsBank dynamics;hk3ds::GrassBank grass;
@@ -699,10 +768,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     }
     unsigned surveyMissing=0;
     bool savesReady=false;
+    std::uint32_t playTicks=0, snapshotPlayTicks=0;
     // Snapshot scratch stays out of the physics/room-loader stack frame.
     const auto writeSave=[&](bool flush) __attribute__((noinline)) {
         if(!savesReady||!saveWriter||(!flush&&!saveWriter->needsSnapshot(game.saveRevision)))return;
-        const auto snapshot=game.saved();
+        if(flush&&playTicks!=snapshotPlayTicks)++game.saveRevision;
+        auto snapshot=game.saved();
+        snapshot.playTicks=snapshotPlayTicks=playTicks;
         if(flush){
             if(!saveWriter->flush(snapshot,game.saveRevision))throw std::runtime_error("Tutorial save flush failed");
         }else saveWriter->update(snapshot,game.saveRevision);
@@ -797,6 +869,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         const unsigned firstPage=unsigned(textures.size());
         for(unsigned i=0;i<room.atlas.pageCount;++i)loadPage(art+"static-room-page-"+std::to_string(i)+".hpt");
         for(auto& sprite:room.atlas.sprites)sprite.page+=firstPage;
+        // Room FSM tk2d/Animator clips swap frames into this bank's draws (src/main.cpp does the same on 3DS).
+        game.roomFsmAnimation.attach(&room);
         for(auto& pieces:roomTiles)for(auto& piece:pieces)piece.page+=firstPage;
         terrain.bindMotionVisuals(room);
         if(returning){
@@ -809,6 +883,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(!game.bind(rules,terrain,hero,crawler,crawlerConfig,nails,entities,{&seed,randomUnit},
                           &door,&geo,&buzzer,&decor,float(screenWidth)/screenHeight,false,&plants,&shadeConfig,&shade)||
                !game.restoreSceneEntry(*saved,entryState,gate.entry))throw std::runtime_error("Tutorial return failed");
+            if(!game.bindEnemyOnlyFsms(kingsPassFsms,kingsPassObjects))throw std::runtime_error("King's Pass enemy FSMs failed");
             game.enemyLife=std::move(life);
             for(const auto& entry:rules.gates)if(!std::strcmp(entry.name,gate.entry)){
                 auto& h=game.simulation.hero;h.position={(entry.trigger.left+entry.trigger.right)*.5f-2,(entry.trigger.bottom+entry.trigger.top)*.5f};
@@ -819,7 +894,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(!game.ambientParticles.bindVisuals(moteAtlas))throw std::runtime_error("Tutorial return motes failed");
             game.setSceneAmbient(true);
         }else{
-            game.worldQuests.loadScene(root.c_str(),gate.scene);
+            // A room on the room FSM runtime runs its own NPC (Room_ruinhouse: Sly Dazed); the native quest stays off.
+            game.worldQuests.loadScene(activeScene.roomFsms.empty()?root.c_str():nullptr,gate.scene);
             if(!std::strcmp(gate.scene,"Town")&&!game.tiso.load(platform.path("tiso.bin").c_str()))
                 throw std::runtime_error("Town Tiso table missing or invalid");
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
@@ -840,7 +916,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     "deepnest-ambient-"+std::to_string(activeScene.ambientZone)+".bin";
                 if(!game.ambientParticles.load(platform.path(config).c_str(),sharedMotes?0:~0u)||
                    !game.ambientParticles.bindVisuals(sharedMotes?moteAtlas:game.decorEffects.visuals))
-                    throw std::runtime_error("Scene ambient binding failed: "+config);
+                    throw std::runtime_error("Scene ambient binding failed: "+config+" ("+game.ambientParticles.bindFailure+")");
                 game.setSceneAmbient(true,activeScene.ambientZone);
             }else{
                 const bool archive=!std::strcmp(gate.scene,"Fungus3_archive_02");
@@ -848,7 +924,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 if(auto* file=std::fopen(path.c_str(),"rb")){
                     std::fclose(file);
                     if(!game.ambientParticles.load(path.c_str())||(game.ambientParticles.ready()&&!game.ambientParticles.bindVisuals(room,true)))
-                        throw std::runtime_error("Room particles failed");
+                        throw std::runtime_error(std::string("Room particles failed (")+game.ambientParticles.bindFailure+")");
                 }else if(archive)throw std::runtime_error("Missing asset: "+path);
                 game.setSceneAmbient(game.ambientParticles.ready());
             }
@@ -860,7 +936,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             }
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
             if(!game.bindSceneEnemies(activeScene,platform.sceneEnemyRoot().c_str(),dreamArrival.get(),!sourceCityGate))
-                throw std::runtime_error("Scene enemies failed: "+std::string(gate.scene));
+                throw std::runtime_error("Scene enemies failed: "+std::string(gate.scene)+" ("+game.sceneBindFailure+")");
+            // The room FSM table holds its own copy of room-fsms.bin and nothing reads the scene's bytes again:
+            // keeping both cost ~200 KB of the PSP-1000 heap in the Shaman temple (peak 16.74 of 16.78 MB).
+            std::vector<std::uint8_t>().swap(activeScene.roomFsms);
             // main.cpp:1864-1876: bindSceneEnemies loads the toll definition (RouteTolls::load), and only then is
             // the toll art bound. Loading earlier found no definition and left the machines without a bank.
             routeTollArt.load(platform,textures,animationPages,game.routeTolls,gate.scene);
@@ -907,13 +986,20 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             }
             if(!std::strcmp(gate.scene,hk3ds::ShamanPillar::scene)){
                 if(!game.bindSavedShamanPillar(directory.c_str()))throw std::runtime_error("Shaman pillar failed");
-                worldActorRemap=loadWorldActorArt(platform,textures,art+"shaman-pillar");
-                worldActorsAdmitted=true;
+                // With the room's FSMs owning the pillar and switch, ShamanPillar stays unbound and needs no art.
+                if(game.shamanPillar.bound()){
+                    worldActorRemap=loadWorldActorArt(platform,textures,art+"shaman-pillar");
+                    worldActorsAdmitted=true;
+                }
             }
             if(!std::strcmp(gate.scene,hk3ds::MantisGates::scene)){
                 if(!game.bindSavedMantisGates(directory.c_str()))throw std::runtime_error("Mantis gates failed");
-                worldActorRemap=loadWorldActorArt(platform,textures,art+"mantis-gate");
-                worldActorsAdmitted=true;
+                // On room FSMs the room's own Mantis Gate FSMs run the gates and the native copy stays unbound: no
+                // native actor art then (its atlas would not match the empty native bank).
+                if(game.mantisGates.bound()){
+                    worldActorRemap=loadWorldActorArt(platform,textures,art+"mantis-gate");
+                    worldActorsAdmitted=true;
+                }
             }
             if(sourceCityGate){
                 hk3ds::CityCrestRoomData crest;
@@ -961,7 +1047,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 (game.cityCrest.bound()&&owner==game.cityCrest.data().owner);
         },worldActorRemap?&*worldActorRemap:nullptr);
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
-            roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled());
+            roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
+                              &game.fsmAnimation());
         platform.preloadRoomPages(textures,gate.scene,false);
         std::cout<<"Entered "<<gate.scene<<" / "<<gate.entry<<"; room pages="<<room.atlas.pageCount<<std::endl;
     };
@@ -979,6 +1066,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         auto saved=std::make_unique<hk3ds::TutorialSave>();
         if(saved->load(initialSave.c_str())){
             restoredSave=true;
+            playTicks=snapshotPlayTicks=saved->playTicks;
             if(!game.restore(*saved))throw std::runtime_error("Tutorial save restore failed");
             // Match the shared startup policy: the last bench takes precedence
             // over the scene/gate recorded while travelling.
@@ -1003,6 +1091,45 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     savesReady=true;
     // Bounded save-enabled acceptance only: no per-frame file I/O or snapshots.
     unsigned acceptanceDeaths=0,acceptanceRetries=0,acceptanceTownExits=0;
+    // Enemies on their own FSM (also King's Pass, which runs without a save writer): <name>-fsm-enemies.csv with the
+    // FSM state, body position, walk speed, facing, clip, FSM turns and vertical speed of each.
+    const auto recordFsmEnemies=[&](const char* name){
+        const bool kingsPass=!std::strcmp(game.sceneName(),"Tutorial_01");
+        bool gruzzers=false;game.sceneEnemies.eachGruzzer([&](std::uint32_t,const hk3ds::CrossroadsEnemy&){gruzzers=true;});
+        if(!frames||platform.audioOutput().empty()||(game.fsmEnemies().empty()&&!kingsPass&&!gruzzers))return;
+        FILE* csv=std::fopen((platform.audioOutput()+"/"+name+"-fsm-enemies.csv").c_str(),"w");
+        if(!csv)return;
+        const auto& g=static_cast<const hk3ds::TutorialSession&>(game);
+        std::fprintf(csv,"scene,%s%c",game.sceneName(),10);
+        game.sceneEnemies.eachGruzzer([&](std::uint32_t owner,const hk3ds::CrossroadsEnemy& z){
+            std::fprintf(csv,"gruzzer,%u,%d,%d,%.2f,%.2f,%.2f,%.2f%c",unsigned(owner),int(z.alive()),int(z.fsmDriven()),double(z.position.x),double(z.position.y),double(z.velocity.x),double(z.velocity.y),10);});
+        // King's Pass actors, native or FSM-driven, for a side-by-side comparison.
+        if(kingsPass){
+            for(unsigned i=0;i<game.crawlerCount;++i){const auto& c=game.crawlers[i];if(!c.active())continue;
+                std::fprintf(csv,"kpCrawler,%u,%d,%d,%.2f,%.2f,%.2f,%.0f,%d%c",i,int(c.alive()),int(c.fsmDriven()),double(c.position.x),double(c.position.y),double(c.velocity.x),double(c.scaleX),int(c.turning),10);}
+            for(unsigned i=0;i<game.buzzerCount;++i){const auto& b=game.buzzers[i];
+                std::fprintf(csv,"kpBuzzer,%u,%d,%d,%.2f,%.2f,%.2f,%.2f,%d%c",i,int(b.alive()),int(b.fsmDriven()),double(b.position.x),double(b.position.y),double(b.velocity.x),double(b.velocity.y),int(b.state),10);}
+        }
+        for(const auto& e:g.fsmEnemies()){
+            const auto* o=game.roomFsms.object(e.owner);if(!o)continue;
+            hk3ds::Vec2 p{},v{};float sx=1;int driven=0,alive=0;
+            if(const auto* c=g.fsmCrawler(e)){p=c->position;v=c->velocity;sx=c->scaleX;driven=c->fsmDriven();alive=c->alive();}
+            else if(const auto* b=g.fsmBuzzer(e)){p=b->position;v=b->velocity;sx=b->scaleX;driven=b->fsmDriven();alive=b->alive();}
+            else if(e.jelly){auto& se=const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies);hk3ds::Rect b{};
+                if(const auto* j=se.jellyBaby(e.owner)){p=j->position;v=j->velocity;sx=j->scaleX;driven=1;alive=se.jellyBabyAlive(e.owner,b);}}
+            else if(e.fungoon){auto& se=const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies);hk3ds::Rect b{};
+                if(const auto* fb=se.fungoon(e.owner)){p=fb->position;v=fb->velocity;sx=fb->scaleX;driven=1;alive=se.fungoonAlive(e.owner,b);}}
+            else if(e.flyer){hk3ds::Rect b{};bool al=false;const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies).flyerBody(e.owner,p,v,b,al);sx=o->scaleX;driven=1;alive=al;}
+            else if(e.spitter){hk3ds::Rect b{};bool al=false;const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies).spitterBody(e.owner,p,v,b,al);sx=o->scaleX;driven=1;alive=al;}
+            else if(const auto* k=g.fsmHusk(e)){p=k->position;v=k->velocity;sx=k->scaleX;driven=k->fsmDriven();alive=k->alive();}
+            else if(const auto* z=g.fsmGruzzer(e)){p=z->position;v=z->velocity;sx=z->scaleX;driven=z->fsmDriven();alive=z->alive();}
+            else continue;
+            const char* st=game.roomFsms.state(e.owner);
+            std::fprintf(csv,"fsmEnemy,%u,%s,%d,%.2f,%.2f,%.2f,%.2f,%.0f,%s,%u,%.2f,%u,%d%c",unsigned(e.owner),st?st:"",driven,
+                double(e.startX),double(p.x),double(p.y),double(v.x),double(sx),o->clip.c_str(),unsigned(e.turns),double(v.y),e.kind,alive,10);
+        }
+        std::fclose(csv);
+    };
     const auto recordSaveState=[&](const char* name){
         if(!frames||!saveWriter||platform.audioOutput().empty())return;
         const auto saved=std::make_unique<hk3ds::TutorialSave>(game.saved());
@@ -1012,15 +1139,101 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         const int result=std::fprintf(file,
             "{\"restored\":%s,\"scene\":\"%s\",\"gate\":\"%s\",\"broken\":%u,\"flags\":%u,\"geo\":%u,"
             "\"shade_present\":%u,\"shade_geo\":%u,\"health\":%u,\"deaths\":%u,\"retries\":%u,\"town_exits\":%u,"
-            "\"save_writes\":%u,\"worker_writes\":%u,\"syncs\":%u}\n",
+            "\"save_writes\":%u,\"worker_writes\":%u,\"syncs\":%u,\"mask_enters\":%u,\"mask_enter_timer\":%.3f,\"mask_timer\":%.3f}\n",
             restoredSave?"true":"false",saved->scene,saved->gate,unsigned(saved->broken),unsigned(saved->flags),unsigned(saved->geo),
             unsigned(saved->shadePresent),unsigned(saved->shadeGeo),unsigned(game.simulation.hero.vitals.health),
             acceptanceDeaths,acceptanceRetries,acceptanceTownExits,
-            saveWriter->writes(),saveWriter->workerWrites(),saveWriter->syncs());
+            saveWriter->writes(),saveWriter->workerWrites(),saveWriter->syncs(),
+            game.monomon.maskEnters(),double(game.monomon.maskEnterTimer()),double(game.monomon.maskTimer()));
         const int closed=std::fclose(file);
         if(result<0||closed)throw std::runtime_error("Tutorial state write failed");
+        // Room FSM state for automatic checks against the original (tests/psp/room_fsm_ppsspp_check.py): every
+        // table object with a renderer or collider, plus the prompt and the PlayerData the temple rows read.
+        if(game.roomFsms.empty())return;
+        const auto fsmPath=platform.audioOutput()+"/"+std::string(name).substr(0,std::string(name).find('.'))+"-room-fsms.csv";
+        FILE* csv=std::fopen(fsmPath.c_str(),"w");
+        if(!csv)return;
+        const auto& pd=game.playerData();
+        std::fprintf(csv,"scene,%s\nconversation,%s\nprompt,%u\nshaman,%d\nfireballLevel,%d\nowner,name,shown,solid,destroyed,state\n",
+                     game.sceneName(),game.lastRoomConversation(),unsigned(game.roomFsms.prompt()),int(pd.get("shaman")),int(pd.get("fireballLevel")>0?pd.get("fireballLevel"):game.hasAbility(hk3ds::AbilityReward::VengefulSpirit)?1:0));
+        for(const auto& o:game.roomFsms.objects())if(o.renderer||o.collider){
+            const char* st=game.roomFsms.state(o.owner);
+            std::fprintf(csv,"%u,%s,%d,%d,%d,%s\n",unsigned(o.owner),o.name,int(game.roomFsms.shownInHierarchy(o)),
+                         int(o.solid()),int(o.destroyed),st?st:"");
+        }
+        // Geo in flight and picked up this visit (Geo Rock checks: the FSM's FlingObjectsFromGlobalPool reached GeoBank).
+        std::fprintf(csv,"coins,%u,%u%c",game.coins.activeCount(),game.coins.pickups,10);
+        // The Knight's own FSMs (knight-fsms.bin) and whether the hero runs its charms from them.
+        std::fprintf(csv,"charmFsms,%d%c",int(game.simulation.hero.charmFsms),10);
+        std::fprintf(csv,"missingHeroClip,%s%c",game.missingHeroClip,10);
+        std::fprintf(csv,"stalealpha,%u,%u%c",staleAlphaCount,staleAlphaOwner,10);
+        std::fprintf(csv,"handShaman,%d%c",int(game.spellShamanActor()),10);
+        game.sceneEnemies.eachCrawler([&](std::uint32_t owner,const hk3ds::Crawler& c){
+            std::fprintf(csv,"crawler,%u,%d,%d,%.2f,%.2f,%.2f,%.0f,%d%c",unsigned(owner),int(c.alive()),int(c.fsmDriven()),
+                         double(c.position.x),double(c.position.y),double(c.velocity.x),double(c.scaleX),int(c.turning),10);});
+        // Enemies on their own FSM (bindFsmEnemies): FSM state, body position, walk speed, facing, clip, FSM turns.
+        for(const auto& e:game.fsmEnemies()){
+            const auto* o=game.roomFsms.object(e.owner);if(!o)continue;
+            hk3ds::Vec2 p{},v{};float sx=1;int driven=0;
+            if(const auto* c=static_cast<const hk3ds::TutorialSession&>(game).fsmCrawler(e)){p=c->position;v=c->velocity;sx=c->scaleX;driven=c->fsmDriven();}
+            else if(const auto* b=static_cast<const hk3ds::TutorialSession&>(game).fsmBuzzer(e)){p=b->position;v=b->velocity;sx=b->scaleX;driven=b->fsmDriven();}
+            else continue;
+            const char* st=game.roomFsms.state(e.owner);
+            std::fprintf(csv,"fsmEnemy,%u,%s,%d,%.2f,%.2f,%.2f,%.2f,%.0f,%s,%u,%.2f%c",unsigned(e.owner),st?st:"",driven,
+                double(e.startX),double(p.x),double(p.y),double(v.x),double(sx),o->clip.c_str(),unsigned(e.turns),double(v.y),10);}
+        // Every visible room draw within 3 units of the hero (what stands beside him on screen).
+        if(const auto* bank=game.fsmAnimation().room()){const auto& hp=game.simulation.hero.position;
+            for(const auto& d:bank->draws){const float dx=d.values[2]-hp.x,dy=d.values[5]-hp.y;
+                if(dx*dx+dy*dy<=9.f){const float a=game.visualAlpha(d.owner);
+                    if(a>0)std::fprintf(csv,"herodraw,%u,%u,%.2f,%.2f,%.2f%c",unsigned(d.owner),unsigned(d.sprite),double(d.values[2]),double(d.values[5]),double(a),10);}}}
+        // Room art drawn where a hidden room-FSM object stands (a second copy of its picture under another owner).
+        if(const auto* bank=game.fsmAnimation().room())for(const auto& o:game.roomFsms.objects()){
+            if(!o.renderer||!(o.flags&2)||game.visualAlpha(o.owner)>0)continue;
+            for(const auto& d:bank->draws){
+                if(d.owner==o.owner)continue;
+                const float dx=d.values[2]-o.initialX,dy=d.values[5]-o.initialY;
+                if(dx*dx+dy*dy>1.f)continue;
+                const float a=game.visualAlpha(d.owner);
+                if(a>0)std::fprintf(csv,"near,%u,%u,%u,%.2f,%.2f,%.2f%c",unsigned(o.owner),unsigned(d.owner),unsigned(d.sprite),double(d.values[2]),double(d.values[5]),double(a),10);
+            }
+        }
+        game.roomFsms.dumpTrace(csv);
+        std::fprintf(csv,"view,%.2f,%.2f,%.2f,%.2f%c",double(game.simulation.hero.position.x),double(game.simulation.hero.position.y),
+                     double(game.flow.camera.x),double(game.flow.camera.y),10);
+        // What the player sees: the room-art opacity of every room-FSM object with a renderer (TutorialSession::visualAlpha,
+        // all hide filters). Checks compare it with the FSM's own visibility (user 2026-12-02: the gate Shaman was shown
+        // by his FSM but not drawn).
+        // Room-FSM animations: bound to the baked draw, clip playing and frame swaps (an unbound entry keeps a still pose).
+        std::fprintf(csv,"animclock,%u,%.3f%c",unsigned(game.fsmAnimation().presentCalls),double(game.fsmAnimation().presentedSeconds),10);
+        game.fsmAnimation().visit([&](std::uint32_t owner,bool bound,const char* clip,std::uint32_t changes){
+            std::fprintf(csv,"anim,%u,%d,%s,%u%c",unsigned(owner),int(bound),clip,unsigned(changes),10);
+            // Tk2dPlayAnimation calls on the object: each restarts the clip from frame 0.
+            if(const auto* o=game.roomFsms.object(owner))std::fprintf(csv,"plays,%u,%u%c",unsigned(owner),unsigned(o->clipPlays),10);});
+        // Objects whose FSMs the game disables (native enemies such as Elder Baldur) are drawn by native code.
+        for(const auto& o:game.roomFsms.objects())if(o.renderer&&!game.roomFsms.disabled(o.owner))
+            {const float a=game.visualAlpha(o.owner);std::fprintf(csv,"drawn,%u,%.2f%c",unsigned(o.owner),double(a),10);
+             if(a<1)std::fprintf(csv,"layer,%u,%s%c",unsigned(o.owner),game.visualAlphaLayer(o.owner),10);}
+        for(const auto& o:game.roomFsms.objects())
+            if(o.renderer&&((o.flags&64)||game.fsmOpacity(o.owner)<1))std::fprintf(csv,"fsmalpha,%u,%.2f%c",unsigned(o.owner),double(game.fsmOpacity(o.owner)),10);
+        {hk3ds::Rect b[32];const std::size_t n=game.sceneEnemies.combat().diagnosticBounds(b,32);
+         for(std::size_t i=0;i<n;++i)std::fprintf(csv,"enemybox,%.2f,%.2f,%.2f,%.2f%c",double(b[i].left),double(b[i].bottom),double(b[i].right),double(b[i].top),10);}
+        std::fprintf(csv,"knightstats,%u,%u,%u,%u,%d,%u,%u%c",game.knightThornCounters,game.knightThornFrames,game.knightBlockerHits,unsigned(game.simulation.hero.shellHits),game.simulation.hero.vitals.health,game.knightShellSpent,game.knightBlocksWhileShelled,10);
+        // Fury of the Fallen: the slash Multiplier Charm Effects / Fury set, and the nail damage the hero deals.
+        std::fprintf(csv,"nailMultiplier,%.3f,%d,%d%c",double(game.simulation.hero.nailMultiplier),
+                     game.simulation.hero.effectiveNailDamage(),game.simulation.hero.vitals.health,10);
+        for(std::size_t i=0;i<game.knightFsms.count();++i){
+            const auto& f=game.knightFsms.at(i);
+            std::fprintf(csv,"knight,%u,%s,%s%c",unsigned(f.owner()),f.name(),f.state()?f.state():"",10);
+        }
+        // Every FSM's own state (an object can carry several, e.g. door1: Set Compass Point and Door Control).
+        for(std::size_t i=0;i<game.roomFsms.count();++i){
+            const auto& f=game.roomFsms.at(i);
+            std::fprintf(csv,"fsm,%u,%s,%s%c",unsigned(f.owner()),f.name(),f.state()?f.state():"",10);
+        }
+        std::fclose(csv);
     };
     recordSaveState("tutorial-start.json");
+    recordFsmEnemies("tutorial-start");
     // main.cpp:1630-1661: replay is consumed by the simulation's InputLatch source,
     // once per control tick, including entry/transition phases (never per draw).
     hk3ds::InputReplay replay;
@@ -1046,6 +1259,18 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         game.ambientParticles.prewarm(emitterCamera);
         for(unsigned i=0;i<180;++i)game.advance(hk3ds::tuning::controlStep,neutral,&emitterCamera);
     }
+    // Test-only start pose: the run plays normally from here (tape input, live enemies), hero invulnerable.
+    if(const auto* start=platform.startPose()){
+        game.testInvulnerable=!start->mortal;
+        // A mortal start also fills Soul, so a test can focus at once (Baldur Shell blocks need a focus).
+        if(start->mortal)game.simulation.hero.vitals.soul=game.simulation.hero.vitals.maxSoul;
+        // The gate entry (Entering) would walk the hero back from the gate: start already in play, as the fixed pose does.
+        game.flow.phase=hk3ds::RoomPhase::Playing;
+        auto& h=game.simulation.hero;
+        h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;
+        h.position={start->heroX,start->heroY};h.velocity={};h.facingRight=true;
+        game.flow.camera={start->cameraX,start->cameraY};
+    }
 #ifndef HKPSP_DIAG
     const auto replayPath=platform.inputReplay();
     if(!surveying&&!fixedPose&&!replayPath.empty()){
@@ -1063,7 +1288,12 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             std::fclose(tape);if(!replay.load(tapePath.c_str()))throw std::runtime_error("Perf tape invalid");
             // Ordinary neutral settling matches the tutorial boot before measured combat.
             hk3ds::InputLatch neutral;neutral.sample(0,0,0);
-            for(unsigned tick=0;tick<780;++tick)game.advance(hk3ds::tuning::controlStep,neutral);
+            // Not through a control-locked cutscene a test save starts in: 780 ticks (13.0 s) ran Cutscene_Boss_Door's
+            // 13.1 s mask sequence before frame 0, so its room check never saw the room (2026-12-04).
+            // Nor after a test start pose: the run is meant to play from that spot. 13 s of settling beside a crawler
+            // killed the hero and respawned it at the gate before frame 0 (Fury check, 2026-12-05).
+            if(!game.monomon.locked()&&!platform.startPose())
+                for(unsigned tick=0;tick<780;++tick)game.advance(hk3ds::tuning::controlStep,neutral);
         }
     }
 #endif
@@ -1100,7 +1330,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     std::unique_ptr<FILE,decltype(&std::fclose)> simulationCounts(
         std::fopen((platform.audioOutput()+"/simulation-counts.csv").c_str(),"wb"),&std::fclose);
     if(!simulationCounts)throw std::runtime_error("Cannot open simulation counts");
-    std::fprintf(simulationCounts.get(),"frame,bodies,collider_visits,combat_tests,decor_tests,decor_particles,ambient_slots,decor_emission_slots,state_hash_lo,state_hash_hi,state_leaves,decor_terrain_tests,decor_terrain_queries\n");
+    std::fprintf(simulationCounts.get(),"frame,bodies,collider_visits,combat_tests,decor_tests,decor_particles,ambient_slots,decor_emission_slots,state_hash_lo,state_hash_hi,state_leaves,decor_terrain_tests,decor_terrain_queries,sim_us_decor,sim_us_ambient,sim_us_hero,sim_us_enemies,sim_us_flow,sim_us_particles,sim_us_schedule,sim_us_physics_callbacks,sim_us_contacts,sim_us_combat,sim_us_snapshot,sim_us_world,sim_us_interactions,sim_us_session,sim_us_observe,sim_us_shade,sim_us_spirits,sim_us_geo_contact,sim_us_enemy_contacts\n");
 #endif
 #ifdef HKPSP_PERF
     // Opt-in functional evidence. Hash after perf::end(), outside all measured
@@ -1179,7 +1409,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     room.cameraBounds[index]=hk3ds::roomCameraBounds(room.atlas.sprites[draw.sprite],draw,screenWidth,screenHeight);
                 }
                 if(!hasMaskBody)throw std::runtime_error("Room survey mask body is missing");
-                roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled());
+                roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
+                              &game.fsmAnimation());
             }
             // Diagnostic walk or placement (survey only): same control step as the entry loop; normal play never reaches here.
             if(surveyPose){
@@ -1267,11 +1498,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #endif
         // main.cpp:2095,2270-2301,2477-2483: present the committed simulation.
         // Frame zero deliberately records startup before consuming the first tick.
-        HKPSP_PHASE(Plants,if(!game.sceneActive())game.presentPlants());
+        HKPSP_PHASE(Plants,if(!game.sceneActive())game.presentPlants();else game.presentRoomFsmAnimation());
         HKPSP_PHASE(Ambient,if(!game.sceneActive())game.roomAmbient.present(game.presentationTime(),game.levelSeconds());game.presentAmbient());
         HKPSP_PHASE(Decor,appendDecor(game));
         HKPSP_PROFILE(cpu::change(cpu::Particles);)
         particles.draws=game.decorEffects.visuals.draws;
+        HKPSP_PROFILE(perf::current[perf::SrcDecorParticles]=unsigned(game.decorEffects.visuals.draws.size());
+            perf::current[perf::SrcAmbientParticles]=unsigned(game.ambientParticles.visuals.draws.size());)
         for(auto& draw:particles.draws)draw.sprite+=particleSprite;
         for(auto draw:game.ambientParticles.visuals.draws){
             if(game.ambientParticles.visuals.usesRoomTextures){
@@ -1300,27 +1533,38 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         for(unsigned i=0;i<particles.draws.size();++i)particles.draws[i].owner=i;
         // room_renderer.cpp:390-408: stable bank rank (decor, ambient, actors),
         // then original index for identical authored layer/order/depth.
-        std::sort(particles.draws.begin(),particles.draws.end(),[](const auto& a,const auto& b){
-            const auto& av=a.values;const auto& bv=b.values;
-            if(av[11]!=bv[11])return av[11]<bv[11];
-            if(av[12]!=bv[12])return av[12]<bv[12];
-            if(av[6]!=bv[6])return av[6]>bv[6];
-            return a.owner<b.owner;
-        });
+        // King's Pass PSP (2026-12-03): sort compact keys, then move each draw once. The owner
+        // tie-break makes the order total, so the result equals sorting the draws themselves.
+        {
+            struct ParticleKey {float layer,order,z;std::uint32_t owner;};
+            static std::vector<ParticleKey> keys;static std::remove_reference_t<decltype(particles.draws)> sorted;
+            keys.clear();
+            for(const auto& d:particles.draws)keys.push_back({d.values[11],d.values[12],d.values[6],d.owner});
+            std::sort(keys.begin(),keys.end(),[](const ParticleKey& a,const ParticleKey& b){
+                if(a.layer!=b.layer)return a.layer<b.layer;
+                if(a.order!=b.order)return a.order<b.order;
+                if(a.z!=b.z)return a.z>b.z;
+                return a.owner<b.owner;
+            });
+            sorted.clear();sorted.reserve(particles.draws.size());
+            for(const auto& k:keys)sorted.push_back(particles.draws[k.owner]);
+            particles.draws.swap(sorted);
+        }
+        HKPSP_PROFILE(perf::current[perf::SrcParticleDraws]=unsigned(particles.draws.size());)
         HKPSP_PROFILE(cpu::change(cpu::Prepare);)
         const auto pose=surveyPose?hk3ds::Vec2{surveyPose->x,surveyPose->y}:
             (fixedPose?hk3ds::Vec2{fixedPose->heroX,fixedPose->heroY}:game.heroRenderPosition());
         auto camera=fixedPose?hk3ds::Vec2{fixedPose->cameraX,fixedPose->cameraY}:game.flow.camera;
         if(!fixedPose)camera=slyShopCamera(camera,game.slyShop.open);
-        const auto shake=game.decorEffects.shake(),chestShake=game.furyChest.shake();
+        const auto shake=game.decorEffects.shake(),chestShake=game.furyChest.shake(),fsmShake=game.cameraShake();
         const float shakeScale=menus?menus->state.pause.settings.cameraShakeMultiplier():1.f;
         if(surveyPose)camera=pose;
-        else {camera.x+=(shake.x+chestShake.x)*shakeScale;camera.y+=(shake.y+chestShake.y)*shakeScale;}
+        else {camera.x+=(shake.x+chestShake.x+fsmShake.x)*shakeScale;camera.y+=(shake.y+chestShake.y+fsmShake.y)*shakeScale;}
         const auto& h=game.simulation.hero;
         roomLighting.present(list,h.position);
         list.info={menus?menus->presented:frame,source.steps+(menus?menus->controlSteps:0),pose.x,pose.y,camera.x,camera.y,h.velocity.x,h.velocity.y,
                    unsigned(h.actor),unsigned(game.flow.phase),unsigned(h.vitals.health),unsigned(h.vitals.soul),game.geo,game.sceneName(),
-                   h.position.x,h.position.y,unsigned(game.abilityPickup.phase),game.flow.transitionFade()};list.quads.clear();
+                   h.position.x,h.position.y,unsigned(game.abilityPickup.phase),std::max({game.flow.transitionFade(),game.roomFsms.blankerAlpha(),game.hudBlanker()})};list.quads.clear();
         roomIndex->beginFrame(list,room);
         HKPSP_PROFILE(list.roomRanges.clear();)
         HKPSP_PROFILE(cpu::change(cpu::Other);)
@@ -1330,7 +1574,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         const auto submitPass=[&]{
 #ifdef __PSP__
             HKPSP_PROFILE(cpu::change(-1);)
+            const bool mark=frameClock&&passCount<16;
+            if(mark)passPreUs[passCount]=frameClock();
             platform.submit(list);
+            if(mark)passPostUs[passCount++]=frameClock();
             HKPSP_PROFILE(cpu::change(cpu::Other);)
 #endif
         };
@@ -1352,6 +1599,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
         hk3ds::MonomonRoomDraw monomonDraw;
         game.monomon.capture(monomonDraw);
+        HKPSP_PROFILE(const unsigned actorQuadsBefore=unsigned(list.quads.size());)
         // main.cpp:462-628,724-729: actors in the original pass positions.
         HKPSP_GPU_PASS(list,Actors,(appendDoor(list,*actorArt,game,camera),appendGeo(list,*actorArt,game,camera),
             corniferArt.append(list,game.cartographer,camera),worldQuestArt.append(list,game.worldQuests,camera),
@@ -1362,6 +1610,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             appendGreenpath(list,greenpathArt,game,camera,enemySurvey.get()),appendSceneEnemies(list,sceneEnemyArt,actorArt->crawler,game,camera,enemySurvey.get()),bossArt.append(list,game,camera),
             monomonArt.append(list,monomonDraw,camera),uumuuArt.append(list,textCanvas,game.uumuu,game.presentationTime(),camera),
             appendConditional(list,*actorArt,game,camera),appendStagStation(list,stagArt,game,game.presentationTime(),camera)));
+        HKPSP_PROFILE(perf::current[perf::SrcActorQuads]=unsigned(list.quads.size())-actorQuadsBefore;
+            const unsigned heroQuadsBefore=unsigned(list.quads.size());)
         const auto phase=game.flow.phase;
         if(!surveyPose&&!monomonDraw.maskScene&&game.simulation.hero.actor!=hk3ds::Actor::Dead&&phase!=hk3ds::RoomPhase::Dead&&phase!=hk3ds::RoomPhase::HazardDeath){
             const bool presentation=!fixedPose&&game.flow.presentation.clip!=nullptr;
@@ -1374,6 +1624,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         appendAbilityFlash(list,game.abilityPickup,abilityArt,abilityPage,camera);
         if(game.simulation.hero.actor!=hk3ds::Actor::Dead&&phase!=hk3ds::RoomPhase::Dead&&phase!=hk3ds::RoomPhase::HazardDeath)
             appendSlash(list,hero,heroPage,game,nails,pose,camera);
+        HKPSP_PROFILE(perf::current[perf::SrcHeroFxQuads]=unsigned(list.quads.size())-heroQuadsBefore;)
         // main.cpp:798-807,898-902: hero above near background, below near foreground.
         submitPass();
         const hk3ds::RoomSortBoundary vignetteSplit{13,0,lighting.transform[5]};
@@ -1388,10 +1639,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
         HKPSP_GPU_PASS(list,Grade,appendCameraGrade(list));
         submitPass();
-        HKPSP_PROFILE(cpu::change(cpu::Hud);)
+        HKPSP_PROFILE(cpu::change(cpu::Hud);const unsigned hudQuadsBefore=unsigned(list.quads.size());)
         const float nextHudSeconds=game.levelSeconds();
         if(hudEpoch!=game.audioEpoch){hudEpoch=game.audioEpoch;hud.reset(hudSnapshot());}
-        else {const float dt=std::max(0.f,nextHudSeconds-hudSeconds);hud.update(hudSnapshot(),dt);hudClock+=dt;}
+        else {const float dt=std::max(0.f,nextHudSeconds-hudSeconds);hud.update(hudSnapshot(),dt);hudClock+=dt;
+            // HUD masks driven by their original health_display FSMs (global-fsms.bin).
+            for(unsigned i=0;i<11;++i){const int k=game.hudMaskFromFsm(i);
+                if(k>=0)hud.setMaskKind(i,k==0?hk3ds::HudMaskKind::Hidden:k==1?hk3ds::HudMaskKind::Empty:hk3ds::HudMaskKind::White);}}
         hudSeconds=nextHudSeconds;
         // main.cpp:1015-1018: opening credits before the blanker (blanker covers them).
         HKPSP_GPU_PASS(list,Hud,appendCredits(textCanvas,game.credits,game.crossroadsBoss.active()));
@@ -1419,7 +1673,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_GPU_PASS(list,Hud,appendAbility(list,game.abilityPickup,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
         if(map.view()==MapView::Closed)
             HKPSP_GPU_PASS(list,Hud,appendText(list,textCanvas,*actorArt,game,camera));
-        HKPSP_GPU_PASS(list,Hud,appendRoomFades(list,game.flow));
+        HKPSP_GPU_PASS(list,Hud,appendRoomFades(list,game.flow,game.roomFsms.blankerAlpha(),game.hudBlankerWhite()));
         HKPSP_GPU_PASS(list,Hud,monomonArt.overlay(textCanvas,monomonDraw));
         if(map.showsMap()){
             const bool compass=game.charmInventory.wears(2);
@@ -1453,6 +1707,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             appendMenuDim(list,pauseDimAlpha);
             appendPauseMenu(list,menus->state.pause,menuPage,textCanvas.canvas());
         }
+        HKPSP_PROFILE(perf::current[perf::SrcHudQuads]=unsigned(list.quads.size())-hudQuadsBefore;)
         submitPass();
 #ifdef __PSP__
         HKPSP_PROFILE(cpu::change(-1);(void)drawStart;
@@ -1504,7 +1759,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                std::fflush(surveyLog.get())||std::fflush(enemySurvey.get()))throw std::runtime_error("Room survey report failed");
             surveyMissing=missing;
         }
-        ++result.frames;
+        ++result.frames;bootFirstFrame();
         if(menus)++menus->presented;
         if(quitToTitle)break;
         // main.cpp:2270-2301 / TutorialSession::advance; tuning::controlStep=1/60.
@@ -1515,7 +1770,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         hk3ds::PerformanceObservation::Ticks simulationTimes{};
         hk3ds::PerformanceObservation::Work simulationWork{};
         hk3ds::performanceObservation.row=&simulationTimes;
-        hk3ds::performanceObservation.clock=+[]()->std::uint64_t{return 0;};
+        hk3ds::performanceObservation.clock=+[]()->std::uint64_t{return frameClock?frameClock():0;};
         hk3ds::performanceObservation.simulationAccounted=0;
         hk3ds::performanceObservation.simulationWork=&simulationWork;
 #endif
@@ -1533,9 +1788,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             for(const auto& p:game.plantBreaks)cutsBefore+=p.broken();
             const auto healthBefore=game.simulation.hero.vitals.health+game.simulation.hero.vitals.blueHealth;
             const auto geoBefore=game.geo;)
+        if(frameClock)simulationStartUs=frameClock();
         if(!fixedPose&&!surveying&&!map.pauses()&&(!menus||menus->state.simulate()))for(unsigned tick=0;tick<2;++tick){
             const auto deathsBefore=game.flow.progress.deaths,retriesBefore=game.flow.progress.retries;
             game.advance(hk3ds::tuning::controlStep,input);
+            if(playTicks!=UINT32_MAX)++playTicks;
             acceptanceDeaths+=game.flow.progress.deaths-deathsBefore;
             acceptanceRetries+=game.flow.progress.retries-retriesBefore;
             // The host oracle commits a transition on its exact control tick.
@@ -1545,6 +1802,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 const auto gate=*game.flow.transition;loadScene(gate);
             }
         }
+        if(frameClock)simulationEndUs=frameClock();
         if(!fixedPose&&hk3ds::saveMayStart(game.flow.transition!=nullptr))writeSave(false);
         HKPSP_PROFILE(unsigned hitsAfter=0,cutsAfter=0;
             for(const auto& o:game.objects)if(o.hasHealth)hitsAfter+=o.health.hits;
@@ -1562,7 +1820,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 hk3ds::PerformanceSection::SimFlow,hk3ds::PerformanceSection::DecorUpdate,hk3ds::PerformanceSection::AmbientUpdate,
                 hk3ds::PerformanceSection::SimParticles};
             for(unsigned i=0;i<6;++i)perf::current[perf::SimHero+i]=simulationTimes[unsigned(sections[i])];
-            for(unsigned i=0;i<=unsigned(hk3ds::PerformanceSection::SimObserve)-unsigned(hk3ds::PerformanceSection::SimSchedule);++i)
+            for(unsigned i=0;i<=unsigned(hk3ds::PerformanceSection::SimEnemyContacts)-unsigned(hk3ds::PerformanceSection::SimSchedule);++i)
                 perf::current[perf::SimSchedule+i]=simulationTimes[unsigned(hk3ds::PerformanceSection::SimSchedule)+i];
             for(unsigned i=0;i<=unsigned(hk3ds::SimulationWork::DecorEmissionSlots);++i)perf::current[perf::SimBodies+i]=simulationWork[i];
             perf::current[perf::SimDecorTerrainTests]=simulationWork[unsigned(hk3ds::SimulationWork::DecorTerrainTests)];
@@ -1576,10 +1834,18 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifdef HKPSP_SIM_TRACE
         hk3ds::performanceObservation.row=nullptr;hk3ds::performanceObservation.simulationWork=nullptr;
         const auto stateHash=hk3ds::simulationStateHash(game,terrain,seed);
-        if(std::fprintf(simulationCounts.get(),"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",frame,simulationWork[0],simulationWork[1],
-            simulationWork[2],simulationWork[3],simulationWork[4],simulationWork[5],simulationWork[6],
-            unsigned(stateHash.value),unsigned(stateHash.value>>32),stateHash.leaves,simulationWork[7],simulationWork[8])<0)
+        if(std::fprintf(simulationCounts.get(),"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",frame,unsigned(simulationWork[0]),unsigned(simulationWork[1]),
+            unsigned(simulationWork[2]),unsigned(simulationWork[3]),unsigned(simulationWork[4]),unsigned(simulationWork[5]),unsigned(simulationWork[6]),
+            unsigned(stateHash.value),unsigned(stateHash.value>>32),unsigned(stateHash.leaves),unsigned(simulationWork[7]),unsigned(simulationWork[8]))<0)
             throw std::runtime_error("Simulation counts write failed");
+        {   // Section times follow the counts on the same row (zero on the host: no clock).
+            std::fseek(simulationCounts.get(),-1,SEEK_CUR);
+            const unsigned first=unsigned(hk3ds::PerformanceSection::SimHero),last=unsigned(hk3ds::PerformanceSection::SimEnemyContacts);
+            std::fprintf(simulationCounts.get(),",%u,%u",unsigned(simulationTimes[unsigned(hk3ds::PerformanceSection::DecorUpdate)]),
+                unsigned(simulationTimes[unsigned(hk3ds::PerformanceSection::AmbientUpdate)]));
+            for(unsigned i=first;i<=last;++i)std::fprintf(simulationCounts.get(),",%u",unsigned(simulationTimes[i]));
+            std::fputc(10,simulationCounts.get());
+        }
 #endif
 #ifdef HKPSP_PERF
         if(stateHashRequested){
@@ -1596,6 +1862,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     }
     writeSave(true);
     recordSaveState("tutorial-end.json");
+    recordFsmEnemies("tutorial-end");
     if(audio)audio->finish();
     if(menus)platform.releaseRoomAssets(0);
 #ifndef __PSP__
@@ -1634,10 +1901,13 @@ GameRunResult runGame(Platform& platform,unsigned frames){
 #else
 GameRunResult runGame(Platform& platform,unsigned frames){
     if(!platform.menusEnabled())return runGameSession(platform,frames);
+    bootStep("menus");
     MenuRuntime menus;
     menus.loadInput(platform.uiReplay());
     menus.loadSettings(platform.savePath());
+    bootStep("settings loaded");
     while(menus.available(frames)&&presentTitle(platform,menus,frames)){
+        bootStep("title done");
         if(menus.available(frames))runGameSession(platform,frames,&menus);
     }
     return {menus.presented,menus.controlSteps};

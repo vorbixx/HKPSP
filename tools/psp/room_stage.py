@@ -339,6 +339,12 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
     def add(name, path):
         if not NAME.fullmatch(name):
             raise ValueError(f"Invalid logical asset name: {name}")
+        # Outputs converted only in this repository (romfs knight-fsms.bin) are missing from an HK3DS source root:
+        # take the same _private/converted path from this checkout.
+        if not path.exists() and '_private' in path.parts:
+            local = Path(__file__).resolve().parents[2].joinpath(*path.parts[path.parts.index('_private'):])
+            if local.is_file():
+                path = local
         path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError(f"Not an asset file: {path}")
@@ -366,7 +372,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         add(fields[0], Path(fields[1]))
     if not files:
         raise ValueError("Empty startup asset trace")
-    for name in ("menu-fill.hpt", "title-background.hpt", "title-logo.hpt", "title-mote.hpt"):
+    for name in ("menu-fill.hpt", "title-background.hpt", "title-logo.hpt", "title-mote.hpt", "title-profiles.hpt"):
         add(name, assets / "menus" / name)
     root = source / "_private/converted/hero/romfs"
     scenes, _, _ = selected_rooms(source, stage, legs, assets)
@@ -416,6 +422,16 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
                 leaves += ('city-toll.bin',)
             for leaf in leaves:
                 add(f'scenes/{scene}/{leaf}', root / 'scenes' / scene / leaf)
+        # Rooms on the room FSM runtime: their FSM tables are converted in this checkout only (tools/convert_scenes.py,
+        # ROOM_FSM_SCENES) and the game opens them with plain fopen, so the host trace does not list them.
+        local_root = Path(__file__).resolve().parents[2] / '_private/converted/hero/romfs'
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from room_fsm_scenes import ROOM_FSM_SCENES
+        if scene in ROOM_FSM_SCENES:
+            for leaf in ('room-fsms.bin', 'room-objects.bin', 'room-spawns.bin', 'room-fsm-anims.bin', 'room-health.bin'):
+                path = local_root / 'scenes' / scene / leaf
+                if path.is_file():
+                    add(f'scenes/{scene}/{leaf}', path)
         if scene in ('Crossroads_33', 'Fungus1_06', 'Fungus2_18', 'Abyss_04', 'Fungus2_25'):
             cornifer_package = assets / 'Crossroads_33'
             cornifer = cornifer_package / 'cornifer-visual.bin'

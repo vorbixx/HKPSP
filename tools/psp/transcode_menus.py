@@ -19,6 +19,16 @@ WIDGETS = (
     ('pause-bottom', 1697, 'bottom_fleur0008', (112, 92, 76, 17)),
 )
 SLIDER = ('audio-handle', 140, 'MenuSliderHandle', (192, 92, 15, 32))
+PROFILES = (
+    ('kings-pass', 3313, 'Area_Kings_Pass', (0, 0, 184, 29)),
+    ('greenpath', 1659, 'Area_Green_Path', (0, 32, 184, 29)),
+    ('crossroads', 2555, 'Area_Forgotten Crossroads', (0, 64, 184, 29)),
+    ('dirtmouth', 3238, 'Area_Dirtmouth', (0, 96, 184, 29)),
+    ('soul', 1726, 'select_game_HUD_0000_magic_orb', (192, 0, 20, 20)),
+    ('health-frame', 2056, 'select_game_HUD_0002_health_frame', (216, 0, 27, 17)),
+    ('mask', 2225, 'select_game_HUD_0001_health', (192, 24, 6, 8)),
+    ('geo', 1916, 'select_game_HUD_coin_v020004', (204, 24, 8, 8)),
+)
 
 
 def original_widgets(source):
@@ -28,7 +38,7 @@ def original_widgets(source):
     finally:
         sys.path.pop(0)
     data = source / '_private/original/Hollow Knight/hollow_knight_Data'
-    for archive, entries in (('resources.assets', WIDGETS), ('sharedassets0.assets', (SLIDER,))):
+    for archive, entries in (('resources.assets', (*WIDGETS, *PROFILES)), ('sharedassets0.assets', (SLIDER,))):
         objects = {obj.path_id: obj for obj in UnityPy.load(str(data / archive)).objects
                    if obj.type.name == 'Sprite'}
         for key, path_id, expected, bounds in entries:
@@ -73,15 +83,23 @@ def convert(source, output):
                            output_sha256=room.sha256(destination),
                            bytes=destination.stat().st_size)
     widgets = Image.new('RGBA', (256, 128))
+    profiles = Image.new('RGBA', (256, 128))
+    profile_keys = {key for key, *_ in PROFILES}
     widgets.paste((255, 255, 255, 255), (0, 0, 16, 8))
     widgets.paste(font.crop((0, 104, 16, 120)), (0, 9))
     ornament_manifest = {}
     for key, (left, top, width, height), original, provenance in original_widgets(source):
-        widgets.paste(original.resize((width, height), Image.Resampling.LANCZOS), (left, top))
+        image = original.resize((width, height), Image.Resampling.LANCZOS)
+        (profiles if key in profile_keys else widgets).paste(image, (left, top))
         ornament_manifest[key] = dict(rect=[left, top, width, height], **provenance)
     quant = room.quantize_page(Image, widgets)
     fill = output / 'menu-fill.hpt'
     fill.write_bytes(room.hpt1(*widgets.size, bytes(quant.getpalette(rawmode='RGBA')), quant.tobytes()))
+    quant = room.quantize_page(Image, profiles)
+    atlas = output / 'title-profiles.hpt'
+    atlas.write_bytes(room.hpt1(*profiles.size, bytes(quant.getpalette(rawmode='RGBA')), quant.tobytes()))
+    pages['title-profiles'] = dict(size=list(profiles.size), output_sha256=room.sha256(atlas),
+                                   bytes=atlas.stat().st_size)
     manifest = dict(pages=pages, fill_bytes=fill.stat().st_size,
                     selection_arrow=dict(rect=[0, 9, 16, 25], source_sha256=room.sha256(font_path)),
                     ornaments=ornament_manifest,

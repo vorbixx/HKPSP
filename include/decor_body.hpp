@@ -76,11 +76,9 @@ inline void step(Vec2& origin,Vec2& velocity,float& angle,float& spin,float& sle
                  float gravity,const World& world,Random random)
 {
     using namespace decorTerrain;
-    if(sleep>=.5f){
-        const auto support=contact(add(origin,{0,-.02f}),angle,hull,body[14],world,true);
-        if(support.hit&&support.normal.y>0)return;
-        sleep=0;
-    }
+    // A sleeping Rigidbody2D stays asleep until something wakes it; nothing here does, so the
+    // support is not re-checked every step (user 2026-12-04, option 3, PSP King's Pass perf).
+    if(sleep>=.5f)return;
     // Unity source m_Interpolate=0: integrate the COM, not the sprite pivot.
     const Vec2 localCenter=centroid(hull);
     Vec2 center=add(origin,rotate(localCenter,angle));

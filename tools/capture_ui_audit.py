@@ -4,6 +4,7 @@ Only bootstrap/profile isolation is patched. State injection is recorded explici
 these samples establish appearance, not natural interaction/trigger acceptance.
 """
 import json
+import os
 from pathlib import Path
 
 from PIL import Image
@@ -367,8 +368,8 @@ def capture_ui(args, fixture_source=None, timeout_seconds=600, validator=None, p
         raise ValueError('UI reference captures require native 1920x1080')
     parent = (ROOT / '_private/converted' if player_root is not None else
               Path(getattr(args, 'output_root', None) or ROOT / '_private/converted/ui-audit'))
-    if not (parent.resolve().is_relative_to((ROOT / '_private/converted').resolve()) or parent.resolve().is_relative_to(Path('C:/Projects/HK3DS/_private/laptop-reference-frames').resolve())):
-        raise ValueError('UI references must remain in private converted or laptop-reference-frames')
+    if not (parent.resolve().is_relative_to((ROOT / '_private/converted').resolve()) or (os.environ.get('HKPSP_EXTRA_REFERENCES') and parent.resolve().is_relative_to(Path(os.environ['HKPSP_EXTRA_REFERENCES']).resolve()))):
+        raise ValueError('UI references must remain in private converted or HKPSP_EXTRA_REFERENCES')
     player = Path(player_root).resolve() if player_root is not None else (parent / args.name).resolve()
     if player == parent.resolve() or not player.is_relative_to(parent.resolve()) or player.exists():
         raise ValueError('UI capture name must select a fresh private player directory')

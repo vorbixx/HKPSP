@@ -463,7 +463,8 @@ void reorderRoomTail(DrawList& list,std::size_t first){
 void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 camera,float seconds,bool behindHero,bool background,
                 float (*visibility)(unsigned,void*),void* context,const hk3ds::RoomSortBoundary* split,bool afterSplit,
                 const hk3ds::RoomVisualBank* particles,unsigned particleSprite,const std::vector<RoomDrawRef>* selected,
-                const RoomSelection* selection,const hk3ds::RoomDrawRange* particleRange) {
+                const RoomSelection* selection,const hk3ds::RoomDrawRange* particleRange,
+                const std::vector<unsigned>* particleKeep) {
     // room_renderer.cpp:481-526: exported layer/order/depth order, pass split and owner alpha.
     if(selection&&(!selected||!selection->alpha||selection->first>selection->last||selection->last>selected->size()))
         throw std::invalid_argument("Invalid prepared room selection");
@@ -479,6 +480,16 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     const auto roomRef=[&](){return selected?(*selected)[roomIndex]:RoomDrawRef{static_cast<unsigned>(roomIndex),nullptr};};
     const float focal=hk3ds::roomFocalLength(screenWidth,screenHeight);
     const auto particleCount=particleRange?particleRange->last:particles?particles->draws.size():0;
+    // A keep list only drops particles pspRoomClip would reject in this pass (flat records on the other
+    // side of the blur split), so the merged output is unchanged.
+    std::size_t keepPos=0,keepEnd=0;
+    if(particleKeep){
+        keepPos=std::size_t(std::lower_bound(particleKeep->begin(),particleKeep->end(),particleIndex)-particleKeep->begin());
+        keepEnd=std::size_t(std::lower_bound(particleKeep->begin(),particleKeep->end(),particleCount)-particleKeep->begin());
+    }
+    const auto particlesLeft=[&]{return particleKeep?keepPos<keepEnd:particleIndex<particleCount;};
+    const auto peekParticle=[&]()->std::size_t{return particleKeep?(*particleKeep)[keepPos]:particleIndex;};
+    const auto takeParticle=[&]()->std::size_t{return particleKeep?(*particleKeep)[keepPos++]:particleIndex++;};
     HKPSP_PROFILE(const auto roomFirst=list.quads.size();)
     std::size_t groupFirst=list.quads.size();
     float layer=0,depth=0;bool haveGroup=false;
@@ -489,6 +500,20 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
         q.order=list.nextOrder();list.quads.push_back(q);
         reorderRoomTail(list,groupFirst);
     };
+    // Cached records project straight into the list's last slot: one Quad copy instead of two
+    // (PSP-1000 perf 2026-11-28: projection 1.95 ms for ~190 quads). Same values, same order.
+    const auto emitCached=[&](const RoomQuadCache& cached,const hk3ds::RoomDraw& d,float alpha){
+        list.quads.emplace_back();
+        auto& q=list.quads.back();
+        if(!projectRoomQuad(cached,camera,focal,q)){list.quads.pop_back();return;}
+        applyRoomAmbient(list,q,d.owner);q.rgba[3]*=alpha;
+        if(!haveGroup||layer!=d.values[11]||depth!=d.values[6]){
+            groupFirst=list.quads.size()-1;layer=d.values[11];depth=d.values[6];haveGroup=true;
+        }
+        // nextOrder() counts list.quads; this quad is already in it.
+        q.order=list.nextOrder()-1;
+        reorderRoomTail(list,groupFirst);
+    };
 #ifdef HKPSP_RENDER_PROBE
     // Split the coarse filter and projection phases without per-record clocks.
     // Pointers stay valid until this append returns; scratch retains its capacity.
@@ -496,12 +521,12 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     static std::vector<Candidate> filtered;
     filtered.clear();
     HKPSP_PHASE(Filter,
-        while(roomIndex<roomCount||particleIndex<particleCount){
+        while(roomIndex<roomCount||particlesLeft()){
             bool particle=roomIndex==roomCount;
-            if(!particle&&particleIndex<particleCount){const auto& v=particles->draws[particleIndex].values;
+            if(!particle&&particlesLeft()){const auto& v=particles->draws[peekParticle()].values;
                 particle=!hk3ds::roomDrawBefore(bank.draws[roomRef().index],v[11],v[12],v[6]);}
             const auto ref=particle?RoomDrawRef{}:roomRef();
-            const auto& source=particle?particles->draws[particleIndex++]:bank.draws[ref.index];
+            const auto& source=particle?particles->draws[takeParticle()]:bank.draws[ref.index];
             if(!particle)++roomIndex;
             const auto admit=[&](const hk3ds::RoomDraw& d){
                 HKPSP_PROFILE(++perf::current[perf::Draws];)
@@ -525,7 +550,12 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     HKPSP_PHASE(Projection,
         for(const auto& c:filtered){
             HKPSP_PROFILE(if(!roomGeOwnerOpaque(c.alpha))++perf::current[perf::RoomAlphaFallback];)
-            Quad q;if(c.cached?!projectRoomQuad(*c.cached,camera,focal,q):!roomQuad(c.clip.sprite,*c.draw,camera,seconds,q))continue;
+            if(c.cached){
+                HKPSP_PROFILE(const auto before=list.quads.size();)emitCached(*c.cached,*c.draw,c.alpha);
+                HKPSP_PROFILE(if(list.quads.size()!=before)++perf::current[perf::RoomQuads];)
+                continue;
+            }
+            Quad q;if(!roomQuad(c.clip.sprite,*c.draw,camera,seconds,q))continue;
             HKPSP_PROFILE(++perf::current[perf::RoomQuads];)
             if(!c.cached){const auto& sprite=*c.sprite;const auto& clip=c.clip;
                 if(clip.homogeneousClip)throw std::runtime_error("Diagonal split-plane clipping is unsupported");
@@ -537,12 +567,12 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     );
 #else
     // Merge authored layer/order/depth streams; room precedes ambient at ties.
-    while(roomIndex<roomCount||particleIndex<particleCount){
+    while(roomIndex<roomCount||particlesLeft()){
         bool particle=roomIndex==roomCount;
-        if(!particle&&particleIndex<particleCount){const auto& v=particles->draws[particleIndex].values;
+        if(!particle&&particlesLeft()){const auto& v=particles->draws[peekParticle()].values;
             particle=!hk3ds::roomDrawBefore(bank.draws[roomRef().index],v[11],v[12],v[6]);}
         const auto ref=particle?RoomDrawRef{}:roomRef();
-        const auto& d=particle?particles->draws[particleIndex++]:bank.draws[ref.index];
+        const auto& d=particle?particles->draws[takeParticle()]:bank.draws[ref.index];
         if(!particle)++roomIndex;
         HKPSP_PROFILE(++perf::current[perf::Draws];)
         if(!ref.cached&&hk3ds::roomDrawBehindHero(d)!=behindHero)continue;
@@ -550,11 +580,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
            hk3ds::roomDrawBefore(d,split->layer,split->order,split->depth)==afterSplit)continue;
         const float alpha=particle?1:selection?selection->alpha->at(ref.owner):visibility?visibility(d.owner,context):1;
         if(alpha<=0)continue;
-        if(ref.cached){
-            Quad q;if(!projectRoomQuad(*ref.cached,camera,focal,q))continue;
-            applyRoomAmbient(list,q,d.owner);
-            q.rgba[3]*=alpha;emit(q,d);continue;
-        }
+        if(ref.cached){emitCached(*ref.cached,d,alpha);continue;}
         roomSprites(list,bank,d.sprite+(particle?particleSprite:0),[&](const auto& sprite){hk3ds::RoomSpriteClip clip{sprite};
         if(!pspRoomClip(sprite,d,background,clip,bank.blurSplitDepth))return;
         Quad q;if(roomQuad(clip.sprite,d,camera,seconds,q)){

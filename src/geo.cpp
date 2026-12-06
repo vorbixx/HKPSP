@@ -51,6 +51,20 @@ bool GeoBank::spawnReward(unsigned small,unsigned medium,unsigned large,Vec2 pos
     if(!ready_||small>available||medium>available-small||large>available-small-medium)return false;
     return spawnCoins(small,position,0,config_.value,megaFling)&&spawnCoins(medium,position,1,5,megaFling)&&spawnCoins(large,position,2,25,megaFling);
 }
+bool GeoBank::fling(unsigned count,Vec2 position,float speedMin,float speedMax,float angleMin,float angleMax,
+                    float variationX,float variationY)
+{
+    if(!ready_||count>capacity-activeCount())return false;
+    for(auto&c:coins_){if(!count)break;if(c.active)continue;--count;const unsigned generation=c.spawnGeneration+1;c=GeoCoin{};c.spawnGeneration=generation;c.active=true;
+        // FlingUtils.SpawnAndFling: origin spread, then the pooled prefab's OnEnable depth, then the velocity.
+        c.position={position.x+random_.range(-variationX,variationX),position.y+random_.range(-variationY,variationY)};
+        c.size=0;c.value=config_.value;
+        c.depth=random_.range(config_.depthMin,config_.depthMax);
+        const float speed=random_.range(speedMin,speedMax),angle=random_.range(angleMin,angleMax)*0.017453292519943295f;
+        c.velocity={std::cos(angle)*speed,std::sin(angle)*speed};
+    }
+    return true;
+}
 bool GeoBank::spawnCoins(unsigned count,Vec2 position,unsigned size,unsigned value,bool megaFling)
 {
     if(!ready_||count>capacity-activeCount())return false;
@@ -74,6 +88,9 @@ void GeoBank::fixedUpdate(float dt,const World&world)
     for(auto&coin:coins_){if(!coin.active)continue;
         PresentationPosition::Step step(coin.presentation,coin.position);
         if(coin.sampleStep>=3){coin.sampleDisplacement={coin.position.x-coin.lastSamplePosition.x,coin.position.y-coin.lastSamplePosition.y};coin.lastSamplePosition=coin.position;coin.sampleSpeed=std::sqrt(coin.velocity.x*coin.velocity.x+coin.velocity.y*coin.velocity.y);coin.sampleStep=0;}else ++coin.sampleStep;
+        // Getter: boxCollider.isTrigger = true, gravityScale = 0; the pull itself comes from gather().
+        if(coin.attracted){coin.asleep=false;coin.position.x+=coin.velocity.x*dt;coin.position.y+=coin.velocity.y*dt;coin.contactCount=0;continue;}
+        if(coin.asleep)continue;
         coin.velocity.y+=config_.gravity*dt;
         auto contacts=moveBox(coin.position,coin.velocity,config_.body,dt,world,config_.material);
         unsigned ids[16]{};unsigned count=0;
@@ -83,6 +100,10 @@ void GeoBank::fixedUpdate(float dt,const World&world)
         if(world.shapeCount){for(std::size_t i=0;i<contacts.count;++i)enter(contacts.surfaces[i].id,contacts.surfaces[i].normal);}
         else {if(contacts.ground)enter(1,{0,1});if(contacts.roof)enter(2,{0,-1});if(contacts.left)enter(3,{1,0});if(contacts.right)enter(4,{-1,0});}
         coin.contactCount=count;for(unsigned i=0;i<count;++i)coin.contactIds[i]=ids[i];
+        constexpr float timeToSleep=.5f,linearSleepTolerance=.01f;
+        const bool still=count&&coin.velocity.x*coin.velocity.x+coin.velocity.y*coin.velocity.y<=linearSleepTolerance*linearSleepTolerance;
+        coin.stillTime=still?coin.stillTime+dt:0;
+        if(coin.stillTime>=timeToSleep){coin.asleep=true;coin.velocity={};}
     }
 }
 unsigned GeoBank::contactHero(Rect heroBox)
@@ -94,12 +115,20 @@ unsigned GeoBank::contactHero(Rect heroBox)
 }
 void GeoBank::gather(Vec2 hero,float dt)
 {
-    if(!ready_||!std::isfinite(dt)||dt<=0)return;
-    for(auto& c:coins_)if(c.active&&c.age>=config_.pickupDelay){
-        const float x=hero.x-c.position.x,y=hero.y-c.position.y,d=std::sqrt(x*x+y*y);
-        // approximation: homing Geo instead of separate insect actors.
-        if(d<.7f){c.active=false;++pickups;collectedValue+=c.value;continue;}
-        const float step=std::min(d,20.f*dt);c.position.x+=x/d*step;c.position.y+=y/d*step;c.velocity={};
+    if(!ready_||!getterAllowed||!std::isfinite(dt)||dt<=0)return;
+    for(auto& c:coins_){if(!c.active)continue;
+        if(!c.attracted){
+            // WaitForSeconds(Random.Range(1, 1.7)), then the bug eases in over Random.Range(.3, .5) before attracted.
+            if(c.getterTime<0)c.getterTime=random_.range(1.f,1.7f)+random_.range(.3f,.5f);
+            c.getterTime-=dt;if(c.getterTime>0)continue;
+            c.attracted=true;
+        }
+        // FixedUpdate: AddForce(ClampMagnitude(hero - coin - (0, .5), 1) * 150) on mass 1, velocity clamped to 20.
+        Vec2 d{hero.x-c.position.x,hero.y-.5f-c.position.y};
+        const float len=std::sqrt(d.x*d.x+d.y*d.y);if(len>1){d.x/=len;d.y/=len;}
+        c.velocity.x+=d.x*150*dt;c.velocity.y+=d.y*150*dt;
+        const float speed=std::sqrt(c.velocity.x*c.velocity.x+c.velocity.y*c.velocity.y);
+        if(speed>20){c.velocity.x*=20/speed;c.velocity.y*=20/speed;}
     }
 }
 }

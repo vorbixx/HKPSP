@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "enemy.hpp"
 #include <cstdint>
 namespace hk3ds {
@@ -20,7 +21,7 @@ struct StalactiteConfig {
 // Optional SLP1 suffix: count, then (actor index, rest Y, native fixed step).
 // Counts and floating values are validated before replacing the loaded bank.
 struct RoomEntityBank {
- static constexpr unsigned maxBuzzers=16, maxStalactites=32;
+ static constexpr unsigned maxBuzzers=16, maxStalactites=pools::stalactites;
  std::array<BuzzerConfig,maxBuzzers> buzzers{};
  std::array<StalactiteConfig,maxStalactites> stalactites{};
  unsigned buzzerCount=0, stalactiteCount=0;
@@ -39,6 +40,12 @@ public:
  bool alive() const { return object_ && !object_->health.dead; }
  Vec2 renderPosition(PresentationTime time) const { return presentation_.sample(position,time); }
  Vec2 position{},velocity{}; BuzzerState state=BuzzerState::Idle;
+ // The original Buzzer chaser FSM runs in RoomFsms (Idle / Startle / Chase / Stop): velocity, facing and clip come
+ // from its object; this keeps the body, health, recoil and hero contact.
+ void fsmDrive(bool on){fsmDriven_=on;}
+ bool fsmDriven()const{return fsmDriven_;}
+ void fsmStep(float vx,float vy,float fsmScaleX,const char* clip,bool replay);
+ float clipSeconds(const char* name)const;
  AnimationPlayer animation; float scaleX=1;
  bool killFreezeRequested=false; unsigned geoReleased=0;
  std::uint32_t injurySerial=0, killSerial=0, startleSerial=0, corpseSplatSerial=0;
@@ -53,7 +60,7 @@ private:
  BuzzerConfig config_{}; CombatObject* object_=nullptr; EnemyRandom random_{};
  bool soundCorpseActive_=false; Vec2 soundCorpsePosition_{},soundCorpseVelocity_{};
  Vec2 idleOrigin_{},acceleration_{},recoilDirection_{};
- float timer_=0,wait_=0,recoil_=0,recoilMagnitude_=1; bool sees_=false,recoilSweeping_=false;
+ float timer_=0,wait_=0,recoil_=0,recoilMagnitude_=1; bool sees_=false,recoilSweeping_=false,fsmDriven_=false;
 };
 enum class StalactiteState { Hanging, Warning, Falling, Embedded, Broken };
 // Cosmetic serials preserve transitions even when several physics steps precede a draw.

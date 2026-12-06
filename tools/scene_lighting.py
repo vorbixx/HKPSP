@@ -1,6 +1,7 @@
 """Source-validated room lighting, grading and reviewed darkness regions."""
 import hashlib
 import json
+import os
 import math
 import struct
 from functools import lru_cache
@@ -93,8 +94,44 @@ def fit_curve(serialized):
     return tuple(best),max(abs(tev_curve(best,x)-v) for x,v in enumerate(expected))
 
 
+_PAIR_CACHE = None
+
+
+def _pair_cache():
+    """Fits shared by every scene converter of a build (rooms repeat the same SceneManager curves).
+
+    The fit is deterministic in its input, so a stored result is the one this process would compute;
+    it was ~1.8 s of a 16 s room on 2 cores (2026-11-29)."""
+    global _PAIR_CACHE
+    if _PAIR_CACHE is None:
+        path = Path(__file__).resolve().parents[1] / 'build/regen/lighting-pair-fits.json'
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            data = {}
+        _PAIR_CACHE = (path, data if isinstance(data, dict) else {})
+    return _PAIR_CACHE
+
+
 @lru_cache(maxsize=32)
 def fit_curve_pair(serialized):
+    path, entries = _pair_cache()
+    hit = entries.get(serialized)
+    if isinstance(hit, list) and len(hit) == 3:
+        return (tuple(hit[0]) if hit[0] is not None else None), tuple(hit[1]), hit[2]
+    result = _fit_curve_pair(serialized)
+    entries[serialized] = [list(result[0]) if result[0] is not None else None, list(result[1]), result[2]]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+        temporary.write_text(json.dumps(entries), encoding='utf-8')
+        os.replace(temporary, path)
+    except OSError:
+        pass
+    return result
+
+
+def _fit_curve_pair(serialized):
     """Fit two existing TEV curves when one cannot follow the authored knots.
 
     Approximation: composition of two bounded polynomials, rather than the
@@ -115,7 +152,12 @@ def fit_curve_pair(serialized):
         v=byte(v*(1-x)+128*x)
         return byte(2*v*x)
     def output(p):return curve(p[3:],curve(p[:3],values))
-    def error(p):return float(np.sum((output(p)-expected)**2))
+    errors={}
+    def error(p):
+        # The hill climb revisits the same points; memoised values are the same floats.
+        key=tuple(p)
+        if key not in errors:errors[key]=float(np.sum((output(p)-expected)**2))
+        return errors[key]
     identity=[64,64,128]
     rng=np.random.default_rng(184)
     seeds=[list(single)+identity,identity+list(single)]

@@ -49,6 +49,16 @@ public:
     float geoRotation=0;
     std::uint32_t injurySerial=0,killSerial=0,corpseSplatSerial=0;
     bool killFreezeRequested=false;
+    // A Gruzzer run on its Bouncer Control FSM: velocity, facing and clip come from the FSM object; the body still
+    // moves and collides here, and the sides it touches go to the FSM (takeFsmBonks: 1 top, 2 right, 4 bottom, 8 left).
+    bool gruzzer()const{return active()&&config_.kind==CrossroadsEnemyKind::Gruzzer;}
+    void fsmDrive(bool on){fsmDriven_=on;}
+    bool fsmDriven()const{return fsmDriven_;}
+    void fsmStep(float vx,float vy,float fsmScaleX,const char* clip,bool replay);
+    unsigned takeFsmBonks(){const unsigned b=fsmBonks_;fsmBonks_=0;return b;}
+    float clipSeconds(const char* name)const;
+    // A Vengefly's flight body (run on its chaser FSM by TutorialSession::bindFsmEnemies); nullptr for other kinds.
+    Buzzer* vengefly(){return active()&&config_.kind==CrossroadsEnemyKind::Vengefly?&buzzer_:nullptr;}
 private:
     static void receive(void*,const NailHit&,HitOutcome);
     void hit(const NailHit&,HitOutcome);
@@ -76,7 +86,7 @@ private:
     // Layer-8 CheckCollisionSide flags survive Fly 2 re-entry. Collider IDs
     // distinguish Enter from Stay; multiple manifold normals are one callback.
     std::array<std::uint32_t,16> gruzzerContacts_{};
-    unsigned gruzzerContactCount_=0,gruzzerStaySides_=0;
+    unsigned gruzzerContactCount_=0,gruzzerStaySides_=0,fsmBonks_=0;bool fsmDriven_=false;
     float turnTime_=0,turnStartRotation_=0,turnDeltaRotation_=0;
     bool turning_=false;
     bool corpseLanded_=false;

@@ -4,11 +4,13 @@ The admission budget is a platform limit, never a camera route. Oversized rooms
 fail conversion instead of silently falling back to blocking gameplay streaming.
 """
 import converted_files  # Install hardlink copy-on-write before asset writes.
+import saved_images
 import argparse
 import hashlib
 import json
 import math
 import struct
+import shutil
 import subprocess
 import tex3ds_cache
 from pathlib import Path
@@ -17,12 +19,34 @@ from PIL import Image
 from room_filtering import nearest_rgba4
 from tool_paths import TEX3DS as TEX3DS_EXE
 
+# Intermediate pages that tex3ds and the package step decode again: fast zlib, same pixels.
+# PNG compression was ~1.5 s of a room conversion on a 2-core Linux run (2026-11-29).
+FAST_PNG = 1
+
 PAGE = 1024
 PAGE_BYTES = PAGE * PAGE * 2
 
 
 class RoomTextureBudgetError(ValueError):
     """Valid room art exceeds the native texture page allowance."""
+
+def _uncontained(rectangles):
+    """Free rectangles (page, x, y, w, h) of one page that no other one contains, in input order.
+
+    The pairwise test was 3.9M Python generator steps for three rooms (2026-12-01 profile); numpy
+    does the same comparisons. Rectangles are distinct, so a rectangle never excludes itself."""
+    if len(rectangles) < 2:
+        return rectangles
+    import numpy as np
+    a = np.array(rectangles, dtype=np.int64)
+    x0, y0, x1, y1 = a[:, 1], a[:, 2], a[:, 1] + a[:, 3], a[:, 2] + a[:, 4]
+    # contained[i, j]: rectangle j contains rectangle i.
+    contained = ((x0[None, :] <= x0[:, None]) & (y0[None, :] <= y0[:, None])
+                 & (x1[:, None] <= x1[None, :]) & (y1[:, None] <= y1[None, :]))
+    np.fill_diagonal(contained, False)
+    keep = ~contained.any(axis=1)
+    return [r for r, k in zip(rectangles, keep.tolist()) if k]
+
 
 def pack_rectangles(sizes, page_size=PAGE, *, width_first=False,
                     height_first=False, perimeter_first=False, score='short'):
@@ -79,10 +103,7 @@ def pack_rectangles(sizes, page_size=PAGE, *, width_first=False,
         by_page = {}
         for rectangle in unique:
             by_page.setdefault(rectangle[0], []).append(rectangle)
-        free = [r for rectangles in by_page.values() for r in rectangles if not any(
-            r != q and q[1] <= r[1] and q[2] <= r[2]
-            and r[1]+r[3] <= q[1]+q[3] and r[2]+r[4] <= q[2]+q[4]
-            for q in rectangles)]
+        free = [r for rectangles in by_page.values() for r in _uncontained(rectangles)]
     return placed
 
 
@@ -255,7 +276,7 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
     pages, _, _, _ = room_header(data)
     inputs = [source/'room-visual.bin']+[source/f'room-page-{i}.png' for i in range(pages)]
     grass_source = source/'grass.bin'
-    images = [Image.open(p).convert('RGBA') for p in inputs[1:]]
+    images = [saved_images.open_rgba(Image, p) for p in inputs[1:]]
     metadata, atlases = repack(data, images, max_bytes)
     switch_source = source/'room-visual.bin.switches'
     switches = switch_source.read_bytes() if switch_source.is_file() else b''
@@ -323,10 +344,16 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
     for i, atlas in enumerate(atlases):
         png = output/f'room-resident-page-{i}.png'
         texture = romfs/f'room-resident-page-{i}.t3x'
-        atlas.save(png)
+        atlas.save(png, compress_level=FAST_PNG)
         encoded_png = output/f'room-resident-page-{i}-encoded.png'
-        encoded = atlas if formats[i] == 'rgba8' else nearest_rgba4(atlas)
-        encoded.save(encoded_png)
+        if formats[i] == 'rgba8':
+            # Same pixels and PNG settings as the page just saved: copy its bytes instead of encoding again.
+            encoded = atlas
+            shutil.copyfile(png, encoded_png)
+        else:
+            encoded = nearest_rgba4(atlas)
+            encoded.save(encoded_png, compress_level=FAST_PNG)
+        saved_images.remember(encoded_png, encoded)
         tex3ds_cache.run([str(tex3ds), '-f', formats[i], '-z', 'lz11', '-o', str(texture), str(encoded_png)],
                        check=True, stdout=subprocess.DEVNULL)
     (romfs/'room-resident-visual.bin').write_bytes(metadata)
@@ -368,8 +395,12 @@ def convert(source, output, romfs, max_bytes, tex3ds, *, required_texture_scale=
             print(f'Old room depth {depth}: {error}')
     if old_atlases is not None:
         for i, atlas in enumerate(old_atlases):
+            if tex3ds_cache.stubbing():
+                # Nothing reads the RGBA4 PNG but tex3ds; its player-build stub needs only the size.
+                tex3ds_cache.stub_texture(romfs/f'{old_prefix}page-{i}.t3x', 'rgba4', *atlas.size)
+                continue
             png = output/f'{old_prefix}page-{i}-rgba4.png'
-            nearest_rgba4(atlas).save(png)
+            nearest_rgba4(atlas).save(png, compress_level=FAST_PNG)
             tex3ds_cache.run([str(tex3ds), '-f', 'rgba4', '-z', 'lz11', '-o',
                              str(romfs/f'{old_prefix}page-{i}.t3x'), str(png)],
                             check=True, stdout=subprocess.DEVNULL)

@@ -184,6 +184,12 @@ def _converted_path(value, cwd=None):
     value = os.fsdecode(value)
     if not value or '\0' in value:
         return None
+    # Fast reject: abspath only removes components, so a path under _private/converted contains
+    # 'converted' already in its spelling (plus cwd when relative). Every read of a scene conversion
+    # went through Path parsing here, ~3 s per room (2026-11-29 profile).
+    spelled = value if os.path.isabs(value) else os.path.join(cwd or os.getcwd(), value)
+    if 'converted' not in spelled.casefold():
+        return None
     path = Path(value)
     if not path.is_absolute():
         path = Path(cwd or os.getcwd()) / path

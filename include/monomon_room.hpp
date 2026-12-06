@@ -21,6 +21,10 @@ class MonomonRoom {
     friend struct SimulationStateHash;
 public:
     bool enter(const char* root,const char* scene,const NailBank&,const SavedPlayerData&);
+    // Test probe (PSP state JSON): mask-room entries and the mask timer each one started at.
+    unsigned maskEnters()const{return maskEnters_;}
+    float maskEnterTimer()const{return maskEnterTimer_;}
+    float maskTimer()const{return maskScene_?timer_:-1.f;}
     void reset();
     void fixedUpdate(Hero&);
     bool update(float,Hero&,const Input&,SavedPlayerData&,bool dreamNailOwned=false);
@@ -53,5 +57,6 @@ private:
     const char* text_=nullptr;
     bool archive_=false,guardian_=false,maskScene_=false,prompt_=false,verticalHeld_=false;
     bool transitionReady_=false,defeated_=false,rewardCommitted_=false;
+    unsigned maskEnters_=0;float maskEnterTimer_=-1;
 };
 }

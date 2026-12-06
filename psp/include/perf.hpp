@@ -122,24 +122,28 @@ enum Column { Input, Simulation, DrawList, Gu, Sync, Vblank, Total,
               AudioOpens, AudioOpenUs, AudioOpenCpuUs, AudioCloses, AudioCloseUs, AudioCloseCpuUs,
               AudioSeeks, AudioSeekUs, AudioSeekCpuUs, AudioClipChanges,
               AudioRead8K, AudioRead16K, AudioRead32K, AudioRead64K, AudioReadLarge,
+              AudioRepeat4, AudioRepeat8, AudioRepeat16,
               AudioRingLow, AudioTailLow,
               PageVramBytes, PageVramFreeBytes, PagePoolSlots, PageFixedPages, PagePassEvictions, ClutLoads,
                GuStateCommands, TextureFlushes,
                SimSchedule, SimPhysicsCallbacks, SimContacts, SimCombat, SimSnapshot,
                SimWorld, SimInteractions, SimSession, SimObserve,
+               SimShade, SimSpirits, SimGeoContact, SimEnemyContacts,
                SimBodies, SimColliderVisits, SimCombatTests, SimDecorTests, SimDecorParticles, SimAmbientSlots, SimDecorEmissionSlots,
                SimHashLo, SimHashHi, SimStateLeaves, SimDecorTerrainTests, SimDecorTerrainQueries,
                 RoomCpuProjected, RoomRunsDrawn, RoomGeVertices, RoomVertexBytes, RoomAlphaFallback,
                 RoomGeMode, GameHeapBytes, RoomSceneBytes,
                 RoomGeMatrixLoads, RoomGeMatrixBytes, RoomGeDrawBytes, GuListBytes,
-                RoomGeStreamVisits, RoomGeKeySearches, RoomGeOrderTests, RoomGeSpanVisits, Columns };
+                RoomGeStreamVisits, RoomGeKeySearches, RoomGeOrderTests, RoomGeSpanVisits,
+                SrcParticleDraws, SrcActorQuads, SrcHeroFxQuads, SrcHudQuads,
+                SrcDecorParticles, SrcAmbientParticles, Columns };
 struct Row:std::array<unsigned,Columns> {std::string pageLoadedIds;};
 inline std::array<Row,frames> rows{};
 inline Row current{};
 inline unsigned started=0,recorded=0,configStarted=0;
 struct PageEvent {unsigned frame,page;bool eviction;};
 inline std::array<PageEvent,8192> pageEvents{};
-inline unsigned pageEventCount=0;
+inline unsigned pageEventCount=0,pageEventsDropped=0;
 // Audio workers publish against the current render frame. Read only after join.
 inline std::atomic<unsigned> audioFrame{0};
 inline std::array<std::atomic<unsigned>,frames> audioBytes{},streamUnderruns{},tailUnderruns{};
@@ -192,7 +196,8 @@ inline void finishAudio(){
     audioFrame.store(0);
 }
 inline void pageEvent(unsigned page,bool eviction){
-    if(pageEventCount==pageEvents.size())throw std::runtime_error("Perf page event overflow");
+    // A thrashing pool (PSP-1000 under PSPLINK, 2026-12-03) outgrows the log: keep timing, count the rest.
+    if(pageEventCount==pageEvents.size()){++pageEventsDropped;return;}
     pageEvents[pageEventCount++]={recorded,page,eviction};
 }
 // Implemented by the PSP adapter; the loop/draw list never call SDK functions.
@@ -250,17 +255,21 @@ inline constexpr const char* names[]={"input_us","simulation_us","draw_list_us",
         "audio_open_calls","audio_open_us","audio_open_cpu_us","audio_close_calls","audio_close_us","audio_close_cpu_us",
         "audio_seek_calls","audio_seek_us","audio_seek_cpu_us","audio_clip_changes",
         "audio_reads_le_8192","audio_reads_le_16384","audio_reads_le_32768","audio_reads_le_65536","audio_reads_gt_65536",
+        "audio_read_repeat_in_4","audio_read_repeat_in_8","audio_read_repeat_in_16",
         "audio_ring_low_frames","audio_tail_low_pages",
         "page_vram_bytes","page_vram_free_bytes","page_pool_slots","page_fixed_pages","page_pass_evictions","clut_loads",
         "gu_state_commands","texture_flushes",
         "sim_schedule_us","sim_physics_callbacks_us","sim_contacts_us","sim_combat_us","sim_snapshot_us",
         "sim_world_us","sim_interactions_us","sim_session_us","sim_observe_us",
+        "sim_shade_us","sim_spirits_us","sim_geo_contact_us","sim_enemy_contacts_us",
         "sim_bodies","sim_collider_visits","sim_combat_tests","sim_decor_tests","sim_decor_particles","sim_ambient_slots","sim_decor_emission_slots",
         "sim_state_hash_lo","sim_state_hash_hi","sim_state_leaves","sim_decor_terrain_tests","sim_decor_terrain_queries",
         "room_cpu_projected","room_runs_drawn","room_ge_vertices","room_vertex_bytes","room_alpha_fallback",
         "room_ge_mode","game_heap_bytes","room_scene_bytes",
         "room_ge_matrix_loads","room_ge_matrix_bytes","room_ge_draw_bytes","gu_list_bytes",
-        "room_ge_stream_visits","room_ge_key_searches","room_ge_order_tests","room_ge_span_visits"};
+        "room_ge_stream_visits","room_ge_key_searches","room_ge_order_tests","room_ge_span_visits",
+        "src_particle_draws","src_actor_quads","src_hero_fx_quads","src_hud_quads",
+        "src_decor_particles","src_ambient_particles"};
     static_assert(sizeof(names)/sizeof(*names)==Columns,"Perf column names drifted");
 inline void write(){
     if(recorded!=frames)throw std::runtime_error("Incomplete perf run");

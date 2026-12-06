@@ -77,10 +77,19 @@ unsigned GeoVisuals::chipCount() const {
 void GeoVisuals::emitChips(Vec2 origin,Strike direction,bool broken) {
     const auto&c=config_.chips;const auto&f=c.profiles[broken?3:direction==Strike::Right?0:direction==Strike::Left?1:2];
     const unsigned amount=unsigned(chipRandom(float(f.minimum),float(f.maximum+1)));
+    emit(origin,amount,f.speedMin,f.speedMax,f.angleMin,f.angleMax,c.variationX,c.variationY);
+}
+void GeoVisuals::flingChips(Vec2 origin,unsigned count,float speedMin,float speedMax,float angleMin,float angleMax,
+                            float variationX,float variationY) {
+    if(bank_)emit(origin,count,speedMin,speedMax,angleMin,angleMax,variationX,variationY);
+}
+void GeoVisuals::emit(Vec2 origin,unsigned amount,float speedMin,float speedMax,float angleMin,float angleMax,
+                      float variationX,float variationY) {
+    const auto&c=config_.chips;
     unsigned emitted=0;
     for(auto&p:chips_){if(p.draw.visible)continue;if(emitted++==amount)break;p={};
-        p.position={origin.x+chipRandom(-c.variationX,c.variationX),origin.y+chipRandom(-c.variationY,c.variationY)};
-        const float speed=chipRandom(f.speedMin,f.speedMax),angle=chipRandom(f.angleMin,f.angleMax)*pi/180;
+        p.position={origin.x+chipRandom(-variationX,variationX),origin.y+chipRandom(-variationY,variationY)};
+        const float speed=chipRandom(speedMin,speedMax),angle=chipRandom(angleMin,angleMax)*pi/180;
         p.velocity={speed*std::cos(angle),speed*std::sin(angle)};p.scale=chipRandom(c.scaleMin,c.scaleMax);
         const unsigned sprite=unsigned(chipRandom(0,4));const bool black=chipRandom(0,1)<c.blackChance;
         p.draw.visible=true;p.draw.position=p.position;p.draw.scale={p.scale,p.scale};

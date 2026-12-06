@@ -27,6 +27,8 @@ from regen_retry import retryable_worker_log, run_with_retries
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
 HASH_WORKERS = 4
+# Set by the player builder (tools/psp/hkpsp_build.py): nothing edits the inputs while the build runs.
+PLAYER_BUILD = os.environ.get('HKPSP_FAST_CHECKPOINT') == '1'
 HASH_BUFFER_SIZE = 64 * 1024
 INPUT_CHANGE_RETRIES = 3
 
@@ -103,6 +105,53 @@ def import_names(source: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+_IMPORT_CACHE = None
+
+
+def _import_cache(root: Path):
+    """Import names per file keyed by size and mtime, shared by every converter process of a build.
+
+    Each scene converter parsed ~126 modules with ast for its checkpoint signature: 1.5 s of a 16 s room
+    (2026-11-29 profile). A changed file changes its size or mtime and is parsed again."""
+    global _IMPORT_CACHE
+    if _IMPORT_CACHE is None:
+        path = root / 'build/regen/import-names.json'
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            _IMPORT_CACHE = (path, data if isinstance(data, dict) else {}, [False])
+        except (OSError, ValueError):
+            _IMPORT_CACHE = (path, {}, [False])
+    return _IMPORT_CACHE
+
+
+def _cached_import_names(root: Path, path: Path):
+    cache_path, entries, dirty = _import_cache(root)
+    stat = path.stat()
+    key = os.path.normcase(str(path))
+    token = f'{stat.st_size}:{stat.st_mtime_ns}'
+    hit = entries.get(key)
+    if isinstance(hit, list) and len(hit) == 2 and hit[0] == token and isinstance(hit[1], list):
+        return tuple(hit[1])
+    names = import_names(path.read_text(encoding='utf-8-sig'))
+    entries[key] = [token, list(names)]
+    dirty[0] = True
+    return names
+
+
+def _save_import_cache():
+    if _IMPORT_CACHE is None or not _IMPORT_CACHE[2][0]:
+        return
+    path, entries, dirty = _IMPORT_CACHE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+        temporary.write_text(json.dumps(entries), encoding='utf-8')
+        os.replace(temporary, path)
+        dirty[0] = False
+    except OSError:
+        pass
+
+
 def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
     """Include transitive local imports, including imports inside functions."""
     found = set()
@@ -115,10 +164,11 @@ def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
         path = root / relative
         if not path.is_file() or path.suffix != '.py':
             continue
-        for name in import_names(path.read_text(encoding='utf-8-sig')):
+        for name in _cached_import_names(root, path):
             candidate = path.parent / (name.split('.')[0] + '.py')
             if candidate.is_file():
                 pending.append(candidate.relative_to(root).as_posix())
+    _save_import_cache()
     return found
 
 
@@ -126,6 +176,12 @@ def walk_directory(target: Path):
     """Files of a declared export directory plus a listing signature (names, sizes, mtimes).
 
     Directory entries carry size and mtime on Windows, so the signature opens no file."""
+    entries_found, signature = walk_entries(target)
+    return [Path(p) for p, _, _ in entries_found], signature
+
+
+def walk_entries(target: Path):
+    """(path, size, mtime_ns) of every file under target, sorted, and their listing signature."""
     if '__pycache__' in target.parts:
         return [], ''
     pending, entries_found = [str(target)], []
@@ -141,7 +197,15 @@ def walk_directory(target: Path):
                     entries_found.append((entry.path, stat.st_size, stat.st_mtime_ns))
     entries_found.sort()
     signature = hashlib.sha256('\n'.join(f'{p}\t{s}\t{m}' for p, s, m in entries_found).encode()).hexdigest()
-    return [Path(p) for p, _, _ in entries_found], signature
+    return entries_found, signature
+
+
+# Player builds identify the game exports in _private/research by size and mtime instead of hashing
+# them: the build writes each export once before the converters read it and never edits it while it
+# runs (the same premise as PLAYER_BUILD). 2026-11-30 Colab-like run: terrain-scene rules spent
+# 5,061 s preparing (hashing ~4-7k source files per room) against 3,513 s converting; a listing is
+# 30-100x cheaper (Crossroads_39: 0.02 s vs 2.24 s). Developer builds keep content digests.
+LISTED_SOURCES = '_private/research/'
 
 
 def expand(root: Path, pattern: str) -> list[Path]:
@@ -154,6 +218,17 @@ def expand(root: Path, pattern: str) -> list[Path]:
     if target.is_dir():
         # Only explicitly declared export directories are walked, never _private/.
         return walk_directory(target)[0]
+    # One wildcard component at the end (e.g. romfs/enemy-b-page-*.t3x): list that directory once.
+    # Path.glob was most of each rule's fingerprint on a 2-core Colab-like run (2026-11-29 profile).
+    head, _, tail = pattern.replace(chr(92), '/').rpartition('/')
+    if tail and not any(c in head for c in '*?[') and any(c in tail for c in '*?['):
+        folder = root / head if head else root
+        try:
+            with os.scandir(folder) as entries:
+                names = [e.name for e in entries if e.is_file() and fnmatch.fnmatch(e.name, tail)]
+        except OSError:
+            names = []
+        return sorted(folder / name for name in names)
     return sorted(p for p in root.glob(pattern) if p.is_file())
 
 
@@ -204,6 +279,22 @@ def fingerprint(root: Path, patterns, *, digest_cache=None) -> dict[str, str]:
     for pattern in sorted(set(patterns)):
         target = None if Path(pattern).is_absolute() else root / pattern
         if target is not None and target.is_dir():
+            if PLAYER_BUILD and pattern.replace(chr(92), '/').startswith(LISTED_SOURCES):
+                key = os.path.normcase(str(target))
+                entries, signature = walk_entries(target)
+                memo = _DIRECTORY_DIGESTS.get(key)
+                if memo and memo[0] == signature:
+                    result.update(memo[1])
+                    continue
+                prefix = str(root) + os.sep
+                listed = {(q[len(prefix):].replace(os.sep, '/') if q.startswith(prefix)
+                           else Path(q).relative_to(root).as_posix()): f'stat:{s}:{m}' for q, s, m in entries}
+                if not listed:
+                    result['missing:' + pattern] = ''
+                result.update(listed)
+                # Kept in this process only: a persisted memo would hand stat tokens to a developer build.
+                _DIRECTORY_DIGESTS[key] = (signature, listed)
+                continue
             paths, signature = walk_directory(target)
             key = os.path.normcase(str(target))
             memo = _DIRECTORY_DIGESTS.get(key)
@@ -323,6 +414,18 @@ def output_hashes(root: Path, rule: Rule, digest_cache=None):
     return fingerprint(root, patterns, digest_cache=digest_cache)
 
 
+# Memo caches shared by converter processes (regen import names, scene lighting fits). They store results
+# the converter would compute from its declared inputs, so they are neither inputs nor outputs of a rule;
+# the lighting cache is written through '<name>.<pid>.tmp' and renamed.
+MEMO_CACHES = ('build/regen/import-names.json', 'build/regen/lighting-pair-fits.json')
+
+
+def memo_cache(path):
+    import posixpath
+    path = posixpath.normpath(path)
+    return any(path == name or (path.startswith(name + '.') and path.endswith('.tmp')) for name in MEMO_CACHES)
+
+
 def validate_accesses(rule, inputs, accesses, root=None):
     import posixpath
 
@@ -360,8 +463,8 @@ def validate_accesses(rule, inputs, accesses, root=None):
     undeclared_reads = {p for a in accesses for p in a['reads']
                         if not declared_input(p) and p not in INFRASTRUCTURE_MODULES
                         and p not in catalog_modules and not output(p)
-                        and not declared_absent_read(p)}
-    undeclared_writes = {p for a in accesses for p in a['writes'] if not output(p)}
+                        and not declared_absent_read(p) and not memo_cache(p)}
+    undeclared_writes = {p for a in accesses for p in a['writes'] if not output(p) and not memo_cache(p)}
     if undeclared_reads or undeclared_writes:
         raise ValueError(f'{rule.name}: undeclared converter accesses; add to regen_manifest.py: '
                          f'inputs={sorted(undeclared_reads)[:6]} ({len(undeclared_reads)} total), '
@@ -813,8 +916,10 @@ def execute_rule(root, rule, stamp, entry, code, identity, previous, cache, dige
     outputs = output_hashes(root, rule, digest_cache)
     if any(k.startswith('missing:') for k in outputs):
         raise ValueError(f'{rule.name}: converter did not produce declared outputs')
-    # A source changed during conversion: do not certify an inconsistent generation.
-    if fingerprint(root, (*rule.inputs, *code), digest_cache=digest_cache) != inputs:
+    # A source changed during conversion: do not certify an inconsistent generation. Player builds
+    # (HKPSP_FAST_CHECKPOINT=1) never edit inputs while they run; this second pass over every rule's inputs
+    # cost the 2-core coordinator about as long as the first (164 of 185 s, 2026-11-29), so they skip it.
+    if not PLAYER_BUILD and fingerprint(root, (*rule.inputs, *code), digest_cache=digest_cache) != inputs:
         raise InputsChanged(f'{rule.name}: inputs changed during generation')
     record = dict(**identity, outputs=outputs, installed=installed)
     if eligible and cacheable_record(root, rule, identity, record):
@@ -973,7 +1078,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                         invalidate_rule(state, full_graph, rule.name)
                         progress(rule.name, 'blocked')
                 if not pending and not running and not preparing:
-                    if dry_run:
+                    if dry_run or PLAYER_BUILD:
                         break
                     affected = set()
                     completed = [rule for rule in graph if rule.name in done]
@@ -1082,7 +1187,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                     wait((*running.values(), *preparing.values()), timeout=10 if memory_blocked else None,
                          return_when=FIRST_COMPLETED)
                 elif memory_blocked:
-                    # 2026-11-27: a laptop waited here for an hour with no output.
+                    # 2026-11-27: a test PC waited here for an hour with no output.
                     if time.perf_counter() - waiting_said.get('at', -1e9) >= 60:
                         waiting_said['at'] = time.perf_counter()
                         print(f'Waiting for free memory: {free_memory() / 1024 ** 3:.1f} GB free, '

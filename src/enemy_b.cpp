@@ -97,6 +97,36 @@ const Clip* EnemyB::clip(const char* name) const
     char key[48]{};std::snprintf(key,sizeof(key),"%s/%s",enemyBRegistry[static_cast<unsigned>(kind_)].prefix,name);
     return bank_->require(key);
 }
+const Clip* EnemyB::fsmClip(const char* name) const
+{
+    if(!name||!bank_)return nullptr;
+    // The FSM names the tk2d clips (Attack Anticipate ...); the port's banks use short names per kind.
+    static const char* const names[][2]={{"Attack Anticipate","windup"},{"Attack Lunge","attack"},
+        {"Attack Cooldown","land"},{"Idle","idle"},{"Walk","walk"},{"Turn","turn"}};
+    const char* shortName=name;
+    for(const auto& n:names)if(!std::strcmp(n[0],name)){shortName=n[1];break;}
+    char key[64]{};std::snprintf(key,sizeof(key),"%s/%s",enemyBRegistry[static_cast<unsigned>(kind_)].prefix,shortName);
+    return bank_->find(key);
+}
+float EnemyB::clipSeconds(const char* name) const
+{
+    const auto* c=fsmClip(name);
+    return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
+}
+void EnemyB::fsmWalker(bool walk,int facing)
+{
+    if(!alive())return;
+    fsmFacing(facing);
+    if(walk){fsmWalking_=true;enter(EnemyBState::Patrol);}
+    else{fsmWalking_=false;state=EnemyBState::Windup;clock_=0;velocity.x=0;fsmVx_=0;}
+}
+void EnemyB::fsmStep(float vx,float fsmScaleX,const char* name,bool replay)
+{
+    if(!alive()||fsmWalking_)return;
+    fsmVx_=vx;
+    if((fsmScaleX<0)!=(scaleX<0))scaleX=-scaleX;
+    if(replay)if(const auto* c=fsmClip(name))animation.play(c,0,true);
+}
 bool EnemyB::bind(EnemyBKind kind,const EnemyBConfig& config,const AnimationBank& bank,CombatObject& object,Vec2 p,float facing,float rotation,float authoredScaleY)
 {
     const bool fungCrawler=kind==EnemyBKind::FungCrawler;
@@ -140,6 +170,7 @@ void EnemyB::updateStartCondition(Vec2 camera,float depth)
 void EnemyB::updateWalker(float dt,Vec2 camera,float depth,EnemyRandom random,const World& world)
 {
     if(!alive()||kind_==EnemyBKind::Goam||kind_==EnemyBKind::FungCrawler||!std::isfinite(dt)||dt<=0)return;
+    if(fsmDriven_&&!fsmWalking_)return;
     walkerRandom_=random;
     if(random.walkerSample)walkerRandom_.sample=random.walkerSample;
     const bool waiting=state==EnemyBState::Waiting;
@@ -286,7 +317,8 @@ void EnemyB::fixedUpdate(float dt,Vec2 hero,const World& world)
     const bool clipFinished=animation.complete||(animation.clip&&animation.clip->wrap!=2&&animation.clip->wrap!=6&&
         clock_>=float(animation.clip->count)/std::max(animation.clip->fps,1.0f));
     if(recoil_>0)recoil_=std::max(0.0f,recoil_-dt);
-    else if(target&&ready())beginAttack(hero);
+    else if(fsmDriven_&&!fsmWalking_)velocity.x=fsmVx_;
+    else if(!fsmDriven_&&target&&ready())beginAttack(hero);
     else if(state==EnemyBState::Patrol)
     {
         velocity.x=-scaleX*config_.speed;
@@ -323,7 +355,7 @@ void EnemyB::hit(const NailHit& hit,HitOutcome outcome)
 {
     if(!alive()||(outcome!=HitOutcome::Damaged&&outcome!=HitOutcome::Killed))return;
     const bool recoiling=recoil_>0;
-    if(outcome==HitOutcome::Damaged&&(kind_==EnemyBKind::WanderingHusk||kind_==EnemyBKind::HuskHornhead))
+    if(outcome==HitOutcome::Damaged&&!fsmDriven_&&(kind_==EnemyBKind::WanderingHusk||kind_==EnemyBKind::HuskHornhead))
     {
         // HealthManager.TakeDamage sends TOOK DAMAGE (Ready -> Left or Right? -> attack), then
         // Recoil.RecoilByDirection sends RECOIL HORIZONTAL (global -> Reset, StartWalker) for a

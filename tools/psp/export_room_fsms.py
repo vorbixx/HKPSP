@@ -1,0 +1,204 @@
+"""Export every PlayMaker FSM of one room (templated FSMs included) into an HFT1 table and audit it.
+
+General room approach (docs/psp/best-port-plan.md section 3, option 2): instead of hand-porting one object at a
+time, the builder writes all FSMs of the room and reports every action type the PSP FSM runtime does not run yet,
+so an unported object shows up at build time instead of silently missing in the game.
+
+Templated FSMs: like fsm_extract.template_fsm in the public HK3DS (github.com/silviognotti/HK3DS, MIT; notice in
+tools/psp/export_gate_fsms.py), the template's states, events and start state run with the component's own variable
+values. Templates come from --templates (JSON per '<asset file>-<path id>.json' plus '<level>-externals.json').
+
+    python -I tools/psp/export_room_fsms.py <scene object dir> --level level76 --templates <dir> \
+        --out room-fsms.bin [--audit audit.json] [--supported include/fsm_table.hpp include/scene_gate_fsms.hpp]
+"""
+import argparse
+import json
+import re
+import struct
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compile_fsm_table import Table  # noqa: E402
+from export_gate_fsms import decode_fsm, objref  # noqa: E402
+
+
+def load_templates(directory, level):
+    if not directory:
+        return [], {}
+    directory = Path(directory)
+    externals_path = directory / f'{level}-externals.json'
+    externals = json.loads(externals_path.read_text(encoding='utf-8')) if externals_path.is_file() else []
+    return externals, {p.stem: p for p in directory.glob('*.json') if not p.stem.endswith('-externals')}
+
+
+def name_assets(value, externals):
+    """{"go", "file"} references -> {"go", "asset": file name}: a FileID indexes the externals of the file the FSM
+    was serialized in (the level for its own FSMs, the template's asset file for templates), so it is resolved here,
+    where that file is known. Unknown externals keep the index under "file"."""
+    if isinstance(value, dict):
+        if 'go' in value and 'file' in value and isinstance(value['file'], int):
+            fid = value['file']
+            if 0 < fid <= len(externals):
+                return {'go': value['go'], 'asset': externals[fid - 1]}
+            return dict(value)
+        return {k: name_assets(v, externals) for k, v in value.items()}
+    if isinstance(value, list):
+        return [name_assets(v, externals) for v in value]
+    return value
+
+
+AUDIO_CLIP_KEYS = ('audioClip', 'oneShotClip', 'audioClips')
+
+
+def name_template_clips(value, own_asset):
+    """AudioClip parameters of a template FSM that point into the template's own file (FileID 0, a bare {"go"}) ->
+    {"go", "asset": own_asset}. An asset file cannot reference scene objects, so FileID 0 there is the file itself;
+    only clip parameters are named, because a bare prefab {"go"} is a game pool the runtime resolves (spawnPrefab)."""
+    def clip(v):
+        if isinstance(v, dict) and 'go' in v and 'file' not in v and 'asset' not in v and own_asset:
+            return {'go': v['go'], 'asset': own_asset}
+        return v
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in AUDIO_CLIP_KEYS:
+                out[k] = [clip(x) for x in v] if isinstance(v, list) else clip(v)
+            else:
+                out[k] = name_template_clips(v, own_asset)
+        return out
+    if isinstance(value, list):
+        return [name_template_clips(v, own_asset) for v in value]
+    return value
+
+
+def template_externals(directory, asset):
+    p = Path(directory) / f'{asset}-externals.json' if directory else None
+    return json.loads(p.read_text(encoding='utf-8')) if p and p.is_file() else []
+
+
+def room_fsms(scene_dir, level='', templates_dir=None):
+    """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
+    Also returns templated FSMs whose template is missing."""
+    externals, templates = load_templates(templates_dir, level)
+    found, missing = [], []
+    # The scene export splits objects over visuals/, terrain/ and tk2d/ (and possibly more); an FSM on an object
+    # exported only for terrain (Death Respawn Trigger, Title And Music) is still part of the room.
+    scene_dir = Path(scene_dir)
+    folders = [scene_dir] + ([scene_dir.parent / d for d in ('terrain', 'tk2d') if (scene_dir.parent / d).is_dir()]
+                             if scene_dir.name == 'visuals' else [])
+    seen = {}
+    for d in folders:
+        for q in d.glob('*-*.json'):
+            seen.setdefault(q.name, q)
+    def sibling(name):
+        return seen.get(name)
+    for p in sorted(seen.values(), key=lambda q: q.name):
+        try:
+            j = json.loads(p.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        s = j.get('m_Structure') if isinstance(j, dict) else None
+        f = s.get('fsm') if isinstance(s, dict) else None
+        if not (isinstance(f, dict) and 'states' in f):
+            continue
+        if 'category' in s and 'fsmTemplate' not in s:
+            continue  # an FsmTemplate asset, run only through the components that use it
+        go = int((j.get('m_GameObject') or {}).get('m_PathID') or 0)
+        g = sibling(f"{p.name.rsplit('-', 1)[0]}-{go}.json")
+        name = json.loads(g.read_text(encoding='utf-8')).get('m_Name') if go and g else '?'
+        source = 'own'
+        ref = objref(s.get('fsmTemplate'))
+        if ref:
+            template = s['fsmTemplate']
+            fid, pid = int(template.get('m_FileID') or 0), int(template.get('m_PathID') or 0)
+            # FileID 0: a template serialized in the same file as the component (the Knight prefab's own
+            # damages_enemy templates in resources.assets).
+            key = (f'{externals[fid - 1]}-{pid}' if 0 < fid <= len(externals) else
+                   f'{level}-{pid}' if fid == 0 and level else None)
+            if key not in templates:
+                missing.append(dict(owner=go, name=name, template=[fid, pid]))
+                continue
+            tj = json.loads(templates[key].read_text(encoding='utf-8'))
+            # A template exported as a whole FsmTemplate asset keeps its FSM under m_Structure.
+            tf = tj['fsm'] if 'fsm' in tj else tj['m_Structure']['fsm']
+            # Template states/events/start with this component's variable values (HK3DS fsm_extract).
+            f = dict(tf, name=f.get('name') or tf.get('name'), variables=f.get('variables') or tf.get('variables'))
+            source = 'template'
+        decoded = decode_fsm(f, name)
+        if source == 'template':
+            # States and actions come from the template's asset file; variables from this level's component.
+            asset_ext = template_externals(templates_dir, key.rsplit('-', 1)[0])
+            decoded['states'] = name_template_clips(name_assets(decoded['states'], asset_ext), key.rsplit('-', 1)[0])
+            decoded['variables'] = name_assets(decoded.get('variables'), externals)
+        else:
+            decoded = name_assets(decoded, externals)
+        found.append((go, name, decoded, source))
+    found.sort(key=lambda x: x[0])
+    return found, missing
+
+
+EXACT_RE = re.compile(r'strcmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
+PREFIX_RE = re.compile(r'strncmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
+
+
+def supported_actions(headers):
+    """(exact names, prefixes) the runtime compares action types against (strcmp / strncmp)."""
+    exact, prefixes = set(), set()
+    for h in headers:
+        text = Path(h).read_text(encoding='utf-8')
+        exact.update(EXACT_RE.findall(text)); prefixes.update(PREFIX_RE.findall(text))
+    return exact, prefixes
+
+
+def audit(found, missing, supported):
+    used, owners = Counter(), {}
+    for go, name, fsm, _ in found:
+        for st in fsm['states']:
+            for a in st['actions']:
+                t = a.get('type') if isinstance(a, dict) else str(a)
+                used[t] += 1
+                owners.setdefault(t, set()).add(name)
+    exact, prefixes = supported
+    unsupported = {t: n for t, n in used.items()
+                   if t not in exact and not any(t.startswith(s) for s in prefixes)}
+    return dict(fsms=len(found), templated=sum(1 for x in found if x[3] == 'template'),
+                missing_templates=missing, action_types=len(used),
+                supported_types=sorted(t for t in used if t not in unsupported),
+                unsupported={t: dict(uses=n, owners=sorted(owners[t])[:8])
+                             for t, n in sorted(unsupported.items(), key=lambda x: -x[1])})
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument('scene_dir', type=Path)
+    a.add_argument('--level', default='')
+    a.add_argument('--templates', type=Path)
+    a.add_argument('--out', type=Path, required=True)
+    a.add_argument('--audit', type=Path)
+    root = Path(__file__).resolve().parents[2]
+    a.add_argument('--supported', nargs='*', type=Path,
+                   default=[root / 'include/fsm_table.hpp', root / 'include/scene_gate_fsms.hpp'])
+    args = a.parse_args(argv)
+    found, missing = room_fsms(args.scene_dir, args.level, args.templates)
+    table = Table()
+    for _, _, fsm, _ in found:
+        table.add_fsm(fsm)
+    blob = table.pack()
+    owners = [go for go, _, _, _ in found]
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    # HRF1, u32 n, u32 owner[n] (one per FSM, same order as the HFT1 table), HFT1 table.
+    args.out.write_bytes(b'HRF1' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) + blob)
+    report = audit(found, missing, supported_actions(args.supported))
+    report.update(bytes=len(blob) + 8 + 4 * len(owners), states=len(table.states), actions=len(table.actions))
+    if args.audit:
+        args.audit.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding='utf-8')
+    print(f"{args.out}: {report['fsms']} FSMs ({report['templated']} from templates, "
+          f"{len(missing)} templates missing), {report['bytes']} B; action types {report['action_types']}, "
+          f"runtime-supported {len(report['supported_types'])}, unsupported {len(report['unsupported'])}")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

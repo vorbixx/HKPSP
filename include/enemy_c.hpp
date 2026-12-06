@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "enemy.hpp"
 #include "audio.hpp"
 #include <array>
@@ -96,7 +97,7 @@ class EnemyCEncounter {
     friend struct SimulationStateHash;
 public:
     explicit EnemyCEncounter(EnemyRandom random={}) : random_(random) {}
-    static constexpr unsigned capacity=24,shotCapacity=40,globCapacity=12;
+    static constexpr unsigned capacity=pools::enemyC,shotCapacity=pools::enemyCShots,globCapacity=pools::enemyCGlobs;
     bool bind(const AnimationBank*,const NailBank*,EnemyRandom random={});
     void clear();
     // scale: the placement's Transform scale; its X sign is the initial facing (+1 left).

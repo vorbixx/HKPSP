@@ -173,6 +173,17 @@ bool rayContours(Vec2 p,Vec2 direction,float length,const World& w,float& distan
         // Preserve the floating-point polygon inside test when its horizontal
         // crossing arithmetic could extend beyond the stored X bounds.
         if(outside && (s.kind!=0 || horizontal || p.y<s.bounds.bottom || p.y>s.bounds.top))continue;
+        // 2026-11-29 PSP-1000: crawler walk probes (three cardinal rays of length <=1 per crawler and physics step)
+        // dominated sim_enemy_contacts. Any edge hit lies on the segment p..p+length*direction, inside the shape's
+        // bounds; a shape entirely before or beyond the segment along the ray cannot be hit. Polygons on horizontal
+        // rays keep the exhaustive inside test (see above); a vertical ray outside the Y range cannot start inside.
+        if(s.queryBoundsValid && (vertical||(horizontal&&s.kind!=0))){
+            const float o=vertical?p.y:p.x,d=vertical?direction.y:direction.x;
+            const float low=vertical?s.bounds.bottom:s.bounds.left,high=vertical?s.bounds.top:s.bounds.right;
+            const float a=d>0?o:o-length,b=d>0?o+length:o;
+            const float margin=8*std::numeric_limits<float>::epsilon()*(1+std::abs(o)+std::abs(low)+std::abs(high)+length);
+            if(std::isfinite(margin)&&(high<a-margin||low>b+margin))continue;
+        }
 #endif
         const auto* v=w.vertices+s.first;
         if (s.kind==0 && inside(p,v,s.count))

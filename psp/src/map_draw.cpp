@@ -109,7 +109,9 @@ void appendMap(DrawList& list,hk3ds::ui::Canvas canvas,unsigned page,MapView vie
         image(room.area>=2?regionalmap::images[art]:mapdata::images[art],project({room.x,room.y}),scale,
               {room.r/255.f,room.g/255.f,room.b/255.f,room.a/255.f},room.area>=2?regionalPage:page);
     }
-    if(compass&&progress.ownsArea(currentArea)&&progress.visitedRoom(unsigned(current)))
+    // GameMap.PositionCompass: the Knight head shows whenever Wayward Compass is worn and the current scene is a room
+    // of the map (outside the dream zones); neither the area map nor a visit is required.
+    if(compass&&current<savedMapRoomCount)
         image(mapdata::images[mapdata::marker],project(hero),overview?10.f:11.f,{1.f,1.f,1.f,1.f},page);
     if(zoomed){
         if(pan.y>panMinY)widget(arrowUp,239,52);
