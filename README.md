@@ -12,7 +12,8 @@ the game data yourself from your own Steam copy of Hollow Knight.
 ## What works
 
 - Native 480×272 rendering at a fixed 30 FPS on PSP-2000/3000. The PSP-1000
-  has less memory and streams its textures, so its frame rate is lower.
+  has less memory and streams its textures, so its frame rate is lower; see
+  [Performance](#performance).
 - Movement, jumping, nail combat, spells, damage, Soul and healing.
 - Room loading, transitions, collision, cameras, doors, switches, lifts,
   breakable floors, walls and ceilings.
@@ -23,6 +24,24 @@ the game data yourself from your own Steam copy of Hollow Knight.
 
 Checked in PPSSPP in normal and PSP-1000 modes. Some rooms and objects may
 still look or behave differently from the original.
+
+## Performance
+
+Measured on a PSP-1000 console with the same recorded King's Pass playthrough
+from a new game (3,302 frames). The table counts the frames that finished in
+time for 30 FPS; the others were shown at 20 FPS or lower.
+
+| Build | Default CPU clock | Overclocked CPU |
+| --- | --- | --- |
+| v0.3 | 2,852 of 3,302 (86%) | 3,280 of 3,302 (99%) |
+| v0.2.4 | 896 of 3,302 (27%) | 2,808 of 3,302 (85%) |
+
+- At the default clock v0.2.4 runs most of King's Pass at 20 FPS (2,061
+  frames); v0.3 keeps 30 FPS for most of it.
+- v0.2.3 and v0.2.4 have the same game code, so v0.2.3 performs like v0.2.4.
+- Repeated runs of the same build differ by about 25 frames.
+- PSP-2000/3000 and the rooms after King's Pass are not part of this
+  comparison yet.
 
 ## Install from a release
 
