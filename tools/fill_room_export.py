@@ -48,12 +48,15 @@ def main(argv):
     todo = missing_children(terrain, level)
     if not todo:
         print(scene, 'no missing children'); return 0
-    import ability_source as A
-    sys.path.insert(0, str(A.SOURCE / '_private/tools/boss-python'))
+    # The checkout's game copy (a link to the game in a player build); a developer checkout may also
+    # carry the pinned UnityPy under _private/tools/boss-python, a player build has it installed.
+    packages = ROOT / '_private/tools/boss-python'
+    if packages.is_dir():
+        sys.path.insert(0, str(packages))
     import UnityPy
     from watcher_unity import AlignedGenerator
     from managed_dlls import load_managed
-    src = A.SOURCE / '_private/original/Hollow Knight/hollow_knight_Data'
+    src = ROOT / '_private/original/Hollow Knight/hollow_knight_Data'
     env = UnityPy.Environment(path=str(src)); g = AlignedGenerator('6000.0.61f1')
     load_managed(g, str(src / 'Managed')); env.typetree_generator = g
     env.load_file(str(src / level)); f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
