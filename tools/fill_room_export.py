@@ -1,0 +1,77 @@
+"""Usage: python -I tools/fill_room_export.py <Scene> <levelN> <private-name>
+
+Some shared room exports (_private/research/crossroads-scenes/<Scene>) lack Transforms their terrain JSON references
+as children (a door's Prompt Marker in Room_shop and Mines_28), so the scene converter stops. This copies the room
+into _private/minimum-obstacles/<private-name> (the shared export stays read-only) and fills every missing child
+Transform, its GameObject and their children from the original level file, written in AssetRipper's JSON layout
+(m_X/m_Y/m_Z/m_W vectors, m_Components). Map the scene to the copy in tools/eastern_rooms.py afterwards.
+"""
+import json
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+
+
+def asset_ripper_layout(v):
+    if isinstance(v, dict):
+        if v and set(v) <= {'x', 'y', 'z', 'w'}:
+            return {'m_' + k.upper(): x for k, x in v.items()}
+        out = {k: asset_ripper_layout(x) for k, x in v.items()}
+        if isinstance(out.get('m_Component'), list):
+            out['m_Components'] = [{'m_Component': c.get('component', c)} for c in out.pop('m_Component')]
+        return out
+    if isinstance(v, list):
+        return [asset_ripper_layout(x) for x in v]
+    return v
+
+
+def missing_children(terrain, level):
+    out = set()
+    for p in terrain.glob(f'{level}-*.json'):
+        d = json.loads(p.read_text(encoding='utf-8'))
+        for c in d.get('m_Children', []) if isinstance(d, dict) else []:
+            if not c['m_FileID'] and not (terrain / f"{level}-{c['m_PathID']}.json").is_file():
+                out.add(c['m_PathID'])
+    return sorted(out)
+
+
+def main(argv):
+    scene, level, name = argv
+    out = ROOT / '_private/minimum-obstacles' / name
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out)
+    terrain = out / 'terrain'
+    todo = missing_children(terrain, level)
+    if not todo:
+        print(scene, 'no missing children'); return 0
+    import ability_source as A
+    sys.path.insert(0, str(A.SOURCE / '_private/tools/boss-python'))
+    import UnityPy
+    from watcher_unity import AlignedGenerator
+    from managed_dlls import load_managed
+    src = A.SOURCE / '_private/original/Hollow Knight/hollow_knight_Data'
+    env = UnityPy.Environment(path=str(src)); g = AlignedGenerator('6000.0.61f1')
+    load_managed(g, str(src / 'Managed')); env.typetree_generator = g
+    env.load_file(str(src / level)); f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
+    added = []
+    while todo:
+        pid = todo.pop()
+        p = terrain / f'{level}-{pid}.json'
+        if p.is_file():
+            continue
+        d = f.objects[pid].read_typetree()
+        p.write_text(json.dumps(asset_ripper_layout(d), indent=1), encoding='utf-8'); added.append(pid)
+        go = d.get('m_GameObject')
+        if go and not go['m_FileID']:
+            todo.append(go['m_PathID'])
+        todo += [c['m_PathID'] for c in d.get('m_Children', []) if not c['m_FileID']]
+    print(scene, 'filled', len(added), sorted(added))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
