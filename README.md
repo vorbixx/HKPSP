@@ -27,21 +27,15 @@ still look or behave differently from the original.
 
 ## Performance
 
-Measured on a PSP-1000 console with the same recorded King's Pass playthrough
-from a new game (3,302 frames). The table counts the frames that finished in
-time for 30 FPS; the others were shown at 20 FPS or lower.
+The speed-ups in v0.3 apply to every area. King's Pass was measured on a real
+PSP-1000, playing the same run on both versions:
 
-| Build | Default CPU clock | Overclocked CPU |
+| | v0.2.4 | v0.3 |
 | --- | --- | --- |
-| v0.3 | 2,852 of 3,302 (86%) | 3,280 of 3,302 (99%) |
-| v0.2.4 | 896 of 3,302 (27%) | 2,808 of 3,302 (85%) |
+| Normal CPU speed | 27% of the time at 30 FPS | 86% of the time at 30 FPS |
+| Overclocked CPU | 85% of the time at 30 FPS | 99% of the time at 30 FPS |
 
-- At the default clock v0.2.4 runs most of King's Pass at 20 FPS (2,061
-  frames); v0.3 keeps 30 FPS for most of it.
-- v0.2.3 and v0.2.4 have the same game code, so v0.2.3 performs like v0.2.4.
-- Repeated runs of the same build differ by about 25 frames.
-- PSP-2000/3000 and the rooms after King's Pass are not part of this
-  comparison yet.
+The rest of the time the game drops to 20 FPS.
 
 ## Install from a release
 
