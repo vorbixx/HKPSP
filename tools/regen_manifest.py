@@ -339,7 +339,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
             room_outputs += ('shaman-pillar*',)
         if scene == 'Fungus2_04':
             scene_commands += (command('convert_mantis_gates','--output',target),)
-            scene_inputs += ('_private/minimum-obstacles/mantis-gate-art',)
+            # convert_mantis_gates reads the room's own export, not the private room copy the scene converts from.
+            scene_inputs += ('_private/minimum-obstacles/mantis-gate-art', RESEARCH+'crossroads-scenes/Fungus2_04/terrain')
             room_outputs += ('mantis-gate*',)
         if scene == 'Crossroads_47':
             scene_commands += (command('convert_stag_station_art', '--art', '_private/minimum-obstacles/stag-station-art',
@@ -355,7 +356,9 @@ def rules(*, actor_scenes=None, scene_filter=None):
             room_outputs += ('stag-bell-rise.wav',)
         if scene == 'Town':
             scene_commands += (command('convert_town_lift', '--output', target), command('convert_jiji_door', '--output', target))
-            scene_inputs += ('_private/minimum-obstacles/town-art','_private/minimum-obstacles/town-lever-feedback',RESEARCH+'tutorial-reminders/EN_Prompts-decrypted.xml','_private/original/Hollow Knight/hollow_knight_Data/level7')
+            # convert_town_lift and convert_jiji_door read the room's own export, not the private room copy.
+            scene_inputs += (RESEARCH+'crossroads-scenes/Town/terrain', RESEARCH+'crossroads-scenes/Town/visuals',
+                             '_private/minimum-obstacles/town-art','_private/minimum-obstacles/town-lever-feedback',RESEARCH+'tutorial-reminders/EN_Prompts-decrypted.xml','_private/original/Hollow Knight/hollow_knight_Data/level7')
         if scene == 'Fungus2_21':
             scene_commands += (command('convert_city_crest', '--output', target),)
             scene_commands += (command('convert_city_crest_audio', '--output', target), command('convert_city_crest_effects', '--output', target))
