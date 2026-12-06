@@ -129,13 +129,21 @@ def rules(*, actor_scenes=None, scene_filter=None):
     # (tools/export_knight_fsms.py).
     graph.append(Rule('knight-fsms', (command('psp/export_knight_fsms_table'),),
                       ('_private/knight-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
-                       'tools/psp/export_gate_fsms.py'),
+                       'tools/psp/export_knight_fsms_table.py',
+                       'tools/psp/export_gate_fsms.py',
+                       'tools/assetripper_client.py', 'tools/convert_terrain.py', 'tools/inspect_fsm.py',
+                       'tools/psp/export_room_objects.py', 'tools/scene_activation.py', 'tools/scene_chain_platform.py',
+                       'tools/scene_levers.py', 'tools/scene_vine_platform.py', 'tools/scene_walls.py'),
                       (ROMFS + '/knight-fsms.bin', ROMFS + '/knight-objects.bin')))
     # The global FSMs the game runs (CameraParent / CameraShake), from the global prefab export
     # (tools/export_global_fsms.py).
     graph.append(Rule('global-fsms', (command('psp/export_global_fsms_table'),),
                       ('_private/global-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
-                       'tools/psp/export_global_fsms_table.py'),
+                       'tools/psp/export_global_fsms_table.py', 'tools/psp/export_gate_fsms.py',
+                       'include/fsm_table.hpp', 'include/room_fsms.hpp', 'include/scene_gate_fsms.hpp',
+                       'tools/assetripper_client.py', 'tools/convert_terrain.py', 'tools/inspect_fsm.py',
+                       'tools/psp/export_room_objects.py', 'tools/scene_activation.py', 'tools/scene_chain_platform.py',
+                       'tools/scene_levers.py', 'tools/scene_vine_platform.py', 'tools/scene_walls.py'),
                       (ROMFS + '/global-fsms.bin', ROMFS + '/global-objects.bin')))
     graph.append(Rule('greenpath-tolls', (command('convert_greenpath_tolls'),),
                       tuple('_private/original/Hollow Knight/hollow_knight_Data/' + name
