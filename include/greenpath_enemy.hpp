@@ -66,6 +66,8 @@ struct GreenpathActor {
     // Maskfly FaceAngle (radians) and Lazy Flyer Flight Distance (per placement); FSM start latch.
     float rotation=0,flightDistance=10;
     bool fsmStarted=false;
+    // Volatile Mosskin gas emitter clock (presentation only; < 0 after the Gas Attack burst).
+    float gasClock=0;
     int shotRepeats=0;
     bool quickSlash=false,slashAfterEvade=false,shot=false;
     bool alive()const{return phase!=GreenpathPhase::Dead&&phase!=GreenpathPhase::Gone;}
@@ -76,6 +78,14 @@ struct GreenpathActor {
     Rect bounds()const{return boxBounds(position,body(),-facing);}
 };
 // Moss Knight Grass Ball (sharedassets149 prefab 34): trigger circle .4, gravity 1, SpinSelf.
+// One smoke_cloud_orange particle of the Volatile Mosskin's Gas Idle / Gas Antic / Gas Attack systems (presentation
+// only: the damage stays the Gas Hit Box polygon).
+struct GreenpathGas {
+    bool active=false,front=false;
+    unsigned char curve=0;
+    Vec2 position{},velocity{};
+    float age=0,life=1,size=1,rotation=0,alpha=1,rise=0,drag=0;
+};
 struct GreenpathBall {
     bool active=false,broken=false;
     Vec2 position{},velocity{};
@@ -120,6 +130,7 @@ public:
     std::array<CombatObject,capacity> objects{};
     GreenpathNeedle needle;
     std::array<GreenpathBall,6> balls{};
+    std::array<GreenpathGas,160> gas{};
     unsigned geoReleased=0,rejectedSpawns=0;
     Rect arena{};
     // Encounter presentation is sampled by the render slot and never drives
@@ -171,6 +182,12 @@ private:
     void enter(unsigned,GreenpathPhase,float,const char*,bool hold=false);
     void beginIntro(unsigned);
     float random(float low,float high);
+    // Gas particles draw from their own generator so the presentation never shifts the simulation's draws.
+    std::uint32_t gasSeed_=0x9e3779b9u;
+    float gasRandom(float low,float high){gasSeed_=gasSeed_*1664525u+1013904223u;return low+(high-low)*float(gasSeed_>>8)*(1.f/16777216.f);}
+    void emitGas(GreenpathActor&,float dt,int mode);
+    void spawnGas(const GreenpathActor&,int mode);
+    void stepGas(float dt);
     unsigned chooseAttack(bool canThrow);
     void spawnBall(Vec2 position,Vec2 velocity);
     void updateBalls(float dt,Hero&,const World&);
@@ -202,6 +219,9 @@ struct GreenpathRenderState {
     struct Ball { Vec2 position{}; float rotation=0,scale=1; };
     std::array<Ball,6> balls{};
     unsigned ballCount=0;
+    struct Gas { Vec2 position{}; float size=1,rotation=0,alpha=1; bool front=false; };
+    std::array<Gas,160> gas{};
+    unsigned gasCount=0;
     void capture(const GreenpathEncounter&,PresentationTime);
 };
 }

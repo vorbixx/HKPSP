@@ -130,8 +130,15 @@ def convert(args):
         args.save_snapshot = None
     scenes = [(f'level{scene}', {prefab}) for prefab, _, scene, *_ in ACTORS]
     # Moss Knight Shoot spawns the Grass Ball prefab (sharedassets149 GameObject 34, Sprite 20).
-    pack(args, ALIASES, 'greenpath', scenes, complete_library=False,
-         unity_sprites=(('MossKnight/Spit', 'sharedassets149.assets', 20),))
+    # The Volatile Mosskin's Gas Idle / Gas Antic / Gas Attack particles draw smoke_cloud_orange (sharedassets128
+    # Texture2D 7, material Particle_PoisonSmoke): one quarter-scale frame, one world unit across at size 1.
+    from PIL import Image
+    smoke = Image.open(snapshot / 'gas-smoke_cloud_orange.png').convert('RGBA')
+    smoke = smoke.resize((max(1, round(smoke.width * args.scale)), max(1, round(smoke.height * args.scale))),
+                         Image.Resampling.LANCZOS)
+    pack(args, ALIASES, 'greenpath', scenes, complete_library=True,
+         unity_sprites=(('MossKnight/Spit', 'sharedassets149.assets', 20),),
+         static_clips=[('VolatileMosskin/Gas', smoke, (-.5, -.5, .5, .5))])
     require_sphere_flash((args.output / 'romfs/greenpath-art.bin').read_bytes())
     result = profiles(args.output, snapshot, args.extract)
     manifest_path = args.output / 'manifest.json'

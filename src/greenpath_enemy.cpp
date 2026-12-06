@@ -294,6 +294,7 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
     if(locked()){hero.position.x=std::clamp(hero.position.x,arena.left+.5f,arena.right-.5f);}
     if(titleAge_>=0)titleAge_+=dt;
     comboAge_+=dt;
+    stepGas(dt);
     for(unsigned i=0;i<capacity;++i){auto& a=actors[i];if(!a.visible())continue;
         PresentationPosition::Step history(a.presentation,a.position);
         const auto& p=greenpathProfile(a.kind);a.age+=dt;a.timer-=dt;a.flash=std::max(0.f,a.flash-dt);
@@ -855,6 +856,8 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                 break;
             default:break;
             }
+            // Gas Idle loops while it walks, Gas Antic through Attack Antic, Gas Attack bursts on Attack.
+            emitGas(a,dt,a.phase==GreenpathPhase::Antic?1:a.phase==GreenpathPhase::Attack?2:0);
             a.velocity.y+=tuning::gravity*dt;
         }else{a.velocity.x=a.facing*p.speed;if(std::fabs(a.position.x-a.home.x)>5)a.facing=sign(a.home.x-a.position.x);if(a.phase==GreenpathPhase::Idle)enter(i,GreenpathPhase::Move,0,"Move");}
         if(p.gravity&&a.kind!=GreenpathKind::VolatileMosskin&&a.phase!=GreenpathPhase::Sphere&&a.phase!=GreenpathPhase::AirAntic)a.velocity.y-=p.gravity*dt;
@@ -954,8 +957,59 @@ void GreenpathEncounter::updateBalls(float dt,Hero& hero,const World& world)
 }
 void GreenpathEncounter::update(float dt,const Hero& hero)
 {if(dt<0||!std::isfinite(dt))return;combat_.update(hero,dt);for(auto& a:actors)if(a.visible())a.animation.advance(dt);}
+// Fungus1_01 Mossman_Shaker children (level128 GameObjects 1280 / 1284 / 1283, material Particle_PoisonSmoke):
+// Gas Idle at (0.12,-0.33) scale 0.67: circle radius 1.71, 20 per second, life 0.7-1.5, speed 0-0.5, Y velocity
+// 0-2, size 0.6-1.7 growing from 0.54 by 0.135 of its life, alpha 0.58-0.89; Gas Antic at (0.08,-0.19): radius
+// 1.37, 20 per second, life 0.7-1, speed 0-2, Y velocity 0-1, size 1-1.7 shrinking to 0.73; Gas Attack at (0,-1.4):
+// one 0.1 s burst, radius 0.9, life 1.2-1.5, size 0.2-1.7 shrinking to 0, alpha 0.78. Every colour gradient fades in
+// and out. Simplified: the burst is capped at 48 particles (5000 per second in the original) and its start speed
+// (0-65) is damped so the cloud fills the Gas Hit Box reach (about 4.5 units) instead of leaving the screen.
+void GreenpathEncounter::spawnGas(const GreenpathActor& a,int mode)
+{
+    for(auto& g:gas)if(!g.active){
+        static constexpr float ox[]={.12f,.08f,0},oy[]={-.33f,-.19f,-1.4f},radius[]={1.71f*.6696248f,1.3735733f,.9f};
+        const float s=a.size.x,angle=gasRandom(0,6.2831853f),r=radius[mode]*s*std::sqrt(gasRandom(0,1));
+        const Vec2 dir{std::cos(angle),std::sin(angle)};
+        g={};g.active=true;g.curve=static_cast<unsigned char>(mode);g.front=mode!=0;
+        g.position={a.position.x-a.facing*ox[mode]*s+dir.x*r,a.position.y+oy[mode]*a.size.y+dir.y*r};
+        g.rotation=gasRandom(0,6.2831853f);
+        if(mode==0){g.life=gasRandom(.7f,1.5f);const float v=gasRandom(0,.5f);g.velocity={dir.x*v,dir.y*v};g.rise=gasRandom(0,2);
+                    g.size=gasRandom(.6f,1.7f)*.6696248f*s;g.alpha=gasRandom(.5764706f,.8901961f);}
+        else if(mode==1){g.life=gasRandom(.7f,1);const float v=gasRandom(0,2);g.velocity={dir.x*v,dir.y*v};g.rise=gasRandom(0,1);
+                    g.size=gasRandom(1,1.7f)*s;}
+        else{g.life=gasRandom(1.2f,1.5f);const float v=gasRandom(0,27);g.velocity={dir.x*v,dir.y*v};g.rise=gasRandom(0,1);g.drag=6;
+             g.size=gasRandom(.2f,1.7f)*s;g.alpha=.78431374f;}
+        return;
+    }
+}
+void GreenpathEncounter::emitGas(GreenpathActor& a,float dt,int mode)
+{
+    if(mode==2){
+        if(a.gasClock>=0){a.gasClock=-1;for(int k=0;k<48;++k)spawnGas(a,2);}
+        return;
+    }
+    if(a.gasClock<0)a.gasClock=0;
+    for(a.gasClock-=dt;a.gasClock<=0;a.gasClock+=1.f/20)spawnGas(a,mode);
+}
+void GreenpathEncounter::stepGas(float dt)
+{
+    for(auto& g:gas)if(g.active){
+        g.age+=dt;
+        if(g.age>=g.life){g.active=false;continue;}
+        const float damping=1/(1+g.drag*dt);
+        g.velocity.x*=damping;g.velocity.y*=damping;
+        g.position.x+=g.velocity.x*dt;g.position.y+=(g.velocity.y+g.rise)*dt;
+    }
+}
 void GreenpathRenderState::capture(const GreenpathEncounter& source,PresentationTime time)
 {
+    gasCount=0;
+    for(const auto& g:source.gas)if(g.active){
+        const float t=std::clamp(g.age/g.life,0.f,1.f);
+        const float grow=g.curve==0?.5405406f+.4594594f*std::min(1.f,t/.1353050f):g.curve==1?1-.2702703f*t:1-t;
+        const float fade=std::min(1.f,t/.2f)*std::min(1.f,(1-t)/.4f);
+        gas[gasCount++]={g.position,g.size*grow,g.rotation,g.alpha*fade,g.front};
+    }
     for(unsigned i=0;i<actors.size();++i){const auto& a=source.actors[i];
         actors[i]={a.animation,a.presentation.sample(a.position,time),greenpathArtScale(a.kind,a.facing)*a.size.x,
             a.phase==GreenpathPhase::Dead?std::clamp(a.timer/.4f,0.f,1.f):1,a.size.y,a.visible(),a.rotation};}

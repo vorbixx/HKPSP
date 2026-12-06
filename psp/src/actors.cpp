@@ -244,12 +244,19 @@ void appendGreenpath(DrawList& list,const GreenpathArt& art,const hk3ds::Tutoria
         if(flash.clip&&!flash.complete)
             draw(list,atlas,flash,camera,{state.spherePosition.x,state.spherePosition.y-.25f},{1.3849015f,1.05f});
     }
+    // Volatile Mosskin gas: Gas Idle behind the body (z 0.14), Gas Antic / Gas Attack in front (z -0.001).
+    const auto gasFrame=atlas.bank.find("VolatileMosskin/Gas")?effect("VolatileMosskin/Gas",0):hk3ds::AnimationPlayer{};
+    const auto drawGas=[&](bool front){if(!gasFrame.clip)return;
+        for(unsigned i=0;i<state.gasCount;++i){const auto& g=state.gas[i];if(g.front==front&&g.alpha>0)
+            draw(list,atlas,gasFrame,camera,g.position,{g.size,g.size},.004f,g.alpha,g.rotation);}};
+    drawGas(false);
     for(unsigned slot=0;slot<state.actors.size();++slot){const auto& actor=state.actors[slot];if(actor.visible){
         const auto first=survey?list.quads.size():0;
         draw(list,atlas,actor.animation,camera,actor.position,{actor.facing,actor.scaleY},.004f,actor.alpha,actor.rotation);
         if(survey)reportEnemyDraw(survey,game.sceneName(),game.greenpath.owner(slot),0,true,
                                   list.quads.size()-first,actor.position,"greenpath");
     }}
+    drawGas(true);
     if(state.needleVisible)draw(list,atlas,effect("Needle/Idle",state.needleAge),camera,state.needle);
     for(unsigned i=0;i<state.ballCount;++i){
         const auto& ball=state.balls[i];
