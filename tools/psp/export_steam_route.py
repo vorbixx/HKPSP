@@ -29,13 +29,14 @@ import export_pack
 import white_wave_index
 
 # Route-time packing reads each room's exports while they are still cached. On Windows the real-time
-# antivirus scans every one of those ~7-15k small files: about 70 s per room on a test laptop
+# antivirus scans every one of those ~7-15k small files: about 70 s per room on a test PC
 # (2026-12-01), so packing there costs far more than it saves; converters pack lazily as before.
 # HKPSP_ROUTE_PACKS=1/0 forces it on or off.
 ROUTE_PACKING = {'1': True, '0': False}.get(os.environ.get('HKPSP_ROUTE_PACKS', ''), os.name != 'nt')
 
 
 GATE_OWNERS = {
+    'Crossroads_ShamanTemple': {'level76-2144.json'},
     'Fungus2_14': {'level178-434.json', 'level178-2415.json'},
     'Fungus2_15': {'level179-247.json', 'level179-2722.json'},
     'Fungus2_18': {'level183-1248.json', 'level183-3194.json'},
@@ -349,7 +350,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
         run_sessions()
     # Packing must not hold up the route step. On Linux it keeps pace with the exports (2026-11-30:
     # next step 10 s after the last room). On Windows with Defender scanning every small file it took
-    # about 70 s per room (2026-12-01 laptop: 81 of 355 packs 70 min after the last export), so rooms
+    # about 70 s per room (2026-12-01 test PC: 81 of 355 packs 70 min after the last export), so rooms
     # still queued are left to the converters, which build or bypass a missing pack as before.
     packer.shutdown(wait=True, cancel_futures=True)
     if failures:

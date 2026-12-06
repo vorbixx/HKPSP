@@ -107,7 +107,7 @@ SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
 bool usesEnemyB(SceneEnemyKind kind){
     return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam)||kind==SceneEnemyKind::FungCrawler;
 }
-constexpr EnemyBConfig fungCrawlerConfig(){
+EnemyBConfig fungCrawlerConfig(){
     EnemyBConfig config{};
     config.hp=12;config.damage=1;config.smallGeo=2;
     config.body={-0.6874996f,-0.989348f,0.5332104f,0.044912f};
@@ -148,6 +148,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
 void SceneEnemies::clear(){
     audioSerials_={};audioSeconds_=0;
     battle.bind({});
+    gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
     count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();used_.fill(false);
     rewards_.clear();life_=nullptr;scene_[0]=0;
     elder_={};elderPlacement_=false;sceneBools_=nullptr;
@@ -164,6 +165,24 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     elderPlacement_=placement.owner&&std::any_of(scene.enemies.begin(),scene.enemies.end(),
         [placement](const SceneSpawn& e){return e.owner==placement.owner&&sceneEnemyKind(e.prefab)==SceneEnemyKind::ElderBaldur;});
     battle.bind(scene.battle,sceneBools);
+    // A room on the room FSM runtime runs its gates there (Crossroads_ShamanTemple Bone Gate opens on the Shaman's
+    // OPEN). A second copy here kept the gate's collider shut after the room FSM had hidden it: an invisible wall
+    // at the gate (user 2026-12-01).
+    if(scene.roomFsms.empty()&&!scene.gateFsms.empty()&&!gateFsms_.loadBytes(scene.gateFsms))return (failLine=__LINE__,false);
+    // Solid colliders of room-FSM objects (HRO2 records, tools/psp/export_room_objects.py): the room FSM runtime
+    // switches them in the terrain; the battle lock must not override them.
+    roomFsmColliders_.clear();
+    if(!scene.roomFsms.empty()&&scene.roomObjects.size()>=8&&!std::memcmp(scene.roomObjects.data(),"HRO2",4)){
+        std::uint32_t n=0;std::memcpy(&n,scene.roomObjects.data()+4,4);
+        for(std::uint32_t i=0;i<n&&8+76*std::size_t(i+1)<=scene.roomObjects.size();++i){
+            const auto* r=scene.roomObjects.data()+8+76*std::size_t(i);std::uint32_t collider=0;std::memcpy(&collider,r+12,4);
+            if(collider&&(r[40]&16)&&!(r[40]&32))roomFsmColliders_.push_back(collider);
+        }
+        std::sort(roomFsmColliders_.begin(),roomFsmColliders_.end());
+    }
+    for(const auto& g:scene.battle.gates)for(auto owner:g.owners)if(gateFsms_.gate(owner)){
+        gateFsmColliders_.push_back(g.collider);gateFsmOwners_.push_back(owner);
+    }
     for(unsigned i=0;i<spawns_.size();++i)for(const auto& target:scene.rules.activation.targets)
         if(target.kind==SceneActivationTarget::Spawn&&target.id==spawns_[i].owner){
             activationSpawns_.push_back(i);
@@ -184,39 +203,39 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     char path[256];
     for(unsigned i=1;i<=4;++i)if(used_[i]){
         const auto* stem=crossroadsEnemyRegistry[i-1].assetStem;
-        std::snprintf(path,sizeof(path),"%s/%s.bin",root,stem);if(!aConfig_[i-1].load(path))return false;
-        std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,stem);if(!banks_[i-1].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/%s.bin",root,stem);if(!aConfig_[i-1].load(path))return (failLine=__LINE__,false);
+        std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,stem);if(!banks_[i-1].load(path))return (failLine=__LINE__,false);
     }
     if(used_[5]){
-        std::snprintf(path,sizeof(path),"%s/enemy-b.bin",root);if(!loadEnemyBConfigs(path,bConfig_))return false;
-        std::snprintf(path,sizeof(path),"%s/enemy-b-anim.bin",root);if(!banks_[4].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/enemy-b.bin",root);if(!loadEnemyBConfigs(path,bConfig_))return (failLine=__LINE__,false);
+        std::snprintf(path,sizeof(path),"%s/enemy-b-anim.bin",root);if(!banks_[4].load(path))return (failLine=__LINE__,false);
     }
     if(used_[6]){
-        std::snprintf(path,sizeof(path),"%s/enemy-c-anim.bin",root);if(!banks_[5].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/enemy-c-anim.bin",root);if(!banks_[5].load(path))return (failLine=__LINE__,false);
     }
     if(used_[7]){
-        std::snprintf(path,sizeof(path),"%s/%s-art.bin",root,encounterArtStem());if(!banks_[6].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/%s-art.bin",root,encounterArtStem());if(!banks_[6].load(path))return (failLine=__LINE__,false);
     }
     if(used_[8]){
-        std::snprintf(path,sizeof(path),"%s/elder-baldur-art.bin",root);if(!banks_[7].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/elder-baldur-art.bin",root);if(!banks_[7].load(path))return (failLine=__LINE__,false);
     }
     if(used_[9]){
-        std::snprintf(path,sizeof(path),"%s/zombie-guard-anim.bin",root);if(!banks_[8].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/zombie-guard-anim.bin",root);if(!banks_[8].load(path))return (failLine=__LINE__,false);
     }
     if(used_[10]){
-        std::snprintf(path,sizeof(path),"%s/spitter-anim.bin",root);if(!banks_[9].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/spitter-anim.bin",root);if(!banks_[9].load(path))return (failLine=__LINE__,false);
     }
     if(used_[11]){
-        std::snprintf(path,sizeof(path),"%s/fungus-flyer-anim.bin",root);if(!banks_[10].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/fungus-flyer-anim.bin",root);if(!banks_[10].load(path))return (failLine=__LINE__,false);
     }
     if(used_[12]){
-        std::snprintf(path,sizeof(path),"%s/jellyfish-anim.bin",root);if(!banks_[11].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/jellyfish-anim.bin",root);if(!banks_[11].load(path))return (failLine=__LINE__,false);
     }
     if(used_[13]){
-        std::snprintf(path,sizeof(path),"%s/fungoon-baby-anim.bin",root);if(!banks_[12].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/fungoon-baby-anim.bin",root);if(!banks_[12].load(path))return (failLine=__LINE__,false);
     }
     if(used_[14]){
-        std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return false;
+        std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return (failLine=__LINE__,false);
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
@@ -237,6 +256,16 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     audioSerials_={};audioSeconds_=0;
     battle.restart();
     count_=geo_=unsupported=0;flags_=flags;freeze_=false;mawlekStarted_=false;mawlek_=EnemyCEncounter::capacity;
+    gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
+    if(!gateFsms_.empty()){
+        // Battle Gate Prayer Check reads PlayerData falseKnightDefeated.
+        gateFsms_.start([](const char* name,void* self){
+            return !std::strcmp(name,"falseKnightDefeated")&&
+                (static_cast<SceneEnemies*>(self)->flags_&TutorialSave::falseKnightFlag)!=0;},this);
+        // Battle Control Init: a won arena sends BG QUICK OPEN on entry.
+        if(flags_&TutorialSave::falseKnightFlag){gateFsms_.event("BG QUICK OPEN");gateFsmStage_=3;}
+        updateGateFsms(0);
+    }
     rewards_.clear();
     c_.bind(used_[6]?&banks_[5]:nullptr,nails_,random_);
     elder_={};guard_={};spitters_={};flyers_={};
@@ -250,47 +279,47 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         if(k==SceneEnemyKind::Mawlek&&(flags&TutorialSave::mawlekFlag))continue;
         const auto& reward=rewardFor(e,k);
         if(k!=SceneEnemyKind::Mawlek&&reward.persistent&&life_&&life_->dead(scene_,e.owner))continue;
-        if(count_==capacity-(elderPlacement_?1u:0u))return false;
+        if(count_==capacity-(elderPlacement_?1u:0u))return (failLine=__LINE__,false);
         const unsigned spawn=unsigned(&e-spawns_.data());
         auto& slot=slots_[count_];slot={k,0,asset(k),spawn,e.scale.y,true,e.owner,reward};slot.goamRotation=e.goamRotation;auto& object=objects_[count_];
         if(k==SceneEnemyKind::ElderBaldur){
-            if(!elder_.bind(object,banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1]))return false;
+            if(!elder_.bind(object,banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1]))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::ZombieGuard){
-            if(!guard_.bind(object,banks_[8],e.position,e.scale.x))return false;
+            if(!guard_.bind(object,banks_[8],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::Spitter){
-            if(spitterCount==spitters_.size())return false;
+            if(spitterCount==spitters_.size())return (failLine=__LINE__,false);
             slot.actor=spitterCount++;
-            if(!spitters_[slot.actor].bind(object,banks_[9],e.position,e.scale.x))return false;
+            if(!spitters_[slot.actor].bind(object,banks_[9],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::FungusFlyer){
-            if(flyerCount==flyers_.size())return false;
+            if(flyerCount==flyers_.size())return (failLine=__LINE__,false);
             slot.actor=flyerCount++;
-            if(!flyers_[slot.actor].bind(object,banks_[10],e.position,e.scale.x))return false;
+            if(!flyers_[slot.actor].bind(object,banks_[10],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(isJellyfish(k)){
             slot.actor=count_;
-            if(!jellyfish_[count_].bind(object,banks_[11],k,e.position,e.scale.x,random_))return false;
+            if(!jellyfish_[count_].bind(object,banks_[11],k,e.position,e.scale.x,random_))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::FungoonBaby){
             slot.actor=count_;
-            if(!fungoonBabies_[count_].bind(object,banks_[12],e.position,e.scale.x))return false;
+            if(!fungoonBabies_[count_].bind(object,banks_[12],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::Crawler){
-            if(nc==crawlers_.size())return false;
+            if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
-            if(!crawlers_[slot.actor].bind(crawlerConfig_,*crawlerArt_,object,e.position,terrain,random_,e.scale.x))return false;
+            if(!crawlers_[slot.actor].bind(crawlerConfig_,*crawlerArt_,object,e.position,terrain,random_,e.scale.x))return (failLine=__LINE__,false);
         }else if(k<=SceneEnemyKind::Hatchling){
-            if(na==a_.size())return false;
+            if(na==a_.size())return (failLine=__LINE__,false);
             slot.actor=na++;
-            if(!a_[slot.actor].bind(aConfig_[slot.bank-1],banks_[slot.bank-1],object,e.position,terrain,random_,e.scale.x))return false;
+            if(!a_[slot.actor].bind(aConfig_[slot.bank-1],banks_[slot.bank-1],object,e.position,terrain,random_,e.scale.x))return (failLine=__LINE__,false);
         }else if(usesEnemyB(k)){
-            if(nb==b_.size())return false;
+            if(nb==b_.size())return (failLine=__LINE__,false);
             slot.actor=nb++;
             const bool fungCrawler=k==SceneEnemyKind::FungCrawler;
             const auto kind=fungCrawler?EnemyBKind::FungCrawler:EnemyBKind(unsigned(k)-unsigned(SceneEnemyKind::Wandering));
             if(!b_[slot.actor].bind(kind,fungCrawler?fungCrawlerConfig():bConfig_[unsigned(kind)],banks_[slot.bank-1],object,e.position,e.scale.x,
-                k==SceneEnemyKind::Goam?e.goamRotation:0,e.scale.y))return false;
+                k==SceneEnemyKind::Goam?e.goamRotation:0,e.scale.y))return (failLine=__LINE__,false);
             if(k==SceneEnemyKind::Goam&&!goamStartDown(scene_,e.owner))b_[slot.actor].startUp();
         }else{
             const auto kind=cKind(k);
             unsigned index=0;while(index<c_.capacity&&c_.actors[index].occupied())++index;
-            if(!c_.spawn(kind,e.position,0,e.scale))return false;
+            if(!c_.spawn(kind,e.position,0,e.scale))return (failLine=__LINE__,false);
             c_.actors[index].scaleX=e.scale.x;
             if(k==SceneEnemyKind::FlyingSentry){
                 c_.actors[index].battleRegions=prefab(e.prefab,"Ruins Flying SentryB");
@@ -308,18 +337,18 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     if(const auto* e=bossSpawn()){
         const auto kind=sceneEnemyKind(e->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
             sceneEnemyKind(e->prefab)==SceneEnemyKind::GruzMother?CrossroadsBossKind::GruzMother:CrossroadsBossKind::FalseKnight;
-        if(!boss_->bind(kind,arenaFor(*e,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags,cityCrestSpent_))return false;
+        if(!boss_->bind(kind,arenaFor(*e,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags,cityCrestSpent_))return (failLine=__LINE__,false);
         boss_->place(e->position,e->scale.x);
         if(bossRoom_.authored)boss_->activationRegion(bossRoom_.trigger);
     }
     watchers.reset();
     mantis.reset();
-    if(mantisRoom_&&!mantis.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,mantisDefeated_))return false;
+    if(mantisRoom_&&!mantis.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,mantisDefeated_))return (failLine=__LINE__,false);
     if(watcherRoom_){
-        if(!watchers.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,watcherProgress_,nailSmithUpgrades_))return false;
+        if(!watchers.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,watcherProgress_,nailSmithUpgrades_))return (failLine=__LINE__,false);
     }
     brokenVessel.reset();
-    if(brokenRoom_&&!brokenVessel.bind(objects_.data()+watcherObjectBegin,&banks_[6],random_,brokenProgress_,WatcherEncounter::capacity))return false;
+    if(brokenRoom_&&!brokenVessel.bind(objects_.data()+watcherObjectBegin,&banks_[6],random_,brokenProgress_,WatcherEncounter::capacity))return (failLine=__LINE__,false);
     return combat_.bind(objects_.data(),combatObjectCount(),nails_);
 }
 unsigned SceneEnemies::combatObjectCount() const{
@@ -1212,6 +1241,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
         Vec2 origin;
         if(boss_->takeGruzGeo(origin))rewards_.push({0,0,2},origin);
     }
+    if(!frozen)updateGateFsms(dt);
     if(mawlek_<c_.capacity){
         const auto& a=c_.actors[mawlek_];
         // Mawlek Control Wake sends START to the Battle Scene (Alert Range New entered).
@@ -1493,7 +1523,7 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
     if(!bossRoom_.authored&&!lock&&!locked()&&!block.enabled){
         if((!battle.empty()||elderPlacement_)&&terrain.shapeCount){
             std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
-            for(unsigned i=0;i<terrain.shapeCount;++i)if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();
+            for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id)&&!roomFsmCollider(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
             if(elderDefeated()){
                 const auto collider=elderPlacement(scene_).collider;
                 for(unsigned i=0;i<terrain.shapeCount;++i)if(lockShapes_[i].id==collider)lockShapes_[i].enabled=false;
@@ -1522,10 +1552,10 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
     if(terrain.shapeCount){
         // Keep runtime terrain activation, then apply only source encounter objects.
         std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
-        for(unsigned i=0;i<terrain.shapeCount;++i)if(battle.owns(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();
+        for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id)&&!roomFsmCollider(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
         if(bossRoom_.authored)for(unsigned i=0;i<terrain.shapeCount;++i){
             auto& s=lockShapes_[i];
-            for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;
+            {bool fsm=false;if(!gateFsmCollider(s.id,fsm))for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;}
             if(boss.floorCollapsed()&&std::find(bossRoom_.floorColliders.begin(),bossRoom_.floorColliders.end(),s.id)!=bossRoom_.floorColliders.end())s.enabled=false;
         }
         for(unsigned i=0;i<3;++i){
@@ -1545,6 +1575,27 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
         result.shapes=lockShapes_.data();result.shapeCount=terrain.shapeCount+2+unsigned(block.enabled);result.vertices=lockVertices_.data();
     }
     return result;
+}
+void SceneEnemies::updateGateFsms(float dt){
+    if(gateFsms_.empty())return;
+    // Battle Scene / Battle Control: BG CLOSE when the boss fight starts, BG OPEN after End Wait (2 s) once won.
+    if(boss_&&boss_->active()){
+        if(gateFsmStage_==0&&boss_->phase!=BossPhase::Dormant&&boss_->locked()){gateFsmStage_=1;gateFsms_.event("BG CLOSE");}
+        if(gateFsmStage_==1&&boss_->phase==BossPhase::Defeated){gateFsmStage_=2;gateFsmOpenWait_=2;}
+    }
+    if(gateFsmStage_==2&&dt>0){gateFsmOpenWait_-=dt;if(gateFsmOpenWait_<=0){gateFsmStage_=3;gateFsms_.event("BG OPEN");}}
+    if(dt>0)gateFsms_.update(dt);
+    gateFsmBits_=0;
+    for(unsigned i=0;i<gateFsmOwners_.size()&&i<16;++i)if(const auto* g=gateFsms_.gate(gateFsmOwners_[i])){
+        if(g->collider)gateFsmBits_|=1u<<(2*i);
+        if(g->destroyed)gateFsmBits_|=2u<<(2*i);
+    }
+}
+bool SceneEnemies::gateFsmCollider(unsigned collider,bool& enabled)const{
+    for(unsigned i=0;i<gateFsmColliders_.size();++i)if(gateFsmColliders_[i]==collider){
+        const auto* g=gateFsms_.gate(gateFsmOwners_[i]);enabled=g&&g->collider&&!g->destroyed;return true;
+    }
+    return false;
 }
 bool SceneEnemies::elderDefeated()const{
     if(!elderPlacement_)return false;
@@ -1566,6 +1617,10 @@ bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
     if(elderPlacement_){
         const auto placement=elderPlacement(scene_);
         if((owner==placement.owner||owner==placement.terrainOwner)&&elderDefeated())return true;
+    }
+    for(unsigned i=0;i<gateFsmOwners_.size();++i)if(gateFsmOwners_[i]==owner){
+        // Gate art plays no tk2d clips yet: an open or destroyed gate is hidden, a shut one is shown.
+        const auto* g=gateFsms_.gate(owner);return !g||g->destroyed||!g->collider;
     }
     if(!watchers.locked()&&battle.hides(owner))return true;
     if(!bossRoom_.authored)return false;

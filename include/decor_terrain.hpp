@@ -11,6 +11,9 @@ namespace hk3ds
 // no Unity fixture ordering, native broadphase or solver equivalence is claimed.
 namespace decorTerrain
 {
+// Diagnostics (2026-12-03): only the PSP backend sets clock; host runs leave it null and pay nothing.
+inline unsigned (*clock)()=nullptr;
+inline unsigned moveUs=0,moveCalls=0,updateUs=0,queryUs=0,separateUs=0,doorMoves=0;
 inline Vec2 add(Vec2 a,Vec2 b){return {a.x+b.x,a.y+b.y};}
 inline Vec2 sub(Vec2 a,Vec2 b){return {a.x-b.x,a.y-b.y};}
 inline Vec2 mul(Vec2 a,float s){return {a.x*s,a.y*s};}
@@ -90,13 +93,24 @@ inline Vec2 separate(Vec2 p,float radius,const World& world,const FixtureQuery* 
         bool moved=false;
         fixtures(world,area(p,p,radius),[&](const Vec2* v,unsigned count,bool filled){
             bool inside=false;float best=1e30f;Vec2 nearest{},outward{};
-            for(unsigned j=0;j<(filled?count:count-1);++j){
-                const auto a=v[j],b=v[(j+1)%count],edge=sub(b,a);
-                if(filled&&(a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+            const unsigned edges=filled?count:count-1;
+            const auto consider=[&](Vec2 a,Vec2 b){
+                const auto edge=sub(b,a);
                 const auto q=closest(p,a,b),d=sub(p,q);const float d2=dot(d,d);
                 if(d2<best){best=d2;nearest=q;const float len=std::sqrt(dot(edge,edge));
                     outward=len>0?Vec2{edge.y/len,-edge.x/len}:Vec2{0,1};}
+            };
+            // PSP King's Pass (2026-12-04): outside a shape only edges within the radius can move p,
+            // and an edge whose endpoints both lie beyond the radius on one axis cannot. Skip those;
+            // when p is inside a filled shape the nearest edge is searched again over every edge.
+            const float r=radius;
+            for(unsigned j=0;j<edges;++j){
+                const auto a=v[j],b=v[(j+1)%count];
+                if(filled&&(a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+                if((a.x>p.x+r&&b.x>p.x+r)||(a.x<p.x-r&&b.x<p.x-r)||(a.y>p.y+r&&b.y>p.y+r)||(a.y<p.y-r&&b.y<p.y-r))continue;
+                consider(a,b);
             }
+            if(inside){best=1e30f;for(unsigned j=0;j<edges;++j)consider(v[j],v[(j+1)%count]);}
             if(!inside&&best>=radius*radius)return;
             const float distance=std::sqrt(best);
             const auto n=distance>1e-7f?mul(sub(p,nearest),(inside?-1.0f:1.0f)/distance):outward;
@@ -147,10 +161,16 @@ inline Vec2 reflect(Vec2 v,Vec2 normal,float bounce,float retention)
     const float into=std::min(0.0f,dot(v,normal));
     return mul(sub(v,mul(normal,(1+bounce)*into)),retention);
 }
-inline bool move(Vec2& p,Vec2 destination,Vec2& velocity,float radius,float bounce,float retention,const World& world)
+// timed=false: no diagnostic clock (a syscall), as on the Media Engine (2026-12-04).
+inline bool move(Vec2& p,Vec2 destination,Vec2& velocity,float radius,float bounce,float retention,const World& world,
+                 bool timed=true)
 {
+    const auto clock=timed?decorTerrain::clock:nullptr;
+    const unsigned moveStart=clock?clock():0;
     const FixtureQuery query(world,area(p,destination,radius+.0001f));
+    const unsigned queryEnd=clock?clock():0;if(clock)queryUs+=queryEnd-moveStart;
     const Vec2 original=p;p=separate(p,radius,world,&query);
+    if(clock)separateUs+=clock()-queryEnd;
     Vec2 remaining=sub(destination,original);bool touched=false;
     for(unsigned iteration=0;iteration<4;++iteration){
         const auto hit=cast(p,remaining,radius,world,&query);
@@ -159,7 +179,9 @@ inline bool move(Vec2& p,Vec2 destination,Vec2& velocity,float radius,float boun
         velocity=reflect(velocity,hit.normal,bounce,retention);
         remaining=reflect(mul(remaining,1-hit.fraction),hit.normal,bounce,retention);
     }
-    p=separate(p,radius,world,&query);return touched;
+    p=separate(p,radius,world,&query);
+    if(clock){moveUs+=clock()-moveStart;++moveCalls;}
+    return touched;
 }
 }
 }

@@ -3,7 +3,7 @@
 The bundled Python 3.12 gives tempfile.mkdtemp() folders an owner-only, non-inherited ACL
 (mode 0o700). Converters build their output in such folders and move them into _private/,
 so a player account that is not an administrator later loses read access to its own build
-("Access to the path ... is denied", laptop 2026-11-27). make_builder_bundle.py copies this
+("Access to the path ... is denied", test PC 2026-11-27). make_builder_bundle.py copies this
 file into runtime/python/Lib/site-packages, where Python imports it even with -I.
 """
 import os

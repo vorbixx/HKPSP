@@ -42,7 +42,7 @@ if ($DiagConfig -and -not $Diag) { throw '-DiagConfig requires -Diag' }
 
 function Find-Ppsspp {
     $candidates = @($env:PPSSPP_EXE) + @('F:/Tools/PPSSPP', 'C:/Tools/PPSSPP', 'C:/Program Files/PPSSPP' |
-        ForEach-Object { Join-Path $_ 'PPSSPPWindows64.exe' })
+        ForEach-Object { [IO.Path]::Combine($_, 'PPSSPPWindows64.exe') })  # Join-Path throws on a machine without F:
     foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return (Resolve-Path $c).Path } }
     throw 'PPSSPP not found: set PPSSPP_EXE or install it (docs/psp/ppsspp.md).'
 }
@@ -188,15 +188,21 @@ try {
         # Both EBOOTs use HKPSP/data; the profiler has only its own out folder.
         $targetData=[IO.Path]::GetFullPath((Join-Path $memstick 'PSP/GAME/HKPSP/data'))
         if ($targetData -ne [IO.Path]::GetFullPath("$memstick/PSP/GAME/HKPSP/data")) { throw 'Unsafe data path' }
-        if (Test-Path -LiteralPath $targetData) { Remove-Item -LiteralPath $targetData -Recurse -Force }
+        # Mirror, not delete-and-copy: the full-game data is ~1 GB and a room check runs the emulator twice
+        # (2026-12-05, 185-room promotion). robocopy /MIR copies only changed files and removes extra ones, so the
+        # memstick ends up identical to $Data; exit codes below 8 are success.
         New-Item -ItemType Directory -Force $targetData | Out-Null
-        Copy-Item (Join-Path $Data '*') $targetData -Recurse -Force
+        $null = robocopy $Data $targetData /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1
+        if ($LASTEXITCODE -ge 8) { throw "Data mirror failed (robocopy $LASTEXITCODE)" }
+        $global:LASTEXITCODE = 0
     }
     $capture = Join-Path $game 'out'
     if ([IO.Path]::GetFullPath($capture) -ne [IO.Path]::GetFullPath("$memstick/PSP/GAME/$gameName/out")) { throw 'Unsafe capture path' }
     if (Test-Path -LiteralPath $capture) { Remove-Item -LiteralPath $capture -Recurse -Force }
 
-    $run = Join-Path $repo ("build/psp/run-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    # Run folders go to $env:HKPSP_RUN_ROOT when set (user 2026-12-04: runs off C:, on H:), else build/psp.
+    $runRoot = if ($env:HKPSP_RUN_ROOT) { $env:HKPSP_RUN_ROOT } else { Join-Path $repo 'build/psp' }
+    $run = Join-Path $runRoot ("run-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     New-Item -ItemType Directory -Force $run | Out-Null
     $log = Join-Path $run 'ppsspp.log'
     if ($ExactPixels) {

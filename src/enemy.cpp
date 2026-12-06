@@ -573,7 +573,7 @@ void Crawler::hit(const NailHit& hit,HitOutcome outcome)
     }
     constexpr float radians=3.14159265358979323846f/180;
     corpseVelocity={std::cos(angle*radians)*speed,std::sin(angle*radians)*speed};
-    corpseState=CorpseState::InAir; animation.play(bank_->require("Death Air"),0,true);
+    corpseState=CorpseState::InAir; corpseStill_=0; corpseAsleep_=false; animation.play(bank_->require("Death Air"),0,true);
 }
 void Crawler::contactHero(Hero& hero) const
 {
@@ -584,6 +584,7 @@ void Crawler::contactHero(Hero& hero) const
 void Crawler::corpsePhysics(float dt,const World& world)
 {
     if (corpseState==CorpseState::Absent || corpseState==CorpseState::Removed) return;
+    if (corpseAsleep_) return;
     if (++sampleStep_==4)
     {
         sampledDisplacement_={corpsePosition.x-lastSamplePosition_.x,corpsePosition.y-lastSamplePosition_.y};
@@ -632,6 +633,10 @@ void Crawler::corpsePhysics(float dt,const World& world)
         corpseState=CorpseState::PendingLandEffects; landTime_=1;
         animation.play(bank_->require("Death Land"),0,true);
     }
+    constexpr float timeToSleep=.5f,linearSleepTolerance=.01f;
+    const bool still=corpseState!=CorpseState::InAir&&c.count&&corpseVelocity.x*corpseVelocity.x+corpseVelocity.y*corpseVelocity.y<=linearSleepTolerance*linearSleepTolerance;
+    corpseStill_=still?corpseStill_+dt:0;
+    if (corpseStill_>=timeToSleep) { corpseAsleep_=true; corpseVelocity={}; }
 }
 void KillFreeze::start(float currentScale)
 { phase=1; elapsed=0; startScale=scale=currentScale; }

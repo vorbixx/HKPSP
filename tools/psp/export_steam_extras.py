@@ -168,7 +168,7 @@ def link_legacy_inputs(game_data):
     for relative in LEGACY_INPUTS:
         link = ROOT / relative
         # A junction made by another Windows account is an untrusted mount point on Windows 11 24H2
-        # (WinError 448, laptop 2026-11-27): exists() raises or the folder cannot be listed. Recreate
+        # (WinError 448, test PC 2026-11-27): exists() raises or the folder cannot be listed. Recreate
         # only the link for this account; the game files it points at are never touched.
         try:
             if link.exists():

@@ -121,13 +121,17 @@ bool EnemyCEncounter::spawn(EnemyCKind kind,Vec2 p,float sourceDepth,Vec2 scale)
     if(kind==EnemyCKind::GlowingWomb)return false;
     if((kind==EnemyCKind::Hatchling||kind==EnemyCKind::AspidMother)&&!random_.unit&&!random_.sample)return false;
     static constexpr unsigned cageOwners[]={237,1000,790,1010,643,492,808,863,79,929,813,363,588,738,876};
+    // Crossroads_27 has three Aspid Mothers (Hatcher, Hatcher 1, Hatcher 2) and one Hatcher Cage with 15 Hatcher Baby
+    // Spawners: the cage is filled once and every mother draws from it. A second mother used to be rejected, which
+    // failed the room's enemy load (scene_enemies.cpp:322).
+    bool cageFilled=false;
     if(kind==EnemyCKind::AspidMother){
         unsigned free=0;
         for(const auto& actor:actors){
             free+=!actor.occupied();
-            if(actor.cageOwner)return false;
+            cageFilled|=actor.cageOwner!=0;
         }
-        if(free<1+sizeof(cageOwners)/sizeof(*cageOwners)){++rejectedSpawns;return false;}
+        if(free<1+(cageFilled?0:sizeof(cageOwners)/sizeof(*cageOwners))){++rejectedSpawns;return false;}
     }
     unsigned i=0;while(i<capacity&&actors[i].occupied())++i;
     if(i==capacity){++rejectedSpawns;return false;}
@@ -142,7 +146,7 @@ bool EnemyCEncounter::spawn(EnemyCKind kind,Vec2 p,float sourceDepth,Vec2 scale)
     o.name=enemyCProfile(kind).prefix;o.receiver=&receivers_[i];o.onHit=receive;o.bounds=a.bounds();
     enter(i,EnemyCPhase::Idle,kind==EnemyCKind::AspidMother?1.2f:.5f,"Idle");
     if(kind==EnemyCKind::Hatchling)a.hatchling.update(0,a.velocity,a.scaleX);
-    if(kind==EnemyCKind::AspidMother){
+    if(kind==EnemyCKind::AspidMother&&!cageFilled){
         unsigned child=0;
         for(unsigned index=i+1;index<capacity&&child<sizeof(cageOwners)/sizeof(*cageOwners);++index){
             if(actors[index].occupied())continue;

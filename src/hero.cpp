@@ -9,7 +9,7 @@ namespace
 {
 bool locked(const Hero& h)
 {
-    return h.surfaceSwim.active() || !h.controlEnabled || h.castTime>0 || h.actor == Actor::Dead || h.actor == Actor::Damage || h.actor == Actor::HardLanding;
+    return h.surfaceSwim.active() || !h.controlEnabled || h.castTime>0 || h.actor == Actor::Dead || h.actor == Actor::Damage || h.actor == Actor::HardLanding || h.thornsCounterTime>=0;
 }
 void tickQueue(int& q, int limit) { if (q >= 0 && q <= limit) ++q; }
 void decay(float& time, float dt) { if (time > 0) time -= dt; }
@@ -94,14 +94,20 @@ void Hero::preventCastByDialogueEnd()
 bool Hero::startCast()
 {
     if(!canCast())return false;
-    vitals.soul-=tuning::spiritCost;
     stopAttack();stopJump();doubleJumping=wallSliding=wallLocked=bouncing=mushroomBouncing=false;
     jumpQueued=doubleQueued=dashQueued=attackQueued=-1;
     focus=FocusPhase::None;focusTime=0;lookTime=0;lookUp=lookDown=false;
-    velocity={};castTime=tuning::spiritRecovery;++spellSerial;
+    velocity={};castAntic=tuning::spiritAntic;castTime=tuning::spiritAntic+tuning::spiritRecovery;
     return true;
 }
 void Hero::stopJump() { jumping = false; jumpStep = 0; }
+void Hero::stepCast(float dt)
+{
+    if(castAntic<=0)return;
+    if(actor==Actor::Dead||actor==Actor::Damage){castAntic=0;return;}
+    if((castAntic-=dt)>0)return;
+    castAntic=0;vitals.soul-=tuning::spiritCost;++spellSerial;
+}
 void Hero::stopDash() { dashing = shadeDashing = false; dashTime = 0; gravityEnabled = true; }
 void Hero::stopAttack() { nail.active = nail.hitbox = false; nail.elapsed = 0; }
 void Hero::startJump()
@@ -169,9 +175,10 @@ void Hero::update(const Input& command, float dt, const World& world)
     dialogueCastDelay=std::max(0.f,dialogueCastDelay-dt);
     if(actor==Actor::Dead||actor==Actor::Damage)castTime=0;
     else castTime=std::max(0.f,castTime-dt);
+    stepCast(dt);
     // Update's no_input / hard_landing branches do not call LookForInput,
     // including the update that restores the ordinary actor state.
-    const bool readMovement = controlEnabled && actor != Actor::Damage && actor != Actor::HardLanding && actor != Actor::Dead;
+    const bool readMovement = controlEnabled && actor != Actor::Damage && actor != Actor::HardLanding && actor != Actor::Dead && thornsCounterTime<0;
     elapsed += dt;
     falling = velocity.y <= -0.000001f && !contacts.ground;
     if (falling)
@@ -196,6 +203,19 @@ void Hero::update(const Input& command, float dt, const World& world)
             velocity = {};
             actor = contacts.ground ? Actor::Idle : Actor::Airborne;
             gravityEnabled = true; damageTime = 0;
+            // HeroController: CancelDamageRecoil, then fsm_thornCounter.SendEvent("THORN COUNTER").
+            if(charms.thorns&&vitals.health>0)thornsCounterTime=0;
+        }
+    }
+    if(thornsCounterTime>=0){
+        // Counter Start: SetPosition/SetVelocity2d(0) every frame, no gravity, RelinquishControl; Wait .06.
+        // Counter: Thorn Hit active, Wait .3 (or the Thorn Attack clip end); Counter End: RegainControl, gravity.
+        thornsCounterTime+=dt;velocity={};gravityEnabled=false;
+        if(!charmFsms){
+        const bool was=thornsHitActive;
+        thornsHitActive=thornsCounterTime>=.06f&&thornsCounterTime<.36f;
+        if(thornsHitActive&&!was)++thornsSerial;
+        if(thornsCounterTime>=.36f){thornsCounterTime=-1;thornsHitActive=false;gravityEnabled=true;}
         }
     }
     // Queue buttons are sampled outside that branch; movement remains latched.
@@ -536,21 +556,28 @@ bool Hero::takeDamage(int amount, int sourceSide)
 {
     if(testInvulnerable||transitionInvincible)return false;
     if (amount <= 0 || invulnerableTime > 0 || actor == Actor::Damage || actor == Actor::Dead || shadeDashing) return false;
-    if(charms.baldurShell&&shellHits&&shellCooldown<=0&&
-       (focus==FocusPhase::Starting||focus==FocusPhase::Draining))
-    {--shellHits;shellCooldown=.5f;focus=FocusPhase::Cancelling;focusTime=0;return false;}
+    // HeroController.TakeDamage: with Baldur Shell, blockerHits > 0 and focusing, the hit sends
+    // HeroCtrl-TookBlockerHit (ProxyFSM: BLOCKER HIT to the Blocker Control FSM, which spends one of
+    // blockerHits, then the usual Damaged state with HERO DAMAGED) and continues with damageAmount 0 and no
+    // damage effect: no health or Grubsong Soul, but the same recoil, freeze, invulnerability and focus cancel.
+    // cState.focusing: Spell Control sets it in Focus Start and clears it only in Focus Cancel / Focus Get Finish /
+    // Cancel All, so it stays set through Focus Heal while refocusing (Knight FSM export).
+    const bool focusing=focus==FocusPhase::Starting||focus==FocusPhase::Draining||focus==FocusPhase::Healing;
+    const bool blocked=charms.baldurShell&&shellHits&&focusing;
     const bool red=vitals.blueHealth==0;
-    vitals.takeHealth(charms.overcharmed ? amount * 2 : amount);
-    if(charms.grubsong){vitals.soul=std::min(vitals.maxSoul,vitals.soul+15);++vitals.soulGainSerial;}
-    if(charms.thorns&&vitals.health>0)++thornsSerial;
-    ++lightDamageSerial;
-    castTime=0;cancelSurfaceWater();cancelSuperDash();
+    if(blocked){if(charmFsms)++blockerHitSerial;else --shellHits;}
+    else {
+        vitals.takeHealth(charms.overcharmed ? amount * 2 : amount);
+        if(charms.grubsong){vitals.soul=std::min(vitals.maxSoul,vitals.soul+15);++vitals.soulGainSerial;}
+        ++lightDamageSerial;
+    }
+    castTime=castAntic=0;cancelSurfaceWater();cancelSuperDash();
     stopAttack(); stopJump(); stopDash(); doubleJumping = wallSliding = wallLocked = bouncing = mushroomBouncing = false;
     recoilDirection = 0; velocity = {}; focus = FocusPhase::None; controlEnabled = true;
     if (vitals.health == 0)
     { actor = Actor::Dead; velocity = {}; gravityEnabled = false; return true; }
     actor = Actor::Damage; damageTime = 0;
-    if(red)++redDamageSerial;
+    if(red&&!blocked)++redDamageSerial;
     damageVelocity = sourceSide == 0 ? Vec2{} : Vec2{-sourceSide * tuning::damageRecoil, tuning::damageRecoil * 0.5f};
     if (sourceSide != 0) facingRight = sourceSide > 0;
     gravityEnabled = false; freezePhase = 1; freezeTime = 0;

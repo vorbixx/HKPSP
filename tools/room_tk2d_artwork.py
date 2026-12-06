@@ -3,6 +3,30 @@ import hashlib
 import json
 from pathlib import Path
 
+# Gates whose visibility and collider a runtime gate FSM owns (battle-gate-fsms.bin, HFT1). Their
+# serialized closed pose is static room art; the game hides it once the FSM opens the gate.
+# Crossroads_ShamanTemple Bone Gate2144: the PSP drew no gate at all (user 2026-11-29).
+# The three temple Shamans (Meeting 1835, Trapped 2080, Killed Blocker 2861) are drawn the same way: their
+# room FSMs switch them on and off (SetMeshRenderer, DestroySelf); without them the PSP showed no Shaman before
+# the talk and never the second one (user 2026-11-30).
+FSM_GATES = {'Crossroads_ShamanTemple': frozenset({'level76-2144.json', 'level76-1835.json', 'level76-2080.json',
+                                                  'level76-2861.json'}),
+             # Sly Dazed (Room_ruinhouse): his room FSMs run the rescue (Tk2dPlayAnimation, talk, SetScale).
+             'Room_ruinhouse': frozenset({'level20-26.json'}),
+             # Fungus2_05 Battle Gates: BG Control plays Opened/Close/Open clips (the PSP hid them while open).
+             'Fungus2_05': frozenset({'level169-645.json', 'level169-31.json'})}
+
+
+def fsm_gates(mapping):
+    owned = set(FSM_GATES.get(mapping.get('scene'), ()))
+    # In a room on the room FSM runtime the Geo Rock FSM runs each rock (hits, geo, Broken clip, collider), so its
+    # serialized pose is room art like the gates above; the native GeoRock actor only exists in King's Pass.
+    from room_fsm_scenes import ROOM_FSM_SCENES
+    if mapping.get('scene') in ROOM_FSM_SCENES:
+        owned |= {r['go'] for r in mapping.get('mesh_renderer_audit', []) if 'GeoRock' in (r.get('components') or {})}
+    return owned
+
+
 def runtime_owned(components, load=None):
     # These classes own destruction, persistence or hazard state. Their visuals
     # must come from the matching runtime actor rather than static room art.
@@ -46,8 +70,13 @@ def merge(mapping, source):
     pairs = [p for p in controllers(mapping, load) if (p['lever']['go'],p['gate']['go']) in declared]
     if len(pairs) != len(declared):
         raise ValueError('Changed source lever controller')
-    controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')}
+    controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')} | fsm_gates(mapping)
+    # Enemies the room's own FSMs run (tools/export_room_fsm_actor_art.py): their hierarchy is FSM art, not native.
+    actors = set(supplement.get('fsm_actors', []))
     for row in supplement['inventory']:
+        if actors & set(row['owners']):
+            row['_fsm_actor'] = True
+            continue
         hierarchy = [supplement['owner_components'].get(owner, {})
                      for owner in row['owners'] if owner not in controlled]
         if (row['go'] not in controlled and runtime_owned(row['components'], load)) or any(runtime_owned(c, load) for c in hierarchy):

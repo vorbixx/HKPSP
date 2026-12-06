@@ -105,7 +105,7 @@ namespace HK3DS {
 function Get-MachineMemoryGate {
     # The machine-local gate in the main checkout's _private/write-min-free-gb.txt (see validation-lock.ps1):
     # a number of GB of free RAM, or "commit:<GB>" of free commit (RAM + page file). 2026-11-01: check.ps1 kept
-    # the 4 GB RAM default on the laptop (commit:4, ~2 GB free RAM), so every agent's Changed waited for hours.
+    # the 4 GB RAM default on the test PC (commit:4, ~2 GB free RAM), so every agent's Changed waited for hours.
     $checkout = Split-Path -Parent $PSScriptRoot
     $main = $checkout
     $dotGit = Join-Path $checkout '.git'

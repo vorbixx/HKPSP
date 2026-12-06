@@ -9,8 +9,11 @@ from convert_scenes import (ROOT, install_terrain, metadata, export_scene_lighti
 from greenpath_scenes import SCENES
 
 
-def convert(scene, romfs, terrain_stage=None, obstacle_sources=None):
-    source = ROOT / '_private/research/crossroads-scenes' / scene
+def convert(scene, romfs, terrain_stage=None, obstacle_sources=None, source=None):
+    # A room whose shared export lacks objects is read from its filled private copy (tools/fill_room_export.py).
+    source = Path(source) if source else ROOT / '_private/research/crossroads-scenes' / scene
+    if not source.is_absolute():
+        source = ROOT / source
     output = ROOT / '_private/converted/scenes' / scene
     target = romfs / 'scenes' / scene
     output.mkdir(parents=True, exist_ok=True)
@@ -32,8 +35,9 @@ def main(argv=None):
     parser.add_argument('--terrain-stage', type=Path)
     parser.add_argument('--obstacle-sources', type=Path,
                         help='Recovered hazard-marker dependencies with sources.json provenance')
+    parser.add_argument('--source', type=Path, help='room export (default: the shared crossroads-scenes copy)')
     args = parser.parse_args(argv)
-    convert(args.scene, args.romfs, args.terrain_stage, args.obstacle_sources)
+    convert(args.scene, args.romfs, args.terrain_stage, args.obstacle_sources, args.source)
 
 
 if __name__ == '__main__':

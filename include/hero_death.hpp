@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "animation.hpp"
 #include "presentation.hpp"
 #include <array>
@@ -19,7 +20,7 @@ struct HeroDeathParticle {
 class HeroDeathPresentation {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=640;
+    static constexpr unsigned capacity=pools::heroDeathParticles;
     void reset();
     void begin(const Hero&,const AnimationBank&);
     void update(float seconds);

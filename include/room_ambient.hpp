@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "presentation.hpp"
 #include "room_visual.hpp"
 #include <array>
@@ -70,7 +71,7 @@ public:
     unsigned particleCount(unsigned owner=0) const;
     unsigned particleBirths(unsigned owner) const;
     unsigned particleDrops() const {return particleDrops_;}
-    static constexpr unsigned particleCapacity=500;
+    static constexpr unsigned particleCapacity=pools::roomAmbientParticles;
 private:
     struct BugConfig {unsigned owner=0;Vec2 position{};BuzzSettings settings;};
     struct Visual {unsigned owner=0,bug=0,draw=0,count=0;std::array<unsigned,6> frames{};float fps=0;RoomDraw base;};

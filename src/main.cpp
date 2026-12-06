@@ -1551,6 +1551,7 @@ static int runGameSession(int argc,char** argv)
             visualsReady=ambientReady&&tutorial.roomAmbient.bind(residentVisuals,staticVisualsActive?"romfs:/static-room-ambient.bin":"romfs:/room-ambient.bin");
             if(visualsReady&&hk3ds::graphicsProfile().ambientParticles)tutorial.ambientParticles.prewarm({tutorial.flow.camera.x,tutorial.flow.camera.y});
             if(visualsReady)roomVisuals=&residentVisuals;
+            tutorial.roomFsmAnimation.attach(&residentVisuals);
         }
         else hk3ds::diagnosticLog("Room load failed: missing, invalid or over budget.\n");
         if(!effectsReady)hk3ds::loadDiagnostics.error("startup_effects_failed","Screen effects initialization");
@@ -1790,7 +1791,7 @@ static int runGameSession(int argc,char** argv)
         bossTexturesAttempted=false;
         // Drop particles and delayed births before their room geometry is released.
         tutorial.decorEffects.reset();
-        fullTerrain=std::move(nextTerrain);residentVisuals=std::move(nextVisuals);roomVisuals=&residentVisuals;
+        fullTerrain=std::move(nextTerrain);residentVisuals=std::move(nextVisuals);roomVisuals=&residentVisuals;tutorial.roomFsmAnimation.attach(&residentVisuals);
         staticVisualsActive=nextStaticVisuals;
         fullTerrain.bindMotionVisuals(residentVisuals);
         const auto loadRoomTextures=[&]{
@@ -1844,7 +1845,8 @@ static int runGameSession(int argc,char** argv)
                 tutorial.ambientParticles.prewarm({tutorial.flow.camera.x,tutorial.flow.camera.y});
             }
         }else{
-            tutorial.worldQuests.loadScene("romfs:",scene);
+            // A room on the room FSM runtime runs its own NPC (Room_ruinhouse: Sly Dazed); the native quest stays off.
+            tutorial.worldQuests.loadScene(nextScene.roomFsms.empty()?"romfs:":nullptr,scene);
             if(nextScene.rules.stag.present){
                 if(!stagReady){
                     stagReady=stagArt.load("romfs:/stag-anim.bin");
@@ -1883,6 +1885,9 @@ static int runGameSession(int argc,char** argv)
             }
             // Toll definitions must exist before choosing and binding their artwork.
             if(!tutorial.bindSceneEnemies(activeScene,"romfs:"))return fail("scene_enemies_failed");
+            // The room FSM table now holds its own copy of room-fsms.bin, and nothing reads the scene's bytes again:
+            // keeping both cost ~200 KB of the PSP-1000 heap in the Shaman temple (peak 16.74 of 16.78 MB).
+            std::vector<std::uint8_t>().swap(activeScene.roomFsms);
             if(tutorial.worldQuests.present()||!std::strcmp(scene,"Room_shop")||tutorial.routeTolls.active()){
                 const bool shopActor=!std::strcmp(scene,"Room_shop");
                 const auto* prefix=shopActor?"sly-shop-actor":tutorial.routeTolls.active()?
@@ -1902,7 +1907,7 @@ static int runGameSession(int argc,char** argv)
             }
             if(!std::strcmp(scene,hk3ds::MantisGates::scene)){
                 if(!tutorial.bindSavedMantisGates(directory)||
-                   !roomRenderer.loadActors(directory,tutorial.worldActorBank(),"mantis-gate-"))
+                   (tutorial.mantisGates.bound()&&!roomRenderer.loadActors(directory,tutorial.worldActorBank(),"mantis-gate-")))
                     return fail("scene_mantis_gates_failed");
             }
             if(!std::strcmp(scene,"Crossroads_03")&&hk3ds::WorldSwitchSavedState<hk3ds::TutorialSave>::available){

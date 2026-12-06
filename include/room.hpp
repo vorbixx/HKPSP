@@ -190,7 +190,22 @@ public:
     void fadeIn(float seconds=.5f) {holdArrivalBlanker_=false;arrivalFade_=seconds;arrivalDelay_=.1f;arrivalFadeDelay_=true;}
     void advanceArrivalFade(float seconds);
     bool crumbling() const {return crumbling_;}
+    // Doors whose Door Control FSM runs (room-fsms.bin): the FSM owns In Range, Can Enter? and Enter; RoomFlow keeps
+    // the door's arrival, draws its prompt marker and loads the scene when the FSM's Change Scene asks.
+    void setFsmDoors(std::vector<bool> owned) {fsmDoors_=std::move(owned);fsmPrompt_=-1;}
+    bool fsmDoor(unsigned index) const {return index<fsmDoors_.size()&&fsmDoors_[index];}
+    // ShowPromptMarker / HidePromptMarker of an FSM door (-1: none), applied on each update.
+    void setFsmDoorPrompt(int index) {fsmPrompt_=index;}
+    // Enter sends FADE OUT to the Main Camera: the door's departure fade starts while the FSM waits its .5 s.
+    void fsmDoorFadeOut(unsigned index) {if(fsmDoor(index)){fsmFade_=int(index);fsmFadeTime_=0;fsmFadeDelay_=true;}}
+    // Change Scene / BeginSceneTransition: load now, the fade continuing from FADE OUT.
+    void beginFsmDoor(unsigned index,const char* scene,const char* entry,float entryPause,Hero& hero);
 private:
+    std::vector<bool> fsmDoors_;
+    int fsmPrompt_=-1,fsmFade_=-1;
+    float fsmFadeTime_=0;
+    bool fsmFadeDelay_=false;
+    RoomGate fsmGate_{};
     PresentationPosition cameraHistory_;
     const RoomConfig* config_=nullptr;
     const SceneActivationState* activation_=nullptr;
@@ -236,4 +251,6 @@ private:
     std::vector<bool> checkpointInside_,checkpointFired_;
 };
 bool roomOverlap(Rect a,Rect b);
+// Door Control / Can Enter?: HeroController.CanInteract.
+bool heroCanInteract(const Hero& hero);
 }

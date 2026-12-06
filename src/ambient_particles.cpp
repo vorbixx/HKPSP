@@ -32,7 +32,7 @@ bool AmbientParticles::load(const char* path,unsigned spriteOverride)
     char magic[4]{};unsigned version=0,emitters=0,total=0,sprite=0,edges=0;
     bool ok=std::fread(magic,1,4,f)==4&&std::equal(magic,magic+4,"HAP1")&&
         readU32(f,version)&&readU32(f,emitters)&&readU32(f,total)&&readU32(f,sprite)&&
-        readU32(f,edges)&&(version>=2&&version<=5)&&emitters<=emitterCount&&total<=capacity;
+        readU32(f,edges)&&(version>=2&&version<=5)&&emitters<=emitterCount&&total<=sourceBound;
     if(ok&&emitters==0){
         ok=total==0&&edges==0&&std::fgetc(f)==EOF;
         std::fclose(f);if(ok)clear();return ok;
@@ -73,7 +73,9 @@ bool AmbientParticles::load(const char* path,unsigned spriteOverride)
         if(version==2&&sourceLayer==-1717784197)sourceLayer=11;
         // v3 stores fixed random texture-sheet rows in flags 8..15.
         ok=ok&&!(e.flags&~(transformedBank?0xff07u:version==5?0x1ffu:0xffu))&&sourceLayer>=0&&sourceLayer<=255;
-        ok=ok&&(edges||((e.flags&128u)&&!(e.flags&32u)))&&(!(e.flags&256u)||(e.flags&128u));
+        // In a transformed v3 bank bits 8..15 are the texture-sheet rows, so bit 256 is a row count there (Deepnest_East
+        // zone 25: flags 0x303, four frames), not the v5 flag that needs bit 128.
+        ok=ok&&(edges||((e.flags&128u)&&!(e.flags&32u)))&&(transformedBank||!(e.flags&256u)||(e.flags&128u));
         e.frames=transformedBank?1+((e.flags>>8)&255u):1;
         if(!transformedBank)e.material=(e.flags&16u)?0:(e.flags&8u)?1:unsigned(RoomMaterial::AmbientAdditive);
         (void)sourceLayer;
@@ -96,7 +98,7 @@ bool AmbientParticles::load(const char* path,unsigned spriteOverride)
         e.velocityMax={base[n+1],base[n+3]};e.velocityZMax=base[n+5];n+=6;
         for(float& c:e.colorMin)c=base[n++];
         for(float& c:e.colorMax)c=base[n++];
-        ok=e.count>0&&e.count<=capacity&&finiteRange(e.rate,rateMax)&&e.rate>0&&
+        ok=e.count>0&&e.count<=sourceBound&&finiteRange(e.rate,rateMax)&&e.rate>0&&
             finiteRange(e.lifeMin,e.lifeMax)&&e.lifeMin>0&&std::isfinite(e.sizeMin)&&std::isfinite(e.sizeMax)&&
             finiteRange(e.speedMin,e.speedMax)&&finiteRange(e.gravityMin,e.gravityMax)&&
             finiteRange(e.velocityMin.x,e.velocityMax.x)&&finiteRange(e.velocityMin.y,e.velocityMax.y)&&
@@ -147,7 +149,7 @@ bool AmbientParticles::load(const char* path,unsigned spriteOverride)
         if(next[i].sprite>=visuals.atlas.sprites.size()||
            std::max(next[i].frames,next[i].spriteCount)>visuals.atlas.sprites.size()-next[i].sprite)return false;
     AnimationBank savedAtlas=preserveAtlas?std::move(visuals.atlas):AnimationBank{};
-    emitters_=next;edges_=nextEdges;sprite_=spriteOverride==~0u?sprite:spriteOverride;activeCapacity_=total;activeEmitters_=emitters;
+    emitters_=next;edges_=nextEdges;sprite_=spriteOverride==~0u?sprite:spriteOverride;activeCapacity_=std::min(total,capacity);activeEmitters_=emitters;
     ready_=true;bound_=preserveAtlas;count_=0;
     visuals.ambientAlphaGainApplied=transformedBank;
     emissionClock_.fill(0);particles_.fill({});liveByEmitter_.fill(0);freeSlots_.fill(~std::uint32_t{0});
@@ -167,11 +169,17 @@ bool AmbientParticles::selectZone(unsigned zone)
 
 bool AmbientParticles::bindVisuals(const RoomVisualBank& source,bool roomTextures)
 {
-    bound_=false;
-    if(!ready_||sprite_>=source.atlas.sprites.size())return false;
-    for(unsigned i=0;i<activeEmitters_;++i)
-        if(emitters_[i].sprite>=source.atlas.sprites.size()||
-           std::max(emitters_[i].frames,emitters_[i].spriteCount)>source.atlas.sprites.size()-emitters_[i].sprite)return false;
+    bound_=false;bindFailure[0]=0;
+    const auto atlas=unsigned(source.atlas.sprites.size());
+    if(!ready_||sprite_>=atlas){std::snprintf(bindFailure,sizeof(bindFailure),"ready %d sprite %u atlas %u",int(ready_),sprite_,atlas);return false;}
+    for(unsigned i=0;i<activeEmitters_;++i){
+        const auto& e=emitters_[i];
+        if(e.sprite>=atlas||std::max(e.frames,e.spriteCount)>atlas-e.sprite){
+            std::snprintf(bindFailure,sizeof(bindFailure),"atlas %u emitter %u sprite %u frames %u spriteCount %u",
+                          atlas,i,unsigned(e.sprite),unsigned(e.frames),unsigned(e.spriteCount));
+            return false;
+        }
+    }
     visuals.atlas=source.atlas;visuals.usesRoomTextures=roomTextures;bound_=true;return true;
 }
 

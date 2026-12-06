@@ -84,6 +84,10 @@ enum class EnemyClip : std::uint8_t
     Tiktik, Gruzzer, HuskFootstep, Hatchling, Hatcher,
     CityTollActivate, CityLiftActivate, CityLiftArrive, CityLiftClose, CityLiftOpen, JijiKeyTurn,
     JijiOpenAntic, JijiOpenSlamEnd,
+    // HeroController movement sounds (resources.assets clips; PSP only, after the 3DS resident table).
+    HeroWallSlide, HeroMantisClaw, HeroWallJump, HeroWings, HeroShadeDash, HeroSharpShadow,
+    // HeroController footstepsRunGrass/Bone/Metal/Water (checkEnvironment); Spa reuses the water clip.
+    HeroRunGrass, HeroRunBones, HeroRunMetal, HeroRunWater,
     Count
 };
 constexpr bool streamedEnemyClip(EnemyClip clip){
@@ -163,6 +167,8 @@ public:
     std::size_t playCustom(std::uint32_t sourceId,std::uint32_t owner,float gain,float pitch);
     bool startLoop(EnemyClip clip, std::uint32_t owner, std::uint32_t random);
     void stopOwner(std::uint32_t owner);
+    // Custom-source voices (sourceId != 0) of this owner, looping or not: AudioStop on the source.
+    void stopCustomOwner(std::uint32_t owner);
     void updatePitch(std::uint32_t owner, float pitch);
     void updateLoopGain(std::uint32_t owner,float gain);
     void updateLoopMix(std::uint32_t owner,AudioStereoMix mix);

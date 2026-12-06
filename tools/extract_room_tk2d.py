@@ -13,19 +13,23 @@ from assetripper_client import Client, ROOT
 from extract_crawler import Export, write_asset
 
 
-from room_tk2d_artwork import runtime_owned
+from room_tk2d_artwork import fsm_gates, runtime_owned
 from scene_levers import controllers
 
 
-def extract(client, source, *, only_owners=None):
+def extract(client, source, *, only_owners=None, fsm_actors=()):
+    """fsm_actors: GameObject keys of enemies the room's own FSMs run (Fungus2_04 Shroom Turrets): their hierarchy is
+    exported like any tk2d mesh instead of being rejected as runtime-owned, so the room FSM runtime can draw them."""
     source = source.resolve()
     if not any(source.is_relative_to(root.resolve()) for root in
-               (ROOT / '_private/research', ROOT / '_private/minimum-obstacles')):
+               (ROOT / '_private/research', ROOT / '_private/minimum-obstacles',
+                ROOT / '_private/minimum-world-quests')):
         raise ValueError('Expected a saved private scene visual export')
     raw = (source / 'room-visuals-map.json').read_bytes()
     mapping = json.loads(raw)
     pairs = controllers(mapping, lambda n: json.loads((source / n).read_bytes()))
-    controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')}
+    controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')} | fsm_gates(mapping)
+    actors = set(fsm_actors)
     rows = [r for r in mapping.get('mesh_renderer_audit', [])
             if 'tk2dSprite' in r['components'] and
             (only_owners is None or r['go'] in only_owners)]
@@ -82,6 +86,9 @@ def extract(client, source, *, only_owners=None):
             _, transform_key, tc = export.resolve(tc, transform['m_Father'])
             if local(transform_key) in chain:
                 raise ValueError('Cyclic tk2d transform')
+        # Under an enemy the room's FSMs run, the whole hierarchy (body, child effects) is the FSM runtime's to draw.
+        if actors & set(owner_chain):
+            actor = False
         if actor:
             rejected.append(dict(renderer=row['renderer'], reason='Actor/runtime-owned hierarchy'))
             continue
@@ -149,6 +156,7 @@ def extract(client, source, *, only_owners=None):
                     room_manifest_sha256=hashlib.sha256(raw).hexdigest(),
                     inventory=entries, sprites=sprites, owner_components=owners,
                     source_sha256=export.hashes, rejected=rejected,
+                    fsm_actors=sorted(actors | set((previous or {}).get('fsm_actors', []))),
                     limitations=['Serialized initial tk2d pose; runtime clip/state animation remains separate.'])
     if previous:
         manifest['inventory'] = [r for r in previous['inventory'] if r['go'] not in only_owners] + entries

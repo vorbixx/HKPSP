@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "animation.hpp"
 #include "combat.hpp"
 #include "geo.hpp"
@@ -58,7 +59,7 @@ struct GeoChip {
 class GeoVisuals {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned chipCapacity=192;
+    static constexpr unsigned chipCapacity=pools::geoChips;
     bool bind(const AnimationBank&,const GeoRockConfig&,std::uint32_t cosmeticSeed=0x47454f31);
     void reset();
     void update(float dt,const GeoBank&,const Hero&,const NailBank&,DecorEffects* effects=nullptr,
@@ -69,8 +70,13 @@ public:
     unsigned rockOwner(unsigned i) const { return config_.rocks[i].owner; }
     const std::array<GeoChip,chipCapacity>& chips() const {return chips_;}
     unsigned chipCount() const;
+    // FlingObjectsFromGlobalPool of Particle Rock Small from a room FSM (Geo Rock), with the FSM's own ranges.
+    void flingChips(Vec2 origin,unsigned count,float speedMin,float speedMax,float angleMin,float angleMax,
+                    float variationX,float variationY);
 private:
     void emitChips(Vec2 origin,Strike direction,bool broken);
+    void emit(Vec2 origin,unsigned amount,float speedMin,float speedMax,float angleMin,float angleMax,
+              float variationX,float variationY);
     void updateChips(float dt,const World&,const Vec2* camera);
     struct CoinVisual { GeoVisualDraw draw; unsigned spawn=0,collision=0; };
     const AnimationBank* bank_=nullptr;

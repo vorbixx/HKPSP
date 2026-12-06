@@ -1,4 +1,5 @@
 #ifdef __PSP__
+#include "me_worker.hpp"
 #include "../include/platform.hpp"
 #include "animation.hpp"
 #include "../include/inventory_draw.hpp"
@@ -92,7 +93,7 @@ constexpr const char* out="ms0:/PSP/GAME/HKPSPPERF/out";
 #else
 constexpr const char* out="ms0:/PSP/GAME/HKPSP/out";
 #endif
-int exitCallback(int,int,void*){sceKernelExitGame();return 0;}
+int exitCallback(int,int,void*){hkpsp::stopMediaEngine();sceKernelExitGame();return 0;}
 int callbackThread(SceSize,void*){
     const int callback=sceKernelCreateCallback("HKPSP Exit",exitCallback,nullptr);
     if(callback>=0)sceKernelRegisterExitCallback(callback);
@@ -121,6 +122,15 @@ int main(int argc,char** argv){
     const int clockResult=userOverclock?0:scePowerSetClockFrequency(333,333,166);
     sceIoMkdir(out,0777);
     hkpsp::bootStep(userOverclock?"clock kept":"clock set 333");
+#ifndef HKPSP_NO_ME
+    // Decor terrain moves share the Media Engine when a CFW allows it (user 2026-12-04).
+    // PPSSPP does not emulate the Media Engine: starting it there hangs boot right after the clock step
+    // (2026-12-05 merge boot check). PPSSPP answers devctl 3 (IS_EMULATOR) on "kemulator:"; consoles do not.
+    {int emulator=0;
+     if(sceIoDevctl("kemulator:",3,nullptr,0,&emulator,sizeof emulator)<0)emulator=0;
+     if(emulator)hkpsp::bootStep("media engine skipped: emulator");
+     else{const int me=hkpsp::startMediaEngine();char line[32];std::snprintf(line,sizeof line,"media engine %d",me);hkpsp::bootStep(line);}}
+#endif
     // Run 3a (2026-11-16): every CPU phase was ~1.75x slower than run 2 while summary.txt printed a
     // constant 333 MHz. Record the clocks the PSP actually runs at (a CFW clock setting can override).
     if(const int fd=sceIoOpen((std::string(out)+"/clock.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);fd>=0){
@@ -282,6 +292,7 @@ int main(int argc,char** argv){
         pspDebugScreenInit();pspDebugScreenPrintf("%s",text);
         sceKernelDelayThread(10000000);
     }
+    hkpsp::stopMediaEngine();
     sceKernelExitGame();return 0;
 }
 #endif

@@ -58,7 +58,7 @@ OBJS := $(addprefix $(OBJDIR)/core_,$(addsuffix .o,$(sort $(CORE)))) $(patsubst 
 INCDIR = ../include include
 CFLAGS = -O2 -G0 -Wall -Wextra -Werror -pedantic
 CXXFLAGS = -std=c++17
-LIBS = -lstdc++ -lpspgu -lpsppower -lpspaudio -lm
+LIBS = -lme-core -lstdc++ -lpspgu -lpsppower -lpspaudio -lm
 PSP_EBOOT = EBOOT.PBP
 PSP_EBOOT_SFO = PARAM.SFO
 PSP_EBOOT_TITLE = HKPSP Tutorial_01
@@ -96,6 +96,18 @@ ifeq ($(PERF_SWEEP),1)
 CFLAGS += -DHKPSP_PERF_SWEEP
 PSP_EBOOT = ../build/psp/EBOOT-PERF-SWEEP.PBP
 PSP_EBOOT_SFO = ../build/psp/PARAM-PERF-SWEEP.SFO
+endif
+# Diagnostic only (2026-12-03): per-frame simulation counts and section times to HKPSP/out.
+ifeq ($(SIM_TRACE),1)
+CFLAGS += -DHKPSP_SIM_TRACE
+endif
+# A/B and fallback check: leave the Media Engine off (decor moves stay on the main CPU).
+ifeq ($(NO_ME),1)
+CFLAGS += -DHKPSP_NO_ME
+endif
+# A/B check: keep the synchronous flip.
+ifeq ($(NO_ASYNC),1)
+CFLAGS += -DHKPSP_NO_ASYNC_FLIP
 endif
 EXTRA_TARGETS = $(PSP_EBOOT)
 # Keep relocatable links and objects separate from the unchanged static EBOOTs.
@@ -137,3 +149,6 @@ $(OBJDIR)/psp_%.o: src/%.cpp Makefile
 PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 -include $(OBJS:.o=.d)
+
+# libme-core headers (me_worker.cpp only) declare zero-size arrays.
+$(OBJDIR)/psp_me_worker.o: CXXFLAGS += -Wno-pedantic

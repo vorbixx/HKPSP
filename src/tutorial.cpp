@@ -118,13 +118,19 @@ ShamanPillarHooks TutorialSession::shamanPillarSaveHooks()
 }
 bool TutorialSession::bindSavedShamanPillar(const char* directory)
 {
+    // With the room's own FSMs running (Switch Control, Pillar Control own the switch, the pillar art, its collider
+    // and its saved state), the hand-made ShamanPillar stays unbound so the two never drive the same objects.
+    for(const unsigned owner:{512u,120u})if(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner])return true;
     return terrain_&&rules_&&!std::strcmp(sceneName(),ShamanPillar::scene)&&
         shamanPillar.load(directory,*terrain_,shamanPillarSaveHooks());
 }
 bool TutorialSession::bindSavedMantisGates(const char* directory)
 {
-    return terrain_&&rules_&&!std::strcmp(sceneName(),MantisGates::scene)&&
-        mantisGates.load(directory,*terrain_,worldSceneBoolSaveHooks());
+    if(!terrain_||!rules_||std::strcmp(sceneName(),MantisGates::scene))return false;
+    // The room's own Switch Control / Mantis Gate FSMs run the levers and doors once Fungus2_04 is on room FSMs
+    // (docs/tasks/fsm-spawned-prefabs.md, ownership): the native copy stays unbound so the gates are not run twice.
+    if(roomFsms.hasFsmNamed("Mantis Gate")){mantisGates.clear();return true;}
+    return mantisGates.load(directory,*terrain_,worldSceneBoolSaveHooks());
 }
 void TutorialSession::cityLiftPhysics(float seconds)
 {
@@ -249,8 +255,7 @@ void TutorialSession::applySceneActivation()
     flow.setActivation(&activation_);
     if(terrain_&&!std::strcmp(sceneName(),"Ruins1_05b"))
         terrain_->setEnabled(1807,playerData_.get("openedWaterwaysManhole")==0);
-    if(terrain_&&!std::strcmp(sceneName(),shamanquest::scene))
-        terrain_->setEnabled(shamanquest::boneGateCollider,playerData_.get("shaman")<shamanquest::gateOpenedState);
+    applyRoomFsmObjects();
     sceneWalls.applyCollision();
     cityLift.applyCollision();cityCrest.applyCollision();
     if(terrain_)terrain_->applyLeverCollision();
@@ -571,7 +576,7 @@ bool TutorialSession::restart(bool retry)
             if(rules_->remasks[i].startupHeroPositioned)remaskFade_[i].pause=0;
         sceneWalls.restore(playerData_);
         archiveShortcut.bind(sceneName(),*terrain_,playerData_.get(SavedPlayerData::key(archive_shortcut_data::playerData))!=0);
-        if(geoConfig_&&!coins.bind(*geoConfig_,random_))return false;
+        if(geoConfig_&&!coins.bindRoom(*geoConfig_,random_,sceneName()))return false;
         geoVisuals.reset();
         applySceneActivation();
         enterAbilityPickup();
@@ -630,7 +635,7 @@ bool TutorialSession::restart(bool retry)
     darkness.reset(lightingConfig_,hasLantern());
     heroLight.reset(lightingConfig_);
     lightDamageSerial_=0;
-    if(geoConfig_&&!coins.bind(*geoConfig_,random_))return false;
+    if(geoConfig_&&!coins.bindRoom(*geoConfig_,random_,sceneName()))return false;
     for(auto& shape:terrain_->shapes)shape.enabled=true;
     furyChest.reset(retry);
     enemyC.clear();
@@ -919,6 +924,9 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             sessionTiming.next(PerformanceSection::SimSession);
             accumulator_-=tuning::controlStep;levelSeconds_+=tuning::controlStep;updateAreaTitle(float(tuning::controlStep));
             roomMasks.advance(float(tuning::controlStep)*simulation.clock.scale);
+            // Scaled clock of the room-FSM tk2d clips (presentRoomFsmAnimation). The tutorial loop adds it below; the
+            // scene loop never did, so every scene room's FSM clips stood on frame 0 (user 2026-12-02: "no animations").
+            plantSeconds_+=float(tuning::controlStep)*simulation.clock.scale;
             // Run on every room tick so dialog waits also fade the previous prompt.
             arrowPrompt.update(float(tuning::controlStep)*simulation.clock.scale,gameplayPrompt());
             const auto updateAmbient=[&](float seconds){
@@ -1440,7 +1448,8 @@ void TutorialSession::syncEnemyLifeSave()
 void TutorialSession::presentPlants()
 {
     plants.present(plantSeconds_,flow.camera.x,flow.camera.y);
-    roomDynamics.present(plantSeconds_,flow.camera.x,flow.camera.y,presentationTime());plantSeconds_=0;
+    roomDynamics.present(plantSeconds_,flow.camera.x,flow.camera.y,presentationTime());
+    roomFsmAnimation.present(plantSeconds_,roomFsms);plantSeconds_=0;
 }
 TutorialSave TutorialSession::saved() const
 {
@@ -1646,6 +1655,660 @@ bool TutorialSession::collectAbility(AbilityReward reward)
     ++saveRevision;
     return true;
 }
+RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
+{
+    const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};
+}
+// Clip lengths of baked FSM animations (room-fsm-anims.bin); 0.5 s for clips the table does not have.
+float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const char* name){const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
+bool TutorialSession::RoomFsmBridge::terrainRay(float x,float y,float dx,float dy,float length,float& distance)
+{return s->terrain_&&rayTerrain(Vec2{x,y},Vec2{dx,dy},length,s->terrain_->world(),distance);}
+bool TutorialSession::RoomFsmBridge::heroFacingRight(){return s->simulation.hero.facingRight;}
+void TutorialSession::RoomFsmBridge::setHeroFacing(bool right){s->simulation.hero.facingRight=right;}
+void TutorialSession::RoomFsmBridge::setHeroPosition(float x,float y)
+{
+    auto& h=s->simulation.hero;const auto r=bodyBounds(h.position);
+    h.position.x+=x-(r.left+r.right)*.5f;h.position.y+=y-r.bottom;
+}
+// The hero's stick: Unity's Horizontal / Vertical axes (Room_shop, Abyss_03 read them through GetAxis).
+float TutorialSession::RoomFsmBridge::axis(const char* name)
+{
+    const auto& in=s->simulation.hero.input;
+    if(!std::strcmp(name,"Horizontal"))return std::clamp(in.x,-1.f,1.f);
+    if(!std::strcmp(name,"Vertical"))return std::clamp(in.y,-1.f,1.f);
+    return 0;
+}
+unsigned TutorialSession::RoomFsmBridge::pressed()
+{
+    const auto& in=s->simulation.hero.input;
+    const bool up=in.y>.5f,left=in.x<-.5f,right=in.x>.5f;
+    unsigned b=0;
+    if(up&&!upHeld)b|=Up;
+    if(left&&!leftHeld)b|=Left;
+    if(right&&!rightHeld)b|=Right;
+    upHeld=up;leftHeld=left;rightHeld=right;
+    if(in.pressed&hk3ds::Down)b|=RoomFsmGame::Down;
+    if(in.pressed&hk3ds::Jump)b|=RoomFsmGame::Jump;
+    if(in.pressed&hk3ds::Attack)b|=RoomFsmGame::Attack;
+    if(in.pressed&(hk3ds::Spell|hk3ds::Focus))b|=Cast;
+    return b;
+}
+// Buttons held this frame, in RoomFsmGame bits (ListenFor* isPressed / isNotPressed / wasReleased).
+static unsigned fsmHeld(const hk3ds::Input& in)
+{
+    unsigned b=0;
+    if(in.y>.5f)b|=RoomFsmGame::Up;
+    if(in.y<-.5f||(in.held&hk3ds::Down))b|=RoomFsmGame::Down;
+    if(in.x<-.5f)b|=RoomFsmGame::Left;
+    if(in.x>.5f)b|=RoomFsmGame::Right;
+    if(in.held&hk3ds::Jump)b|=RoomFsmGame::Jump;
+    if(in.held&hk3ds::Attack)b|=RoomFsmGame::Attack;
+    if(in.held&(hk3ds::Spell|hk3ds::Focus))b|=RoomFsmGame::Cast;
+    return b;
+}
+bool TutorialSession::RoomFsmBridge::heldButtons(unsigned& buttons){buttons=fsmHeld(s->simulation.hero.input);return true;}
+bool TutorialSession::KnightFsmBridge::heldButtons(unsigned& buttons){buttons=fsmHeld(s->simulation.hero.input);return true;}
+unsigned TutorialSession::KnightFsmBridge::pressed()
+{
+    const auto& in=s->simulation.hero.input;unsigned b=0;
+    if(in.pressed&hk3ds::Down)b|=Down;
+    if(in.pressed&hk3ds::Jump)b|=Jump;
+    if(in.pressed&hk3ds::Attack)b|=Attack;
+    if(in.pressed&(hk3ds::Spell|hk3ds::Focus))b|=Cast;
+    return b;
+}
+// PlayerData the Knight FSMs read and write, from the hero (owner ids: tools/psp/export_knight_fsms_table.py).
+int TutorialSession::KnightFsmBridge::playerInt(const char* name)
+{
+    const auto& h=s->simulation.hero;
+    if(!std::strcmp(name,"equippedCharm_5"))return h.charms.baldurShell;
+    if(!std::strcmp(name,"equippedCharm_12"))return h.charms.thorns;
+    if(!std::strcmp(name,"blockerHits"))return int(h.shellHits);
+    if(!std::strcmp(name,"health"))return h.vitals.health;
+    if(!std::strcmp(name,"healthBlue"))return h.vitals.blueHealth;
+    if(!std::strcmp(name,"equippedCharm_6"))return h.charms.fury;
+    if(!std::strcmp(name,"equippedCharm_10"))return h.charms.defendersCrest;
+    if(!std::strcmp(name,"equippedCharm_22"))return h.charms.glowingWomb;
+    if(!std::strcmp(name,"equippedCharm_19"))return h.charms.shamanStone;
+    if(!std::strcmp(name,"MPCharge"))return h.vitals.soul;
+    return 0;  // equippedCharm_27 (Joni's Blessing) is not in the port
+}
+void TutorialSession::KnightFsmBridge::setPlayerInt(const char* name,int value)
+{
+    if(!std::strcmp(name,"blockerHits")){
+        auto& hits=s->simulation.hero.shellHits;const unsigned next=unsigned(value<0?0:value);
+        if(next<hits)s->knightShellSpent+=hits-next;
+        hits=next;
+    }
+}
+bool TutorialSession::loadKnightFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects)
+{
+    knightFsmBytes_=std::move(bytes);knightObjectBytes_=std::move(objects);
+    // knight-objects.bin: the Knight prefab's GameObjects, so FindChild in Charm Effects / Fury reaches Attacks/Slash.
+    if(!knightFsms.loadBytes(knightFsmBytes_,knightObjectBytes_)){knightFsmBytes_.clear();knightObjectBytes_.clear();return false;}
+    // RoomFsms keeps its own table and object copies: free the file bytes (PSP-1000 heap, 2026-12-05).
+    std::vector<std::uint8_t>().swap(knightFsmBytes_);std::vector<std::uint8_t>().swap(knightObjectBytes_);
+    // The spell prefabs' FSMs (Fireball, Fireball2 Spiral) belong to projectiles the game spawns and moves itself: held,
+    // and only their Set Damage entry is run (knightSpellDamage, RoomFsms::runEntry).
+    for(const auto& o:knightFsms.loadedObjects())
+        if(!std::strcmp(o.name,"Fireball")||!std::strcmp(o.name,"Fireball2 Spiral"))knightFsms.disable(o.owner);
+    knightSpellFsm_=false;knightOwner_=0;
+    for(const auto& o:knightFsms.loadedObjects())
+        if(!o.parent&&!std::strcmp(o.name,"Knight")&&knightFsms.fsm(o.owner,"Spell Control")){knightSpellFsm_=true;knightOwner_=o.owner;}
+    knightStarted_=false;  // started on the first frame, once the save's charms are on the hero
+    return true;
+}
+bool TutorialSession::loadGlobalFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects)
+{
+    globalFsmBytes_=std::move(bytes);globalObjectBytes_=std::move(objects);cameraParent_=0;
+    if(!globalFsms.loadBytes(globalFsmBytes_,globalObjectBytes_)){globalFsmBytes_.clear();globalObjectBytes_.clear();return false;}
+    // RoomFsms keeps its own table and object copies: free the file bytes (PSP-1000 heap, 2026-12-05).
+    std::vector<std::uint8_t>().swap(globalFsmBytes_);std::vector<std::uint8_t>().swap(globalObjectBytes_);
+    hudBlanker_=hudBlankerWhite_=0;healthMasks_={};globalFsmBridge_.s=this;
+    for(const auto& o:globalFsms.loadedObjects()){
+        for(unsigned i=0;i<healthMasks_.size();++i)
+            if(o.name==std::string("Health ")+std::to_string(i+1)&&globalFsms.fsm(o.owner,"health_display"))healthMasks_[i]=o.owner;
+        if(!std::strcmp(o.name,"CameraParent"))cameraParent_=o.owner;
+        if(!std::strcmp(o.name,"Blanker")&&globalFsms.fsm(o.owner,"Blanker Control"))hudBlanker_=o.owner;
+        if(!std::strcmp(o.name,"Blanker White")&&globalFsms.fsm(o.owner,"Blanker Control"))hudBlankerWhite_=o.owner;
+    }
+    // GameCameras persists from the title screen in the original: its FSMs run from boot.
+    globalFsms.start(globalFsmBridge_);
+    // GameCameras.StartScene (decompiled): every room the port loads is a gameplay scene, so HudCamera is on.
+    for(const auto& o:globalFsms.loadedObjects())if(!std::strcmp(o.name,"HudCamera"))globalFsms.setActive(o.owner,true);
+    return true;
+}
+Vec2 TutorialSession::cameraShake() const
+{
+    const auto* o=cameraParent_?globalFsms.object(cameraParent_):nullptr;
+    return o?Vec2{o->x-o->initialX,o->y-o->initialY}:Vec2{};
+}
+void TutorialSession::sendCameraParent(const char* event)
+{
+    if(cameraParent_)globalFsms.sendToFsm(cameraParent_,"CameraShake",event);
+}
+void TutorialSession::RoomFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::RoomFsmBridge::hudBlankerEvent(const char* event)
+{
+    if(s->hudBlanker_)s->globalFsms.sendToFsm(s->hudBlanker_,"Blanker Control",event);
+}
+void TutorialSession::RoomFsmBridge::hudBlankerFloat(const char* variable,float value)
+{
+    if(s->hudBlanker_)s->globalFsms.setFsmFloat(s->hudBlanker_,"Blanker Control",variable,value);
+}
+void TutorialSession::RoomFsmBridge::hudBlankerWhiteEvent(const char* event)
+{
+    if(s->hudBlankerWhite_)s->globalFsms.sendToFsm(s->hudBlankerWhite_,"Blanker Control",event);
+}
+void TutorialSession::RoomFsmBridge::hudBlankerWhiteFloat(const char* variable,float value)
+{
+    if(s->hudBlankerWhite_)s->globalFsms.setFsmFloat(s->hudBlankerWhite_,"Blanker Control",variable,value);
+}
+int TutorialSession::GlobalFsmBridge::playerInt(const char* name)
+{
+    const auto& h=s->simulation.hero;
+    if(!std::strcmp(name,"health"))return h.vitals.health;
+    if(!std::strcmp(name,"maxHealth"))return h.vitals.maxHealth;
+    if(!std::strcmp(name,"healthBlue"))return h.vitals.blueHealth;
+    return s->playerData_.get(name);  // equippedCharm_27/29 (not in the port): 0
+}
+bool TutorialSession::GlobalFsmBridge::playerBool(const char* name)
+{
+    // The port starts past the first-game intro (health_display First Pause would wait 9.75 s).
+    if(!std::strcmp(name,"enteredTutorialFirstTime"))return true;
+    if(!std::strcmp(name,"isFirstGame"))return false;
+    return playerInt(name)!=0;
+}
+bool TutorialSession::GlobalFsmBridge::heroRespawning(){return s->simulation.hero.actor==Actor::Dead;}
+int TutorialSession::hudMaskFromFsm(unsigned i) const
+{
+    if(i>=healthMasks_.size()||!healthMasks_[i])return -1;
+    const char* st=globalFsms.stateOf(healthMasks_[i],"health_display");
+    if(!st)return -1;
+    if(!std::strcmp(st,"Idle")||!std::strcmp(st,"Heal?")||!std::strcmp(st,"Max Heal Anim")||!std::strcmp(st,"Max Up Appear")||
+       !std::strcmp(st,"Max Up Flash"))return 2;
+    if(!std::strcmp(st,"Empty")||!std::strcmp(st,"Break?")||!std::strcmp(st,"Pause")||!std::strcmp(st,"Pause Frame"))return 1;
+    if(!std::strcmp(st,"Inactive"))return 0;
+    return -1;
+}
+float TutorialSession::hudBlankerWhite() const
+{
+    const auto* o=hudBlankerWhite_?globalFsms.object(hudBlankerWhite_):nullptr;
+    return o&&o->visible&&o->active?std::clamp(o->alpha,0.f,1.f):0.f;
+}
+float TutorialSession::hudBlanker() const
+{
+    const auto* o=hudBlanker_?globalFsms.object(hudBlanker_):nullptr;
+    return o&&o->visible&&o->active?std::clamp(o->alpha,0.f,1.f):0.f;
+}
+void TutorialSession::KnightFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
+{
+    // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"IsGameplayScene")){fsm.store(params.get("storeResult"),1.f);return true;}
+    if(std::strcmp(behaviour,"HeroController"))return false;
+    // HeroController methods Spell Control calls (decompiled 2026-12-05).
+    auto& h=s->simulation.hero;
+    const auto arg=[&]{const auto a=params.get("parameters").at(0);return a.get("var").valid()?fsm.num(a):float(a.get("f").number());};
+    if(!std::strcmp(method,"CanFocus")){fsm.store(params.get("storeResult"),h.canFocus()?1.f:0.f);return true;}
+    if(!std::strcmp(method,"CanCast")){fsm.store(params.get("storeResult"),h.canCast()?1.f:0.f);return true;}
+    // StartMPDrain(time): drain 1 MP every time seconds; StopMPDrain stops it.
+    if(!std::strcmp(method,"StartMPDrain")){s->knightDrain_=true;s->knightDrainTimer_=0;s->knightDrained_=0;s->knightDrainTime_=arg();return true;}
+    if(!std::strcmp(method,"StopMPDrain")){s->knightDrain_=false;return true;}
+    // AddHealth(n): PlayerData.AddHealth.
+    if(!std::strcmp(method,"AddHealth")){h.vitals.heal(int(arg()));return true;}
+    return false;
+}
+bool TutorialSession::KnightFsmBridge::spawnPrefab(int prefab,std::uint32_t)
+{
+    // Knight Dung Trail (Dung / Control Equipped, SpawnObjectFromGlobalPoolOverTime at "Particle 1": Dung local (0, -.55)).
+    // Spell Control Fireball 1 / Fireball 2 (Fireball Top 5396, Fireball2 Top 7224): the native spirit projectile; the FSM
+    // already took the Soul (TakeMP).
+    if(prefab==5396||prefab==7224){auto& h=s->simulation.hero;h.castTime=tuning::spiritRecovery;++h.spellSerial;return true;}
+    if(prefab==5568){const auto& h=s->simulation.hero;s->combat.spawnDungTrail({h.position.x,h.position.y-.55f});return true;}
+    // Knight Hatchling (Hatchling Spawn Hatch: SpawnObjectFromGlobalPool at Hero Pos).
+    if(prefab==4832){s->combat.spawnHatchling(s->simulation.hero.position);return true;}
+    return false;
+}
+int TutorialSession::KnightFsmBridge::tagCount(const char* tag)
+{
+    return !std::strcmp(tag,"Knight Hatchling")?int(s->combat.hatchlingCount()):-1;
+}
+void TutorialSession::KnightFsmBridge::heroMessage(const char* function,float value)
+{
+    // HeroController.TakeMP: MPCharge -= amount, not below 0 (Reserve MP is not in the port).
+    if(!std::strcmp(function,"TakeMP")){auto& soul=s->simulation.hero.vitals.soul;soul=std::max(0,soul-int(value));}
+    // HeroController.RelinquishControl / RegainControl (Spell Control focus and casts).
+    if(!std::strcmp(function,"RelinquishControl")){auto& h=s->simulation.hero;h.controlEnabled=false;h.velocity.x=0;}
+    if(!std::strcmp(function,"RegainControl"))s->simulation.hero.controlEnabled=true;
+    // HeroController.SetMPCharge: MPCharge = amount.
+    if(!std::strcmp(function,"SetMPCharge"))s->simulation.hero.vitals.soul=std::max(0,int(value));
+}
+void TutorialSession::knightSpellPhase()
+{
+    // Spell Control's state as the hero's focus phase: the hero animation, Baldur Shell (focusStartSerial) and the HUD
+    // read it. Entering Focus Start counts a focus start as the native path did.
+    if(!knightSpellFsm_)return;
+    auto& h=simulation.hero;
+    const char* st=knightFsms.stateOf(knightOwner_,"Spell Control");
+    if(!st)return;
+    const auto in=[&](std::initializer_list<const char*> names){for(auto n:names)if(!std::strcmp(st,n))return true;return false;};
+    FocusPhase phase=FocusPhase::None;
+    if(in({"Button Down","Can Focus?","Slug?","Start Slug Anim"}))phase=FocusPhase::ButtonHeld;
+    else if(in({"Focus Start","Focus Start D"}))phase=FocusPhase::Starting;
+    else if(in({"Focus","Focus S","Focus D","Focus Left","Focus Right","Start MP Drain","Set Focus Speed","Deep Focus Speed",
+               "Speedup?","Slug Speed","Anim Check","Normal","Turn Anim L?","Turn Anim R?","Keep Focus","Grace Check",
+               "First Grace Check","Grace Check 2","First Grace Check 2"}))phase=FocusPhase::Draining;
+    else if(in({"Focus Heal","Focus Heal 2","Full HP?","Full HP? 2","Spore Cloud","Spore Cloud 2","Dung Cloud","Dung Cloud 2",
+               "Set HP Amount","Set HP Amount 2","Set Full","Set Full 2"}))phase=FocusPhase::Healing;
+    else if(in({"Focus Get Finish","Focus Get Finish 2"}))phase=FocusPhase::Finishing;
+    else if(in({"Focus Cancel","Focus Cancel 2","Focus Cancel D"}))phase=FocusPhase::Cancelling;
+    if(phase==FocusPhase::Starting&&std::strncmp(knightSpellState_,st,sizeof(knightSpellState_)-1))++h.focusStartSerial;
+    h.focus=phase;std::snprintf(knightSpellState_,sizeof(knightSpellState_),"%s",st);
+}
+void TutorialSession::knightSpellDamage()
+{
+    // Fireball / Fireball2 Spiral: Fireball Control's Set Damage, run on the Knight table (it depends only on
+    // equippedCharm_19), gives each cast's damages_enemy damageDealt and scale.
+    auto& spirits=simulation.spirits;
+    const char* names[2]={"Fireball","Fireball2 Spiral"};
+    for(int i=0;i<2;++i){
+        auto& out=spirits.fsm[std::size_t(i)];out.valid=false;
+        for(const auto& o:knightFsms.loadedObjects()){
+            if(std::strcmp(o.name,names[i])||!knightFsms.fsm(o.owner,"Fireball Control"))continue;
+            if(!knightFsms.runEntry(o.owner,"Fireball Control"))break;
+            const auto* damage=knightFsms.fsm(o.owner,"damages_enemy");
+            const auto* v=damage?damage->variable("damageDealt"):nullptr;
+            const auto* obj=knightFsms.object(o.owner);
+            if(v&&obj){out.valid=true;out.damage=v->i;out.scaleX=obj->scaleX;out.scaleY=obj->scaleY;}
+            break;
+        }
+    }
+}
+void TutorialSession::updateKnightFsms(float seconds)
+{
+    if(!globalFsms.empty())globalFsms.update(seconds);
+    auto& h=simulation.hero;
+    h.charmFsms=!knightFsms.empty();
+    h.spellFsm=h.charmFsms&&knightSpellFsm_;
+    if(!h.charmFsms)return;
+    knightFsmBridge_.s=this;
+    constexpr std::uint32_t charmEffects=4333,blockerShield=4472;
+    if(!knightStarted_){
+        // The Knight's FSMs have run since boot in the original (the Knight persists from the title screen): start
+        // them with the loaded charms and settle their start-up waits (Blocker Control: Pause .25 s, Icon Pause
+        // .25 s), so the first focus of the session is seen.
+        knightStarted_=true;knightFsms.start(knightFsmBridge_);
+        for(int i=0;i<60;++i)knightFsms.update(1.f/60);
+        knightCharm5_=h.charms.baldurShell;knightCharm12_=h.charms.thorns;knightCharm10_=h.charms.defendersCrest;knightCharm19_=h.charms.shamanStone;knightFocusSerial_=h.focusStartSerial;
+        knightSpellDamage();
+        knightHealth_=h.vitals.health;knightBlue_=h.vitals.blueHealth;
+    }
+    // HeroController.TakeDamage / AddHealth / AddBlueHealth -> HERO DAMAGED, HERO HEALED (FULL), ADD BLUE HEALTH:
+    // Charm Effects / Fury checks HP on these (Fury of the Fallen).
+    if(h.vitals.health<knightHealth_){knightFsms.sendToFsm(charmEffects,"Fury","HERO DAMAGED");
+        if(knightSpellFsm_)knightFsms.sendToFsm(knightOwner_,"Spell Control","HERO DAMAGED");}
+    else if(h.vitals.health>knightHealth_)
+        knightFsms.sendToFsm(charmEffects,"Fury",h.vitals.health>=h.vitals.maxHealth?"HERO HEALED FULL":"HERO HEALED");
+    if(h.vitals.blueHealth>knightBlue_)knightFsms.sendToFsm(charmEffects,"Fury","ADD BLUE HEALTH");
+    // The same HeroController events reach the global FSMs (health_display masks).
+    if(!globalFsms.empty()){
+        if(h.vitals.health<knightHealth_)globalFsms.broadcast("HERO DAMAGED");
+        else if(h.vitals.health>knightHealth_)
+            globalFsms.broadcast(h.vitals.health>=h.vitals.maxHealth?"HERO HEALED FULL":"HERO HEALED");
+    }
+    knightHealth_=h.vitals.health;knightBlue_=h.vitals.blueHealth;
+    // HeroController.CharmUpdate -> CHARM EQUIP CHECK (Blocker Control's global transition to Init).
+    // The game broadcasts it to every FSM (Blocker Control, Dung / Control and Hatchling Spawn take it globally).
+    if(knightCharm5_!=h.charms.baldurShell||knightCharm12_!=h.charms.thorns||knightCharm10_!=h.charms.defendersCrest||
+       knightCharm19_!=h.charms.shamanStone){
+        knightCharm5_=h.charms.baldurShell;knightCharm12_=h.charms.thorns;knightCharm10_=h.charms.defendersCrest;
+        knightCharm19_=h.charms.shamanStone;
+        knightFsms.broadcast("CHARM EQUIP CHECK");
+        knightSpellDamage();
+    }
+    // Spell Control sends FOCUS START / FOCUS END to the Blocker Shield; HeroController -> ProxyFSM -> BLOCKER HIT.
+    // FOCUS START in Focus Start, FOCUS END only when the focus ends (not between heals).
+    const bool focusing=h.focus==FocusPhase::Starting||h.focus==FocusPhase::Draining||h.focus==FocusPhase::Healing;
+    // Event order inside one frame: FOCUS START (Focus Start), then BLOCKER HIT (TakeDamage), then FOCUS END.
+    if(h.focusStartSerial!=knightFocusSerial_){
+        knightFocusSerial_=h.focusStartSerial;
+        if(!knightFocus_){knightFocus_=true;knightFsms.sendToFsm(blockerShield,"Control","FOCUS START");}
+    }
+    if(h.blockerHitSerial!=knightBlockSerial_){knightBlockSerial_=h.blockerHitSerial;++knightBlockerHits;
+        if(const char* st=knightFsms.stateOf(blockerShield,"Control");st&&!std::strcmp(st,"Focusing"))++knightBlocksWhileShelled;
+        knightFsms.sendToFsm(blockerShield,"Control","BLOCKER HIT");}
+    // After BLOCKER HIT: HeroController.TakeDamage sends HeroCtrl-TookBlockerHit at once, before the hit cancels the
+    // focus (FOCUS END), so the shell still takes the hit in Focusing.
+    if(focusing!=knightFocus_){knightFocus_=focusing;knightFsms.sendToFsm(blockerShield,"Control",focusing?"FOCUS START":"FOCUS END");}
+    // HeroController: THORN COUNTER when the damage recoil ends (the hero starts holding: thornsCounterTime >= 0).
+    if(h.thornsCounterTime>=0&&!knightThorns_){knightThorns_=true;++knightThornCounters;knightFsms.sendToFsm(charmEffects,"Thorn Counter","THORN COUNTER");}
+    knightFsms.update(seconds);
+    knightSpellPhase();
+    // HeroController.Update drain loop (decompiled): 1 MP per drainMP_time; once focusMP_amount is drained the Knight
+    // ProxyFSM turns HeroCtrl-FocusCompleted into Spell Control's FOCUS COMPLETED.
+    if(knightDrain_&&knightDrainTime_>0){
+        if(!knightOwner_)for(const auto& o:knightFsms.loadedObjects())
+            if(!o.parent&&!std::strcmp(o.name,"Knight")&&knightFsms.fsm(o.owner,"Spell Control"))knightOwner_=o.owner;
+        knightDrainTimer_+=seconds;
+        while(knightDrainTimer_>=knightDrainTime_){
+            knightDrainTimer_-=knightDrainTime_;h.vitals.soul=std::max(0,h.vitals.soul-1);
+            if(++knightDrained_==tuning::focusCost){knightDrained_=0;if(knightOwner_)knightFsms.sendToFsm(knightOwner_,"Spell Control","FOCUS COMPLETED");}
+        }
+    }
+    {   // Nail damage reads the Slash's damages_enemy Multiplier the Fury FSM sets (all five slashes get the same).
+        constexpr std::uint32_t slash=4883;
+        const auto* f=knightFsms.fsm(slash,"damages_enemy");
+        h.nailMultiplier=f&&knightFsms.fsm(charmEffects,"Fury")?f->floatVar("Multiplier"):-1.f;
+    }
+    if(knightThorns_){
+        const char* st=knightFsms.stateOf(charmEffects,"Thorn Counter");
+        const bool active=st&&!std::strcmp(st,"Counter");
+        if(active&&!h.thornsHitActive)++h.thornsSerial;
+        h.thornsHitActive=active;knightThornFrames+=active;
+        // Counter End: RegainControl, AffectedByGravity(true), Thorn Hit off; then Idle.
+        if(!st||!std::strcmp(st,"Idle")){h.thornsCounterTime=-1;h.thornsHitActive=false;h.gravityEnabled=true;knightThorns_=false;}
+    }
+}
+int TutorialSession::RoomFsmBridge::playerInt(const char* name)
+{
+    // Saves from before the spell wrote PlayerData carry Vengeful Spirit only as an ability flag. Shaman Meeting
+    // reads fireballLevel: at 0 it falls into Check Summoned and resets shaman to 2 (temple session test).
+    const int value=s->playerData_.get(name);
+    if((!std::strcmp(name,"fireballLevel")||!std::strcmp(name,"hasSpell"))&&s->hasAbility(AbilityReward::VengefulSpirit))
+        return value>0?value:1;
+    return value;
+}
+void TutorialSession::RoomFsmBridge::setPlayerInt(const char* name,int value)
+{
+    if(s->playerData_.get(name)!=value)s->setPlayerData(name,value);
+}
+void TutorialSession::RoomFsmBridge::conversation(const char* sheet,const char* key)
+{
+    std::snprintf(pending,sizeof(pending),"@%s/%s",sheet,key);std::snprintf(last,sizeof(last),"%s",pending);
+    if(!s->worldQuestDialogue.opened())s->worldQuestDialogue.open();
+}
+void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
+{
+    auto& ui=s->worldQuestDialogue;
+    if(!up&&ui.visible()&&ui.phase()!=WorldQuestDialogue::Phase::Closing)ui.close();
+}
+bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
+{
+    if(std::strcmp(behaviour,"HeroController"))return false;
+    if(!std::strcmp(method,"CanInteract")){fsm.storeInt(params.get("storeResult"),heroCanInteract(s->simulation.hero));return true;}
+    // CanInspect (inspect FSM, Shiny Item pickup: Can Inspect? cancelled every Up press while it was unknown, so no
+    // item could be picked up on room FSMs). Decompiled HeroController.CanInspect (2026-12-04): not paused, not
+    // dashing/back-dashing, input allowed, not attacking within ATTACK_RECOVERY_TIME, not recoiling, transitioning or
+    // in a hazard death/respawn, on the ground, CanInput(). Here: control and input on, grounded, no dash, no live nail
+    // swing; the PSP hero has no separate recoil/hazard flags while control is off [A].
+    if(!std::strcmp(method,"CanTalk")||!std::strcmp(method,"CanInput")||!std::strcmp(method,"CanInspect")){
+        const auto& h=s->simulation.hero;
+        fsm.storeInt(params.get("storeResult"),h.controlEnabled&&h.inputEnabled&&h.contacts.ground&&!h.dashing&&
+            !h.nail.active&&!s->inspection.locked()&&!s->abilityPickup.locked());
+        return true;
+    }
+    return false;
+}
+float TutorialSession::RoomFsmBridge::playerFloat(const char* name)
+{
+    for(const auto& f:floats)if(name&&f.name[0]&&!std::strcmp(f.name,name))return f.value;
+    return 0;
+}
+void TutorialSession::RoomFsmBridge::setPlayerFloat(const char* name,float value)
+{
+    if(!name||!*name)return;
+    for(auto& f:floats)if(!f.name[0]||!std::strcmp(f.name,name)){std::snprintf(f.name,sizeof(f.name),"%s",name);f.value=value;return;}
+}
+void TutorialSession::RoomFsmBridge::cameraFade(std::uint32_t owner,bool out)
+{
+    const int gate=s->fsmDoorGate(owner);
+    if(out&&gate>=0)s->flow.fsmDoorFadeOut(unsigned(gate));
+}
+// Door Control / Change Scene. Gates to rooms the port does not have keep their FSM off (bindRoomFsms).
+void TutorialSession::RoomFsmBridge::sceneTransition(std::uint32_t owner,const char* scene,const char* gate,float entryDelay)
+{
+    const int index=s->fsmDoorGate(owner);
+    if(index<0)return;
+    s->flow.beginFsmDoor(unsigned(index),scene,gate,entryDelay,s->simulation.hero);
+    s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
+}
+int TutorialSession::RoomFsmBridge::sceneInt(const char* object,int fallback)
+{
+    if(sceneBool(object))return 0;
+    const auto scene=SavedPlayerData::key(s->sceneName()),key=SavedPlayerData::key(object);
+    for(const auto& r:s->roomInts_)if(r.scene==scene&&r.object==key)return r.value;
+    return fallback;
+}
+void TutorialSession::RoomFsmBridge::setSceneInt(const char* object,int value)
+{
+    const auto scene=SavedPlayerData::key(s->sceneName()),key=SavedPlayerData::key(object);
+    bool found=false;
+    for(auto& r:s->roomInts_)if(r.scene==scene&&r.object==key){r.value=value;found=true;}
+    if(!found)s->roomInts_.push_back({scene,key,value});
+    if(value<=0)setSceneBool(object,true);
+}
+void TutorialSession::RoomFsmBridge::fling(const char* asset,int prefab,float x,float y,int count,float speedMin,float speedMax,
+                                           float angleMin,float angleMax,float variationX,float variationY)
+{
+    if(std::strcmp(asset,"resources.assets")||count<=0)return;
+    // Pooled prefabs by their resources.assets object id (Steam build): 5736 Geo Small, 4328 Particle Rock Small.
+    if(prefab==5736)s->coins.fling(unsigned(count),{x,y},speedMin,speedMax,angleMin,angleMax,variationX,variationY);
+    else if(prefab==4328)s->geoVisuals.flingChips({x,y},unsigned(count),speedMin,speedMax,angleMin,angleMax,variationX,variationY);
+}
+int TutorialSession::fsmDoorGate(std::uint32_t owner) const
+{
+    for(std::size_t i=0;i<fsmDoorOwners_.size();++i)if(owner&&fsmDoorOwners_[i]==owner)return int(i);
+    return -1;
+}
+bool TutorialSession::RoomFsmBridge::sceneBool(const char* object)
+{
+    return s->sceneSave_.sceneBools.get(SceneBoolSave::key(s->sceneName(),object));
+}
+void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
+{
+    if(value&&s->sceneSave_.sceneBools.set(SceneBoolSave::key(s->sceneName(),object)))++s->saveRevision;
+}
+// CreateUIMsgGetItem (Knight Cutscene Animator Spawn Msg): the shared spell board shows the item; the room FSM waits
+// for GET ITEM MSG END. Without it the hero stayed frozen after taking Vengeful Spirit (PSP 2026-11-29).
+void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t)
+{
+    auto& p=s->abilityPickup;
+    if(p.kind!=AbilityPickup::Kind::Spirit){s->roomFsms.itemMessageFinished();return;}
+    s->collectAbility(AbilityReward::VengefulSpirit);
+    p.collected=true;p.phase=AbilityPickup::Phase::Item;p.age=0;item=true;
+}
+bool TutorialSession::bindRoomFsms(const SceneBank& scene)
+{
+    // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
+    if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
+    roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;
+    roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmGovernedBits_.clear();
+    if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
+    fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
+    if(scene.roomFsms.empty()){roomFsms.clear();return true;}
+    if(!roomFsms.loadBytes(scene.roomFsms,scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
+       !roomFsms.loadHealth(scene.roomHealth))return false;
+    // The temple's own FSMs hand over Vengeful Spirit (orb, cutscene, item board); the native pickup stays off.
+    if(abilityPickup.kind==AbilityPickup::Kind::Spirit)abilityPickup.available=false;
+    // Enemies run natively; their FSMs would fight the native enemy over the same object.
+    for(const auto& e:scene.enemies)roomFsms.disable(e.owner);
+    // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its
+    // sit path (GetState onGround, iTweenMoveTo, Translate), so on the same Up press both would move the hero.
+    for(const auto& o:roomFsms.loadedObjects())if(!std::strcmp(o.name,"BoneBench")||!std::strcmp(o.name,"RestBench"))roomFsms.disable(o.owner);
+    // The native stag (Resting StagPhase: bell, arrival, toll, travel menu, ride) owns the station's Stag. Its Stag Control
+    // FSM would ring and leave by LoadLevel Cinematic_Stag_travel, a scene the port replaces with the native ride.
+    for(const auto& o:roomFsms.loadedObjects())if(roomFsms.fsm(o.owner,"Stag Control"))roomFsms.disable(o.owner);
+    // A door with a Door Control FSM is run by it (prompt, Can Enter?, Enter, Change Scene). Doors to rooms the port
+    // lacks (unavailable) keep the FSM off, so it never takes the hero's control for a load that cannot happen.
+    if(rules_){
+        fsmDoorOwners_.assign(rules_->gates.size(),0);std::vector<bool> owned(rules_->gates.size(),false);
+        for(std::size_t i=0;i<rules_->gates.size();++i){
+            const auto& gate=rules_->gates[i];
+            for(const auto& o:roomFsms.loadedObjects()){
+                if(std::strcmp(o.name,gate.name)||!roomFsms.fsm(o.owner,"Door Control")||roomFsms.disabled(o.owner))continue;
+                if(gate.unavailable||!gate.scene[0]){roomFsms.disable(o.owner);break;}
+                fsmDoorOwners_[i]=o.owner;owned[i]=true;break;
+            }
+        }
+        flow.setFsmDoors(std::move(owned));
+    }
+    for(const auto owner:roomFsms.damageOwners())if(!roomFsms.disabled(owner))roomFsmTargets_.push_back({owner,0});
+    roomFsmBridge_.battleDone=roomBattleDone();
+    if(roomFsmBridge_.battleDone)roomBattleWon();
+    for(std::size_t i=0;i<roomFsms.count();++i){
+        const auto owner=roomFsms.at(i).owner();
+        if(owner<(1u<<16)){if(owner>=roomFsmOwnerBits_.size())roomFsmOwnerBits_.resize(owner+1,0);roomFsmOwnerBits_[owner]=1;}
+    }
+    for(const auto& o:roomFsms.objects())if((o.flags&64)&&o.owner<(1u<<16)){
+        if(o.owner>=roomFsmAlphaBits_.size()){roomFsmAlphaBits_.resize(o.owner+1,0);}roomFsmAlphaBits_[o.owner]=1;}
+    {   // Governed: the object or any ancestor in the table owns a room FSM.
+        const auto& objs=roomFsms.loadedObjects();
+        for(std::size_t i=0;i<objs.size();++i){
+            bool governed=false;
+            for(int k=int(i);k>=0&&!governed;k=objs[std::size_t(k)].parentIndex){
+                const auto id=objs[std::size_t(k)].owner;governed=id<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[id];
+            }
+            const auto id=objs[i].owner;
+            if(governed&&id<(1u<<16)){if(id>=roomFsmGovernedBits_.size()){roomFsmGovernedBits_.resize(id+1,0);}roomFsmGovernedBits_[id]=1;}
+        }
+    }
+    // Objects a C# DeactivateIfPlayerdata component switches off (marked by tools/psp/export_room_objects.py) start
+    // inactive in the FSM table too: Town sad_club under Cloth NPC Town, Deepnest_30 quirrel_death_nail under Quirrel
+    // Spa. Predicates from other FSMs' tests (temple gate Shaman) are not marked and stay with the FSMs.
+    for(const auto& o:roomFsms.loadedObjects())
+        if(o.componentOff()&&!activation_.enabled(SceneActivationTarget::Visual,o.owner)){roomFsms.deactivateAtStart(o.owner);}
+    {   // An FSM on a natively run object (an enemy) is off, so its own startup test never runs: Mines_32 Zombie Beam
+        // Miner Rematch's FSM waits a frame, tests defeatedMegaBeamMiner and deactivates itself, children included.
+        // The scene's activation predicate already carries that test; start the object inactive in the table too, so
+        // the table does not show Beam Glow while the game hides it.
+        const auto& objs=roomFsms.loadedObjects();
+        for(const auto& o:objs){
+            if(activation_.enabled(SceneActivationTarget::Visual,o.owner)){continue;}
+            for(int k=int(&o-objs.data());k>=0;k=objs[std::size_t(k)].parentIndex)
+                if(roomFsms.disabled(objs[std::size_t(k)].owner)){roomFsms.deactivateAtStart(o.owner);break;}
+        }
+    }
+    {   // A probe renderer the scene hides means its switched ancestor is off (the component sits on the ancestor).
+        const auto& objs=roomFsms.loadedObjects();
+        for(const auto& o:objs){
+            if(!o.componentProbe()||activation_.enabled(SceneActivationTarget::Visual,o.owner)){continue;}
+            for(int k=o.parentIndex;k>=0;k=objs[std::size_t(k)].parentIndex)
+                if(objs[std::size_t(k)].componentOff()){roomFsms.deactivateAtStart(objs[std::size_t(k)].owner);break;}
+        }
+    }
+    for(const auto& o:roomFsms.loadedObjects())
+        if(o.owner<(1u<<16)){if(o.owner>=roomFsmTableBits_.size())roomFsmTableBits_.resize(o.owner+1,0);roomFsmTableBits_[o.owner]=1;}
+    roomFsmStartActivation_=activation_;
+    roomFsmBridge_.positioned=false;
+    roomFsms.start(roomFsmBridge_);
+    // Start states that wait one frame (Bone Gate Pause Frame, then its saved Activated) settle before the first
+    // drawn frame, so an opened gate never blocks or flashes on re-entry.
+    roomFsms.update(0);
+    applyRoomFsmObjects();
+    return true;
+}
+bool TutorialSession::roomBattleDone() const
+{
+    return sceneSave_.sceneBools.get(SceneBoolSave::key(sceneName(),"Battle Scene"));
+}
+// [H] shaman=4 (Shaman Killed Blocker meets the hero) is not written by any FSM of Crossroads_ShamanTemple; it most
+// likely comes from Elder Baldur's corpse prefab, which the port does not spawn. Until prefab FSMs are exported,
+// the won Battle Scene of the temple stands in for it.
+void TutorialSession::roomBattleWon()
+{
+    if(!std::strcmp(sceneName(),shamanquest::scene)&&playerData_.get("shaman")<4)setPlayerData("shaman",4);
+}
+// Colliders an FSM switched (SetCollider, ActivateGameObject, DestroySelf) follow it; triggers stay with the FSM host.
+void TutorialSession::applyRoomFsmObjects()
+{
+    // Walk the table only after an FSM changed an object: the temple table has ~300 objects (every ancestor), and
+    // walking each one's hierarchy every tick cost ~0.15 ms/frame in PPSSPP.
+    if(roomFsms.revision()==roomFsmRevision_)return;
+    roomFsmRevision_=roomFsms.revision();
+    for(const auto owner:roomFsmHidden_)roomFsmHiddenBits_[owner]=0;
+    roomFsmHidden_.clear();  // objects() is sorted by owner, so the list stays sorted
+    for(const auto& o:roomFsms.objects())if(o.renderer&&!roomFsms.shownInHierarchy(o)){
+        roomFsmHidden_.push_back(o.owner);
+        if(o.owner>=roomFsmHiddenBits_.size()&&o.owner<(1u<<16))roomFsmHiddenBits_.resize(o.owner+1,0);
+        if(o.owner<roomFsmHiddenBits_.size())roomFsmHiddenBits_[o.owner]=1;
+    }
+    for(const auto owner:roomFsmFaded_)roomFsmFade_[owner]=1;
+    roomFsmFaded_.clear();
+    {
+        const auto& objs=roomFsms.objects();
+        for(std::size_t i=0;i<objs.size();++i){
+            if(!objs[i].renderer||objs[i].owner>=(1u<<16))continue;
+            float a=1;
+            for(int k=int(i);k>=0;k=objs[std::size_t(k)].parentIndex)if(!(objs[std::size_t(k)].flags&64))a*=std::clamp(objs[std::size_t(k)].alpha,0.f,1.f);
+            if(a>=1)continue;
+            const auto id=objs[i].owner;
+            if(id>=roomFsmFade_.size())roomFsmFade_.resize(id+1,1.f);
+            roomFsmFade_[id]=a;roomFsmFaded_.push_back(id);
+        }
+    }
+    if(!terrain_)return;
+    for(const auto& o:roomFsms.objects())
+        // A trigger collider is not ground; one an FSM made solid (Quake Floor) is, and the reverse.
+        if(o.changed&&o.collider&&!((o.flags&32)&&o.trigger))terrain_->setEnabled(o.collider,o.solid()&&!o.trigger);
+}
+void TutorialSession::updateRoomFsms(float seconds)
+{
+    auto& ui=worldQuestDialogue;auto& h=simulation.hero;auto& b=roomFsmBridge_;
+    const bool available=flow.phase==RoomPhase::Playing&&h.vitals.health>0&&h.actor!=Actor::Dead&&h.actor!=Actor::Damage;
+    ui.step(seconds);
+    if(b.pending[0]&&ui.opened()){ui.read(b.pending);b.pending[0]=0;}
+    // The player ends a conversation on its last page: DialogueManager CONVO_FINISH.
+    if(ui.phase()==WorldQuestDialogue::Phase::Reading&&(h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash))&&
+       ui.proceed()){ui.close();roomFsms.conversationFinished();}
+    if(!b.battleDone&&roomBattleDone()){
+        b.battleDone=true;roomBattleWon();
+        // Battle Scene / Destroy waits for KILLED from the room's enemy (here the native Elder Baldur).
+        roomFsms.sendToObject("Battle Scene","KILLED");
+        // The Blocker corpse's Shaman Update sets shaman=4 and broadcasts UPDATE SHAMAN: Shaman Trapped and
+        // Shaman Killed Blocker take it as a global transition to Check Active, so the gate shaman appears in
+        // the same visit (public HK3DS export; before this he showed only after leaving and re-entering).
+        roomFsms.broadcast("UPDATE SHAMAN");
+    }
+    // damages_enemy on the slash: each slash (serial) hits a Geo Rock once, while its collider is on.
+    if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
+        if(t.serial==h.nail.serial)continue;
+        const auto* o=roomFsms.object(t.owner);
+        if(!o||!o->colliderOn||o->destroyed)continue;  // nailHit reaches only FSMs active in the hierarchy
+        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
+        t.serial=h.nail.serial;
+        const auto d=h.nail.direction;
+        roomFsms.nailHit(t.owner,0,d==Strike::Right?0.f:d==Strike::Up?90.f:d==Strike::Left?180.f:270.f,h.effectiveNailDamage());
+    }
+    // Every entry path (enterScene, a save restore, a return) places the hero before the first frame; the load-time
+    // update(0) runs before that. WaitForHeroInPosition waits for this first frame (2026-12-04: FSMs loaded after a
+    // restore stayed in Pause in Crossroads_01/04, Fungus2_15, Fungus3_47).
+    roomFsmBridge_.positioned=true;
+    if(available)roomFsms.update(seconds);
+    applyRoomFsmObjects();
+    // A Door Control marker is the door's own arrow prompt (RoomFlow draws it), not the Listen prompt.
+    const int doorPrompt=fsmDoorGate(roomFsms.prompt());
+    flow.setFsmDoorPrompt(doorPrompt);
+    ui.prompt=available&&doorPrompt<0&&!ui.locked()&&b.control&&roomFsms.prompt()!=0&&h.controlEnabled&&h.contacts.ground&&
+        !inspection.locked()&&!abilityPickup.locked();
+    const bool held=available&&(!b.control||roomFsms.talking()||ui.locked());
+    if(held){
+        h.controlEnabled=false;h.velocity={b.vx,0};
+        if(b.vx!=0)h.facingRight=b.vx>0;
+        h.focus=FocusPhase::None;h.focusTime=0;h.nail={};
+        h.jumpQueued=h.dashQueued=h.attackQueued=-1;h.lookTime=0;
+        const auto* clip=b.clip&&heroBank_?heroBank_->find(b.clip):nullptr;
+        if(b.clip&&heroBank_&&!clip)std::snprintf(missingHeroClip,sizeof missingHeroClip,"%s",b.clip);
+        if(clip&&simulation.animator.overrideClip!=clip){simulation.animator.overrideClip=clip;simulation.animator.player.play(clip);}
+    }else if(b.held&&flow.phase!=RoomPhase::Transition){
+        // A door's Change Scene keeps its Enter clip and the held hero until the next room loads.
+        simulation.animator.overrideClip=nullptr;b.clip=nullptr;b.vx=0;b.control=true;
+        if(available&&!inspection.locked()&&!furyChest.collecting()){
+            h.focus=FocusPhase::None;h.focusTime=0;h.preventCastByDialogueEnd();h.controlEnabled=true;
+        }
+    }
+    b.held=held;
+}
 void TutorialSession::resetWorldQuest()
 {
     if(worldQuestDialogue.locked())simulation.animator.overrideClip=nullptr;
@@ -1675,6 +2338,7 @@ bool TutorialSession::worldQuestCallbackAllowed() const
 }
 void TutorialSession::updateWorldQuest(float seconds)
 {
+    updateKnightFsms(seconds);
     auto& ui=worldQuestDialogue;auto& h=simulation.hero;
     const auto releaseDoorControl=[&]{
         simulation.animator.overrideClip=nullptr;
@@ -1686,35 +2350,8 @@ void TutorialSession::updateWorldQuest(float seconds)
             h.preventCastByDialogueEnd();h.controlEnabled=true;
         }
     };
-    if(!std::strcmp(sceneName(),shamanquest::scene)){
-        const bool wasLocked=ui.locked(),up=simulation.hero.input.y>.5f;
-        const bool opened=playerData_.get("shaman")>=shamanquest::gateOpenedState;
-        const bool available=flow.phase==RoomPhase::Playing&&simulation.hero.vitals.health>0&&
-            simulation.hero.actor!=Actor::Dead&&simulation.hero.actor!=Actor::Damage;
-        if(wasLocked&&!available){ui.reset();releaseDoorControl();return;}
-        ui.step(seconds);
-        ui.prompt=!ui.locked()&&available&&!opened&&simulation.hero.controlEnabled&&simulation.hero.inputEnabled&&
-            simulation.hero.contacts.ground&&!simulation.hero.nail.active&&!simulation.hero.dashing&&
-            !inspection.locked()&&!abilityPickup.locked()&&
-            sceneSave_.sceneBools.get(SceneBoolSave::key(shamanquest::scene,"Battle Scene"))&&
-            overlaps(bodyBounds(simulation.hero.position),shamanquest::listenRange);
-        if(ui.prompt&&up&&!ui.upHeld)ui.open();
-        ui.upHeld=up;
-        if(ui.opened())ui.read(opened?shamanquest::farewellDialogue:shamanquest::defeatedDialogue);
-        else if(ui.phase()==WorldQuestDialogue::Phase::Reading&&
-                (simulation.hero.input.pressed&(Jump|Attack|Focus|Dash))&&ui.proceed()){
-            if(!opened&&setPlayerData("shaman",shamanquest::gateOpenedState))ui.intermission();
-            else ui.close();
-        }
-        if(ui.locked()){
-            simulation.hero.controlEnabled=false;simulation.hero.velocity={};
-            simulation.hero.facingRight=simulation.hero.position.x<shamanquest::shamanX;
-            simulation.hero.focus=FocusPhase::None;simulation.hero.focusTime=0;simulation.hero.nail={};
-            simulation.hero.jumpQueued=simulation.hero.dashQueued=simulation.hero.attackQueued=-1;
-            simulation.hero.lookTime=0;
-        }else if(wasLocked)releaseDoorControl();
-        return;
-    }
+    // Rooms with their own FSMs (room-fsms.bin) run conversations from those FSMs.
+    if(!roomFsms.empty()){updateRoomFsms(seconds);return;}
     if(stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")){
         Rect range{};float stationX=0;bool found=false;
         if(rules_)for(const auto& point:rules_->restPoints)if(point.kind==1&&point.station==StagStationToll::station){
@@ -2030,6 +2667,17 @@ void TutorialSession::updateAbilityPickup(float dt,const Input& input)
     if(abilityPickup.kind==AbilityPickup::Kind::Memorial||abilityPickup.kind==AbilityPickup::Kind::DreamNail){
         updateDreamNail(dt,input);return;
     }
+    if(!roomFsms.empty()&&abilityPickup.kind==AbilityPickup::Kind::Spirit){
+        // Item board opened by the room FSM: Msg Control listens to Jump, Attack and Cast after 5.75 s.
+        auto& p=abilityPickup;
+        if(roomFsmBridge_.item){
+            p.age+=dt;p.seconds+=dt;
+            if(p.age>=5.75f&&(input.isPressed(Jump)||input.isPressed(Attack)||input.isPressed(Spell)||input.isPressed(Focus))){
+                p.phase=AbilityPickup::Phase::Idle;p.age=0;roomFsmBridge_.item=false;roomFsms.itemMessageFinished();
+            }
+        }
+        return;
+    }
     const bool wasLocked=abilityPickup.locked();
     const bool grant=abilityPickup.update(dt,input,simulation.hero);
     if(terrain_&&abilityPickup.kind==AbilityPickup::Kind::CrystalHeart&&abilityPickup.heartBlasted)
@@ -2140,7 +2788,7 @@ void TutorialSession::placeBenchRespawn()
             placeTraversalCheckpoint(hero,terrain_->world(),checkpoint);
     }
     flow.groundArrival(hero,terrain_->world());
-    hero.vitals.health=hero.vitals.maxHealth;hero.vitals.soul=hero.vitals.reserve=0;
+    hero.vitals.health=hero.vitals.maxHealth;hero.vitals.blueHealth=charmBlueHealth(hero.charms);hero.shellHits=4;hero.vitals.soul=hero.vitals.reserve=0;
 }
 void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,const char* scene,const char* gate)
 {
@@ -2162,7 +2810,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     sceneAmbient_=false;ambientParticles.reset();
     resetRemasks();
     heroEffects.reset();focusEffects.reset();
-    if(geoConfig_)coins.bind(*geoConfig_,random_);
+    if(geoConfig_)coins.bindRoom(*geoConfig_,random_,sceneName());
     geoVisuals.reset();
     uumuu.reset();monomon.reset();sceneEnemies.clear();enemyC.clear();
     enemyCRewards_.clear();
@@ -2198,7 +2846,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     if(!flow.beginDoorArrival(simulation,*heroBank_,entryPause)){
         flow.fadeIn();flow.finishedEnteringScene();
     }
-    areaTitle.heroInPosition();
+    areaTitle.heroInPosition();roomFsmBridge_.positioned=true;
     enterAbilityPickup();
     cartographer.progress.visitRoom(savedMapRoomIndex(scene));
     cartographer.enter(scene,playerData_.get("openedMapperShop")!=0);
@@ -2259,6 +2907,8 @@ bool TutorialSession::restoreSceneEntry(const TutorialSave& save,const SceneHero
 {
     if(!gate||!restore(save))return false;
     if(std::strcmp(gate,"bench"))entryState.apply(simulation.hero);
+    // The save restore places the hero too (WaitForHeroInPosition, as enterScene).
+    roomFsmBridge_.positioned=true;
     return true;
 }
 void TutorialSession::floorHit(void* context,const NailHit&,HitOutcome)
@@ -2333,7 +2983,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     enum Source : unsigned {
         CityToll, ShamanPillar, MantisGates, RouteTolls, Activation, Monomon, SceneWalls, ArchiveShortcut, RoomMasks, TerrainLevers,
         AbilityPickup, Waterways, SceneEnemies, Collectibles, WorldQuests, Collapse, Floor, ContactEffects, Stalactites, Ambient,
-        RoomBreakables, HealthCocoon, Plants, Decor, Secrets, Remasks, Reveals, Doors, DoorFade, DreamPlatforms
+        RoomBreakables, HealthCocoon, Plants, Decor, Secrets, Remasks, Reveals, Doors, DoorFade, DreamPlatforms, RoomFsmAlpha
     };
     output.clear();
     // Capture controller outputs once per affected owner, rather than re-walking
@@ -2352,14 +3002,19 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     if(monomon.active())for(const auto owner:owners)add(Monomon,owner,monomon.visualAlpha(owner));
     sceneWalls.visitAlphaOwners([&](unsigned owner){add(SceneWalls,owner,sceneWalls.alpha(owner));});
     archiveShortcut.visitHiddenOwners([&](unsigned owner){add(ArchiveShortcut,owner,0);});
-    if(!std::strcmp(sceneName(),shamanquest::scene)&&playerData_.get("shaman")>=shamanquest::gateOpenedState)
-        add(SceneEnemies,shamanquest::boneGateOwner,0);
+    // Objects a room FSM turned off (Bone Gate after OPEN, a destroyed NPC).
+    for(const auto owner:roomFsmHidden_)add(SceneEnemies,owner,0);
+    // Opacity room FSMs drive (WaveEffectControl live, fades cached): without these inputs the renderer kept the first
+    // alpha it computed and a fading object stood still on screen.
+    for(std::size_t owner=0;owner<roomFsmAlphaBits_.size();++owner)
+        if(roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(unsigned(owner)))add(RoomFsmAlpha,unsigned(owner),o->active?o->alpha:0.f);
+    for(const auto owner:roomFsmFaded_)add(RoomFsmAlpha,owner,roomFsmFade_[owner],1);
     roomMasks.visitAlphaOwners([&](unsigned owner){add(RoomMasks,owner,roomMasks.alpha(owner));});
     if(sceneActive_&&terrain_)for(const auto& lever:terrain_->levers)add(TerrainLevers,lever.gate,terrain_->leverAlpha(lever.gate));
     abilityPickup.visitHiddenOwners([&](unsigned owner){add(AbilityPickup,owner,0);});
     captureDreamPlatformAlpha(DreamPlatforms<<16,output);
     for(const unsigned owner:{222u,223u,220u,218u,219u,238u,152u})if(waterwaysHides(owner))add(Waterways,owner,0);
-    if(sceneActive_)for(const auto owner:owners)if(sceneEnemies.hides(owner,crossroadsBoss))add(SceneEnemies,owner,0);
+    if(sceneActive_)for(const auto owner:owners)if(!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))add(SceneEnemies,owner,0);
     for(unsigned i=0;i<collectibles.records().size();++i)if(collectibles.collected(i)){
         const auto& record=collectibles.records()[i];add(Collectibles,record.owner,0);
         for(const auto owner:record.visualOwners)add(Collectibles,owner,0);
@@ -2409,20 +3064,67 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
         for(const auto owner:door.fadeOwners)add(DoorFade,owner,broken?std::max(0.f,1-doorFade_[i]/door.fadeSeconds):1,i,true);
     }
 }
+// What the player sees: the port's hide filters times the opacity a room-FSM component sets on the object. The Shiny
+// Item wave (Generate Wave pulses it every 2.2 s, WaveEffectControl fades it, a = 1 - timer) was drawn at full
+// opacity, a steady glow over the temple (user 2026-12-02).
 float TutorialSession::visualAlpha(unsigned owner) const
 {
-    if(owner==shamanquest::boneGateOwner&&!std::strcmp(sceneName(),shamanquest::scene)&&
-       playerData_.get("shaman")>=shamanquest::gateOpenedState)return 0;
+    float a=1;
+    if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=std::clamp(o->alpha,0.f,1.f);
+    if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
+    return a>0?a*visualAlphaFilters(owner):0.f;
+}
+bool TutorialSession::visualActivated(unsigned owner) const
+{
+    if(owner<roomFsmTableBits_.size()&&roomFsmTableBits_[owner])
+        return roomFsmStartActivation_.enabled(SceneActivationTarget::Visual,owner);
+    return activation_.enabled(SceneActivationTarget::Visual,owner);
+}
+const char* TutorialSession::visualAlphaLayer(unsigned owner) const
+{
+    if(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner])return "roomFsmHidden";
+    if(cityToll.hides(owner))return "cityToll";
+    if(shamanPillar.hides(owner))return "shamanPillar";
+    if(mantisGates.hides(owner))return "mantisGates";
+    if(routeTolls.hides(owner))return "routeTolls";
+    if(!visualActivated(owner)&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return "activation";
+    if(monomon.visualAlpha(owner)!=1)return "monomon";
+    if(sceneWalls.alpha(owner)!=1)return "sceneWalls";
+    if(archiveShortcut.alpha(owner)!=1)return "archiveShortcut";
+    if(!roomFsmGoverned(owner)&&roomMasks.alpha(owner)!=1)return "roomMasks";
+    if(sceneActive_&&terrain_&&terrain_->leverAlpha(owner)!=1)return "terrainLevers";
+    if(abilityPickup.hides(owner))return "abilityPickup";
+    if(waterwaysHides(owner))return "waterways";
+    if(dreamPlatformAlpha(owner)!=1)return "dreamPlatform";
+    if(sceneActive_&&!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))return "sceneEnemies";
+    if(collectibles.hides(owner))return "collectibles";
+    if(worldQuests.hides(owner)||tiso.hides(owner))return "worldQuests";
+    if(sceneActive_&&roomBreakables.alpha(owner)==0)return "roomBreakables";
+    return visualAlphaFilters(owner)<1?"rules":"";
+}
+float TutorialSession::visualAlphaFilters(unsigned owner) const
+{
+    // Room FSM objects not shown in hierarchy (inactive at start until an FSM activates them, or hidden/destroyed
+    // by one). One byte per owner: this runs for every room draw (~2800 in the temple) each frame, and a binary
+    // search here cost 0.39 ms/frame in PPSSPP with the temple gate open.
+    if(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner])return 0;
     if(cityToll.hides(owner)||shamanPillar.hides(owner)||mantisGates.hides(owner))return 0;
     if(routeTolls.hides(owner))return 0;
-    if(!activation_.enabled(SceneActivationTarget::Visual,owner))return 0;
-    const float encounterAlpha=monomon.visualAlpha(owner)*sceneWalls.alpha(owner)*archiveShortcut.alpha(owner)*roomMasks.alpha(owner)*
+    // Shaman Killed Blocker: Check Active (compiled as an activation predicate) runs only on Init / UPDATE SHAMAN in
+    // the original, so after Open Gate Dial sets shaman = 6 he stays for the rest of the visit (user 2026-12-02: he
+    // vanished when the gate opened while his dialogue went on).
+    if(!visualActivated(owner)&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return 0;
+    // Room masks (the port's remask table) give way to an FSM that governs the object (unmasker fades).
+    const float encounterAlpha=monomon.visualAlpha(owner)*sceneWalls.alpha(owner)*archiveShortcut.alpha(owner)*
+                               (roomFsmGoverned(owner)?1.f:roomMasks.alpha(owner))*
                                (sceneActive_&&terrain_?terrain_->leverAlpha(owner):1.f);
     if(encounterAlpha!=1)return encounterAlpha;
     if(abilityPickup.hides(owner)||waterwaysHides(owner))return 0;
     const float dreamAlpha=dreamPlatformAlpha(owner);
     if(dreamAlpha!=1)return dreamAlpha;
-    if(sceneActive_&&sceneEnemies.hides(owner,crossroadsBoss))return 0;
+    // A room FSM that governs the object (Fungus2_05 BG Control plays the gate clips) decides; the legacy battle
+    // controller hid open gates because gate art had no clips.
+    if(sceneActive_&&!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))return 0;
     if(collectibles.hides(owner)||worldQuests.hides(owner)||tiso.hides(owner))return 0;
     // These banks stay resident from Tutorial; their owner IDs are scene local.
     if(!sceneActive_&&flow.progress.collapsed&&roomDynamics.collapseOwner(owner))return 0;
@@ -2446,16 +3148,18 @@ float TutorialSession::visualAlpha(unsigned owner) const
         const auto& c=decorBank_->items[i];
         if(owner==c.whole || owner==c.remnant)return decor[i].alpha(owner);
     }
-    for(unsigned i=0;i<rules_->secrets.size();++i)
+    // A room FSM governs this object: its fades and visibility are the FSM's, not the port's secret/remask/reveal rules.
+    const bool fsmGoverned=roomFsmGoverned(owner);
+    if(!fsmGoverned)for(unsigned i=0;i<rules_->secrets.size();++i)
         if(owner==rules_->secrets[i].owner)
             return secretActivate_[i]<0?1:std::max(0.f,1-secretActivate_[i]/
                 (secretReload_[i]?rules_->secrets[i].reloadSeconds:rules_->secrets[i].discoverySeconds));
-    for(unsigned i=0;i<rules_->remasks.size();++i)
+    if(!fsmGoverned)for(unsigned i=0;i<rules_->remasks.size();++i)
     {
         const auto& owners=rules_->remasks[i].owners;
         if(std::find(owners.begin(),owners.end(),owner)!=owners.end())return remaskFade_[i].alpha;
     }
-    for(unsigned i=0;i<rules_->reveals.size();++i)
+    if(!fsmGoverned)for(unsigned i=0;i<rules_->reveals.size();++i)
     {
         const auto& reveal=rules_->reveals[i];
         if(std::find(reveal.owners.begin(),reveal.owners.end(),owner)!=reveal.owners.end())

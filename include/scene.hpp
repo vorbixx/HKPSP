@@ -32,6 +32,11 @@ public:
     std::vector<SceneSpawn> enemies;
     SceneBossRoom bossRoom;
     SceneBattleData battle;
+    // battle-gate-fsms.bin (HGF1 + HFT1); a room without FSM gates has an empty table or no file.
+    std::vector<std::uint8_t> gateFsms;
+    // room-fsms.bin (HRF1 + HFT1) and room-objects.bin (HRO2): every FSM of the room on the shared runtime
+    // (room_fsms.hpp). A room without them keeps no bytes.
+    std::vector<std::uint8_t> roomFsms, roomObjects, roomFsmAnims, roomSpawns, roomHealth;
     bool defaultAmbient=false;
     unsigned ambientZone=0;
 };

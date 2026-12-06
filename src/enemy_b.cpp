@@ -73,7 +73,21 @@ bool loadEnemyBConfigs(const char* path,EnemyBConfigs& destination)
         for(float value:v)ok=ok&&std::isfinite(value)&&std::abs(value)<100;
         ok=ok&&shape.right>shape.left&&shape.top>shape.bottom;
     }
-    ok=ok&&std::fgetc(file)==EOF;std::fclose(file);
+    if(const int c=ok?std::fgetc(file):EOF;c!=EOF)
+    {
+        std::ungetc(c,file);char tag[4];std::uint32_t n=0;
+        ok=std::fread(tag,1,4,file)==4&&!std::memcmp(tag,"HKF1",4)&&std::fread(&n,4,1,file)==1&&n<=8192;
+        auto bodies=std::make_shared<std::vector<Rect>>(ok?n:0);
+        for(auto& shape:*bodies)
+        {
+            float v[4]{};ok=ok&&std::fread(v,sizeof(v),1,file)==1;
+            for(float value:v)ok=ok&&std::isfinite(value)&&std::abs(value)<100;
+            shape={v[0],v[1],v[2],v[3]};
+        }
+        if(ok)for(auto& config:next)config.frameBodies=bodies;
+        ok=ok&&std::fgetc(file)==EOF;
+    }
+    std::fclose(file);
     if(ok)destination=next;
     return ok;
 }
@@ -172,6 +186,18 @@ Rect EnemyB::bounds() const
         const unsigned count=state==EnemyBState::Exposed?3:5;
         const auto candidate=config_.goamBodies[first+std::min<std::uint32_t>(animation.frame,count-1)];
         if(candidate.right>candidate.left&&candidate.top>candidate.bottom)shape=candidate;
+    }
+    // Hurtbox follows the sprite box of the current frame (Attack Anticipate, Lunge, Land...).
+    // Terrain movement keeps the prefab body so a changing box cannot push the husk into walls.
+    if(kind_!=EnemyBKind::Goam&&config_.frameBodies&&bank_&&animation.clip&&animation.clip->count&&
+       config_.frameBodies->size()==bank_->frames.size())
+    {
+        const std::size_t i=animation.clip->first+std::min<std::uint32_t>(animation.frame,animation.clip->count-1);
+        if(i<config_.frameBodies->size())
+        {
+            const auto candidate=(*config_.frameBodies)[i];
+            if(candidate.right>candidate.left&&candidate.top>candidate.bottom)shape=candidate;
+        }
     }
     if(kind_!=EnemyBKind::Goam)return boxBounds(position,scaled(shape),scaleX);
     const float localX=(shape.left+shape.right)*.5f*scaleX,localY=(shape.bottom+shape.top)*.5f*authoredScaleY_;

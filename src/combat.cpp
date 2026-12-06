@@ -245,6 +245,14 @@ HitOutcome EnemyHealth::hit(const NailHit& hit, Vitals& heroVitals, const Charms
     return hp<=0 ? HitOutcome::SpecialDeath : HitOutcome::Damaged;
 }
 
+HitOutcome EnemyHealth::extraDamage(int amount)
+{
+    if(dead||amount<=0||(!spellVulnerable&&invincible))return HitOutcome::Ignored;
+    hp=std::max(-50,hp-amount);
+    if(hp<=0&&!specialDeath){dead=true;return HitOutcome::Killed;}
+    return hp<=0?HitOutcome::SpecialDeath:HitOutcome::Damaged;
+}
+
 std::size_t copyDiagnosticBounds(const CombatObject* objects,std::size_t count,Rect* out,std::size_t capacity)
 {
     std::size_t used=0;
@@ -300,16 +308,33 @@ bool CombatScene::bind(CombatObject* objects, std::size_t count, const NailBank*
     }
     *this={}; objects_=objects; count_=count; bank_=bank; return true;
 }
+namespace {
+// Thorn Hit / Hit U PolygonCollider2D (Knight prefab); R, D and L are the same fan rotated by -90, 180 and 90 degrees.
+constexpr float thornFan[8][2]={{.042f,5.279f},{1.512f,5.045f},{2.79f,4.467f},{3.805f,3.632f},
+                                {-.068f,-.186f},{-3.653f,3.878f},{-2.895f,4.377f},{-1.803f,4.941f}};
+bool insideThornFan(float x,float y){
+    bool in=false;
+    for(int i=0,j=7;i<8;j=i++){
+        const float xi=thornFan[i][0],yi=thornFan[i][1],xj=thornFan[j][0],yj=thornFan[j][1];
+        if((yi>y)!=(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)in=!in;
+    }
+    return in;
+}
+}
+bool insideThornFans(float x,float y){
+    // Local point in each fan's frame: U as is, R rotated back by +90, D by 180, L by -90.
+    return insideThornFan(x,y)||insideThornFan(-y,x)||insideThornFan(-x,-y)||insideThornFan(y,-x);
+}
 void CombatScene::charmEffects(Hero& hero,float dt)
 {
-    const bool thorns=observedThorns_!=hero.thornsSerial;
+    // Thorn Counter / Counter: the four Thorn Hit triggers (Hit U/R/D/L) stay active while thornsHitActive; their
+    // damages_enemy FSMs hit on Enter and Stay, so HealthManager evasion (.2 s) spaces the hits.
+    const bool thorns=hero.thornsHitActive;
     observedThorns_=hero.thornsSerial;
+    dungTrails(hero,dt);
     if(hero.actor==Actor::Dead)return;
-    hatchlingTime_=hero.charms.glowingWomb?hatchlingTime_+dt:0;
-    const bool hatchling=hatchlingTime_>=4&&hero.vitals.soul>=8;
-    if(!thorns&&!hatchling)return;
-    const float radius=thorns?2.5f:8.f;
-    bool fed=false;
+    (void)dt;
+    if(!thorns)return;
     for(std::size_t i=0;i<count_;++i){
         auto& target=objects_[i];if(!target.hasHealth||!target.colliderEnabled||target.health.dead)continue;
         float x=std::clamp(hero.position.x,target.bounds.left,target.bounds.right)-hero.position.x;
@@ -322,19 +347,254 @@ void CombatScene::charmEffects(Hero& hero,float dt)
             const float cx=dx*scale,cy=dy*scale;
             if(target.colliderCount==1||cx*cx+cy*cy<x*x+y*y){x=cx;y=cy;}
         }
-        if(x*x+y*y>radius*radius)continue;
-        // approximation: one bounded direct hit replaces hatchling flight.
-        const NailHit hit{x<0?Strike::Left:Strike::Right,thorns?hero.nailDamage*2:9};
+        if(thorns){
+            // The target's point nearest the Thorn Hit origin (Knight + (0, -.52)) must lie in one of the four
+            // fans; the fans' union is nearly a disc, so the nearest point decides overlap.
+            const Vec2 origin{hero.position.x,hero.position.y-.52f};
+            float tx=std::clamp(origin.x,target.bounds.left,target.bounds.right)-origin.x;
+            float ty=std::clamp(origin.y,target.bounds.bottom,target.bounds.top)-origin.y;
+            if(target.hitCircle){
+                const auto& circle=*target.hitCircle;
+                const float dx=circle.center.x-origin.x,dy=circle.center.y-origin.y;
+                const float distance=std::sqrt(dx*dx+dy*dy);
+                const float scale=distance>circle.radius?1-circle.radius/distance:0;
+                const float cx=dx*scale,cy=dy*scale;
+                if(target.colliderCount==1||cx*cx+cy*cy<tx*tx+ty*ty){tx=cx;ty=cy;}
+            }
+            if(!insideThornFans(tx,ty))continue;
+            x=tx;
+        }
+        // set_thorn_damage: damages_enemy damageDealt = PlayerData nailDamage (no Fury multiplier).
+        const NailHit hit{x<0?Strike::Left:Strike::Right,hero.nailDamage};
         Vitals ignored;const auto result=target.hit(hit,ignored,hero.charms);
         if(result==HitOutcome::Damaged||result==HitOutcome::Killed||result==HitOutcome::SpecialDeath){
             if(target.onHit)target.onHit(target.receiver,hit,result);
             ++events.tookDamage;if(result!=HitOutcome::Damaged)++events.zeroHP;
             mark(CombatPhase::HealthHit,{i,0,0,TriggerPhase::Enter},i,true,result);
-            fed=true;
         }
-        if(!thorns&&fed)break;
     }
-    if(!thorns&&fed){hero.vitals.soul-=8;hatchlingTime_=0;}
+}
+void CombatScene::dungTrails(const Hero& hero,float dt)
+{
+    // Dung / Control Equipped: SpawnObjectFromGlobalPoolOverTime at spawnPoint "Particle 1", the Dung child at local
+    // (0, -.55) under Charm Effects (0, 0) under the Knight (Knight FSM export resources.assets-6751).
+    constexpr float dungSpawnOffsetY=-.55f;
+    if(!std::isfinite(dt)||dt<=0)return;
+    // Dung / Control: Check -> Emit Pause (.5 s) -> Equipped (spawn every .75 s); Unequipped stops spawning.
+    // With the Knight FSMs loaded (hero.charmFsms) Dung / Control spawns the trails through spawnDungTrail.
+    if(hero.charms.defendersCrest&&hero.actor!=Actor::Dead&&!hero.charmFsms){
+        if(!dungEquipped_){dungEquipped_=true;dungEmit_=-.5f;}
+        dungEmit_+=dt;
+        if(dungEmit_>=.75f){
+            dungEmit_=0;
+            for(auto& d:dungTrails_)if(!d.active){d=DungTrail{};d.active=true;d.position={hero.position.x,hero.position.y+dungSpawnOffsetY};break;}
+        }
+    } else dungEquipped_=false;
+    std::array<bool,capacity> damaged{};  // ExtraDamageable.damagedThisFrame
+    for(auto& d:dungTrails_){
+        if(!d.active)continue;
+        d.age+=dt;
+        // DamageEffectTicker.Update: every damageInterval (.3) the enemies inside the trigger take Dung damage.
+        d.tick+=dt;
+        if(d.tick>=.3f){
+            d.tick-=.3f;
+            for(std::size_t i=0;i<count_&&i<capacity;++i){
+                auto& t=objects_[i];
+                if(damaged[i]||!t.hasHealth||!t.colliderEnabled||t.health.dead)continue;
+                float x=std::clamp(d.position.x,t.bounds.left,t.bounds.right)-d.position.x;
+                float y=std::clamp(d.position.y,t.bounds.bottom,t.bounds.top)-d.position.y;
+                if(t.hitCircle){
+                    const auto& c=*t.hitCircle;const float dx=c.center.x-d.position.x,dy=c.center.y-d.position.y;
+                    const float l=std::sqrt(dx*dx+dy*dy);const float s=l>c.radius?1-c.radius/l:0;
+                    if(t.colliderCount==1||dx*s*dx*s+dy*s*dy*s<x*x+y*y){x=dx*s;y=dy*s;}
+                }
+                if(x*x+y*y>2.25f*2.25f)continue;
+                damaged[i]=true;
+                const auto result=t.health.extraDamage(1);
+                if(result!=HitOutcome::Ignored){
+                    const NailHit hit{Strike::Right,1,1,true,AttackType::Generic};
+                    if(t.onHit)t.onHit(t.receiver,hit,result);
+                    ++events.tookDamage;if(result!=HitOutcome::Damaged)++events.zeroHP;
+                }
+            }
+        }
+        // Knight Dung Trail / Control: Wait 1.1, RecycleSelf.
+        if(d.age>=1.1f)d.active=false;
+    }
+}
+// ---- Glowing Womb: Charm Effects / Hatchling Spawn and KnightHatchling (decompiled C#, Knight prefab data).
+float CombatScene::hatchRandom(float lo,float hi)
+{
+    hatchlingRandom_=hatchlingRandom_*1664525u+1013904223u;
+    return lo+(hi-lo)*float(hatchlingRandom_>>8)/16777216.f;
+}
+unsigned CombatScene::hatchlingCount()const{unsigned n=0;for(const auto& k:hatchlings_)n+=k.active;return n;}
+namespace {
+float hatchDistance(Vec2 a,Vec2 b){const float x=a.x-b.x,y=a.y-b.y;return std::sqrt(x*x+y*y);}
+Vec2 clampMagnitude(Vec2 v,float m){const float l=std::sqrt(v.x*v.x+v.y*v.y);return l>m&&l>0?Vec2{v.x*m/l,v.y*m/l}:v;}
+enum : int { HNone=0, HFollow=1, HTele=2, HAttack=3, HHatching=10, HTeleEnd=11, HExploding=12, HCharmsEnd=13 };
+// Knight Hatchling / Terrain Detector: CircleCollider2D r .39 at (-.12, -.11) (as a box for the terrain solver).
+constexpr Rect hatchlingBody{-.51f,-.50f,.27f,.28f};
+constexpr float enemyRange=10.99f, damagerRadius=.39f;
+// Squared distance from `origin` to the nearest point of a target's collider (box, or its hit circle).
+float nearestSq(const CombatObject& t,Vec2 origin)
+{
+    float x=std::clamp(origin.x,t.bounds.left,t.bounds.right)-origin.x;
+    float y=std::clamp(origin.y,t.bounds.bottom,t.bounds.top)-origin.y;
+    if(t.hitCircle){
+        const auto& c=*t.hitCircle;const float dx=c.center.x-origin.x,dy=c.center.y-origin.y;
+        const float d=std::sqrt(dx*dx+dy*dy);const float s=d>c.radius?1-c.radius/d:0;
+        if(t.colliderCount==1||dx*s*dx*s+dy*s*dy*s<x*x+y*y){x=dx*s;y=dy*s;}
+    }
+    return x*x+y*y;
+}
+bool validTarget(const CombatObject& t){return t.hasHealth&&t.colliderEnabled&&!t.health.dead;}
+Vec2 centre(const CombatObject& t){return t.hitCircle?t.hitCircle->center:Vec2{(t.bounds.left+t.bounds.right)/2,(t.bounds.bottom+t.bounds.top)/2};}
+}
+void CombatScene::spawnHatchling(Vec2 at)
+{
+    for(auto& k:hatchlings_)if(!k.active){
+        k=Hatchling{};k.active=true;k.position=at;
+        // Spawn: one frame, then the Hatch clip (.5 s) with a 45 u/s fling at 40-140 degrees, velocity x .8 per
+        // fixed step.
+        const float a=hatchRandom(40,140)*0.017453292519943295f;
+        k.velocity={45*std::cos(a),45*std::sin(a)};k.state=HHatching;k.timer=.5f+1.f/50;
+        return;
+    }
+}
+void CombatScene::hatchlingsFixedUpdate(Hero& hero,float dt,const World& world)
+{
+    if(!std::isfinite(dt)||dt<=0)return;
+    // Hatchling Spawn: Equipped (Wait Hatch Time 4) -> Can Hatch? (MPCharge >= Soul Cost 8) -> Check Count
+    // (< Hatchling Max 4) -> Hatch (TakeMP 8, spawn at the hero) -> Equipped. Unequipped: K HATCHLING END.
+    if(hero.charms.glowingWomb&&hero.actor!=Actor::Dead){
+        // With the Knight FSMs loaded (hero.charmFsms) Hatchling Spawn itself spawns through spawnHatchling.
+        if(!hero.charmFsms)hatchlingTime_+=dt;
+        if(hatchlingTime_>=4){
+            hatchlingTime_=0;
+            if(hero.vitals.soul>=8&&hatchlingCount()<hatchlingMax){hero.vitals.soul-=8;spawnHatchling(hero.position);}
+        }
+    }
+    else {
+        hatchlingTime_=0;
+        // FsmCharmsEnd: Tele Start clip (.25 s), velocity x .8 per step, then recycle.
+        for(auto& k:hatchlings_)if(k.active&&k.state!=HCharmsEnd&&k.state!=HExploding){k.state=HCharmsEnd;k.timer=.25f;k.damage=0;}
+    }
+    // Fury of the Fallen: details.damage + 5 (OnEnable; not with Joni's blue health).
+    const int baseDamage=(hero.charms.defendersCrest?4:9)+(hero.charms.fury&&hero.vitals.health==1&&hero.vitals.blueHealth<=0?5:0);
+    for(auto& k:hatchlings_){
+        if(!k.active)continue;
+        const int state=k.state;int next=state;
+        Vec2 force{};
+        const auto chase=[&](Vec2 to,float distance,float speedMax,float accel,float radius,float decel,Vec2 off){
+            // DoChase on a mass-1 Rigidbody2D: the force reaches the velocity in the next physics step.
+            const Vec2 goal{to.x+off.x,to.y+off.y};const float d=hatchDistance(k.position,goal);
+            if(!(d>distance-radius)||!(d<distance+radius)){
+                Vec2 f=clampMagnitude({goal.x-k.position.x,goal.y-k.position.y},1);f={f.x*accel,f.y*accel};
+                if(d<distance)f={-f.x,-f.y};
+                force.x+=f.x;force.y+=f.y;k.velocity=clampMagnitude(k.velocity,speedMax);
+            } else {k.velocity.x*=decel;k.velocity.y*=decel;}
+        };
+        const auto buzz=[&](float waitMin,float waitMax,float speedMax,float accelMin,float accelMax,Vec2 range){
+            constexpr float slow=1.125f;
+            if(state!=k.lastState){k.startX=k.position.x;k.startY=k.position.y;}
+            auto& v=k.velocity;
+            if(k.position.y<k.startY-range.y){if(v.y<0){k.accelY=accelMax/2000;v.y/=slow;k.waitTime=hatchRandom(waitMin,waitMax);}}
+            else if(k.position.y>k.startY+range.y&&v.y>0){k.accelY=-accelMax/2000;v.y/=slow;k.waitTime=hatchRandom(waitMin,waitMax);}
+            if(k.position.x<k.startX-range.x){if(v.x<0){k.accelX=accelMax/2000;v.x/=slow;k.waitTime=hatchRandom(waitMin,waitMax);}}
+            else if(k.position.x>k.startX+range.x&&v.x>0){k.accelX=-accelMax/2000;v.x/=slow;k.waitTime=hatchRandom(waitMin,waitMax);}
+            if(k.waitTime<=1e-6f){
+                k.accelY=k.position.y<k.startY-range.y?hatchRandom(accelMin,accelMax):k.position.y>k.startY+range.y?hatchRandom(-accelMax,accelMin):hatchRandom(-accelMax,accelMax);
+                k.accelX=k.position.x<k.startX-range.x?hatchRandom(accelMin,accelMax):k.position.x>k.startX+range.x?hatchRandom(-accelMax,accelMin):hatchRandom(-accelMax,accelMax);
+                k.accelY/=2000;k.accelX/=2000;k.waitTime=hatchRandom(waitMin,waitMax);
+            }
+            if(k.waitTime>1e-6f)k.waitTime-=dt;
+            v.x=std::clamp(v.x+k.accelX,-speedMax,speedMax);v.y=std::clamp(v.y+k.accelY,-speedMax,speedMax);
+        };
+        const float heroDistance=hatchDistance(k.position,hero.position);
+        switch(state){
+        case HHatching:
+            k.velocity.x*=.8f;k.velocity.y*=.8f;k.timer-=dt;
+            if(k.timer<=0)next=HFollow;
+            break;
+        case HFollow: {
+            if(k.lastState!=HFollow){
+                k.damage=0;k.solid=true;k.targetRadius=hatchRandom(.1f,.75f);
+                k.offset={hatchRandom(-3.5f,3.5f),hatchRandom(.25f,2)};k.awayTimer=0;
+            }
+            chase(hero.position,2,std::clamp(heroDistance+4,4.f,18.f),40,k.targetRadius,.9f,k.offset);
+            buzz(.75f,1,18,80,110,{50,50});
+            if(heroDistance*1.15f>10){k.awayTimer+=dt;if(k.awayTimer>=4)next=HTele;}
+            else k.awayTimer=0;
+            // Enemy Range (r 10.99, active in Follow): the first enemy in range with a clear Linecast becomes the
+            // target; a target that leaves the range is dropped.
+            if(k.target>=0&&(std::size_t(k.target)>=count_||!validTarget(objects_[k.target])||
+                             nearestSq(objects_[k.target],k.position)>enemyRange*enemyRange))k.target=-1;
+            if(k.target<0)for(std::size_t i=0;i<count_;++i){
+                const auto& t=objects_[i];
+                if(!validTarget(t)||nearestSq(t,k.position)>enemyRange*enemyRange)continue;
+                const Vec2 c=centre(t);const float d=hatchDistance(k.position,c);float hit=0;
+                if(d>0&&world.shapeCount&&rayTerrain(k.position,{(c.x-k.position.x)/d,(c.y-k.position.y)/d},d,world,hit))continue;
+                k.target=int(i);break;
+            }
+            if(k.target>=0&&next==HFollow)next=HAttack;
+            break;
+        }
+        case HTele:
+            if(k.lastState!=HTele)k.solid=false;
+            chase(hero.position,2,25,150,0,0,{0,-.5f});
+            if(heroDistance<1){next=HTeleEnd;k.timer=.2667f;k.solid=true;}
+            break;
+        case HTeleEnd:
+            k.velocity.x*=.7f;k.velocity.y*=.7f;k.timer-=dt;
+            if(k.timer<=0)next=HFollow;
+            break;
+        case HAttack: {
+            if(k.lastState!=HAttack){k.damage=baseDamage;k.timer=2;}
+            k.timer-=dt;
+            const bool lost=k.target<0||std::size_t(k.target)>=count_||!validTarget(objects_[k.target]);
+            if(k.timer<0||lost){k.target=-1;next=HFollow;}
+            else {
+                // DoChaseSimple(target, 25, 100, 0, 0).
+                const Vec2 c=centre(objects_[k.target]);
+                Vec2 f=clampMagnitude({c.x-k.position.x,c.y-k.position.y},1);force.x+=f.x*100;force.y+=f.y*100;
+                k.velocity=clampMagnitude(k.velocity,25);
+            }
+            break;
+        }
+        case HExploding:
+            k.velocity={};k.timer-=dt;
+            if(k.timer<=0)k.active=false;
+            break;
+        case HCharmsEnd:
+            k.velocity.x*=.8f;k.velocity.y*=.8f;k.timer-=dt;
+            if(k.timer<=0)k.active=false;
+            break;
+        }
+        if(!k.active)continue;
+        k.lastState=state;k.state=next;
+        k.velocity.x+=force.x*dt;k.velocity.y+=force.y*dt;  // gravity scale 0, mass 1
+        if(k.solid&&world.shapeCount)moveBox(k.position,k.velocity,hatchlingBody,dt,world);
+        else {k.position.x+=k.velocity.x*dt;k.position.y+=k.velocity.y*dt;}
+        // Damager: DamageEnemies (Generic, ignoreInvuln) hits every enemy inside its .39 circle while damageDealt > 0;
+        // HealthManager sends HIT LANDED to the source -> PassToParent -> FsmHitLanded: damage 0, Burst (.3 s), recycle.
+        if(k.damage>0)for(std::size_t i=0;i<count_;++i){
+            auto& t=objects_[i];
+            const Vec2 d{k.position.x+(k.velocity.x>0?.12f:-.12f),k.position.y-.11f};
+            if(!validTarget(t)||nearestSq(t,d)>damagerRadius*damagerRadius)continue;
+            NailHit hit{Strike::Right,k.damage};hit.ignoreInvulnerable=true;hit.type=AttackType::Generic;
+            Vitals ignored;const auto result=t.hit(hit,ignored,hero.charms);
+            if(result==HitOutcome::Damaged||result==HitOutcome::Killed||result==HitOutcome::SpecialDeath){
+                if(t.onHit)t.onHit(t.receiver,hit,result);
+                ++events.tookDamage;if(result!=HitOutcome::Damaged)++events.zeroHP;
+                mark(CombatPhase::HealthHit,{i,0,0,TriggerPhase::Enter},i,true,result);
+            }
+            if(result!=HitOutcome::Ignored){
+                k.damage=0;k.state=HExploding;k.timer=.3f+dt;k.solid=false;k.target=-1;
+                break;
+            }
+        }
+    }
 }
 void CombatScene::update(const Hero& hero, float dt)
 {

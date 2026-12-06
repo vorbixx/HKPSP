@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include <algorithm>
 #include "geo_visual.hpp"
 #include "presentation.hpp"
@@ -94,7 +95,7 @@ private:
     float waveAccel_=3,waveFixed_=0,ringSeconds_=-1;
     float idleWaveSeconds_=0,shakeSeconds_=0,shakeFrame_=0;
     Vec2 shake_{};
-    std::array<FuryParticle,384> particles_{};
+    std::array<FuryParticle,pools::furyParticles> particles_{};
     bool particlesLive_=false;
     std::array<float,4> emission_{};
     std::array<GeoVisualDraw,3> effects_{};

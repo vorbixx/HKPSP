@@ -1187,7 +1187,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                     wait((*running.values(), *preparing.values()), timeout=10 if memory_blocked else None,
                          return_when=FIRST_COMPLETED)
                 elif memory_blocked:
-                    # 2026-11-27: a laptop waited here for an hour with no output.
+                    # 2026-11-27: a test PC waited here for an hour with no output.
                     if time.perf_counter() - waiting_said.get('at', -1e9) >= 60:
                         waiting_said['at'] = time.perf_counter()
                         print(f'Waiting for free memory: {free_memory() / 1024 ** 3:.1f} GB free, '

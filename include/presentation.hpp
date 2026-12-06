@@ -19,6 +19,9 @@ public:
         return time.alpha<0 ? interpolatePosition(older_,previous_,time.alpha+1) :
                               interpolatePosition(previous_,current_,time.alpha);
     }
+    // Split form of Step for callers that finish an update in a later pass (decor ME batch, 2026-12-04).
+    void begin(Vec2 position) { if (!matches(position)) reset(position); }
+    void finish(Vec2 position) { older_=previous_; previous_=current_; current_=position; }
     // Keep this guard alive for the whole fixed update, including early returns.
     // Capturing here also works for callers outside the room scheduler.
     class Step

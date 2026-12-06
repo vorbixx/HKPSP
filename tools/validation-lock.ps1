@@ -26,11 +26,11 @@ if (Test-Path -LiteralPath $dotGit -PathType Leaf) {
     $gitDir = ((Get-Content -LiteralPath $dotGit -TotalCount 1) -replace '^gitdir:\s*', '').Trim()
     $main = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $gitDir))
 }
-# A machine-local override (user 2026-11-01: the 15 GB laptop held every check at the 4 GB gate) lives in the
+# A machine-local override (user 2026-11-01: the 15 GB PC held every check at the 4 GB gate) lives in the
 # main checkout's _private, outside Git, and applies to running agents without restarting them.
 . (Join-Path $PSScriptRoot 'heavy-admission.ps1')
 # "commit:<GB>" gates on free commit (RAM + page file) instead of physical RAM: work may page, but never
-# runs the machine out of commit (user 2026-11-01: "the laptop has a page file").
+# runs the machine out of commit (user 2026-11-01: "the test PC has a page file").
 $gateText = Get-MachineMemoryGate
 $minCommitGB = if (-not $env:HK3DS_WRITE_MIN_FREE_GB -and $gateText -match '^commit:([\d.]+)$') { [double]$Matches[1] } else { 0 }
 $minFreeGB = if ($env:HK3DS_WRITE_MIN_FREE_GB) { [double]$env:HK3DS_WRITE_MIN_FREE_GB }
@@ -84,7 +84,7 @@ if ($mode -eq 'Exclusive') {
     Wait-HeavyAdmission -MinFreeGB $minFreeGB -MinCommitGB $minCommitGB -Deadline $deadline
     Set-HeavyPriority
     # The commit gate admitted this command; a child regen.py must not reapply its own 4 GB physical-RAM
-    # floor (2026-11-01: laptop regens waited there after admission). regen.py reads this variable.
+    # floor (2026-11-01: test PC regens waited there after admission). regen.py reads this variable.
     if ($minCommitGB -and -not $env:HK3DS_WRITE_MIN_FREE_GB) { $env:HK3DS_WRITE_MIN_FREE_GB = '0' }
     $env:HK3DS_HEAVY_ADMITTED = '1'  # a check.ps1 run inside this command is not admitted twice
 }

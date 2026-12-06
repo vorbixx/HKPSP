@@ -1,3 +1,5 @@
+#include <cstdint>
+#include "parallel_split.hpp"
 #include "breakable.hpp"
 #include "performance_sections.hpp"
 #include "render_memory.hpp"
@@ -227,9 +229,12 @@ static bool validRoomAudio(const RoomBreakableConfig& item)
     }
     return true;
 }
+// Line in this file where the last room breakable load/bind failed (named in the game's error).
+int breakableFailLine=0;
+unsigned breakableFailId=0;  // the duplicated debris owner, when that check failed
 bool RoomBreakableBank::load(const char* path)
 {
-    auto* file=std::fopen(path,"rb");if(!file)return false;
+    auto* file=std::fopen(path,"rb");if(!file)return (breakableFailLine=__LINE__,false);
     RoomBreakableBank next;char magic[4]{};unsigned count=0,totalTriangles=0,totalBodies=0,totalOwners=0,totalChoices=0;
     const bool headerRead=std::fread(magic,1,4,file)==4;
     const bool audio=headerRead&&std::memcmp(magic,"HKB8",4)==0;
@@ -323,27 +328,28 @@ bool RoomBreakableBank::load(const char* path)
 bool RoomBreakables::bind(const RoomBreakableBank& bank,TerrainBank& terrain,CombatObject* objects,
                          unsigned capacity,void* context,Effect effect)
 {
-    if(bank.items.size()>capacity||(!objects&&!bank.items.empty()))return false;
+    if(bank.items.size()>capacity||(!objects&&!bank.items.empty()))return (breakableFailLine=__LINE__,false);
     unsigned triangles=0,bodies=0,owners=0,audioChoices=0;
     std::vector<unsigned> debrisIds;
     for(const auto& config:bank.items){
-        if(!validRoomAudio(config))return false;
-        for(const auto& cue:config.audio)if((audioChoices+=unsigned(cue.choices.size()))>512)return false;
-        if(!validRoomLaunch(config.launch)||(bodies+=unsigned(config.rigidDebris.size()))>512)return false;
+        if(!validRoomAudio(config))return (breakableFailLine=__LINE__,false);
+        for(const auto& cue:config.audio)if((audioChoices+=unsigned(cue.choices.size()))>512)return (breakableFailLine=__LINE__,false);
+        if(!validRoomLaunch(config.launch)||(bodies+=unsigned(config.rigidDebris.size()))>512)return (breakableFailLine=__LINE__,false);
         for(const auto& body:config.rigidDebris){
-            if(!validRoomDebris(body)||(owners+=unsigned(body.owners.size()))>2048)return false;
+            if(!validRoomDebris(body)||(owners+=unsigned(body.owners.size()))>2048)return (breakableFailLine=__LINE__,false);
             debrisIds.insert(debrisIds.end(),body.owners.begin(),body.owners.end());
         }
         const auto pieces=config.triangles.size()+config.circles.size()+config.segments.size();
-        if(pieces>256||(triangles+=unsigned(pieces))>2048)return false;
-        for(const auto& triangle:config.triangles)if(!validHitTriangle(triangle))return false;
-        for(const auto& circle:config.circles)if(!validHitCircle(circle))return false;
-        for(const auto& segment:config.segments)if(!validHitSegment(segment))return false;
+        if(pieces>256||(triangles+=unsigned(pieces))>2048)return (breakableFailLine=__LINE__,false);
+        for(const auto& triangle:config.triangles)if(!validHitTriangle(triangle))return (breakableFailLine=__LINE__,false);
+        for(const auto& circle:config.circles)if(!validHitCircle(circle))return (breakableFailLine=__LINE__,false);
+        for(const auto& segment:config.segments)if(!validHitSegment(segment))return (breakableFailLine=__LINE__,false);
     }
     std::sort(debrisIds.begin(),debrisIds.end());
-    if(std::adjacent_find(debrisIds.begin(),debrisIds.end())!=debrisIds.end())return false;
+    if(auto d=std::adjacent_find(debrisIds.begin(),debrisIds.end());d!=debrisIds.end())
+        return (breakableFailLine=__LINE__,breakableFailId=unsigned(*d),false);
     for(const auto& config:bank.items)for(auto id:config.colliders)
-        if(std::none_of(terrain.shapes.begin(),terrain.shapes.end(),[&](const TerrainShape& shape){return shape.id==id;}))return false;
+        if(std::none_of(terrain.shapes.begin(),terrain.shapes.end(),[&](const TerrainShape& shape){return shape.id==id;}))return (breakableFailLine=__LINE__,false);
     // A retry reuses this bank and terrain; restore only its authored colliders.
     if(&bank==&bank_&&terrain_==&terrain)for(const auto& config:bank.items)for(auto id:config.colliders)
         terrain.setEnabled(id,true);
@@ -551,7 +557,7 @@ bool DecorEffects::load(const char* config,const char* artwork)
            std::fread(e.bases.data(),4,e.bases.size(),file)==e.bases.size()&&
            std::fread(e.axes.data(),4,e.axes.size(),file)==e.axes.size();
         e.sprite=fields[0];e.tiles=fields[1];e.count=fields[2];
-        ok=ok&&e.tiles>0&&e.sprite<visuals.atlas.sprites.size()&&e.tiles<=visuals.atlas.sprites.size()-e.sprite&&e.count<=capacity;
+        ok=ok&&e.tiles>0&&e.sprite<visuals.atlas.sprites.size()&&e.tiles<=visuals.atlas.sprites.size()-e.sprite&&e.count<=sourceBound;
         for(float v:e.v)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
         for(float v:e.cone)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
         for(float v:e.bases)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
@@ -632,7 +638,7 @@ bool DecorEffects::load(const char* config,const char* artwork)
     }
     std::fclose(file);
     if(ok)bound+=profileCount_*(std::max(emitters_[dust_[0]].count,emitters_[dust_[1]].count)+2);
-    if(!ok||bound>capacity)return false;
+    if(!ok||bound>sourceBound)return false;
     visuals.draws.clear();visuals.cameraBounds.clear();visuals.draws.reserve(capacity+9+stalactiteSpriteCapacity);
     ready_=true;return true;
 }
@@ -881,6 +887,9 @@ void DecorEffects::emit(const World& world,unsigned index,Vec2 origin,float angl
     if(index>=emitterCount_)return;
     const auto& e=emitters_[index];const auto& v=e.v;
     std::optional<decorTerrain::FixtureQuery> birthQuery;
+    // PSP simplification (user 2026-12-05, option 3): box-shaped owner bursts (broken decor) emit half their
+    // source count. At King's Pass frames 2400-2900 ~240 such debris particles drove the slowest frames.
+    if((ownerShapes_[index]==5||ownerShapes_[index]==10)&&amount>=8)amount=(amount+1)/2;
     for(unsigned i=0;i<amount&&count_<capacity;++i){
         auto& p=particles_[count_++];p={};p.emitter=index;
         const float sample=random(-std::abs(v[4])*.5f,std::abs(v[4])*.5f);
@@ -1012,7 +1021,7 @@ bool DecorEffects::loadRoomEffects(const char* path,unsigned sprites)
         e.sprite=row[0];e.tiles=row[1];e.count=row[2];shapes[i]=row[3]&255u;visual[i]=(row[3]&256u)!=0;
         const unsigned material=row[3]>>9;
         e.material=RoomMaterial(material);
-        ok=ok&&e.tiles>0&&e.sprite<sprites&&e.tiles<=sprites-e.sprite&&e.count<=capacity-bound&&
+        ok=ok&&e.tiles>0&&e.sprite<sprites&&e.tiles<=sprites-e.sprite&&e.count<=sourceBound-bound&&
             (materials?(material==0||material==1||material==4):!(row[3]&~511u))&&
             (shapes[i]==5||shapes[i]==10||shapes[i]==12||spatter||spell)&&
             (!spell||(e.tiles==1&&e.count==1&&visual[i]&&e.rate==0&&e.v[7]<=60&&e.v[9]<=e.v[10]));
@@ -1288,7 +1297,8 @@ void DecorEffects::greatDoorHit(Vec2 self,Vec2 damager,float depth,Strike direct
     shake_=.12f;
     constexpr float pi=3.14159265358979323846f;
     for(unsigned kind=0;kind<2;++kind){
-        const unsigned amount=unsigned(random(kind?10:3,kind?13:6));
+        // PSP simplification (user 2026-12-05, option 3): half the small shards per Great Door hit.
+        const unsigned drawn=unsigned(random(kind?10:3,kind?13:6)),amount=kind?(drawn+1)/2:drawn;
         for(unsigned n=0;n<amount&&count_<capacity;++n){
             const Vec2 origin=kind?Vec2{self.x+random(-.5f,.5f),self.y+random(-4.5f,4.5f)}:Vec2{damager.x+1,damager.y};
             const unsigned first=count_;emit(world,doorEmitters_[kind],origin,0,0,false,1);
@@ -1446,6 +1456,11 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
         const unsigned due=unsigned(std::clamp(std::floor(double(rate)*emission.elapsed+1e-5),0.0,double(cap)));
         const unsigned savedSeed=seed_;seed_=emission.seed;
         for(unsigned birth=emission.emitted;birth<due;++birth){
+            // PSP simplification (user 2026-12-05, option 3): box-shaped broken-decor streams keep every other birth.
+            const bool stalactiteDust=stalactiteReady_&&std::find(stalactiteEmitters_.begin(),stalactiteEmitters_.end(),
+                emission.emitter)!=stalactiteEmitters_.end();
+            // Stalactite start/fall/land/break dust is thinned the same way (King's Pass frames 2500-2600).
+            if((ownerShapes_[emission.emitter]==5||ownerShapes_[emission.emitter]==10||stalactiteDust)&&(birth&1))continue;
             const unsigned first=count_;
             emit(world,emission.emitter,emission.origin,emission.angle,emission.floor,emission.owned,1,emission.basis);
             if(count_>first){auto& p=particles_[first];p.age=before-float(birth+1)/rate;p.z=emission.z+(emission.owned?e.shapeOrigins[emission.basis*3+2]:0);
@@ -1471,8 +1486,15 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
         for(auto& emission:doorEmissions_)advanceEmission(emission);
         for(auto& emission:roomEmissions_)advanceEmission(emission);
     }
+    const unsigned updateStart=decorTerrain::clock?decorTerrain::clock():0;
     std::array<float,emitterCapacity> retention{};std::array<bool,emitterCapacity> computed{};
     std::array<unsigned,emitterCapacity> birthIndex{};
+    // Same arguments for every shard: one tan per update instead of one per particle (PSP 2026-12-04).
+    const float viewFocal=viewAspect_>0?roomFocalLength(240*viewAspect_,240):0;
+    moveJobs_.clear();
+    // Pass 1, particle order: everything up to each particle's terrain move. It reads and writes only that
+    // particle (removal swaps in an unprocessed one), so deferring the moves and the code after them to
+    // passes 2-3 in the same order keeps every result and every RNG draw identical.
     for(unsigned i=0;i<count_;){
         observeSimulationWork(SimulationWork::DecorParticles);
         auto& p=particles_[i];
@@ -1497,162 +1519,245 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
             const auto& burst=roomFlings_[p.emitter-roomEmitterBase_];
             p.sprite=emitters_[p.emitter].sprite+std::min(emitters_[p.emitter].tiles-1,unsigned((p.age-p.floor)*burst.v[2]));
         }
-        {
-            PresentationPosition::Step presentationStep(p.history,p.position);
-            if(!p.flash&&step>0&&!(ownerShapes_[p.emitter]==13&&p.floor>=0)){
-                const auto& v=emitters_[p.emitter].v;
-                if(!computed[p.emitter]){retention[p.emitter]=decorRetention(v[18],seconds);computed[p.emitter]=true;}
-                const Vec2 before=p.position;
-                // CircleCollider2D follows the largest axis of the flight squash.
-                const float collisionScale=ownerShapes_[p.emitter]==13?std::max(std::abs(p.scaleX),std::abs(p.scaleY)):1;
-                const float radius=.5f*v[59]*p.size*collisionScale*fxSample(v,22,(p.age-step)/p.life);
-                std::array<float,3> position{p.position.x,p.position.y,p.z};
-                std::array<float,3> base{p.velocity.x,p.velocity.y,p.velocityZ};
-                // SpatterOrange is a Rigidbody2D; ParticleSystems use Physics.gravity.
-                const float gravity=ownerShapes_[p.emitter]==13?-60.f:-9.81f;
-                std::array<float,3> force{p.forceX,p.force,p.forceZ};
-                if(p.emitter>=roomEmitterBase_&&roomEffectsBound_){
-                    const auto& source=roomForces_[p.emitter-roomEmitterBase_];
-                    if(source.active){
-                        const float coordinate=std::clamp((p.age-step)/p.life,0.f,1.f)*7;
-                        const unsigned k=std::min(6u,unsigned(coordinate));const float u=coordinate-k;
-                        for(unsigned axis=0;axis<3;++axis){
-                            const unsigned lo=axis*16+k,hi=lo+8;
-                            const float a=source.curves[lo]+u*(source.curves[lo+1]-source.curves[lo]);
-                            const float b=source.curves[hi]+u*(source.curves[hi+1]-source.curves[hi]);
-                            force[axis]=a+force[axis]*(b-a);
-                        }
+        p.history.begin(p.position);
+        if(!(!p.flash&&step>0&&!(ownerShapes_[p.emitter]==13&&p.floor>=0))){p.history.finish(p.position);++i;continue;}
+        const auto& v=emitters_[p.emitter].v;
+        if(!computed[p.emitter]){retention[p.emitter]=decorRetention(v[18],seconds);computed[p.emitter]=true;}
+        MoveJob job;job.index=i;job.step=step;
+        const Vec2 before=p.position;
+        // CircleCollider2D follows the largest axis of the flight squash.
+        const float collisionScale=ownerShapes_[p.emitter]==13?std::max(std::abs(p.scaleX),std::abs(p.scaleY)):1;
+        job.radius=.5f*v[59]*p.size*collisionScale*fxSample(v,22,(p.age-step)/p.life);
+        // Great Door shards are Rigidbody2D bodies: once supported and quiet they sleep, and a
+        // sleeping body is not integrated until something wakes it (nothing here does). The
+        // shard keeps its pose; sleep time, shrink-out and offscreen removal still run below.
+        job.resting=doorReady_&&p.sleep>0&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]);
+        if(!job.resting){
+            job.position={p.position.x,p.position.y,p.z};
+            std::array<float,3> base{p.velocity.x,p.velocity.y,p.velocityZ};
+            // SpatterOrange is a Rigidbody2D; ParticleSystems use Physics.gravity.
+            const float gravity=ownerShapes_[p.emitter]==13?-60.f:-9.81f;
+            std::array<float,3> force{p.forceX,p.force,p.forceZ};
+            if(p.emitter>=roomEmitterBase_&&roomEffectsBound_){
+                const auto& source=roomForces_[p.emitter-roomEmitterBase_];
+                if(source.active){
+                    const float coordinate=std::clamp((p.age-step)/p.life,0.f,1.f)*7;
+                    const unsigned k=std::min(6u,unsigned(coordinate));const float u=coordinate-k;
+                    for(unsigned axis=0;axis<3;++axis){
+                        const unsigned lo=axis*16+k,hi=lo+8;
+                        const float a=source.curves[lo]+u*(source.curves[lo+1]-source.curves[lo]);
+                        const float b=source.curves[hi]+u*(source.curves[hi+1]-source.curves[hi]);
+                        force[axis]=a+force[axis]*(b-a);
                     }
                 }
-                const auto total=decorMotionStep(position,base,{p.moduleVelocity.x,p.moduleVelocity.y,p.moduleZ},
-                    {force[0]*step,force[1]*step,force[2]*step},{0,(gravity*p.gravity)*step,0},step,v[19],step==seconds?retention[p.emitter]:decorRetention(v[18],step));
-                p.position={position[0],position[1]};p.z=position[2];
-                p.velocity={base[0],base[1]};p.velocityZ=base[2];
-                Vec2 contactPosition=before,contactVelocity{total[0],total[1]};
-                const bool contact=v[59]>0&&decorTerrain::move(contactPosition,p.position,contactVelocity,radius+.01f,
-                    v[20],1-v[58],world);
-                if(v[59]>0)p.position=contactPosition;
-                if(contact){
-                    p.velocity={contactVelocity.x-p.moduleVelocity.x,contactVelocity.y-p.moduleVelocity.y};
-                    p.velocityZ=total[2]*(1-v[58])-p.moduleZ;
-                    // Z displacement uses post-contact speed, as in measured contacts.
-                    p.z=position[2]+(p.velocityZ+p.moduleZ-total[2])*step;
-                    const float x=p.velocity.x+p.moduleVelocity.x,y=p.velocity.y+p.moduleVelocity.y,z=p.velocityZ+p.moduleZ;
-                    if(std::sqrt(x*x+y*y+z*z)<v[21])p.age=p.life;
-                }
-                if(ownerShapes_[p.emitter]==13){
-                    const auto& burst=roomFlings_[p.emitter-roomEmitterBase_];
-                    if(p.floor<0){
-                        const float speed=std::hypot(p.velocity.x,p.velocity.y);
-                        p.rotation=std::atan2(p.velocity.y,p.velocity.x);
-                        p.scaleX=std::max(.6f,1-speed*.014f);p.scaleY=std::min(1.75f,1+speed*.014f);
-                        if(contact||p.age>3){
-                            // Approximation: contact orientation uses the solver response,
-                            // rather than Unity's normal-specific Euler branches.
-                            if(contact)p.rotation=std::atan2(total[1]-contactVelocity.y,total[0]-contactVelocity.x);
-                            p.floor=p.age;p.life=p.age+float(emitters_[p.emitter].tiles)/burst.v[2];
-                            p.size=random(burst.v[3],burst.v[4]);p.scaleX=p.scaleY=1;
-                            p.velocity={};p.velocityZ=0;p.gravity=0;
-                        }
-                    }
-                }
-                if(doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||
-                               p.emitter==doorEmitters_[2]||p.emitter==doorEmitters_[3])){
-                    const bool small=p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1];
-                    // Approximation: room contacts and low speed stand in for Rigidbody sleep.
-                    // No owner-height floor: suspension requires real terrain underneath.
-                    Vec2 supportPosition=p.position,supportVelocity{0,-1};
-                    const bool quiet=contact&&std::hypot(p.velocity.x,p.velocity.y)<1;
-                    const bool asleep=quiet&&decorTerrain::move(supportPosition,{p.position.x,p.position.y-.1f},
-                        supportVelocity,radius+.01f,0,1,world);
-                    if(asleep){p.velocity={};p.spin=0;if(small)p.sleep+=step;}
-                    if(small&&p.sleep>=8){
-                        p.scaleX=p.scaleY=std::max(0.0f,9-p.sleep);
-                        if(p.sleep>=9)p.age=p.life;
-                    }
-                    if(small&&viewAspect_>0){
-                        const auto& sprite=visuals.atlas.sprites[p.sprite];
-                        const float radius=std::hypot(std::max(std::abs(sprite.left),std::abs(sprite.right)),
-                            std::max(std::abs(sprite.bottom),std::abs(sprite.top)))*p.size;
-                        const float halfHeight=120*(38.1f+p.z)/roomFocalLength(240*viewAspect_,240);
-                        const bool visible=std::abs(p.position.x-viewCamera_.x)<=halfHeight*viewAspect_+radius&&
-                                           std::abs(p.position.y-viewCamera_.y)<=halfHeight+radius;
-                        p.offscreen=visible?0:p.offscreen+seconds;
-                        // Approximation: ten 60 Hz render periods stand in for ten invisible Updates.
-                        if(p.offscreen>=10.0f/60)p.age=p.life;
-                    }
-                    p.rotation+=p.spin*step;
-                    if(small)p.spin/=1+.05f*step;
-                }
-                p.rotation+=fxSample(v,38,p.age/p.life)*step;
             }
+            job.total=decorMotionStep(job.position,base,{p.moduleVelocity.x,p.moduleVelocity.y,p.moduleZ},
+                {force[0]*step,force[1]*step,force[2]*step},{0,(gravity*p.gravity)*step,0},step,v[19],step==seconds?retention[p.emitter]:decorRetention(v[18],step));
+            p.position={job.position[0],job.position[1]};p.z=job.position[2];
+            p.velocity={base[0],base[1]};p.velocityZ=base[2];
+            job.contactPosition=before;job.contactVelocity={job.total[0],job.total[1]};
+            job.destination=p.position;job.collide=v[59]>0;job.bounce=v[20];job.retention=1-v[58];
+            if(decorTerrain::clock&&v[59]>0&&doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||
+               p.emitter==doorEmitters_[2]||p.emitter==doorEmitters_[3]))++decorTerrain::doorMoves;
         }
+        moveJobs_.push_back(job);
         ++i;
     }
-
+    // Pass 2: the terrain moves. Each reads only its own job and the static room terrain, so the tail of
+    // the batch can run on a coprocessor (PSP Media Engine) while the main CPU solves the head.
+    {
+        const unsigned n=unsigned(moveJobs_.size());
+        struct Batch {const MoveJob* jobs;MoveResult* out;const World* world;};
+        const ParallelSplit::Fn solve=[](void* context,unsigned first,unsigned last){
+            const auto& b=*static_cast<const Batch*>(context);
+            for(unsigned k=first;k<last;++k){
+                const auto& job=b.jobs[k];auto& r=b.out[k-first];
+                r.position=job.contactPosition;r.velocity=job.contactVelocity;r.contact=0;
+                if(!job.resting&&job.collide)
+                    r.contact=decorTerrain::move(r.position,job.destination,r.velocity,job.radius+.01f,
+                                                 job.bounce,job.retention,*b.world,false);
+            }
+        };
+        unsigned split=n;
+        moveResults_.resize(n+16);
+        auto* out=reinterpret_cast<MoveResult*>((reinterpret_cast<std::uintptr_t>(moveResults_.data())+63)&~std::uintptr_t(63));
+        Batch batch{moveJobs_.data(),out,&world};
+        if(parallelSplit.start&&n>=24){
+            split=n-n*parallelSplit.share/256;
+            if(!parallelSplit.start(solve,&batch,split,n))split=n;
+        }
+        for(unsigned k=0;k<split;++k){
+            auto& job=moveJobs_[k];
+            if(!job.resting&&job.collide)
+                job.contact=decorTerrain::move(job.contactPosition,job.destination,job.contactVelocity,job.radius+.01f,
+                                               job.bounce,job.retention,world);
+        }
+        if(split<n){
+            if(!parallelSplit.finish(out,unsigned((n-split)*sizeof(MoveResult))))solve(&batch,split,n);
+            for(unsigned k=split;k<n;++k){
+                auto& job=moveJobs_[k];const auto& r=out[k-split];
+                job.contactPosition=r.position;job.contactVelocity=r.velocity;job.contact=r.contact!=0;
+            }
+        }
+    }
+    // Pass 3, the same particle order: contact response, RNG draws, door shard sleep.
+    for(const auto& job:moveJobs_){
+        auto& p=particles_[job.index];const auto& v=emitters_[p.emitter].v;const float step=job.step;
+        bool contact=false;
+        if(!job.resting){
+            const auto& position=job.position;const auto& total=job.total;
+            const Vec2 contactVelocity=job.contactVelocity;
+            contact=job.contact;
+            if(job.collide)p.position=job.contactPosition;
+            if(contact){
+                p.velocity={contactVelocity.x-p.moduleVelocity.x,contactVelocity.y-p.moduleVelocity.y};
+                p.velocityZ=total[2]*(1-v[58])-p.moduleZ;
+                // Z displacement uses post-contact speed, as in measured contacts.
+                p.z=position[2]+(p.velocityZ+p.moduleZ-total[2])*step;
+                const float x=p.velocity.x+p.moduleVelocity.x,y=p.velocity.y+p.moduleVelocity.y,z=p.velocityZ+p.moduleZ;
+                if(std::sqrt(x*x+y*y+z*z)<v[21])p.age=p.life;
+            }
+            if(ownerShapes_[p.emitter]==13){
+                const auto& burst=roomFlings_[p.emitter-roomEmitterBase_];
+                if(p.floor<0){
+                    const float speed=std::hypot(p.velocity.x,p.velocity.y);
+                    p.rotation=std::atan2(p.velocity.y,p.velocity.x);
+                    p.scaleX=std::max(.6f,1-speed*.014f);p.scaleY=std::min(1.75f,1+speed*.014f);
+                    if(contact||p.age>3){
+                        // Approximation: contact orientation uses the solver response,
+                        // rather than Unity's normal-specific Euler branches.
+                        if(contact)p.rotation=std::atan2(total[1]-contactVelocity.y,total[0]-contactVelocity.x);
+                        p.floor=p.age;p.life=p.age+float(emitters_[p.emitter].tiles)/burst.v[2];
+                        p.size=random(burst.v[3],burst.v[4]);p.scaleX=p.scaleY=1;
+                        p.velocity={};p.velocityZ=0;p.gravity=0;
+                    }
+                }
+            }
+        }
+        if(doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||
+                       p.emitter==doorEmitters_[2]||p.emitter==doorEmitters_[3])){
+            const bool small=p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1];
+            // Approximation: room contacts and low speed stand in for Rigidbody sleep.
+            // No owner-height floor: suspension requires real terrain underneath.
+            Vec2 supportPosition=p.position,supportVelocity{0,-1};
+            const bool quiet=contact&&std::hypot(p.velocity.x,p.velocity.y)<1;
+            if(decorTerrain::clock&&quiet&&!job.resting)++decorTerrain::doorMoves;
+            const bool asleep=job.resting||(quiet&&decorTerrain::move(supportPosition,{p.position.x,p.position.y-.1f},
+                supportVelocity,job.radius+.01f,0,1,world));
+            if(asleep){p.velocity={};p.spin=0;if(small)p.sleep+=step;}
+            // PSP simplification (user 2026-12-05, option 3): the source FinishingRigidBody waits 8 s asleep
+            // then shrinks over 1 s; here a resting shard waits 3 s. Hundreds of resting shards at the King's
+            // Pass end were iterated, drawn and projected every frame.
+            constexpr float restWait=3,restShrink=1;
+            if(small&&p.sleep>=restWait){
+                p.scaleX=p.scaleY=std::max(0.0f,restWait+restShrink-p.sleep);
+                if(p.sleep>=restWait+restShrink)p.age=p.life;
+            }
+            if(small&&viewAspect_>0){
+                const auto& sprite=visuals.atlas.sprites[p.sprite];
+                const float radius=std::hypot(std::max(std::abs(sprite.left),std::abs(sprite.right)),
+                    std::max(std::abs(sprite.bottom),std::abs(sprite.top)))*p.size;
+                const float halfHeight=120*(38.1f+p.z)/viewFocal;
+                const bool visible=std::abs(p.position.x-viewCamera_.x)<=halfHeight*viewAspect_+radius&&
+                                   std::abs(p.position.y-viewCamera_.y)<=halfHeight+radius;
+                p.offscreen=visible?0:p.offscreen+seconds;
+                // Approximation: ten 60 Hz render periods stand in for ten invisible Updates.
+                if(p.offscreen>=10.0f/60)p.age=p.life;
+            }
+            p.rotation+=p.spin*step;
+            if(small)p.spin/=1+.05f*step;
+        }
+        p.rotation+=fxSample(v,38,p.age/p.life)*step;
+        p.history.finish(p.position);
+    }
+    if(decorTerrain::clock)decorTerrain::updateUs+=decorTerrain::clock()-updateStart;
+}
+void DecorEffects::buildDraw(unsigned i,unsigned layers,BuiltDraw& out) const
+{
+    // Unity ParticleSystems advance in their birth render frame, including
+    // debris. They must not inherit the hero's delayed fixed-step phase.
+    const auto& p=particles_[i];const auto pose=p.renderPosition(PresentationTime{1});
+    if(!(layers&(p.flash?4u:visualParticle(p)?2u:1u))){out.target=0;return;}
+    auto& draw=out.draw;draw=RoomDraw{};float size=p.size,alpha=1;std::array<float,4> color{1,1,1,1};
+    if(p.flash==5){draw.sprite=p.sprite;color={emitters_[p.emitter].v[46],emitters_[p.emitter].v[47],emitters_[p.emitter].v[48],emitters_[p.emitter].v[49]};}
+    else if(p.flash){const auto& f=p.flash==4?initialLines_:p.flash==3?stalactiteThunk_:flashes_[p.flash-1];draw.sprite=f.sprite+std::min(f.count-1,unsigned(p.age*f.fps));}
+    else{
+        const auto& e=emitters_[p.emitter];const auto& v=e.v;
+        draw.sprite=p.emitter==grassEmitter_&&grassAnimationFps_>0?e.sprite+std::min(e.tiles-1,unsigned(p.age*grassAnimationFps_)):p.sprite;
+        if(initialFallReady_&&p.emitter==initialEmitters_[2])
+            draw.sprite=e.sprite+std::min(e.tiles-1,unsigned(std::fmod(p.age/p.life*flockCycles_,1.0f)*e.tiles));
+        if(p.emitter==platformEmitters_[1])draw.sprite=e.sprite+std::min(e.tiles-1,unsigned(p.age/p.life*e.tiles));
+        size*=fxSample(v,22,p.age/p.life);alpha=fxSample(v,30,p.age/p.life);
+        if(doorReady_&&(p.emitter==doorEmitters_[4]||p.emitter==doorEmitters_[5])){
+            const auto& keys=doorAlpha_[p.emitter==doorEmitters_[5]?1:0];
+            const float t=p.age/p.life;
+            auto sample=[&](unsigned base){
+                for(unsigned k=1;k<4;++k)if(t<=keys[base+2*k]){
+                    const unsigned a=base+2*(k-1),b=a+2;
+                    const float u=std::clamp((t-keys[a])/(keys[b]-keys[a]),0.0f,1.0f);
+                    return keys[a+1]+u*(keys[b+1]-keys[a+1]);
+                }
+                return keys[base+7];
+            };
+            const float low=sample(0);alpha=low+p.spin*(sample(8)-low);
+            const auto& sizes=doorSize_[p.emitter==doorEmitters_[5]?1:0];
+            const float coordinate=std::clamp(t,0.f,1.f)*7;
+            const unsigned a=std::min(6u,unsigned(coordinate));const float u=coordinate-a;
+            const float small=sizes[a]+u*(sizes[a+1]-sizes[a]);
+            const float large=sizes[8+a]+u*(sizes[9+a]-sizes[8+a]);
+            size=p.size*(small+p.floor*(large-small));
+        }
+        for(unsigned c=0;c<4;++c)color[c]=std::clamp(v[46+c],0.0f,1.0f);
+        if(doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1])&&p.z<0)
+            color[0]=color[1]=color[2]=0;
+    }
+    const float c=std::cos(p.rotation)*size,s=std::sin(p.rotation)*size;
+    draw.values={c*p.scaleX,-s*p.scaleY,pose.x,s*p.scaleX,c*p.scaleY,pose.y,p.z,color[0],color[1],color[2],color[3]*std::clamp(alpha,0.0f,1.0f),0,0,0,0,0};
+    if(p.flash){
+        const auto sorting=p.flash==5?ownerSorting_[p.emitter]:p.flash==4?std::array<float,2>{0,0}:p.flash==3?stalactiteThunkSorting_:flashSorting_[p.flash-1];
+        draw.values[11]=sorting[0];draw.values[12]=sorting[1];
+    }else if(visualParticle(p)){
+        draw.values[11]=dustSorting_[0];draw.values[12]=dustSorting_[1];
+    }
+    if(doorReady_&&!p.flash)for(unsigned kind=4;kind<7;++kind)if(p.emitter==doorEmitters_[kind]){
+        draw.values[11]=doorSorting_[kind-4][0];draw.values[12]=doorSorting_[kind-4][1];
+    }
+    if(!p.flash&&initialFallReady_)for(unsigned j=0;j<3;++j)if(p.emitter==initialEmitters_[j]){
+        draw.values[11]=initialSorting_[j][0];draw.values[12]=initialSorting_[j][1];
+    }
+    if(!p.flash&&ownerShapes_[p.emitter]){
+        draw.values[11]=ownerSorting_[p.emitter][0];draw.values[12]=ownerSorting_[p.emitter][1];
+        draw.values[15]=float(emitters_[p.emitter].material);
+    }
+    out.target=((!p.flash||p.flash==5)&&p.emitter>=roomEmitterBase_)?2u:1u;
 }
 void DecorEffects::present(PresentationTime,unsigned layers)
 {
     PerformanceScope timing(PerformanceSection::DecorPresent);
     visuals.draws.clear();roomDraws_.clear();
-    for(unsigned i=0;i<count_;++i){
-        // Unity ParticleSystems advance in their birth render frame, including
-        // debris. They must not inherit the hero's delayed fixed-step phase.
-        const auto& p=particles_[i];const auto pose=p.renderPosition(PresentationTime{1});
-        if(!(layers&(p.flash?4u:visualParticle(p)?2u:1u)))continue;
-        RoomDraw draw;float size=p.size,alpha=1;std::array<float,4> color{1,1,1,1};
-        if(p.flash==5){draw.sprite=p.sprite;color={emitters_[p.emitter].v[46],emitters_[p.emitter].v[47],emitters_[p.emitter].v[48],emitters_[p.emitter].v[49]};}
-        else if(p.flash){const auto& f=p.flash==4?initialLines_:p.flash==3?stalactiteThunk_:flashes_[p.flash-1];draw.sprite=f.sprite+std::min(f.count-1,unsigned(p.age*f.fps));}
-        else{
-            const auto& e=emitters_[p.emitter];const auto& v=e.v;
-            draw.sprite=p.emitter==grassEmitter_&&grassAnimationFps_>0?e.sprite+std::min(e.tiles-1,unsigned(p.age*grassAnimationFps_)):p.sprite;
-            if(initialFallReady_&&p.emitter==initialEmitters_[2])
-                draw.sprite=e.sprite+std::min(e.tiles-1,unsigned(std::fmod(p.age/p.life*flockCycles_,1.0f)*e.tiles));
-            if(p.emitter==platformEmitters_[1])draw.sprite=e.sprite+std::min(e.tiles-1,unsigned(p.age/p.life*e.tiles));
-            size*=fxSample(v,22,p.age/p.life);alpha=fxSample(v,30,p.age/p.life);
-            if(doorReady_&&(p.emitter==doorEmitters_[4]||p.emitter==doorEmitters_[5])){
-                const auto& keys=doorAlpha_[p.emitter==doorEmitters_[5]?1:0];
-                const float t=p.age/p.life;
-                auto sample=[&](unsigned base){
-                    for(unsigned k=1;k<4;++k)if(t<=keys[base+2*k]){
-                        const unsigned a=base+2*(k-1),b=a+2;
-                        const float u=std::clamp((t-keys[a])/(keys[b]-keys[a]),0.0f,1.0f);
-                        return keys[a+1]+u*(keys[b+1]-keys[a+1]);
-                    }
-                    return keys[base+7];
-                };
-                const float low=sample(0);alpha=low+p.spin*(sample(8)-low);
-                const auto& sizes=doorSize_[p.emitter==doorEmitters_[5]?1:0];
-                const float coordinate=std::clamp(t,0.f,1.f)*7;
-                const unsigned a=std::min(6u,unsigned(coordinate));const float u=coordinate-a;
-                const float small=sizes[a]+u*(sizes[a+1]-sizes[a]);
-                const float large=sizes[8+a]+u*(sizes[9+a]-sizes[8+a]);
-                size=p.size*(small+p.floor*(large-small));
-            }
-            for(unsigned c=0;c<4;++c)color[c]=std::clamp(v[46+c],0.0f,1.0f);
-            if(doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1])&&p.z<0)
-                color[0]=color[1]=color[2]=0;
-        }
-        const float c=std::cos(p.rotation)*size,s=std::sin(p.rotation)*size;
-        draw.values={c*p.scaleX,-s*p.scaleY,pose.x,s*p.scaleX,c*p.scaleY,pose.y,p.z,color[0],color[1],color[2],color[3]*std::clamp(alpha,0.0f,1.0f),0,0,0,0,0};
-        if(p.flash){
-            const auto sorting=p.flash==5?ownerSorting_[p.emitter]:p.flash==4?std::array<float,2>{0,0}:p.flash==3?stalactiteThunkSorting_:flashSorting_[p.flash-1];
-            draw.values[11]=sorting[0];draw.values[12]=sorting[1];
-        }else if(visualParticle(p)){
-            draw.values[11]=dustSorting_[0];draw.values[12]=dustSorting_[1];
-        }
-        if(doorReady_&&!p.flash)for(unsigned kind=4;kind<7;++kind)if(p.emitter==doorEmitters_[kind]){
-            draw.values[11]=doorSorting_[kind-4][0];draw.values[12]=doorSorting_[kind-4][1];
-        }
-        if(!p.flash&&initialFallReady_)for(unsigned j=0;j<3;++j)if(p.emitter==initialEmitters_[j]){
-            draw.values[11]=initialSorting_[j][0];draw.values[12]=initialSorting_[j][1];
-        }
-        if(!p.flash&&ownerShapes_[p.emitter]){
-            draw.values[11]=ownerSorting_[p.emitter][0];draw.values[12]=ownerSorting_[p.emitter][1];
-            draw.values[15]=float(emitters_[p.emitter].material);
-        }
-        if((!p.flash||p.flash==5)&&p.emitter>=roomEmitterBase_)roomDraws_.push_back(draw);
-        else visuals.draws.push_back(draw);
+    // Each draw depends only on its own particle: build them independently (the tail on the Media Engine
+    // when available, PSP 2026-12-04), then append them in particle order exactly as before.
+    const unsigned n=count_;
+    struct Batch {const DecorEffects* self;unsigned layers;BuiltDraw* out;};
+    const ParallelSplit::Fn build=[](void* context,unsigned first,unsigned last){
+        const auto& b=*static_cast<const Batch*>(context);
+        for(unsigned k=first;k<last;++k)b.self->buildDraw(k,b.layers,b.out[k-first]);
+    };
+    builtDraws_.resize(n);
+    unsigned split=n;
+    meDraws_.resize(n/2+8);
+    auto* tailOut=reinterpret_cast<BuiltDraw*>((reinterpret_cast<std::uintptr_t>(meDraws_.data())+63)&~std::uintptr_t(63));
+    Batch tail{this,layers,tailOut};
+    if(parallelSplit.start&&n>=32){
+        split=n-n/2;
+        if(!parallelSplit.start(build,&tail,split,n))split=n;
+    }
+    Batch head{this,layers,builtDraws_.data()};
+    build(&head,0,split);
+    if(split<n&&!parallelSplit.finish(tailOut,unsigned((n-split)*sizeof(BuiltDraw))))build(&tail,split,n);
+    for(unsigned k=0;k<n;++k){
+        const auto& d=k<split?builtDraws_[k]:tailOut[k-split];
+        if(d.target==2)roomDraws_.push_back(d.draw);else if(d.target==1)visuals.draws.push_back(d.draw);
     }
 }
 Vec2 DecorEffects::shake() const

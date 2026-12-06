@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "scene.hpp"
 #include "crossroads_enemy.hpp"
 #include "enemy_b.hpp"
@@ -9,6 +10,7 @@
 #include "broken_vessel.hpp"
 #include "enemy_rewards.hpp"
 #include "elder_baldur.hpp"
+#include "scene_gate_fsms.hpp"
 
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
@@ -49,8 +51,10 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=64,bankCount=15;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
+    // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
+    int failLine=0;
     bool bind(const SceneBank&,const char* root,const NailBank&,const AnimationBank& crawlerArt,
               const CrawlerConfig&,EnemyRandom,const World&,std::uint32_t flags,CrossroadsBoss&,
               WatcherProgress={},unsigned nailSmithUpgrades=0,const char* sceneName="",EnemyLifeState* life=nullptr,const SceneActivationState* activation=nullptr,SceneBoolSave* sceneBools=nullptr,bool mantisDefeated=false,BrokenVesselProgress brokenProgress={},bool cityCrestSpent=false);
@@ -85,6 +89,10 @@ public:
     const char* roomArtStem()const{return encounterArtStem();}
     void restoreBrokenVesselProgress(BrokenVesselProgress p){brokenProgress_=p;}
     SceneBattle battle;
+    // Room scripts that talk to a gate FSM directly (Shaman Killed Blocker sends OPEN to the Bone Gate).
+    void gateFsmEvent(const char* name){gateFsms_.event(name);}
+    const SceneGateFsms::Gate* gateFsm(unsigned owner)const{return gateFsms_.gate(owner);}
+    const char* gateFsmState(unsigned owner)const{return gateFsms_.state(owner);}
     void restoreWatcherProgress(WatcherProgress p){watcherProgress_=p;}
 private:
     struct Slot {SceneEnemyKind kind=SceneEnemyKind::Unsupported;unsigned actor=0,bank=0,spawn=0;float scaleY=1;bool active=true;std::uint32_t owner=0;EnemyRewardConfig reward{};float goamRotation=0;std::uint32_t cSerial=0;};
@@ -101,9 +109,9 @@ private:
     std::uint32_t nextAudioSerial_=0;
     double audioSeconds_=0;
     void activateMovementAudio(unsigned slot);
-    std::array<CrossroadsEnemy,32> a_{};
-    std::array<EnemyB,24> b_{};
-    std::array<Crawler,16> crawlers_{};
+    std::array<CrossroadsEnemy,pools::sceneEnemiesA> a_{};
+    std::array<EnemyB,pools::sceneEnemiesB> b_{};
+    std::array<Crawler,pools::sceneCrawlers> crawlers_{};
     // Save-driven spawns can grow count_; encounter objects keep fixed slots.
     static constexpr unsigned watcherObjectBegin=capacity+CrossroadsBoss::objectCapacity;
     std::array<CombatObject,watcherObjectBegin+WatcherEncounter::capacity> objects_{};
@@ -159,7 +167,8 @@ private:
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
         void shoot(const AnimationBank&,float,float);
     };
-    std::array<Spitter,4> spitters_{};
+    // Crossroads_22 (the Aspid arena) places 12 Spitters; every other room at most 4.
+    std::array<Spitter,pools::sceneSpitters> spitters_{};
     struct FungusFlyer {
         enum class Phase { Sleep, Idle, Antic, Spit, Recover, Cooldown, Dead };
         struct Gas {
@@ -218,6 +227,18 @@ private:
     bool cityCrestSpent_=false;
     std::uint32_t flags_=0;
     bool freeze_=false,mawlekStarted_=false,watcherRoom_=false,mantisRoom_=false,mantisDefeated_=false,brokenRoom_=false;
+    // Battle gates run by their own PlayMaker FSMs (Crossroads_10, include/scene_gate_fsms.hpp). The FSM runtime
+    // is not hashed; gateFsmBits_ mirrors the collider/destroyed state the simulation reads from it.
+    SceneGateFsms gateFsms_;
+    std::vector<unsigned> gateFsmColliders_,gateFsmOwners_;
+    // 0 before the fight, 1 closed, 2 waiting End Wait 2 s, 3 opened.
+    unsigned gateFsmStage_=0;
+    float gateFsmOpenWait_=0;
+    std::uint32_t gateFsmBits_=0;
+    void updateGateFsms(float dt);
+    bool gateFsmCollider(unsigned collider,bool& enabled)const;
+    bool roomFsmCollider(unsigned collider)const{return std::binary_search(roomFsmColliders_.begin(),roomFsmColliders_.end(),collider);}
+    std::vector<unsigned> roomFsmColliders_;
     WatcherProgress watcherProgress_{};
     BrokenVesselProgress brokenProgress_{};
     unsigned nailSmithUpgrades_=0;

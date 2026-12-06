@@ -8,10 +8,15 @@
 #include <vector>
 
 namespace hkpsp {
+// Simulation stamps for frame timing (2026-12-03). Only the PSP backend sets frameClock; host runs leave it null.
+inline unsigned (*frameClock)()=nullptr;
+inline unsigned simulationStartUs=0,simulationEndUs=0;
+// Route report (2026-12-05): clock before and after each pass submit, for a per-pass split of late frames.
+inline unsigned passPreUs[16]{},passPostUs[16]{},passCount=0;
 struct DrawList;
 struct Texture;
 // Capture-only fixed pose: no route input; settle scene timers before capture.
-struct RenderPose { float heroX=0,heroY=0,cameraX=0,cameraY=0; };
+struct RenderPose { float heroX=0,heroY=0,cameraX=0,cameraY=0; bool mortal=false; };
 // Position map from docs/psp/controls.md; Select/Start are UI actions outside Input.
 enum class Button { Cross, Square, Circle, Triangle, R, L, SelectTap, SelectHold, Start };
 struct ButtonBinding { Button button; const char* switchButton; const char* action; std::uint16_t simulation; };
@@ -51,6 +56,8 @@ public:
     // Memory-only replays keep the shipped audio queues and omit log buffers.
     virtual bool audioDiagnostics()const{return true;}
     virtual const RenderPose* renderPose()const{return nullptr;}
+    // look-pose.cfg with "start": the hero starts a normal test run at the pose (invulnerable), e.g. beside a Geo Rock.
+    virtual const RenderPose* startPose()const{return nullptr;}
     virtual void beginFrame()=0;
     virtual void submit(const DrawList& list)=0;
     virtual bool presentMonomonMovie(){return true;}

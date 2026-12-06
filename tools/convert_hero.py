@@ -29,7 +29,9 @@ CORE = ['Idle', 'Enter', 'Exit Door To Idle', 'Sit', 'Sit Idle', 'Get Off', 'Idl
         'Collect Normal 1', 'Collect Normal 2', 'Super Hard Land', 'Collect Normal 3', 'Wake Up Ground', 'Hazard Respawn',
         'Death', 'Death Head Normal', 'Death Head Cracked',
         'Surface In', 'Surface InToIdle', 'Surface InToSwim', 'Surface Idle', 'Surface Swim',
-        'Fireball1 Cast', 'Fireball2 Cast']
+        'Fireball1 Cast', 'Fireball2 Cast',
+        # Room FSM hero clips: Crossroads_ShamanTemple Check Fall (spell cutscene: lying, then getting up).
+        'Prostrate', 'Prostrate Rise']
 
 
 def decode_sprite(atlas, sprite):

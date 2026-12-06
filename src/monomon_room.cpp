@@ -31,6 +31,7 @@ bool MonomonRoom::enter(const char* root,const char* scene,const NailBank& nails
         // A save can land after the flag commits but before the room returns.
         // Resume that return immediately instead of replaying the mask sequence.
         if(data.get("maskBrokenMonomon"))timer_=d::maskShakePause+d::maskShake+d::maskFade;
+        ++maskEnters_;maskEnterTimer_=timer_;
         return true;
     }
     char path[300];std::snprintf(path,sizeof(path),"%s/monomon-%s-art.bin",root,archive_?"archive":"guardian");

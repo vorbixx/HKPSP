@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 
 #include "geo_visual.hpp"
 #include <array>
@@ -33,8 +34,8 @@ struct HealthCocoonFxConfig {
 class HealthCocoonFx {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=61;
-    static constexpr unsigned particleCapacity=60;
+    static constexpr unsigned particleCapacity=pools::cocoonParticles;
+    static constexpr unsigned capacity=particleCapacity+1; // the particles plus the cap
 
     bool bind(const AnimationBank&,const char* spatterClip,const char* globClip,
               const char* capClip,

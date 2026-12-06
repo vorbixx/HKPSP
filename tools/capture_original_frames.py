@@ -3,6 +3,7 @@ import converted_files  # Install hardlink copy-on-write before asset writes.
 import argparse
 import csv
 import json
+import os
 import math
 import re
 import shutil
@@ -17,8 +18,8 @@ from extract_scenes import SCENES
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCES = ROOT / '_private/research/reference-frames'
-# Worktrees share research, while converted stays local to each checkout.
-LAPTOP_REFERENCES = (ROOT / '_private/research').resolve().parent / 'laptop-reference-frames'
+# Optional extra root for reference captures (HKPSP_EXTRA_REFERENCES); converted stays local to each checkout.
+EXTRA_REFERENCES = Path(os.environ['HKPSP_EXTRA_REFERENCES']) if os.environ.get('HKPSP_EXTRA_REFERENCES') else None
 ROOM_VIEW_SCENE_ASSETS = {'Room_Town_Stag_Station': 9,
                           'Town': 7,
                           'Room_shop': 17,
@@ -66,11 +67,11 @@ POSTPROCESS_VARIANTS = ('rerender-normal', 'bloom-off', 'bloom-off-uncorrected',
 SCENE_VARIANTS = tuple('raw-no-' + kind for kind in ('owner', 'dust', 'flash', 'debris'))
 
 
-def room_view_output_allowed(references, converted, swim_private, *, active_swim=False, laptop_root=None):
+def room_view_output_allowed(references, converted, swim_private, *, active_swim=False, extra_root=None):
     """Keep reference captures in the explicitly designated private roots."""
     return (references.is_relative_to(converted)
             or (active_swim and references == swim_private/'references')
-            or (laptop_root is not None and references.is_relative_to(laptop_root.resolve())))
+            or (extra_root is not None and references.is_relative_to(extra_root.resolve())))
 
 
 def validate_vignette_scale(scale, name, expected):
@@ -513,9 +514,9 @@ def capture_room_view(args):
     references = references.resolve()
     swim_private = (ROOT/'_private/minimum-abilities').resolve()
     allowed_output = room_view_output_allowed(references, converted, swim_private,
-                                              active_swim=active_swim, laptop_root=LAPTOP_REFERENCES)
+                                              active_swim=active_swim, extra_root=EXTRA_REFERENCES)
     if not allowed_output:
-        raise ValueError('Room-view outputs must remain in private converted data, laptop reference frames or the surface-swim task directory')
+        raise ValueError('Room-view outputs must remain in private converted data, the extra reference root or the surface-swim task directory')
     output = (references/args.name).resolve()
     if output == references or not output.is_relative_to(references) or output.exists():
         raise ValueError('Capture name must select a fresh room-reference directory')
@@ -750,7 +751,7 @@ def drop_player_copy(player):
 
     probe_unity_physics.run copies the selected game data, MonoBleedingEdge and a patched Managed
     afresh on every run (no reuse, no hard links), so the copy is dead weight once the run exits.
-    2026-11-01: per-run player roots left ~800 MB each; one laptop task held 10.6 GB and the drive
+    2026-11-01: per-run player roots left ~800 MB each; one test-PC task held 10.6 GB and the drive
     reached 0 GB free."""
     for name in ('hollow_knight_Data', 'MonoBleedingEdge', 'patcher'):
         shutil.rmtree(player / name, ignore_errors=True)
@@ -786,11 +787,9 @@ def capture(args):
     if postprocess_controls and (args.effect_layers or args.effect_geometry):
         raise ValueError('--postprocess-controls cannot be combined with --effect-layers/--effect-geometry')
     references = (getattr(args, 'output_root', None) or REFERENCES).resolve()
-    allowed_reference_roots = ((ROOT/'_private/converted').resolve(),
-                               (ROOT/'_private/laptop-reference-frames').resolve(),
-                               Path('C:/Projects/HK3DS/_private/laptop-reference-frames').resolve())
+    allowed_reference_roots = ((ROOT/'_private/converted').resolve(),) + ((EXTRA_REFERENCES.resolve(),) if EXTRA_REFERENCES else ())
     if references != REFERENCES.resolve() and not any(references.is_relative_to(root) for root in allowed_reference_roots):
-        raise ValueError('Alternate reference output must remain in private converted data or laptop-reference-frames')
+        raise ValueError('Alternate reference output must remain in private converted data or HKPSP_EXTRA_REFERENCES')
     output = (references / args.name).resolve()
     if output == references or not output.is_relative_to(references) or output.exists():
         raise ValueError('Capture name must select a fresh directory within reference-frames')

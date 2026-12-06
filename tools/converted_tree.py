@@ -156,9 +156,20 @@ def _prepare(source: Path, destination: Path) -> dict:
             current = Path(current)
             relative = current.relative_to(source)
             (stage / relative).mkdir(exist_ok=True)
-            for name in directories + files:
+            for name in list(directories) + files:
                 entry = current / name
                 if entry.is_symlink() or (hasattr(entry, 'is_junction') and entry.is_junction()):
+                    # A directory junction to read-only input outside the tree (2026-12-01:
+                    # research-input/hollow_knight_Data -> the original game data) is shared as
+                    # the same junction; converters never write through it.
+                    target = entry.resolve()
+                    if (name in directories and os.name == 'nt' and target.is_dir()
+                            and not target.is_relative_to(source)):
+                        import _winapi
+                        _winapi.CreateJunction(str(target), str(stage / relative / name))
+                        directories.remove(name)
+                        result['junctions'] = result.get('junctions', 0) + 1
+                        continue
                     raise ValueError(f'Converted trees must not contain reparse points: {entry}')
             for name in files:
                 entry = current / name

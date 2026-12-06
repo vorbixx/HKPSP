@@ -21,6 +21,10 @@ $output = @{ 'game' = 'psp/EBOOT.PBP'; 'perf' = 'build/psp/EBOOT-PERF.PBP'; 'per
     'game-prx' = 'psp/hkpsp.prx'; 'perf-prx' = 'build/psp/hkpsp-perf.prx'; 'gpu-prx' = 'build/psp/hkpsp-gpu.prx' }[$variant]
 $stampDir = Join-Path $repo 'build/psp/stamps'; New-Item -ItemType Directory -Force $stampDir | Out-Null
 $stampFile = Join-Path $stampDir "$variant.txt"
+# make does not track CFLAGS: objects built with other flags (2026-12-03: SIM_TRACE=1 into game-prx)
+# survive a later build. When the flags differ from the last build of this variant, rebuild everything.
+$flagsFile = Join-Path $stampDir "$variant.flags"
+$flagText = ($Flags | Sort-Object) -join ' '
 $logDir = Join-Path $repo 'build/psp/logs'; New-Item -ItemType Directory -Force $logDir | Out-Null
 
 function Get-InputStamp {
@@ -53,11 +57,17 @@ try {
     $wrapper = Join-Path $repo 'tools/psp/wsl-make.sh'
     $wslWrapper = '/mnt/' + $wrapper.Substring(0, 1).ToLower() + ($wrapper.Substring(2) -replace '\\', '/')
     $log = Join-Path $logDir "make-$variant.log"
-    & wsl -d Ubuntu-24.04 -- bash $wslWrapper psp @Flags *> $log
+    $makeArgs = @($Flags)
+    # An empty flags file (default variant, no flags) makes Get-Content -Raw return nothing, and .Trim() on it threw (2026-12-05): read it as text.
+    $previousFlags = if (Test-Path -LiteralPath $flagsFile) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $flagsFile).Path).Trim() } else { $null }
+    if ($previousFlags -ne $flagText) { $makeArgs = @('-B') + $makeArgs }
+    Remove-Item -LiteralPath $flagsFile -ErrorAction SilentlyContinue
+    & wsl -d Ubuntu-24.04 -- bash $wslWrapper psp @makeArgs *> $log
     $code = $LASTEXITCODE
     if ($code -ne 0) { Get-Content -LiteralPath $log -Tail 30; throw "PSP make $variant failed: $code (log $log)" }
     if (-not (Test-Path -LiteralPath $outPath)) { throw "PSP make ${variant}: missing output $output" }
     # Inputs changed during the build -> do not record a stamp that does not match the output.
     if ((Get-InputStamp) -eq $stamp) { Set-Content -LiteralPath $stampFile -Value $stamp -NoNewline }
+    Set-Content -LiteralPath $flagsFile -Value $flagText -NoNewline
     "make ${variant}: built"
 } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }

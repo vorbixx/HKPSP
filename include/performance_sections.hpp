@@ -21,7 +21,9 @@ enum class PerformanceSection : unsigned {
     CpuBackground, CpuBehindHero, CpuActors, CpuForeground, CpuPresent, CpuHud, CpuKick,
     GpuKickWait, SimHero, SimEnemies, SimFlow, SimParticles,
     SimSchedule, SimPhysicsCallbacks, SimContacts, SimCombat, SimSnapshot,
-    SimWorld, SimInteractions, SimSession, SimObserve, Count
+    SimWorld, SimInteractions, SimSession, SimObserve,
+    // 2026-11-29 PSP-1000: sim_contacts was 2.1 ms; these split it (exclusive, nested in SimContacts).
+    SimShade, SimSpirits, SimGeoContact, SimEnemyContacts, Count
 };
 inline constexpr unsigned performanceSectionCount=unsigned(PerformanceSection::Count);
 inline constexpr unsigned gpuProfileStride=8;
@@ -40,7 +42,8 @@ inline constexpr const char* performanceSectionNames[]={
     "cpu_present_ms", "cpu_hud_ms", "cpu_kick_ms", "gpu_kick_wait_ms",
     "sim_hero_ms", "sim_enemies_ms", "sim_flow_ms", "sim_particles_ms",
     "sim_schedule_ms", "sim_physics_callbacks_ms", "sim_contacts_ms", "sim_combat_ms",
-    "sim_snapshot_ms", "sim_world_ms", "sim_interactions_ms", "sim_session_ms", "sim_observe_ms"
+    "sim_snapshot_ms", "sim_world_ms", "sim_interactions_ms", "sim_session_ms", "sim_observe_ms",
+    "sim_shade_ms", "sim_spirits_ms", "sim_geo_contact_ms", "sim_enemy_contacts_ms"
 };
 enum class SimulationWork : unsigned { Bodies, ColliderVisits, CombatTests, DecorTests, DecorParticles, AmbientSlots, DecorEmissionSlots, DecorTerrainTests, DecorTerrainQueries, Count };
 struct PerformanceObservation {

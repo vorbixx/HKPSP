@@ -67,10 +67,10 @@ struct CharmInventory {
         c.gatheringSwarm=wears(1);c.compass=wears(2);c.grubsong=wears(3);c.stalwart=wears(4);
         c.baldurShell=wears(5);c.fury=wears(6);c.quickFocus=wears(7);c.thorns=wears(12);
         c.steadyBody=wears(14);c.longnail=wears(18);c.shamanStone=wears(19);c.soulCatcher=wears(20);
-        c.glowingWomb=wears(22);c.overcharmed=overcharmed();
-        if(c.lifebloodHeart!=wears(8)){
-            h.vitals.blueHealth=std::max(0,h.vitals.blueHealth+(wears(8)?2:-2));c.lifebloodHeart=wears(8);
-        }
+        c.glowingWomb=wears(22);c.defendersCrest=wears(10);c.overcharmed=overcharmed();
+        // HeroController.CharmUpdate ends in PlayerData.UpdateBlueHealth: blue masks are set from the charms
+        // (Lifeblood Heart 2), not added to, so Lifeblood Cocoon masks do not survive a charm change.
+        if(c.lifebloodHeart!=wears(8)){c.lifebloodHeart=wears(8);h.vitals.blueHealth=charmBlueHealth(c);}
     }
 };
 struct CharmsPage {

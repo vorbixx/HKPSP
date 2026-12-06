@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "presentation.hpp"
 #include "uumuu_blood_data.hpp"
 #include <array>
@@ -11,7 +12,7 @@ namespace hk3ds {
 class UumuuBlood {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=512;
+    static constexpr unsigned capacity=pools::uumuuBlood;
     struct Particle {
         Vec2 position{},velocity{};
         PresentationPosition presentation;

@@ -72,6 +72,29 @@ def room_scenes():
     return sorted(set(SCENES) | set(saved_scenes(ROOT / RESEARCH / "crossroads-scenes")))
 
 
+def scene_command(scene):
+    """(converter script, its arguments) the build converts one room with; tools/psp/promote_room_fsms.py uses the
+    same so a promoted room is converted exactly like the full build converts it."""
+    converter = 'convert_greenpath_scenes' if scene in GREENPATH_SCENES else 'convert_scenes'
+    scene_args = ('--scene', scene)
+    if scene.startswith(('Fungus2_', 'Fungus3_')):
+        scene_args += ('--texture-scale', '1')
+    respawn_sources = ('_private/minimum-obstacles/respawn-markers/' + scene
+                       if scene in ('Crossroads_11_alt', 'Fungus1_01', 'Fungus1_02', 'Fungus1_03', 'Fungus1_04', 'Fungus1_06', 'Fungus1_07', 'Fungus1_17') else None)
+    if scene == 'Crossroads_16':
+        respawn_sources = '_private/converted-psp/route-scenes-source/Crossroads_16-markers'
+    if respawn_sources:
+        scene_args += ('--obstacle-sources', respawn_sources)
+    if scene in DEEPNEST_SCENES or scene == 'Fungus3_archive_02':
+        scene_args += ('--full-scale',)
+    if converter == 'convert_scenes':
+        scene_args += ('--source', scene_source(scene).as_posix(), '--supported-scenes')
+    elif Path(scene_source(scene)).as_posix() != '_private/research/crossroads-scenes/' + scene:
+        # A Greenpath/Cliffs room filled into a private copy (tools/fill_room_export.py, tools/eastern_rooms.py).
+        scene_args += ('--source', scene_source(scene).as_posix())
+    return converter, scene_args
+
+
 def rules(*, actor_scenes=None, scene_filter=None):
     from convert_hud import geo_font_source
     from convert_lighting import LIGHTING_INPUTS
@@ -102,6 +125,18 @@ def rules(*, actor_scenes=None, scene_filter=None):
                             (CONVERTED+'route-tolls/'+stem+'-page-0.png',
                              CONVERTED+'route-tolls/'+stem+'-source.json',
                              ROMFS+'/'+stem+'-art.bin',ROMFS+'/'+stem+'-page-0.t3x'))))
+    # The Knight's own FSMs the game runs (Baldur Shell, Thorns), from the Knight prefab export
+    # (tools/export_knight_fsms.py).
+    graph.append(Rule('knight-fsms', (command('psp/export_knight_fsms_table'),),
+                      ('_private/knight-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
+                       'tools/psp/export_gate_fsms.py'),
+                      (ROMFS + '/knight-fsms.bin', ROMFS + '/knight-objects.bin')))
+    # The global FSMs the game runs (CameraParent / CameraShake), from the global prefab export
+    # (tools/export_global_fsms.py).
+    graph.append(Rule('global-fsms', (command('psp/export_global_fsms_table'),),
+                      ('_private/global-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
+                       'tools/psp/export_global_fsms_table.py'),
+                      (ROMFS + '/global-fsms.bin', ROMFS + '/global-objects.bin')))
     graph.append(Rule('greenpath-tolls', (command('convert_greenpath_tolls'),),
                       tuple('_private/original/Hollow Knight/hollow_knight_Data/' + name
                             for name in ('level158', 'resources.assets', 'sharedassets9.assets',
@@ -160,9 +195,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
     scenes = catalog_scenes if scene_filter is None else [scene for scene in catalog_scenes if scene in scene_filter]
     for scene in scenes:
         target = ROMFS + '/scenes/' + scene + '/'
-        scale = ('--texture-scale', '1') if scene.startswith(('Fungus2_', 'Fungus3_')) else ()
-        converter = 'convert_greenpath_scenes' if scene in GREENPATH_SCENES else 'convert_scenes'
-        room_outputs = ('scene*.bin', 'activation.bin', 'battle-gates.bin', 'rest.bin', 'stag.bin', 'doors.bin', 'breakables.bin',
+        converter, scene_args = scene_command(scene)
+        room_outputs = ('scene*.bin', 'activation.bin', 'battle-gates.bin', 'battle-gate-fsms.bin', 'rest.bin', 'stag.bin', 'doors.bin', 'breakables.bin',
                         'greenpath-enemies.bin', 'tutorial*.bin', 'terrain-motion.bin', 'terrain-walls.bin', 'terrain-levers.bin', 'room-*')
         room_outputs += ('gate-inputs.bin', 'world-obstacles.bin')
         if scene == 'Crossroads_03':
@@ -185,17 +219,6 @@ def rules(*, actor_scenes=None, scene_filter=None):
             room_outputs += ('boss-room.bin',)
         if scene == 'Fungus2_15':
             room_outputs += ('ambient-particles.bin',)
-        scene_args = ('--scene', scene) + scale
-        respawn_sources = ('_private/minimum-obstacles/respawn-markers/' + scene
-                           if scene in ('Crossroads_11_alt', 'Fungus1_01', 'Fungus1_02', 'Fungus1_03', 'Fungus1_04', 'Fungus1_06', 'Fungus1_07', 'Fungus1_17') else None)
-        if scene == 'Crossroads_16':
-            respawn_sources = '_private/converted-psp/route-scenes-source/Crossroads_16-markers'
-        if respawn_sources:
-            scene_args += ('--obstacle-sources', respawn_sources)
-        if scene in DEEPNEST_SCENES or scene == 'Fungus3_archive_02':
-            scene_args += ('--full-scale',)
-        if converter == 'convert_scenes':
-            scene_args += ('--source', scene_source(scene).as_posix(), '--supported-scenes')
         particles = particle_source(ROOT / scene_source(scene) / 'visuals')
         # Scoped graphs still declare resident actor inputs for access auditing.
         if actor_scenes is None or scene in actor_scenes:
@@ -240,11 +263,20 @@ def rules(*, actor_scenes=None, scene_filter=None):
         scene_args += ('--terrain-stage', stage)
         scene_commands = (command(converter, *scene_args),)
         scene_inputs += (stage, TEX3DS, 'include/render_memory.hpp', 'include/graphics_profile.hpp')
+        respawn_sources = scene_args[scene_args.index("--obstacle-sources") + 1] if "--obstacle-sources" in scene_args else None
         if respawn_sources:
             scene_inputs += (respawn_sources,)
         if scene.startswith('Fungus1_'):
             scene_inputs += tuple(ROMFS + '/' + name + '.bin' for name in (
                 'wind-green_path_atmos_loop', 'music-greenpath-bass', 'music-greenpath-main'))
+        # convert_scenes writes battle-gate-fsms.bin with the public HK3DS FSM decoder (Crossroads_10 and
+        # the Shaman temple Bone Gate); the access audit needs these tools declared.
+        scene_inputs += ('tools/psp/export_gate_fsms.py', 'tools/psp/compile_fsm_table.py',
+                         'tools/psp/export_room_fsms.py', 'tools/psp/export_room_objects.py',
+                         # The room FSM audit reads the action types the PSP FSM runtime supports.
+                         'include/fsm_table.hpp', 'include/scene_gate_fsms.hpp')
+        if scene == 'Crossroads_ShamanTemple':
+            scene_inputs += ('_private/fsm-templates',)
         scene_inputs += ( 'tools/breakable_hierarchy.py',
                          'tools/room_breakable_effects.py', 'tools/room_breakable_fling.py',
                          'tools/room_breakable_audio.py', 'tools/convert_decor_effects.py')

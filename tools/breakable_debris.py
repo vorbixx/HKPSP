@@ -27,10 +27,16 @@ def launch(data, kind):
 
 def compile_debris(data, kind, inventory, read, resolve, project):
     pieces, unresolved = [], []
+    seen = set()
     for ref in data.get('debrisParts' if kind == 'Breakable' else 'flingDebris', []):
         root = resolve(None, ref)
         if root is None:
             continue  # Null entries are skipped by the source activation loop.
+        # A part listed twice (Hive_01 Hive_Break_02 (1): Fossil Chunk (2) twice) is one GameObject: the source loop
+        # activates and flings it again, so it stays one body; a second piece would own the same renderers.
+        if root in seen:
+            continue
+        seen.add(root)
         rows = inventory.get(root, [])
         parts = components(rows, root)
         renderers = [row for rr in inventory.values() for row in rr

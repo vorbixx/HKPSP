@@ -25,7 +25,8 @@ ADMITTED = {scene: B2_CANDIDATES[scene] for scene in (
 
 def scene_source(scene):
     """Use the complete canonical export for room artwork and dependencies."""
-    if scene == 'Dream_Nailcollection':
+    # Dream rooms exported by tools/psp/regen_dream_scenes.py (room_packages.DREAM_SCENES).
+    if scene in ('Dream_Nailcollection', 'Dream_Guardian_Hegemol', 'Dream_Guardian_Lurien'):
         return Path('_private/converted-psp/route-scenes-source') / scene
     # Targeted gate recovery stages a complete room without mutating the shared
     # source export. All converters and validation use this same ownership map.
@@ -36,6 +37,51 @@ def scene_source(scene):
         'Fungus2_14': 'mantis-14-room',
         'Fungus2_15': 'mantis-15-room',
         'Fungus2_18': 'mantis-18-room',
+        'Crossroads_ShamanTemple': 'shaman-gate-room',
+        # Room FSM rooms whose source this checkout supplements (inactive sprites): a private copy, so the
+        # shared research export stays untouched.
+        'Crossroads_14': 'crossroads-14-room',
+        'Fungus2_05': 'fungus2-05-room',
+        'Crossroads_42': 'crossroads-42-room',
+        # Room_shop: the shared export lacks the door's Prompt Marker and 12 other child Transforms; the private
+        # copy fills them from the original level17.
+        'Room_shop': 'room-shop-room',
+        # Mines_28: same gap (door Prompt Marker); tools/fill_room_export.py Mines_28 level267 mines-28-room.
+        'Mines_28': 'mines-28-room',
+        # Cliffs_02: 130 child Transforms missing from the shared export (terrain level231-5616 first, 2026-12-05);
+        # tools/fill_room_export.py Cliffs_02 level231 cliffs-02-room.
+        'Cliffs_02': 'cliffs-02-room',
+        # Deepnest_East_14: missing child Transforms (terrain level318-4200, 2026-12-05);
+        # tools/fill_room_export.py Deepnest_East_14 level318 deepnest-east-14-room.
+        'Deepnest_East_14': 'deepnest-east-14-room',
+        # Fungus1_15 / Fungus1_26: missing child Transforms (2026-12-05); tools/fill_room_export.py (level144, level154).
+        'Fungus1_15': 'fungus1-15-room',
+        'Fungus1_26': 'fungus1-26-room',
+        'Fungus1_34': 'fungus1-34-room',  # same gap, level160
+        'Fungus3_44': 'fungus3-44-room',  # missing child Transforms (2026-12-05), fill_room_export.py
+        'Fungus3_48': 'fungus3-48-room',
+        'RestingGrounds_12': 'restinggrounds-12-room',  # missing child Transforms (2026-12-05)
+        'Room_Bretta': 'room-bretta-room',
+        'Room_Bretta_Basement': 'room-bretta-basement-room',
+        'Room_Sly_Storeroom': 'room-sly-storeroom-room',  # missing child Transforms (2026-12-05)
+        'Ruins1_04': 'ruins1-04-room',
+        # Deepnest_10: missing child Transforms; tools/fill_room_export.py Deepnest_10 level282 deepnest-10-room.
+        'Deepnest_10': 'deepnest-10-room',
+        # Fungus2_04: private copy for its spawn-prefab supplement (Shroom Turret Spore Bomb).
+        'Fungus2_04': 'fungus2-04-room',
+        # Fungus3_47: missing child Transforms; tools/fill_room_export.py Fungus3_47 level223 fungus3-47-room.
+        'Fungus3_47': 'fungus3-47-room',
+        # Crossroads_04: missing child Transforms; tools/fill_room_export.py Crossroads_04 level40 crossroads-04-room.
+        'Crossroads_04': 'crossroads-04-room',
+        # Crossroads_01: missing child Transforms; tools/fill_room_export.py Crossroads_01 level37 crossroads-01-room.
+        'Crossroads_01': 'crossroads-01-room',
+        # Deepnest_39 / Ruins2_04: missing child Transforms; tools/fill_room_export.py <Scene> level297|level116 <name>.
+        'Deepnest_39': 'deepnest-39-room',
+        'Ruins2_04': 'ruins2-04-room',
+        # Waterways_07: missing child Transforms; tools/fill_room_export.py Waterways_07 level357 waterways-07-room.
+        'Waterways_07': 'waterways-07-room',
+        # Town: 1754 missing child Transforms (terrain level7-2327...); tools/fill_room_export.py Town level7 town-room.
+        'Town': 'town-room',
     }
     if scene in obstacle_rooms:
         return Path('_private/minimum-obstacles') / obstacle_rooms[scene]

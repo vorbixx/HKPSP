@@ -2,6 +2,7 @@
 #ifdef __PSP__
 #include "../include/test_mode.hpp"
 #include "../include/platform.hpp"
+#include "decor_terrain.hpp"
 #include "draw_list.hpp"
 #include "room_ge.hpp"
 #include "room_ge_trace.hpp"
@@ -18,6 +19,7 @@
 #include <pspctrl.h>
 #pragma GCC diagnostic pop
 #include <pspdisplay.h>
+#include <pspintrman.h>
 #include <pspge.h>
 #include <pspgu.h>
 #include <pspiofilemgr.h>
@@ -78,6 +80,14 @@ struct Vertex {float u,v;unsigned color;float x,y,z;};
 // Vertex bytes count final GU payload writes, including material repeat passes.
 #if defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)
 bool emittingRoom=false,directRoom=false,pendingRoom=false;
+#endif
+#if !defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_DIAG) && !defined(HKPSP_NO_ASYNC_FLIP)
+// Asynchronous flip (King's Pass perf, user 2026-12-05 option 1): the CPU queues a finished frame and goes on
+// with the next one; the vblank interrupt shows it once the GE has finished it and two vblanks have passed
+// since the previous flip (the same 30 fps pacing as beforeFlip). Only one frame is ever pending.
+#define HKPSP_ASYNC_FLIP 1
+volatile unsigned asyncPendingToken=0,asyncFlipVcount=0;
+volatile std::uintptr_t asyncPendingAddr=0;
 #endif
 bool roomEmission(){
 #ifdef HKPSP_GPU_ATTRIB
@@ -146,7 +156,7 @@ unsigned color(const Quad& q,bool premultiply){
     unsigned packed=0;
     for(unsigned c=0;c<4;++c){
         const float value=q.rgba[c]*(premultiply&&c<3?q.rgba[3]:1.f)*(c<3&&q.whiteFlash>0?q.whiteFlash:1.f);
-        packed|=static_cast<unsigned>(std::clamp(std::lround(value*255),0l,255l))<<(8*c);
+        packed|=unsigned(lookByte(value))<<(8*c);
     }
     return packed;
 }
@@ -431,7 +441,7 @@ class Psp final:public Platform {
     std::array<LinearKey,16> linearKeys{};
     unsigned nextLinear=0;
     unsigned usedLinear=0;
-    bool fixedPose=false,gradeReady=false;
+    bool fixedPose=false,gradeReady=false,startPose_=false;
     std::unique_ptr<FILE,decltype(&std::fclose)> monomonStream{nullptr,&std::fclose};
     Buffer monomonPixels;
     unsigned monomonFrame=0;
@@ -439,6 +449,17 @@ class Psp final:public Platform {
     bool useRoomGe=false;
     RenderPose pose;
     FILE* metrics=nullptr;
+    // Test runs: per-frame CPU work (previous flip -> GE sync), GE wait and vblanks per frame (frame-time.csv).
+    FILE* frameTimes=nullptr;unsigned frameMark=0,frameSyncUs=0;
+    // Per-scene frame pacing for every run, including capture_interval=0 routes (2026-12-03: the console
+    // route had no timing). Static, no heap or I/O while running; written to frame-summary.txt at exit.
+    struct SceneTiming {char scene[40];unsigned frames,vblanks[5],workMax,syncMax;unsigned long long workSum;};
+    std::array<SceneTiming,64> sceneTiming{};unsigned sceneTimings=0;
+    // Per-frame work (0.1 ms units) for the first 4096 frames (King's Pass is 3303). 2026-12-03: at 16384 frames
+    // these static arrays took ~370 KB of heap, the page pool lost two slots and King's Pass reloaded pages.
+    std::array<std::uint16_t,4096> frameWork{},framePre{},frameSim{},frameDecor{},frameMove{},frameMoves{},frameQuery{},frameSeparate{},frameDoorMoves{},frameUpload{},frameClip{},frameFlipWait{},frameQueueWait{},frameSubmitSpan{},framePageWait{},framePageWaits{},framePageLoads{},framePageIo{};
+    unsigned submitUploadUs=0,submitClipUs=0,flipWaitUs=0,endFrameStart=0;
+    unsigned passBuild[2][16]{},passEmit[2][16]{},passTail[2]{},passFrames[2]{},passMax=0;unsigned firstSubmit=0;std::array<std::uint8_t,4096> frameVblanks{};unsigned frameLogged=0;
     FILE* pageMetrics=nullptr;
     FILE* roomTraceFile=nullptr;
     RoomGeTrace roomTrace;
@@ -482,6 +503,9 @@ class Psp final:public Platform {
         if(scene==drawOffset)spare=reinterpret_cast<void*>(sceGeEdramGetSize()-bufferBytes);
 #endif
         (void)gradeVram();
+        // The scratch is the back display buffer: with a queued flip it may still be on screen. Writing it
+        // early showed black boxes around the Tutorial_01 butterflies (LinearDodge) on 2026-12-05.
+        if(spare==drawOffset)waitFlip();
         auto* vram=static_cast<unsigned char*>(sceGeEdramGetAddr());
         auto* source=vram+reinterpret_cast<std::uintptr_t>(scene);
         auto* target=vram+reinterpret_cast<std::uintptr_t>(spare);
@@ -726,6 +750,8 @@ public:
 #endif
     Psp(unsigned count,unsigned interval,bool menus):frames(count),every(interval),interactiveMenus(menus){
         if(!uiReplay().empty())interactiveMenus=true;
+        frameClock=+[]()->unsigned{return sceKernelGetSystemTimeLow();};
+        hk3ds::decorTerrain::clock=frameClock;
 #if !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_ROOM_GE_OFF)
         // Stage-2 opt-in; read once before RoomIndex builds either geometry mode.
         SceIoStat ge{};
@@ -748,12 +774,15 @@ public:
 #ifndef HKPSP_PERF
         // Capture-only counterpart of host --pose; absent in ordinary play.
         if(frames)if(auto* f=std::fopen("ms0:/PSP/GAME/HKPSP/data/look-pose.cfg","rb")){
-            char extra[2]{};
-            const int fields=std::fscanf(f,"hero=%f,%f camera=%f,%f %1s",&pose.heroX,&pose.heroY,&pose.cameraX,&pose.cameraY,extra);
+            char word[8]{};
+            const int fields=std::fscanf(f,"hero=%f,%f camera=%f,%f %7s",&pose.heroX,&pose.heroY,&pose.cameraX,&pose.cameraY,word);
             std::fclose(f);
-            if(fields!=4||!std::isfinite(pose.heroX)||!std::isfinite(pose.heroY)||
+            // "mortal": a start pose where the hero can take damage (charm checks against live enemies).
+            const bool start=fields==5&&(!std::strcmp(word,"start")||!std::strcmp(word,"mortal"));
+            pose.mortal=fields==5&&!std::strcmp(word,"mortal");
+            if((fields!=4&&!start)||!std::isfinite(pose.heroX)||!std::isfinite(pose.heroY)||
                !std::isfinite(pose.cameraX)||!std::isfinite(pose.cameraY))throw std::runtime_error("Invalid look-pose.cfg");
-            fixedPose=true;
+            (start?startPose_:fixedPose)=true;
         }
 #endif
         updateGradePalettes(paletteGrade);
@@ -787,6 +816,8 @@ public:
             metrics=output("metrics.csv");
             std::fprintf(metrics,"frame,hero_x,hero_y,draws,quads,camera_x,camera_y,control_steps,velocity_x,velocity_y,actor,phase,health,soul,geo,scene,simulation_x,simulation_y,ability_phase,transition_fade\n");
             pageMetrics=output("page-residency.csv");
+            frameTimes=output("frame-time.csv");
+            std::fprintf(frameTimes,"frame,scene,work_us,ge_wait_us,vblanks\n");
             SceIoStat trace{};
             if(sceIoGetstat("ms0:/PSP/GAME/HKPSP/data/room-ge-parity.cfg",&trace)>=0){
                 roomTraceFile=output("room-ge-parity.csv");
@@ -826,8 +857,62 @@ public:
         stateCommand(sceGuSetMatrix,GU_PROJECTION,&projection);
         sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuDisplay(GU_TRUE);
         lastFlipVcount=static_cast<unsigned>(sceDisplayGetVcount());
+#ifdef HKPSP_ASYNC_FLIP
+        asyncFlipVcount=lastFlipVcount;asyncPendingToken=0;
+        asyncInstalled=true;
+#endif
     }
-    ~Psp()override{if(metrics)std::fclose(metrics);if(pageMetrics)std::fclose(pageMetrics);if(roomTraceFile)std::fclose(roomTraceFile);sceGuTerm();}
+    bool asyncInstalled=false;unsigned asyncToken=0;
+    // The buffer about to be drawn may still be on screen until the queued flip happens.
+    // untilShown=false only queues the flip (frame start); writers of the old display buffer wait until shown.
+    void waitFlip(bool untilShown=true){
+        (void)untilShown; // builds without HKPSP_ASYNC_FLIP (perf) flip synchronously
+#ifdef HKPSP_ASYNC_FLIP
+        // Route report only: time blocked here (previous GE tail, vblank pacing, until-shown), not CPU work.
+        struct Timed {unsigned& sum;unsigned start=sceKernelGetSystemTimeLow();~Timed(){sum+=sceKernelGetSystemTimeLow()-start;}} timed{flipWaitUs};
+        // CPU flip of the queued frame at the next frame start (2026-12-05: the vblank-interrupt flip showed
+        // black boxes around the tutorial butterflies). The GE tail still overlaps the simulation in between.
+        // asyncFlipVcount: vcount at which the last frame became visible. A NEXTFRAME buffer set at vcount n is
+        // latched at n+1; keep two vblanks between frames (30 fps) without blocking when a frame is already late.
+        if(asyncPendingToken){
+            sceGuSync(0,0);
+            while(static_cast<int>(static_cast<unsigned>(sceDisplayGetVcount())+1-(asyncFlipVcount+2))<0)sceDisplayWaitVblankStart();
+            const unsigned now=static_cast<unsigned>(sceDisplayGetVcount());
+            sceDisplaySetFrameBuf(reinterpret_cast<void*>(asyncPendingAddr),stride,PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
+            asyncFlipVcount=now+1;asyncPendingToken=0;
+        }
+        if(untilShown)while(static_cast<int>(static_cast<unsigned>(sceDisplayGetVcount())-asyncFlipVcount)<0)sceDisplayWaitVblankStart();
+#endif
+    }
+    void writeFrameSummary(){
+        if(!sceneTimings)return;
+        const int fd=sceIoOpen((std::string(out)+"frame-summary.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
+        if(fd<0)return;
+        char line[320];int n=std::snprintf(line,sizeof line,"visit,scene,frames,v1,v2,v3,v4,v5plus,work_mean_us,work_max_us,ge_wait_max_us%c",10);
+        sceIoWrite(fd,line,n);
+        for(unsigned i=0;i<sceneTimings;++i){const auto& t=sceneTiming[i];
+            n=std::snprintf(line,sizeof line,"%u,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u%c",i,t.scene,t.frames,t.vblanks[0],t.vblanks[1],t.vblanks[2],
+                t.vblanks[3],t.vblanks[4],t.frames?unsigned(t.workSum/t.frames):0u,t.workMax,t.syncMax,10);
+            sceIoWrite(fd,line,n);}
+        sceIoClose(fd);
+        const int wfd=sceIoOpen((std::string(out)+"frame-work.csv").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
+        if(wfd<0)return;
+        n=std::snprintf(line,sizeof line,"frame,work_100us,vblanks,pre_submit_100us,sim_100us,decor_100us,decor_move_100us,decor_moves,decor_query_100us,decor_first_separate_100us,decor_door_moves,submit_upload_100us,submit_clip_100us,flip_wait_100us,queue_wait_100us,submit_span_100us,page_ge_wait_100us,page_ge_waits,page_loads,page_io_100us%c",10);sceIoWrite(wfd,line,n);
+        for(unsigned i=0;i<frameLogged;++i){n=std::snprintf(line,sizeof line,"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u%c",i,frameWork[i],frameVblanks[i],framePre[i],frameSim[i],frameDecor[i],frameMove[i],frameMoves[i],frameQuery[i],frameSeparate[i],frameDoorMoves[i],frameUpload[i],frameClip[i],frameFlipWait[i],frameQueueWait[i],frameSubmitSpan[i],framePageWait[i],framePageWaits[i],framePageLoads[i],framePageIo[i],10);sceIoWrite(wfd,line,n);}
+        sceIoClose(wfd);
+        const int pfd=sceIoOpen((std::string(out)+"pass-split.txt").c_str(),PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
+        if(pfd<0)return;
+        n=std::snprintf(line,sizeof line,"first_scene_frames fast=%u slow=%u (mean us)%cpass,fast_build,fast_emit,slow_build,slow_emit%c",passFrames[0],passFrames[1],10,10);sceIoWrite(pfd,line,n);
+        for(unsigned i=0;i<passMax;++i){n=std::snprintf(line,sizeof line,"%u,%u,%u,%u,%u%c",i,passFrames[0]?passBuild[0][i]/passFrames[0]:0u,
+            passFrames[0]?passEmit[0][i]/passFrames[0]:0u,passFrames[1]?passBuild[1][i]/passFrames[1]:0u,passFrames[1]?passEmit[1][i]/passFrames[1]:0u,10);sceIoWrite(pfd,line,n);}
+        n=std::snprintf(line,sizeof line,"tail,%u,0,%u,0%c",passFrames[0]?passTail[0]/passFrames[0]:0u,passFrames[1]?passTail[1]/passFrames[1]:0u,10);sceIoWrite(pfd,line,n);
+        sceIoClose(pfd);
+    }
+    ~Psp()override{
+#ifdef HKPSP_ASYNC_FLIP
+        if(asyncInstalled){waitFlip();asyncInstalled=false;}
+#endif
+        writeFrameSummary();if(metrics)std::fclose(metrics);if(frameTimes)std::fclose(frameTimes);if(pageMetrics)std::fclose(pageMetrics);if(roomTraceFile)std::fclose(roomTraceFile);sceGuTerm();}
     bool roomGeEnabled()const override{
 #if defined(HKPSP_PERF) && !defined(HKPSP_PERF_SWEEP) && !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_ROOM_GE_OFF)
         if(cpu::roomGeAB)return cpu::configIndex==1;
@@ -885,10 +970,20 @@ public:
         return "ms0:/PSP/GAME/HKPSP/data/"+name;
     }
     std::string sceneRoot()const override{return "ms0:/PSP/GAME/HKPSP/data";}
-    bool audioDiagnostics()const override{return every!=0;}
+    bool audioDiagnostics()const override{
+#ifdef HKPSP_PERF
+        // 2026-11-28 PSP-1000 run: the per-frame audio evidence logs are written from the game thread
+        // (4 KB buffers, ~5 KB/frame) and the timing build carried them by default. Timing runs now
+        // leave them off unless data/audio-diagnostics.cfg exists, so they match what players run.
+        SceIoStat st;if(sceIoGetstat("ms0:/PSP/GAME/HKPSP/data/audio-diagnostics.cfg",&st)<0)return false;
+#endif
+        return every!=0;
+    }
     std::string savePath()const override{
 #if !defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_DIAG)
-        if(!fixedPose&&(interactiveMenus||!frames||!every||captureRestoresSave))
+        // A fixed pose with restore=save renders the saved room at that pose (original-frame comparison of any room);
+        // without it a pose capture stays in King's Pass.
+        if((!fixedPose||captureRestoresSave)&&(interactiveMenus||!frames||!every||captureRestoresSave))
             return "ms0:/PSP/GAME/HKPSP/tutorial.sav";
 #endif
         return {};
@@ -927,60 +1022,99 @@ public:
         if(gpu::config().vram)residency.initialize(textures,pageSlotLimit);
         else
 #endif
-        residency.initialize(textures,pageSlotLimit,pageVram,vramSize-3*bufferBytes);
+        {
+            // Pool slots the heap can hold with room loads still fitting (PSP-1000: 24 MiB partition).
+            // User 2026-12-04: a PSP-2000/3000 may give textures more than the 16 MiB budget of 2026-11-21;
+            // a PSP-1000's smaller heap still limits its pool through largestFreeBlock.
+            const std::size_t free=memory_report::largestFreeBlock();
+            const unsigned heapBytes=free>pagePoolHeapReserve?unsigned(free-pagePoolHeapReserve):0u;
+            residency.initialize(textures,pageSlotLimit,pageVram,vramSize-3*bufferBytes,heapBytes);
+        }
     }
+    // Room-entry page fill (King's Pass PSP 2026-12-05: first use of shared-page-8, page-0/1,
+    // static-room-page-13 and shared-page-5 read 17-43 ms each mid-route, 5 frames at 20 fps).
+    // The pool (26 slots on PSP-2000/3000) holds nearly all of a room's ~29 pooled pages, so the
+    // manifest's pages are read into FREE slots and VRAM at the end of the room's first frame,
+    // which is already the loading frame. Nothing resident is evicted; never-used fill pages are
+    // the first eviction victims (see the order below). A stale or unreadable manifest skips the fill.
+    std::vector<unsigned> fillIds;const std::vector<Texture>* fillTextures=nullptr;
     void preloadRoomPages(const std::vector<Texture>& textures,const char* scene,bool startup)override{
-        // Page-demand is disabled for the shipped package. Ignore manifests that
-        // may remain on a memory stick after copying over an older installation.
-        (void)textures;(void)scene;(void)startup;
-        return;
-#if 0
+        fillIds.clear();fillTextures=nullptr;
         if(stressPageUploads||pageSlotLimit!=~0u)return;
 #ifdef HKPSP_GPU_ATTRIB
         if(gpu::config().vram)return;
 #endif
         const auto manifest=path(startup?"room-pages-startup.txt":std::string("rooms/")+scene+"/room-pages.txt");
         std::unique_ptr<FILE,decltype(&std::fclose)> input(std::fopen(manifest.c_str(),"rb"),&std::fclose);
-        if(!input){
-            if(errno==ENOENT)return;
-            throw std::runtime_error("Cannot open page manifest: "+manifest);
-        }
+        if(!input)return;
         std::vector<unsigned> ids;
         char line[192];
         while(std::fgets(line,sizeof line,input.get())){
             const auto length=std::strlen(line);
-            if(!length||line[length-1]!='\n')throw std::runtime_error("Invalid page manifest: "+manifest);
+            if(!length||line[length-1]!='\n')return;
             line[length-1]=0;
-            const bool optional=line[0]=='?';
-            const char* relative=line+optional;
-            if(!*relative||(optional&&std::strncmp(relative,"rooms/",6)!=0))
-                throw std::runtime_error("Invalid page manifest: "+manifest);
+            const char* relative=line+(line[0]=='?');
+            if(!*relative)return;
             const auto pagePath=path(relative);
             unsigned id=0;
             for(;id<textures.size();++id)
                 if(textures[id].width&&pagePath==memory_report::texturePath(id))break;
-            if(optional&&id==textures.size())continue;
-            if(id==textures.size()||std::find(ids.begin(),ids.end(),id)!=ids.end())
-                throw std::runtime_error("Invalid preload page: "+pagePath);
-            ids.push_back(id);
+            if(id<textures.size()&&std::find(ids.begin(),ids.end(),id)==ids.end())ids.push_back(id);
         }
-        if(ids.empty()||std::ferror(input.get()))throw std::runtime_error("Invalid page manifest: "+manifest);
-        input.reset();
-        initializeResidency(textures);
-        residency.describePages(pages,textures);
-        unsigned pooled=0;
-        for(unsigned id:ids)if(!residency.fixed(pages[id]))++pooled;
-        if(pooled>residency.slots()){
-            if(every)std::printf("Page preload skipped %s: %u/%u pooled\n",scene,pooled,residency.slots());
-            return;
+        if(std::ferror(input.get()))return;
+        fillIds.swap(ids);fillTextures=&textures;
+    }
+    void fillFreePages(){
+        if(!fillTextures)return;
+        const auto& textures=*fillTextures;fillTextures=nullptr;
+        if(pages.size()!=textures.size()||!residency.slots())return;
+        const auto started=sceKernelGetSystemTimeLow();
+        unsigned occupied=0,loaded=0;
+        for(const auto& p:pages)if(p.indices&&!residency.fixed(p))++occupied;
+        // VRAM-fixed pages cost no pool slot: all of them. Pool slots go to room pieces, then actor
+        // pages, then shared pages (King's Pass 2026-12-05 [M]: the route's ~26 pooled pages are
+        // static-room, page-N, shared and light pages; events/inventory/menu/lantern/map pages filled
+        // slots and were never drawn). Other pages stay on demand. Victim order among fill pages
+        // that are never drawn: lowest priority first (smaller lastUse), the room pieces last.
+        const auto priority=[&](unsigned id){
+            const char* path=memory_report::texturePath(id);
+            const char* slash=std::strrchr(path,'/');const char* base=slash?slash+1:path;
+            if(!std::strncmp(base,"static-room-page-",17))return 3u;
+            if(!std::strncmp(base,"page-",5))return 2u;
+            if(!std::strncmp(base,"shared-page-",12))return 1u;
+            return 0u;
+        };
+        std::vector<unsigned> order;
+        for(unsigned rank=4;rank-->0;)for(const unsigned id:fillIds){
+            auto& p=pages[id];
+            if(p.indices||textures[id].transient)continue;
+            if(residency.fixed(p)?rank==3:(rank&&priority(id)==rank))order.push_back(id);
         }
-        for(unsigned id:ids)if(!pages[id].indices)residency.load(pages[id],textures[id],id,pages);
-        residency.closeFiles();
-        if(every)std::printf("Page preload %s: %u pages (%u pooled)\n",scene,unsigned(ids.size()),pooled);
-#endif
+        // The manifest is in name order (shared-page-13 before shared-page-2); within a group the
+        // lower page number goes first (King's Pass: shared-page-13/14 took the slots of 2 and 8).
+        const auto number=[&](unsigned id){
+            const char* path=memory_report::texturePath(id);const char* dash=std::strrchr(path,'-');
+            return dash?unsigned(std::strtoul(dash+1,nullptr,10)):0u;
+        };
+        std::stable_sort(order.begin(),order.end(),[&](unsigned a,unsigned b){
+            const bool fa=residency.fixed(pages[a]),fb=residency.fixed(pages[b]);
+            if(fa||fb)return fa&&!fb;
+            const unsigned pa=priority(a),pb=priority(b);
+            return pa!=pb?pa>pb:number(a)<number(b);
+        });
+        unsigned ordinal=unsigned(order.size());
+        for(const unsigned id:order){
+            auto& p=pages[id];--ordinal;
+            if(!residency.fixed(p)){if(occupied>=residency.slots())continue;++occupied;}
+            residency.load(p,textures[id],id,pages);p.required=false;p.lastUse=ordinal;++loaded;
+        }
+        fillIds.clear();
+        if(every)std::printf("Page fill: %u pages in %u us, %u/%u slots\n",loaded,
+                             sceKernelGetSystemTimeLow()-started,occupied,residency.slots());
     }
     double seconds()const override{return double(sceKernelGetSystemTimeWide())/1000000.;}
     const RenderPose* renderPose()const override{return fixedPose?&pose:nullptr;}
+    const RenderPose* startPose()const override{return startPose_?&pose:nullptr;}
     void finishList(){
         requireGuCapacity(0);
         const auto bytes=static_cast<unsigned>(sceGuFinish());
@@ -988,6 +1122,11 @@ public:
         peakDisplayList=std::max(peakDisplayList,bytes);
     }
     void beginFrame()override{
+#ifdef HKPSP_ASYNC_FLIP
+        // The GE may still be finishing the queued frame: its command list, vertices (sceGuGetMemory) and
+        // texture pages live in buffers this frame reuses. The wait overlaps the simulation that ran since.
+        if(asyncInstalled){waitFlip(false);sceGuSync(0,0);}
+#endif
         if(!monomonStream)monomonPixels.reset();
         HKPSP_DIAG_ONLY(diag::begin();)
 #if defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)
@@ -1029,6 +1168,8 @@ public:
         paletteGrade=grade;
     }
     void submit(const DrawList& list)override{
+        const unsigned submitStart=sceKernelGetSystemTimeLow();
+        if(!firstSubmit)firstSubmit=submitStart;
         HKPSP_PROFILE(const auto started=perf::now();const auto clipBefore=perf::current[perf::Clipping];
             unsigned pageWaitUs=0;cpu::change(cpu::Upload);)
 #ifdef HKPSP_GPU_ATTRIB
@@ -1133,6 +1274,7 @@ public:
         }
         frame=list.info.frame;
 #ifndef HKPSP_GPU_ATTRIB
+        const unsigned clipStart=sceKernelGetSystemTimeLow();submitUploadUs+=clipStart-submitStart;
         HKPSP_PROFILE(cpu::change(-1);)
         {HKPSP_PROFILE(cpu::Scope scope(cpu::Clip);)
             HKPSP_PROFILE(const auto storageStarted=perf::now();)
@@ -1153,6 +1295,7 @@ public:
             HKPSP_PROFILE(perf::current[perf::ClipTrianglesUs]+=perf::now()-trianglesStarted;
                 perf::current[perf::ClipInitializedBytes]+=(clippedGeometry.highWater()-clippedBefore)*sizeof(ClippedVertices);)
         }
+        submitClipUs+=sceKernelGetSystemTimeLow()-clipStart;
         HKPSP_PROFILE(perf::current[perf::Clipping]=cpu::times[cpu::Clip];
         cpu::change(cpu::Commands);const unsigned roomCommandsBefore=sceGuCheckList();)
         const Quad* previousState=nullptr;
@@ -1300,6 +1443,7 @@ public:
                 }
 #else
                 if(q.blend==Blend::GradeGreen){
+                    waitFlip();
                     stateCommand(sceGuDrawBufferList,GU_PSM_8888,drawOffset,stride);
                     stateCommand(sceGuTexSync);gradeReady=true;
                 }
@@ -1531,6 +1675,7 @@ public:
             }
         }
         sceKernelDcacheWritebackRange(pixels,textureBytes);
+        waitFlip();
         stateCommand(sceGuDrawBufferList,GU_PSM_8888,drawOffset,stride);
         gradeReady=true;
         stateCommand(sceGuClearColor,0xff000000);sceGuClear(GU_COLOR_BUFFER_BIT);
@@ -1556,6 +1701,8 @@ public:
         return true;
     }
     void endFrame()override{
+        endFrameStart=sceKernelGetSystemTimeLow();
+        fillFreePages();
         // Sample once after all passes. Perf already samples at the flip below.
 #ifndef HKPSP_PERF
         if(frames)measureHeap();
@@ -1568,6 +1715,7 @@ public:
 #else
         if(!gradeReady){
 #endif
+            waitFlip();
             auto* base=static_cast<unsigned char*>(sceGeEdramGetAddr());
             sceGuCopyImage(GU_PSM_8888,0,0,screenWidth,screenHeight,stride,base+2*bufferBytes,
                            0,0,stride,base+reinterpret_cast<std::uintptr_t>(drawOffset));
@@ -1602,11 +1750,38 @@ public:
         cpuStamp[3]=perf::runClock(perf::gameThread);
         sceGuSignal(GU_SIGNAL_WAIT,3);
 #endif
-        finishList();
+#ifdef HKPSP_ASYNC_FLIP
+        const bool async=asyncInstalled&&!save;
+#else
+        constexpr bool async=false;
+#endif
+        unsigned shownVcount=0;
+        if(async){
+#ifdef HKPSP_ASYNC_FLIP
+            const auto queueStart=sceKernelGetSystemTimeLow();
+            waitFlip();shownVcount=asyncFlipVcount;
+            frameSyncUs=sceKernelGetSystemTimeLow()-queueStart;
+            if(!++asyncToken)asyncToken=1;
+            asyncPendingAddr=reinterpret_cast<std::uintptr_t>(sceGeEdramGetAddr())+reinterpret_cast<std::uintptr_t>(drawOffset);
+            asyncPendingToken=asyncToken;
+            requireGuCapacity(0);
+            const auto bytes=static_cast<unsigned>(sceGuFinishId(asyncToken));
+            if(bytes>sizeof(commands))throw std::runtime_error("GU command capacity exceeded");
+            peakDisplayList=std::max(peakDisplayList,bytes);
+#endif
+        }else finishList();
         HKPSP_PROFILE(cpu::change(-1);)
         HKPSP_PROFILE(perf::current[perf::Gu]=guUs+perf::now()-started;
             const auto syncStart=perf::now();)
-        sceGuSync(0,0);
+        const auto workEnd=sceKernelGetSystemTimeLow();
+        if(!async){
+#ifdef HKPSP_ASYNC_FLIP
+            waitFlip();
+#endif
+            sceGuSync(0,0);
+            frameSyncUs=sceKernelGetSystemTimeLow()-workEnd;
+        }
+        const unsigned frameWorkUs=frameMark?workEnd-frameMark:0;
         HKPSP_PROFILE(perf::current[perf::Sync]+=perf::now()-syncStart;)
         HKPSP_PROFILE(if(geSeen!=15)throw std::runtime_error("Missing GE timeline marker");
             perf::current[perf::GeScene]=geStamp[1]-geStamp[0];
@@ -1619,18 +1794,72 @@ public:
         HKPSP_PROFILE(const auto vblankStart=perf::now();)
         // Always flip on a new vblank. Work (including the previous frame's
         // simulation) consumes this interval; an overrun adds only the next one.
+        if(!async){
         do {sceDisplayWaitVblankStart();}
         while(beforeFlip(lastFlipVcount,static_cast<unsigned>(sceDisplayGetVcount())));
+        }
         HKPSP_PROFILE(perf::current[perf::Vblank]=perf::now()-vblankStart;const auto swapStart=perf::now();)
 #ifdef HKPSP_GPU_ATTRIB
         capturedOffset=drawOffset;
 #elif defined(HKPSP_PERF)
         cpuCapturedOffset=drawOffset;
 #endif
-        drawOffset=sceGuSwapBuffers();
+        if(async)drawOffset=reinterpret_cast<void*>(drawOffset?0u:bufferBytes);
+        else {
+#ifdef HKPSP_ASYNC_FLIP
+            // Keep the vblank handler's pacing in step with a synchronous flip.
+            asyncFlipVcount=static_cast<unsigned>(sceDisplayGetVcount())+1;
+            sceDisplaySetFrameBuf(static_cast<unsigned char*>(sceGeEdramGetAddr())+reinterpret_cast<std::uintptr_t>(drawOffset),
+                                  stride,PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
+            drawOffset=reinterpret_cast<void*>(drawOffset?0u:bufferBytes);
+#else
+            drawOffset=sceGuSwapBuffers();
+#endif
+        }
         HKPSP_DIAG_ONLY(diag::displayed(frameInfo,framePages,submittedQuads);)
         HKPSP_PROFILE(const auto precedingFlip=lastFlipVcount;)
-        lastFlipVcount=static_cast<unsigned>(sceDisplayGetVcount());
+        const unsigned flipBefore=lastFlipVcount;
+        // Async: frames are timed by the previous frame's flip, recorded by the vblank handler.
+        lastFlipVcount=async?shownVcount:static_cast<unsigned>(sceDisplayGetVcount());
+#ifndef HKPSP_GPU_ATTRIB
+        if(frameTimes&&std::fprintf(frameTimes,"%u,%s,%u,%u,%u\n",frameInfo.frame,frameInfo.scene?frameInfo.scene:"",
+            frameWorkUs,frameSyncUs,frameMark?lastFlipVcount-flipBefore:0u)<0)throw std::runtime_error("Frame time write failed");
+#endif
+        if(frameMark){
+            const char* name=frameInfo.scene?frameInfo.scene:"";
+            if(!sceneTimings||std::strncmp(sceneTiming[sceneTimings-1].scene,name,sizeof sceneTiming[0].scene-1)){
+                if(sceneTimings<sceneTiming.size()){std::strncpy(sceneTiming[sceneTimings].scene,name,sizeof sceneTiming[0].scene-1);++sceneTimings;}
+            }
+            auto& t=sceneTiming[sceneTimings-1];const unsigned v=lastFlipVcount-flipBefore;
+            ++t.frames;++t.vblanks[v<1?0:v>5?4:v-1];t.workSum+=frameWorkUs;
+            t.workMax=std::max(t.workMax,frameWorkUs);t.syncMax=std::max(t.syncMax,frameSyncUs);
+            if(frameLogged<frameWork.size()){frameWork[frameLogged]=std::uint16_t(std::min(frameWorkUs/100,65535u));
+                framePre[frameLogged]=std::uint16_t(std::min((firstSubmit-frameMark)/100,65535u));
+                // Simulation run inside this frame's work interval (it follows the previous submit).
+                frameSim[frameLogged]=std::uint16_t(simulationStartUs-frameMark<frameWorkUs
+                    ?std::min((simulationEndUs-simulationStartUs)/100,65535u):0u);
+                frameDecor[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::updateUs/100,65535u));
+                frameMove[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::moveUs/100,65535u));
+                frameMoves[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::moveCalls,65535u));
+                frameQuery[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::queryUs/100,65535u));
+                frameSeparate[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::separateUs/100,65535u));
+                frameDoorMoves[frameLogged]=std::uint16_t(std::min(hk3ds::decorTerrain::doorMoves,65535u));
+                frameUpload[frameLogged]=std::uint16_t(std::min(submitUploadUs/100,65535u));
+                frameClip[frameLogged]=std::uint16_t(std::min(submitClipUs/100,65535u));
+                frameFlipWait[frameLogged]=std::uint16_t(std::min(flipWaitUs/100,65535u));
+                frameQueueWait[frameLogged]=std::uint16_t(std::min(frameSyncUs/100,65535u));
+                if(sceneTimings==1&&passCount){const unsigned k=v>=3;++passFrames[k];passMax=std::max(passMax,passCount);
+                    for(unsigned i=0;i<passCount;++i){passEmit[k][i]+=passPostUs[i]-passPreUs[i];if(i)passBuild[k][i]+=passPreUs[i]-passPostUs[i-1];}
+                    passTail[k]+=endFrameStart-passPostUs[passCount-1];}
+                frameSubmitSpan[frameLogged]=std::uint16_t(firstSubmit?std::min((endFrameStart-firstSubmit)/100,65535u):0u);
+                framePageWait[frameLogged]=std::uint16_t(std::min(unsigned(framePages.geWaitUs)/100,65535u));
+                framePageWaits[frameLogged]=std::uint16_t(std::min(unsigned(framePages.geWaits),65535u));
+                framePageLoads[frameLogged]=std::uint16_t(std::min(unsigned(framePages.loads),65535u));
+                framePageIo[frameLogged]=std::uint16_t(std::min(unsigned(framePages.openUs+framePages.readUs+framePages.verifyUs)/100,65535u));
+                frameVblanks[frameLogged++]=std::uint8_t(std::min(v,255u));}
+        }
+        (void)flipBefore;frameMark=sceKernelGetSystemTimeLow();firstSubmit=0;passCount=0;
+        hk3ds::decorTerrain::updateUs=hk3ds::decorTerrain::moveUs=hk3ds::decorTerrain::moveCalls=hk3ds::decorTerrain::queryUs=hk3ds::decorTerrain::separateUs=hk3ds::decorTerrain::doorMoves=0;submitUploadUs=submitClipUs=flipWaitUs=0;
         HKPSP_PROFILE(perf::current[perf::Swap]=perf::now()-swapStart;const auto bookkeepingStart=perf::now();)
         HKPSP_PROFILE(perf::current[perf::VblankDelta]=lastFlipVcount-precedingFlip;
             const auto heap=mallinfo();perf::current[perf::ArenaBytes]=unsigned(heap.arena);
@@ -1651,6 +1880,7 @@ public:
             writeMemory();
             FILE* closing=metrics;metrics=nullptr;if(std::fclose(closing))throw std::runtime_error("Metrics close failed");
             closing=pageMetrics;pageMetrics=nullptr;if(std::fclose(closing))throw std::runtime_error("Page counters close failed");
+            if(frameTimes){closing=frameTimes;frameTimes=nullptr;if(std::fclose(closing))throw std::runtime_error("Frame time close failed");}
             if(roomTraceFile){closing=roomTraceFile;roomTraceFile=nullptr;
                 if(std::fclose(closing))throw std::runtime_error("Room parity trace close failed");}
         }

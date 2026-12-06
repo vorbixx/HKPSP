@@ -83,7 +83,8 @@ void TutorialRenderState::capture(const TutorialSession& s,const RoomVisualBank*
     flow.promptVisible=prompt!=nullptr;flow.prompt=prompt?*prompt:RoomGate{};
     flow.doorPromptPresentation=s.doorPromptPresentation;
     flow.doorPromptPresentation.target=nullptr;
-    flow.transitionAlpha=std::max(s.flow.transitionFade(),s.cityTransport.fade());
+    // The HUD Blanker a room FSM drives (temple spell cutscene: black, then a 3 s fade back) shares the black sheet.
+    flow.transitionAlpha=std::max({s.flow.transitionFade(),s.cityTransport.fade(),s.roomFsms.blankerAlpha(),s.hudBlanker()});
     sceneActive=s.sceneActive();
     resting=s.resting;
     charmInventory=s.charmInventory;charmsPage=s.charmsPage;charmsEditable=s.canEquipCharms();charmGeo=s.geo;

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -489,7 +490,7 @@ def run_build(command, log_path, env, echo=print, heartbeat=300, poll=30):
 
     def step_count():
         # build-steam.ps1 sends each step's output to its own log ('Starting x. Log at <path>'), so the
-        # '[n/N]' counters never reach this pipe (laptop 2026-11-29: the percentage stood still for a
+        # '[n/N]' counters never reach this pipe (test PC 2026-11-29: the percentage stood still for a
         # whole step). Read the newest counter line from the end of the step log instead.
         path = state['log']
         if not path:
@@ -514,7 +515,7 @@ def run_build(command, log_path, env, echo=print, heartbeat=300, poll=30):
                     echo(progress_line(count, state['stage'])[0])
             if waited >= heartbeat:
                 waited = 0
-                # The resources step writes one log per converter under build/regen/logs (laptop 2026-11-27:
+                # The resources step writes one log per converter under build/regen/logs (test PC 2026-11-27:
                 # steam-build looked idle for 20 min while converters ran).
                 echo(heartbeat_line(started, [log_path.parent, ROOT / 'build/regen/logs'], skip=log_path.name))
 
@@ -555,15 +556,32 @@ def is_link(path):
     return path.is_symlink() or (hasattr(os.path, 'isjunction') and os.path.isjunction(path))
 
 
+def _writable_retry(remove, path):
+    """Windows refuses to delete a read-only file or folder (WinError 5; issue #8, a read-only
+    decompiled .cs stopped the final cleanup): clear the flag on this entry only and retry."""
+    try:
+        remove(path)
+    except PermissionError:
+        if os.name != 'nt':
+            raise
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if path.is_dir() else 0))
+        remove(path)
+
+
+def _unlink_writable(file):
+    _writable_retry(Path.unlink, Path(file))
+
+
 def remove_tree(path):
     """Delete a folder without following links inside it (the Steam game is reached through a
-    junction in _private/original); return the bytes freed."""
+    junction in _private/original); return the bytes freed. Links are removed as links, so a
+    read-only flag is only ever cleared on the player's own work files."""
     if is_link(path):
         os.rmdir(path) if os.name == 'nt' and path.is_dir() else path.unlink()
         return 0
     if not path.is_dir():
         size = path.stat().st_size
-        path.unlink()
+        _writable_retry(Path.unlink, path)
         return size
     # 2026-12-02: deleting 27.5 GB of work files one by one took 22 min of a 111 min Windows build.
     # List the tree once (scandir already holds each file's size), then delete the files from several
@@ -588,12 +606,12 @@ def remove_tree(path):
     if len(files) > 64:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(os.unlink, files, chunksize=256))
+            list(pool.map(_unlink_writable, files, chunksize=256))
     else:
         for file in files:
-            os.unlink(file)
+            _unlink_writable(file)
     for folder in reversed(folders):  # Every folder is listed after its parent.
-        os.rmdir(folder)
+        _writable_retry(Path.rmdir, Path(folder))
     return freed
 
 

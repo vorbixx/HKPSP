@@ -101,6 +101,7 @@ void HudPresentation::reset(const HudSnapshot& observed)
     geoDelayClock_=geoRollClock_=0;geoCounting_=geoPendingUp_=false;
     geoPendingClock_=.25f;geoPendingAlpha_=geoPendingStartAlpha_=0;geoPendingValue_=0;
     for(unsigned i=0;i<maskCapacity;++i)masks_[i]={maskKind(snapshot_,i),maskKind(snapshot_,i),HudMaskAnimation::None,0};
+    fsmMasks_=0;
     initialized_=true;
 }
 bool HudPresentation::update(const HudSnapshot& observed,float seconds)
@@ -168,6 +169,7 @@ bool HudPresentation::update(const HudSnapshot& observed,float seconds)
     for(unsigned i=0;i<maskCapacity;++i)
     {
         auto& mask=masks_[i];const auto kind=maskKind(next,i);
+        if(fsmMasks_&(1u<<i)){if(kind==HudMaskKind::Blue)fsmMasks_&=~(1u<<i);else continue;}
         if(kind==mask.kind)continue;
         mask.previous=mask.kind;mask.kind=kind;mask.elapsed=0;
         mask.animation=full(kind)?HudMaskAnimation::Refill:full(mask.previous)?HudMaskAnimation::Break:HudMaskAnimation::None;
@@ -287,5 +289,18 @@ bool HudPresentation::animating() const
     if(soul_!=static_cast<float>(snapshot_.soul)||geo_!=snapshot_.geo)return true;
     for(const auto& mask:masks_)if(mask.animation!=HudMaskAnimation::None)return true;
     return false;
+}
+}
+
+namespace hk3ds {
+void HudPresentation::setMaskKind(unsigned i,HudMaskKind kind)
+{
+    if(i>=maskCapacity||masks_[i].kind==HudMaskKind::Blue)return;
+    fsmMasks_|=1u<<i;
+    auto& mask=masks_[i];
+    if(kind==mask.kind)return;
+    const auto full=[](HudMaskKind k){return k==HudMaskKind::White||k==HudMaskKind::Blue;};
+    mask.previous=mask.kind;mask.kind=kind;mask.elapsed=0;
+    mask.animation=full(kind)?HudMaskAnimation::Refill:full(mask.previous)?HudMaskAnimation::Break:HudMaskAnimation::None;
 }
 }

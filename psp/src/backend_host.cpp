@@ -128,9 +128,11 @@ class Host final:public Platform {
 #endif
     void raster(const Quad& q,const Texture& t,const hk3ds::cameraColor::Config& grade){
         if(q.blend==Blend::FadeBlack){
+            // Alpha blend toward the quad's colour (black for the fades, white for HUD Blanker White), as the PSP's
+            // GU_SRC_ALPHA / ONE_MINUS_SRC_ALPHA with the vertex colour; black gives the previous darkening exactly.
             const auto opacity=std::clamp(q.rgba[3],0.f,1.f);
             for(std::size_t i=0;i<pixels.size();i+=4)for(unsigned c=0;c<3;++c)
-                pixels[i+c]=static_cast<unsigned char>(std::lround(pixels[i+c]*(1-opacity)));
+                pixels[i+c]=static_cast<unsigned char>(std::lround(pixels[i+c]*(1-opacity)+255*std::clamp(q.rgba[c],0.f,1.f)*opacity));
 #ifdef HKPSP_GPU_ATTRIB
             coverage[activePass]+=screenWidth*screenHeight;
 #endif
@@ -267,7 +269,7 @@ public:
         const auto resolved=[&]()->fs::path{
             if(!options.data.empty())return fs::path(options.data)/name;
             if(name=="menu-fill.hpt"||name=="title-background.hpt"||name=="title-logo.hpt"||
-               name=="title-mote.hpt")return assets/"menus"/name;
+               name=="title-mote.hpt"||name=="title-profiles.hpt")return assets/"menus"/name;
             if(name=="rooms/Town/town-lift-visual.bin")return assets/"town-lift/town-lift.psp.bin";
             if(name.rfind("rooms/Town/town-lift-page-",0)==0)return assets/"town-lift"/("page-"+name.substr(26));
             if(name=="rooms/Crossroads_06/shaman-pillar-visual.bin")return assets/"shaman-pillar/shaman-pillar.psp.bin";

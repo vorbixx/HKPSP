@@ -1,4 +1,5 @@
 #pragma once
+#include "build_config.hpp"
 #include "enemy.hpp"
 #include <cstdint>
 namespace hk3ds {
@@ -20,7 +21,7 @@ struct StalactiteConfig {
 // Optional SLP1 suffix: count, then (actor index, rest Y, native fixed step).
 // Counts and floating values are validated before replacing the loaded bank.
 struct RoomEntityBank {
- static constexpr unsigned maxBuzzers=16, maxStalactites=32;
+ static constexpr unsigned maxBuzzers=16, maxStalactites=pools::stalactites;
  std::array<BuzzerConfig,maxBuzzers> buzzers{};
  std::array<StalactiteConfig,maxStalactites> stalactites{};
  unsigned buzzerCount=0, stalactiteCount=0;

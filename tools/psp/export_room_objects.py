@@ -1,0 +1,381 @@
+"""Room object table (HRO2): the GameObjects a room's FSMs can reach.
+
+Only FSM owners, their ancestors and everything below them are written (Shaman temple: 100 of 3001 objects):
+FSM actions address objects through the owner, FindChild and variables set from those, and the PSP-1000 has no
+room for the rest.
+
+General room approach (docs/psp/best-port-plan.md section 3, option 2): the PSP FSM runtime needs the objects its
+FSMs act on (SetMeshRenderer, SetCollider, ActivateGameObject, Tk2dPlayAnimation, positions). Instead of exporting
+hand-picked objects, the builder writes all of them, keyed by the GameObject path id that room-fsms.bin (HRF1) uses.
+
+Layout, little endian:
+  'HRO2', u32 n, then n records of
+  u32 owner, u32 parent owner (0: root), u32 renderer id (0: none), u32 collider id (0: none),
+  f32 x, f32 y, f32 collider left, bottom, right, top (world bounds; zero without a collider),
+  u8 flags, u8 pad[3], char name[32]
+Collider bounds let FSM trigger actions (Trigger2dEvent, CheckTrackTriggerCount) test the hero without terrain data.
+flags: 1 active (activeSelf; parents are checked at run time), 2 has FSM, 4 has renderer, 8 tk2d renderer, 16 has collider, 32 collider is trigger,
+64 WaveEffectControl (the byte after the angle holds its accelStart x 10)
+The name's last byte (name[31], never part of the 31-character name) marks objects a C# DeactivateIfPlayerdataTrue/False
+component switches by a PlayerData bool at scene start (1); 2 marks the renderer whose scene activation stands in
+for its nearest marked ancestor (see mark_probes): the runtime applies the scene's activation predicate to
+those only. Predicates that come from other FSMs' tests (the temple's gate Shaman) stay with the FSMs.
+
+    python -I tools/psp/export_room_objects.py <scene export dir> --fsm-owners room-fsms.bin --out room-objects.bin
+"""
+import argparse
+import json
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from convert_terrain import paths, transform_point  # noqa: E402
+
+
+def ident(key):
+    return int(str(key).rsplit('-', 1)[1].split('.')[0]) if key else 0
+
+
+_JSON = {}
+
+
+def read_json(scene, key):
+    # Transform chains share their parents: one room read the same files ~15k times (2026-11-29 profile,
+    # 6.8 of 41 s of a scene conversion). Exports do not change while a converter runs.
+    cached = _JSON.get((str(scene), key), _JSON)
+    if cached is not _JSON:
+        return cached
+    value = None
+    for sub in ('visuals', 'terrain', ''):
+        p = scene / sub / key if sub else scene / key
+        if p.is_file():
+            value = json.loads(p.read_text(encoding='utf-8'))
+            break
+    _JSON[(str(scene), key)] = value
+    return value
+
+
+def fsm_owners(path):
+    if not path:
+        return []
+    b = Path(path).read_bytes()
+    if b[:4] != b'HRF1':
+        raise ValueError(f'{path}: not HRF1')
+    n = struct.unpack_from('<I', b, 4)[0]
+    return list(struct.unpack_from(f'<{n}I', b, 8))
+
+
+DEACTIVATORS = ('DeactivateIfPlayerdataFalse', 'DeactivateIfPlayerdataTrue')
+
+
+def deactivated_by_component(scene, *maps):
+    """GameObject path ids carrying a C# DeactivateIfPlayerdata component (as tools/scene_activation.py scans them)."""
+    refs = set()
+
+    def take(components):
+        for group in components if isinstance(components, list) else [components or {}]:
+            for kind in DEACTIVATORS:
+                refs.update((group or {}).get(kind, ()))
+    for m in maps:
+        for components in (m.get('owner_components') or {}).values():
+            take(components)
+        for row in m.get('inventory', []):
+            take(row.get('components'))
+    out = set()
+    for ref in refs:
+        go = int(((read_json(scene, ref) or {}).get('m_GameObject') or {}).get('m_PathID') or 0)
+        if go:
+            out.add(go)
+    return out
+
+
+def objects(scene, owners_with_fsm):
+    scene = Path(scene)
+    vis = json.loads((scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
+    ter = json.loads((scene / 'terrain/terrain-map.json').read_text(encoding='utf-8'))
+    rows = {}
+
+    def row(go, chain, owners):
+        r = rows.setdefault(ident(go), dict(owner=ident(go), chain=None, owners=None, renderer=0, collider=0,
+                                            flags=0))
+        # Audit rows carry no transform chain; a later inventory row of the same object fills it in.
+        r['chain'] = r['chain'] or chain
+        r['owners'] = r['owners'] or owners
+        return r
+
+    for item in vis['inventory'] + vis.get('mesh_renderer_audit', []):
+        r = row(item['go'], item.get('chain'), item.get('owners'))
+        r['renderer'] = r['renderer'] or ident(item['renderer'])
+        # A renderer switched off in the scene file starts hidden; an FSM turns it on (Mines_35 Crystal Shaman's
+        # Control enables Sprite Base with SetSpriteRenderer only in Broken, quakeLevel >= 2). The table showed it.
+        if (read_json(scene, item['renderer']) or {}).get('m_Enabled', 1) in (0, False):
+            r['renderer_off'] = True
+        r['flags'] |= 4 | (8 if 'tk2dSprite' in (item.get('components') or {}) else 0)
+        # WaveEffectControl (Shiny Item's White Wave): the wave grows, fades and switches itself off after its life;
+        # without it the PSP kept the activated wave's baked glow on forever (user 2026-12-02).
+        wave = (item.get('components') or {}).get('WaveEffectControl')
+        if wave:
+            w = (read_json(scene, wave[0]) or {}).get('m_Structure') or {}
+            r['flags'] |= 64
+            r['wave'] = max(1, min(255, int(round(float(w.get('accelStart', 5)) * 10))))
+        if 'active' in item and not item['active']:
+            r['inactive'] = True
+    # Enemy components the FSM bridge answers for (component byte bits 4 and 8): AlertRange (hero inside the object's
+    # trigger, CheckAlertRange / FindAlertRange) and LineOfSightDetector (CheckCanSeeHero). components[i] belongs to
+    # owners[i] in the terrain inventory.
+    marks = {}
+    for item in ter['inventory']:
+        for comps, owner in zip(item.get('components') or [], item.get('owners') or []):
+            if isinstance(comps, dict):
+                bits = (4 if 'AlertRange' in comps else 0) | (8 if 'LineOfSightDetector' in comps else 0)
+                if bits:
+                    marks[ident(owner)] = marks.get(ident(owner), 0) | bits
+    # Bit 16: the GameObject's tag is Teleplane (m_Tag 20045), the one tag enemy FSMs look objects up by
+    # (GetRandomObject withTag: Baby Centipede and other burrowers' dig points, 11 rooms).
+    for part in ('visuals', 'terrain'):
+        for q in (scene / part).glob('*-*.json'):
+            text = q.read_text(encoding='utf-8', errors='replace')
+            if '"m_Tag": 20045' in text and '"m_Name"' in text:
+                marks[ident(q.name)] = marks.get(ident(q.name), 0) | 16
+    for item in ter['inventory']:
+        r = row(item['go'], item.get('chain'), item.get('owners'))
+        if not r['collider']:
+            r['collider'] = ident(item['collider'])
+            c = read_json(scene, item['collider']) or {}
+            r['flags'] |= 16 | (32 if c.get('m_IsTrigger') else 0)
+            r['shape'] = (c, item.get('type') or 'BoxCollider2D', item.get('chain'))
+    for go in owners_with_fsm:
+        rows.setdefault(go, dict(owner=go, chain=None, owners=None, renderer=0, collider=0, flags=0))['flags'] |= 2
+    # Every ancestor gets a row, renderer or not: reachability walks parents through it, and the runtime needs its
+    # activeSelf. Without one the Shaman temple's White Flash under the inactive 'VS Summon Fx' was dropped from
+    # the table, so nothing hid its baked glow and the temple looked fogged (user 2026-12-01).
+    for r in list(rows.values()):
+        for i, key in enumerate((r['owners'] or [])[1:], 1):
+            rows.setdefault(ident(key), dict(owner=ident(key), chain=None, owners=r['owners'][i:], renderer=0,
+                                             collider=0, flags=0))
+    remnants = breakable_remnants(scene, scene_level(vis))
+    switched = deactivated_by_component(scene, vis, ter)
+    out = []
+    for r in sorted(rows.values(), key=lambda r: r['owner']):
+        g = read_json(scene, f"level{scene_level(vis)}-{r['owner']}.json") or {}
+        name = g.get('m_Name', '')
+        x = y = angle = 0.0
+        chain = r['chain'] or transform_chain(scene, g)
+        if chain:
+            ts = [read_json(scene, k) for k in chain]
+            if all(ts):
+                try:
+                    x, y = transform_point([0, 0], ts)
+                    angle = world_z_angle(ts)
+                except ValueError:
+                    pass
+        owners = r['owners'] or chain_owners(scene, chain, scene_level(vis))
+        # The object's own active flag (activeSelf); the runtime walks the parents, so a child under an inactive
+        # parent starts when the parent is activated (Knight Cutscene Animator under Knight Get Fireball).
+        active = (read_json(scene, owners[0]) or {}).get('m_IsActive', True) if owners else g.get('m_IsActive', True)
+        parent = ident(owners[1]) if owners and len(owners) > 1 else 0
+        # owners chains come from room-visuals-map.json, built before a private copy filled missing Transforms
+        # (tools/fill_room_export.py): fall back to the object's own Transform father (Town main_tent under the
+        # grimm_tents FSM that hides the tents while troupeInTown is false).
+        if not parent and chain:
+            tr = read_json(scene, chain[0]) or {}
+            fa = int((tr.get('m_Father') or {}).get('m_PathID') or 0)
+            if fa:
+                ft = read_json(scene, f"{chain[0].rsplit('-', 1)[0]}-{fa}.json") or {}
+                parent = int((ft.get('m_GameObject') or {}).get('m_PathID') or 0)
+        if r['owner'] in remnants:
+            active = False
+        bounds = collider_bounds(scene, r.get('shape'), chain)
+        out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
+                        x=float(x), y=float(y), angle=float(angle), bounds=bounds, flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
+                        component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0)))
+    out = reachable(out, set(owners_with_fsm)) if owners_with_fsm else out
+    mark_probes(out)
+    # After the probes: a probe is a renderer the scene hides, whatever its own enabled flag.
+    off = {o for o, r in rows.items() if r.get('renderer_off')}
+    for o in out:
+        if o['owner'] in off:
+            o['flags'] &= ~4
+    return out
+
+
+def mark_probes(objs):
+    """The first renderer descendant of a C#-switched object, with no other switched object between them and no FSM
+    of its own, gets bit 2 of the mark and stands in for it at run time: the switched object's own renderer is not
+    always a visual activation target (Deepnest_30 Quirrel Spa, an npc_control host, stayed enabled while the
+    scene hid its quirrel_death_nail by Spa's quirrelSpaReady/Encountered components)."""
+    by = {o['owner']: o for o in objs}
+    probed = set()
+    for o in objs:
+        if not o['flags'] & 4 or o['flags'] & 2 or o.get('component_off', 0) & 1:
+            continue
+        p = by.get(o['parent'])
+        while p is not None:
+            if p.get('component_off', 0) & 1:
+                if p['owner'] not in probed:
+                    o['component_off'] = o.get('component_off', 0) | 2
+                    probed.add(p['owner'])
+                break
+            p = by.get(p['parent'])
+
+
+def breakable_remnants(scene, level):
+    """Objects a Breakable switches off in Start: its remnantParts (shown again only once broken). A Breakable whose
+    world z lies outside [inertForegroundThreshold, inertBackgroundThreshold] destroys itself first and leaves them
+    as they are (Breakable.Start, decompiled). Deepnest_34: the egg sets' d_break remnants were drawn hidden by the
+    native breakable but counted shown by the room table."""
+    out = set()
+    for sub in ('terrain', 'visuals'):
+        for f in sorted((Path(scene) / sub).glob(f'level{level}-*.json')):
+            text = f.read_text(encoding='utf-8', errors='replace')
+            if '"remnantParts"' not in text:
+                continue
+            d = json.loads(text)
+            s = d.get('m_Structure') or {}
+            parts = [ident(f"level{level}-{x.get('m_PathID')}.json") for x in s.get('remnantParts') or [] if x.get('m_PathID')]
+            if not parts:
+                continue
+            g = read_json(scene, f"level{level}-{(d.get('m_GameObject') or {}).get('m_PathID')}.json") or {}
+            z = 0.0
+            for k in transform_chain(scene, g) or []:
+                z += float(((read_json(scene, k) or {}).get('m_LocalPosition') or {}).get('z', 0))
+            back, fore = s.get('inertBackgroundThreshold'), s.get('inertForegroundThreshold')
+            if (back is not None and z > float(back)) or (fore is not None and z < float(fore)):
+                continue
+            out.update(parts)
+    return out
+
+
+def world_z_angle(ts):
+    """transform.eulerAngles.z (Unity ZXY order, 0..360) of the world rotation composed from local rotations."""
+    import math
+    x = y = z = 0.0; w = 1.0
+    for t in reversed(ts):  # root first: world = parent * local
+        r = t.get('m_LocalRotation') or {}
+        bx, by, bz, bw = (float(r.get(k, d)) for k, d in (('m_X', 0), ('m_Y', 0), ('m_Z', 0), ('m_W', 1)))
+        x, y, z, w = (w * bx + x * bw + y * bz - z * by, w * by - x * bz + y * bw + z * bx,
+                      w * bz + x * by - y * bx + z * bw, w * bw - x * bx - y * by - z * bz)
+    angle = math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (x * x + z * z)))
+    return angle % 360.0
+
+
+def reachable(objs, owners):
+    """FSM owners, their ancestors and every object below an FSM owner."""
+    by = {o['owner']: o for o in objs}
+    keep = set(owners)
+    for o in owners:
+        p = by.get(o, {}).get('parent', 0)
+        while p and p not in keep:
+            keep.add(p); p = by.get(p, {}).get('parent', 0)
+    for o in objs:
+        p, depth = o['parent'], 0
+        while p and depth < 64:
+            if p in owners:
+                keep.add(o['owner']); break
+            p, depth = by.get(p, {}).get('parent', 0), depth + 1
+    return [o for o in objs if o['owner'] in keep]
+
+
+def collider_bounds(scene, shape, chain):
+    """World AABB [left, bottom, right, top] of the object's collider, or zeros."""
+    if not shape:
+        return [0.0, 0.0, 0.0, 0.0]
+    c, kind, own_chain = shape
+    ts = [read_json(scene, k) for k in (own_chain or chain or [])]
+    if not ts or not all(ts):
+        return [0.0, 0.0, 0.0, 0.0]
+    try:
+        if kind == 'CircleCollider2D':
+            # The terrain converter has no circles; an AlertRange is often one (Angry Buzzer's Alert Range New).
+            # Eight points of the circle, transformed: their box stands in for the circle in overlap tests [A].
+            import math
+            r, o = float(c['m_Radius']), c['m_Offset']
+            ring = [[o['m_X'] + r * math.cos(k * math.pi / 4), o['m_Y'] + r * math.sin(k * math.pi / 4)] for k in range(8)]
+            pts = [transform_point(pt, ts) for pt in ring]
+        else:
+            pts = [transform_point(pt, ts) for path in paths(c, kind) for pt in path]
+    except (ValueError, KeyError, TypeError):
+        return [0.0, 0.0, 0.0, 0.0]
+    xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+    return [float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))]
+
+
+def chain_owners(scene, chain, level):
+    """GameObject keys from the object up to the root, read through its transform chain."""
+    out = []
+    for key in chain or []:
+        t = read_json(scene, key) or {}
+        pid = int((t.get('m_GameObject') or {}).get('m_PathID') or 0)
+        if not pid:
+            return []
+        out.append(f'level{level}-{pid}.json')
+    return out
+
+
+def transform_chain(scene, go):
+    """Transform keys from the object up to the root, read from the exported Transform objects."""
+    # Shared exports list m_Component [{component}]; Transforms filled by tools/fill_room_export.py use AssetRipper's
+    # m_Components [{m_Component}].
+    comps = [c.get('component', c.get('m_Component', c)) for c in (go.get('m_Component') or go.get('m_Components') or [])]
+    level = None
+    chain = []
+    for c in comps:
+        pid = int(c.get('m_PathID') or 0) if isinstance(c, dict) else 0
+        prefix = None
+        for k in ('visuals', 'terrain'):
+            hits = list((scene / k).glob(f'*-{pid}.json')) if pid else []
+            if hits:
+                prefix = hits[0].name.rsplit('-', 1)[0]; break
+        if prefix:
+            t = read_json(scene, f'{prefix}-{pid}.json') or {}
+            if 'm_LocalPosition' in t and 'm_Father' in t:
+                level, key = prefix, f'{prefix}-{pid}.json'
+                while key and key not in chain:
+                    tr = read_json(scene, key)
+                    if not tr:
+                        return []
+                    chain.append(key)
+                    father = int((tr.get('m_Father') or {}).get('m_PathID') or 0)
+                    key = f'{level}-{father}.json' if father else None
+                return chain
+    return []
+
+
+def scene_level(vis):
+    key = next(iter(vis['source_sha256']), 'level0-0.json')
+    return next((k for k in vis['source_sha256'] if k.startswith('level')), key).split('-')[0][5:]
+
+
+def pack(objs):
+    data = bytearray(b'HRO2' + struct.pack('<I', len(objs)))
+    for o in objs:
+        # The world Z angle sits in the flags byte's padding (u16, 1/100 degree), so the record stays 76 bytes.
+        angle = int(round(o.get('angle', 0.0) * 100)) % 36000
+        data += struct.pack('<4I6fBHB32s', o['owner'], o['parent'], o['renderer'], o['collider'], o['x'], o['y'],
+                            *o.get('bounds', [0.0] * 4), o['flags'], angle, o.get('wave', 0),
+                            o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
+    return bytes(data)
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument('scene', type=Path)
+    a.add_argument('--fsm-owners', type=Path)
+    a.add_argument('--out', type=Path, required=True)
+    a.add_argument('--json', type=Path)
+    args = a.parse_args(argv)
+    objs = objects(args.scene, fsm_owners(args.fsm_owners))
+    blob = pack(objs)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(blob)
+    if args.json:
+        args.json.write_text(json.dumps(objs, indent=1, ensure_ascii=False), encoding='utf-8')
+    count = lambda bit: sum(1 for o in objs if o['flags'] & bit)
+    print(f'{args.out}: {len(objs)} objects, {len(blob)} B; fsm {count(2)}, renderer {count(4)} (tk2d {count(8)}), '
+          f'collider {count(16)}, active {count(1)}, C# deactivator {sum(o.get("component_off", 0) & 1 for o in objs)} (probes {sum((o.get("component_off", 0) >> 1) & 1 for o in objs)}, alert ranges {sum((o.get("component_off", 0) >> 2) & 1 for o in objs)}, sight {sum((o.get("component_off", 0) >> 3) & 1 for o in objs)})')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

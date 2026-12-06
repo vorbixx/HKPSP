@@ -7,7 +7,7 @@ void Hero::updateFocus(float dt)
 {
     // Supported Spell Control branch: ordinary stationary focus, including
     // Quick/Deep Focus and first/refocus refunds share Y with tap-to-cast.
-    if (actor == Actor::Dead || actor == Actor::Damage || castTime>0) return;
+    if (spellFsm || actor == Actor::Dead || actor == Actor::Damage || castTime>0) return;
     if (focus == FocusPhase::None)
     {
         if (input.isPressed(Focus)) { focus = FocusPhase::ButtonHeld; focusTime = 0; }
@@ -20,7 +20,7 @@ void Hero::updateFocus(float dt)
         if (focusTime >= tuning::focusButtonTime)
         {
             if (!canFocus() || vitals.soul < tuning::focusCost) { focus = FocusPhase::None; return; }
-            focus = FocusPhase::Starting; focusTime = 0; controlEnabled = false;
+            focus = FocusPhase::Starting; focusTime = 0; controlEnabled = false; ++focusStartSerial;
             velocity.x = 0; stopAttack(); stopJump(); refocusing = false;
         }
         return;

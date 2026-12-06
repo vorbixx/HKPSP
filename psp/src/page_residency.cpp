@@ -210,7 +210,7 @@ void PageResidency::reset(bool retainPool){
     state.reset();
     if(!retainPool){pool.reset();poolCapacity=0;}
 }
-void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slotLimit,void* vram,unsigned vramBytes){
+void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slotLimit,void* vram,unsigned vramBytes,unsigned heapBytes){
     if(state)return;
     state=std::make_unique<State>();
     state->vram=static_cast<unsigned char*>(vram);
@@ -228,7 +228,12 @@ void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slo
         state->vramFree=vramBytes-state->vramBytes;
     }
     if(state->slotBytes){
-        state->count=std::min({pooled,pagePoolBudget/state->slotBytes+unsigned(vram!=nullptr),slotLimit});
+        // heapBytes: what the heap can give the pool (PSP-1000); at least one heap slot is still tried.
+        // A pool retained across a room change is reusable: it counts as available, not as used heap
+        // (2026-12-03: without this Town got 1 heap slot after King's Pass and reloaded pages every frame).
+        const unsigned usable=heapBytes>~0u-poolCapacity?~0u:heapBytes+unsigned(poolCapacity);
+        const unsigned heapSlots=std::max(1u,std::min(pagePoolBudget,usable)/state->slotBytes);
+        state->count=std::min({pooled,heapSlots+unsigned(vram!=nullptr),slotLimit});
         if(!state->count)throw std::runtime_error("Texture exceeds page pool budget");
         state->heapCount=state->count-unsigned(vram!=nullptr);
         const unsigned required=state->heapCount*state->slotBytes;
@@ -330,13 +335,22 @@ unsigned preparePages(PageResidency& residency,std::vector<Page>& pages,const st
     unsigned wanted=0;
     for(const auto& p:pages)if(!residency.fixed(p)&&(p.indices||p.required))wanted+=p.bytes();
     unsigned occupied=0;for(const auto& p:pages)if(!residency.fixed(p)&&(p.indices||p.required))++occupied;
-    // LRU protects the last 90 frames (and older pages) until the measured hard
-    // heap/slot cap forces reuse. Required pages are never eviction candidates.
+    // Required pages are never eviction candidates. Victim order (King's Pass PSP 2026-12-03):
+    // pages unused last frame first (least recently used), then pages not needed again this
+    // frame, then the rest. Within the last two groups the page whose last use in the previous
+    // frame came latest goes first: a frame repeats the previous frame's pass order, so it is
+    // needed again furthest ahead. Plain LRU evicted the page needed next whenever a frame's
+    // pages exceeded the slots, reloading several pages each frame.
+    const auto rank=[&](const Page& p){return p.lastUse+1<frame?0u:residency.later(p)?2u:1u;};
+    const auto evictFirst=[&](const Page& p,const Page& q){
+        const unsigned a=rank(p),b=rank(q);
+        if(a!=b)return a<b;
+        if(!a)return p.lastUse<q.lastUse;
+        return p.previousPass>q.previousPass;
+    };
     while(wanted>target||occupied>residency.slots()){
         Page* oldest=nullptr;
-        for(auto& p:pages)if(p.indices&&!p.required&&!residency.fixed(p)&&
-            (!oldest||(residency.later(*oldest)&&!residency.later(p))||
-             (residency.later(*oldest)==residency.later(p)&&p.lastUse<oldest->lastUse)))oldest=&p;
+        for(auto& p:pages)if(p.indices&&!p.required&&!residency.fixed(p)&&(!oldest||evictFirst(p,*oldest)))oldest=&p;
         if(!oldest)break;
 #ifdef HKPSP_PERF
         perf::pageEvent(unsigned(oldest-pages.data()),true);

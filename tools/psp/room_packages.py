@@ -216,7 +216,20 @@ def cached_manifest(destination: Path, key: str):
     return result
 
 
+def room_source(source: Path, scene: str) -> Path:
+    """This checkout when it converted the room itself, else `source`.
+
+    room.source_root() falls back to the HK3DS checkout when this one has no tutorial-room.bin; the
+    Shaman temple package was then built from HK3DS art of 2026-11-14 without the Bone Gate and the
+    Shamans (user 2026-11-30). A room this checkout converted always wins."""
+    local = room.REPO
+    if source.resolve() != local.resolve() and (local / "_private/converted/scenes" / scene / "art/room-visual.bin").is_file():
+        return local
+    return source
+
+
 def convert_room(source: Path, output: Path, scene: str, key: str):
+    source = room_source(source, scene)
     art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
     destination = output / scene
     destination.mkdir(parents=True, exist_ok=True)
@@ -237,7 +250,7 @@ def convert(source: Path, output: Path, stage: Path, legs=None, rooms=None) -> d
     manifests = {}
     # Validate every input before spending time on any conversion.
     for scene in scenes:
-        art, visual, pattern, sidecar_root, sidecars = source_package(source, scene, output)
+        art, visual, pattern, sidecar_root, sidecars = source_package(room_source(source, scene), scene, output)
         table = room.RoomTable((art / visual).read_bytes())
         for name in sidecars.values():
             if not (sidecar_root / name).is_file():
@@ -248,7 +261,7 @@ def convert(source: Path, output: Path, stage: Path, legs=None, rooms=None) -> d
     code = regen_stamp.code_hash(Path(__file__))
     todo = []
     for scene in scenes:
-        key = input_key(source, output, scene, code)
+        key = input_key(room_source(source, scene), output, scene, code)
         cached = cached_manifest(output / scene, key)
         if cached is None:
             todo.append((scene, key))

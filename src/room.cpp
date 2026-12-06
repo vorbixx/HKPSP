@@ -67,6 +67,7 @@ float follow(float current,float target,float dt,float damp)
 {return target+(current-target)*std::exp(-dt/std::max(0.0001f,damp));}
 }
 bool interactiveDoorGate(const RoomGate& gate){return interactDoor(gate);}
+bool heroCanInteract(const Hero& hero) {return canEnterDoor(hero);}
 bool roomOverlap(Rect a,Rect b)
 {return a.left<b.right&&a.right>b.left&&a.bottom<b.top&&a.top>b.bottom;}
 float RoomFlow::deathFade() const
@@ -103,6 +104,21 @@ void RoomFlow::advanceArrivalFade(float seconds)
     if(arrivalFadeDelay_){arrivalFadeDelay_=false;return;}
     arrivalFade_=std::max(0.f,arrivalFade_-seconds);
 }
+void RoomFlow::beginFsmDoor(unsigned index,const char* scene,const char* entry,float entryPause,Hero& hero)
+{
+    if(!config_||index>=config_->gates.size())return;
+    fsmGate_=config_->gates[index];
+    std::snprintf(fsmGate_.scene,sizeof(fsmGate_.scene),"%s",scene);
+    std::snprintf(fsmGate_.entry,sizeof(fsmGate_.entry),"%s",entry);
+    fsmGate_.flags|=RoomGate::Interact;
+    departureEntryPause_=entryPause;
+    transition=&fsmGate_;prompt_=fsmGate_.prompt[0]?&config_->gates[index]:nullptr;
+    // Enter's Wait .5 is over (transitionReady at once); the fade has run since FADE OUT.
+    const bool faded=fsmFade_==int(index);
+    transitionTime_=.5f;departureFadeTime_=faded?fsmFadeTime_:0;departureFadeDelay_=faded?fsmFadeDelay_:true;fsmFade_=-1;
+    phase=RoomPhase::Transition;
+    hero.cancelSurfaceWater();hero.transitionInvincible=true;
+}
 bool RoomFlow::transitionReady() const
 {
     // Door Control / Enter waits .5 scaled seconds before Change Scene.
@@ -111,6 +127,8 @@ bool RoomFlow::transitionReady() const
 }
 float RoomFlow::transitionFade() const
 {
+    if(!transition&&fsmFade_>=0)
+        return std::min(1.f,fsmFadeTime_/((config_->gates[fsmFade_].flags&RoomGate::JustFade)?.25f:.33f));
     // CameraFade template20521 -> Blanker Control25216, linear black alpha.
     return transition&&interactDoor(*transition)?
         std::min(1.f,departureFadeTime_/((transition->flags&RoomGate::JustFade)?.25f:.33f)):
@@ -326,7 +344,7 @@ void RoomFlow::begin(const RoomConfig& config,Simulation& simulation,const World
     holdArrivalBlanker_=false;doorArrivalTime_=doorEntryPause_=departureEntryPause_=0;
     doorArrivalStage_=DoorArrivalStage::EndOfFrame;
     if(retry)simulation.resetScene();else simulation={};
-    retryRequested=false;transition=nullptr;timer_=0;look_=0;
+    retryRequested=false;transition=nullptr;timer_=0;look_=0;fsmFade_=fsmPrompt_=-1;
     crumbling_=false;hardLandingPending_=false;collapseTimer_=0;hazardYield_=false;
     checkpointInside_.assign(config.checkpoints.size(),false);checkpointFired_.assign(config.checkpoints.size(),false);
     doorCancels_.assign(config.gates.size(),{});
@@ -490,6 +508,9 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
     const bool up=vertical(h.input.y)>0,pressedUp=up&&!upHeld_;
     const bool down=vertical(h.input.y)<0,pressedDown=down&&!downHeld_;
     upHeld_=up;downHeld_=down;prompt_=nullptr;
+    if(fsmPrompt_>=0&&fsmDoor(unsigned(fsmPrompt_))&&gateEnabled(unsigned(fsmPrompt_)))prompt_=&config_->gates[fsmPrompt_];
+    // EaseColor of the FSM door's FADE OUT: the first update consumes its zero delay, as advanceTransition does.
+    if(fsmFade_>=0){if(fsmFadeDelay_)fsmFadeDelay_=false;else fsmFadeTime_+=scaled;}
     updateDoorStartup(scaled,simulation);
     if(phase==RoomPhase::DoorArrival&&heroBank){updateDoorArrival(scaled,simulation,*heroBank);return;}
     for(unsigned i=0;i<doorCancels_.size();++i){
@@ -628,6 +649,7 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
     if(allowTransitions&&phase==RoomPhase::Playing)for(const auto& gate:config_->gates)
         if(gateEnabled(unsigned(&gate-config_->gates.data()))&& &gate!=entryGate_&&gate.scene[0]&&roomOverlap(bounds,gate.trigger)){
             const bool interact=interactDoor(gate);
+            if(fsmDoor(unsigned(&gate-config_->gates.data())))continue;
             if(interact){
                 const auto index=unsigned(&gate-config_->gates.data());
                 if(doorStartup_[index].phase!=DoorStartupPhase::Ready)continue;
