@@ -41,6 +41,7 @@ def main(argv):
         hits = [x for x in client.search(anchor) if x['type'] == 'GameObject' and x['collection'] == level]
         if not hits:
             raise RuntimeError(f'{scene}: anchor {anchor!r} not found in {level}')
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
         e = Export(client, TEMPLATES)
         _, deps = e.collection(hits[0]['path']['C'])
         by_name = {}

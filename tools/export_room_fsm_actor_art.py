@@ -24,16 +24,20 @@ def main(argv):
     scene, level = argv[0].split(':')
     actors = set(argv[1:])
     v = ROOT / scene_source(scene) / 'visuals'
-    manifest = json.loads((v / 'tk2d/manifest.json').read_text(encoding='utf-8'))
-    mapping = json.loads((v / 'room-visuals-map.json').read_text(encoding='utf-8'))
-    # The rows the supplement rejected as runtime-owned: the enemies' renderers and their children's.
-    rejected = {r['renderer'] for r in manifest.get('rejected', [])}
-    owners = {r['go'] for r in mapping.get('mesh_renderer_audit', []) if r['renderer'] in rejected}
-    if not owners:
-        raise SystemExit(f'{scene}: no rejected tk2d rows to export')
-    print(f'{scene}: exporting {len(owners)} rejected tk2d rows under {sorted(actors)}', flush=True)
+    owners = set()
 
     def extractor(client, source, output):
+        # A fresh room copy has no tk2d supplement yet: write it first, in the same session.
+        if not (v / 'tk2d/manifest.json').is_file():
+            extract(client, v)
+        manifest = json.loads((v / 'tk2d/manifest.json').read_text(encoding='utf-8'))
+        mapping = json.loads((v / 'room-visuals-map.json').read_text(encoding='utf-8'))
+        # The rows the supplement rejected as runtime-owned: the enemies' renderers and their children's.
+        rejected = {r['renderer'] for r in manifest.get('rejected', [])}
+        owners.update(r['go'] for r in mapping.get('mesh_renderer_audit', []) if r['renderer'] in rejected)
+        if not owners:
+            raise SystemExit(f'{scene}: no rejected tk2d rows to export')
+        print(f'{scene}: exporting {len(owners)} rejected tk2d rows under {sorted(actors)}', flush=True)
         extract(client, v, only_owners=owners, fsm_actors=actors)
 
     run(58423, ROOT / '_private/minimum-obstacles/fsm-actor-session', scene=scene, level=int(level[5:]),
