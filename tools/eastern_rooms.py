@@ -23,6 +23,11 @@ ADMITTED = {scene: B2_CANDIDATES[scene] for scene in (
     'RestingGrounds_07', 'RestingGrounds_08', 'RestingGrounds_09')}
 
 
+def filled_name(scene):
+    """Private copy name tools/fill_all_rooms.py gives a room (Fungus1_01 -> fungus1-01-room)."""
+    return scene.lower().replace('_', '-') + '-room'
+
+
 def scene_source(scene):
     """Use the complete canonical export for room artwork and dependencies."""
     # Dream rooms exported by tools/psp/regen_dream_scenes.py (room_packages.DREAM_SCENES).
@@ -58,6 +63,31 @@ def scene_source(scene):
         'Fungus1_15': 'fungus1-15-room',
         'Fungus1_26': 'fungus1-26-room',
         'Fungus1_34': 'fungus1-34-room',  # same gap, level160
+        # Fungus1_01 / 07 / 32: missing child Transforms, among them the Moss Walker's Edge / Wall / Ground Range that
+        # its FSM finds with FindChild and casts its turn rays from (2026-12-06); fill_room_export.py level128|136|159.
+        'Fungus1_01': 'fungus1-01-room',
+        'Fungus1_07': 'fungus1-07-room',
+        'Fungus1_32': 'fungus1-32-room',
+        # Other rooms with Moss Walker / Maskfly / Mosquito FSMs: same gap, fill_room_export.py (2026-12-06).
+        'Deepnest_43': 'deepnest-43-room',
+        'Fungus1_03': 'fungus1-03-room',
+        'Fungus1_05': 'fungus1-05-room',
+        'Fungus1_06': 'fungus1-06-room',
+        'Fungus1_10': 'fungus1-10-room',
+        'Fungus1_11': 'fungus1-11-room',
+        'Fungus1_12': 'fungus1-12-room',
+        'Fungus1_13': 'fungus1-13-room',
+        'Fungus1_17': 'fungus1-17-room',
+        'Fungus1_19': 'fungus1-19-room',
+        'Fungus1_21': 'fungus1-21-room',
+        'Fungus1_22': 'fungus1-22-room',
+        'Fungus1_23': 'fungus1-23-room',
+        'Fungus1_24': 'fungus1-24-room',
+        'Fungus1_29': 'fungus1-29-room',
+        'Fungus1_31': 'fungus1-31-room',
+        'Fungus1_36': 'fungus1-36-room',
+        'Fungus3_40': 'fungus3-40-room',
+        'Room_Fungus_Shaman': 'room-fungus-shaman-room',
         'Fungus3_44': 'fungus3-44-room',  # missing child Transforms (2026-12-05), fill_room_export.py
         'Fungus3_48': 'fungus3-48-room',
         'RestingGrounds_12': 'restinggrounds-12-room',  # missing child Transforms (2026-12-05)
@@ -85,6 +115,11 @@ def scene_source(scene):
     }
     if scene in obstacle_rooms:
         return Path('_private/minimum-obstacles') / obstacle_rooms[scene]
+    # Any other room with a filled private copy (tools/fill_all_rooms.py: child Transforms the shared export misses,
+    # such as the Moss Walker's Edge / Wall / Ground Range) is converted from that copy.
+    filled = Path('_private/minimum-obstacles') / filled_name(scene)
+    if (filled / 'terrain').is_dir():
+        return filled
     if scene == 'Room_ruinhouse':
         return Path('_private/minimum-world-quests/scenes') / scene
     return SOURCE / scene

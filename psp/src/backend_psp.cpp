@@ -1744,6 +1744,8 @@ public:
         perf::current[perf::Sync]=gpu::current.ge;
         perf::current[perf::Gu]=guUs;
         gpu::records.at(gpu::configIndex).at(frame)=gpu::current;
+        // The flip and frame-timing code below is shared: GPU attribution flips synchronously and logs no frame work.
+        constexpr bool async=false;constexpr unsigned shownVcount=0,frameWorkUs=0;
 #else
         HKPSP_PROFILE(cpu::change(cpu::Finish);)
 #ifdef HKPSP_PERF

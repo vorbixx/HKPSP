@@ -1658,6 +1658,28 @@ bool TutorialSession::collectAbility(AbilityReward reward)
     ++saveRevision;
     return true;
 }
+// Mosquito Summon (Room_Fungus_Shaman arena waves) creates the Mosquito prefab, sharedassets27 GameObject 718.
+std::uint32_t TutorialSession::RoomFsmBridge::createEnemy(const char* asset,std::uint32_t path,float x,float y)
+{
+    if(!asset||std::strcmp(asset,"sharedassets27.assets")||(path!=718&&path!=795))return 0;
+    const std::uint32_t h=0x40000000u+unsigned(summoned.size());
+    summoned.push_back({h,unsigned(GreenpathKind::Squit),x,y,false});
+    return h;
+}
+bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
+{
+    for(auto& e:summoned)if(e.handle==handle){
+        if(on&&!e.spawned)e.spawned=s->greenpath.spawnOwned(GreenpathKind(e.kind),{e.x,e.y},handle);
+        return true;}
+    return false;
+}
+bool TutorialSession::RoomFsmBridge::placeEnemy(std::uint32_t handle,float x,float y)
+{
+    for(auto& e:summoned)if(e.handle==handle){
+        e.x=x;e.y=y;if(e.spawned)s->greenpath.placeOwned(handle,{x,y});
+        return true;}
+    return false;
+}
 RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
 {
     const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};
@@ -1673,7 +1695,8 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
         if(e.spitter){const float t=s->sceneEnemies.spitterClipSeconds(name);if(t>=0)return t;}
         if(e.flyer){const float t=s->sceneEnemies.flyerClipSeconds(name);if(t>=0)return t;}
         if(e.fungoon){const float t=s->sceneEnemies.fungoonClipSeconds(name);if(t>=0)return t;}
-        if(e.jelly){const float t=s->sceneEnemies.jellyBabyClipSeconds(name);if(t>=0)return t;}}
+        if(e.jelly){const float t=s->sceneEnemies.jellyBabyClipSeconds(name);if(t>=0)return t;}
+        if(e.gp){const int gs=s->greenpath.slotOf(e.owner);if(gs>=0){const float t=s->greenpath.clipSeconds(unsigned(gs),name);if(t>=0)return t;}}}
     const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
 void TutorialSession::RoomFsmBridge::walkerStart(std::uint32_t owner,int facing)
 {if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(true,facing);}
@@ -2172,7 +2195,7 @@ bool TutorialSession::bindEnemyOnlyFsms(const std::vector<std::uint8_t>& fsms,co
         if(found){e.startX=o.x;fsmEnemies_.push_back(e);}else roomFsms.disable(o.owner);
     }
     roomFsmBridge_.positioned=false;
-    roomFsms.start(roomFsmBridge_);
+    roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
     bindFsmEnemyChildren();
     syncFsmEnemiesIn();
     return true;
@@ -2195,7 +2218,7 @@ void TutorialSession::bindFsmEnemyChildren()
             bool under=false;
             for(int k=o.parentIndex;k>=0&&!under;k=objs[std::size_t(k)].parentIndex)under=objs[std::size_t(k)].owner==e.owner;
             if(under)fsmEnemyChildren_.push_back({e.owner,o.owner,o.x-root->initialX,o.y-root->initialY,
-                {o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY}});
+                {o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY},root->scaleX});
         }
     }
 }
@@ -2206,6 +2229,12 @@ void TutorialSession::bindFsmEnemies()
         auto& e=fsmEnemies_[i];auto* c=fsmCrawler(e);auto* v=fsmBuzzer(e);
         auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr;
         auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr;
+        // A Greenpath Moss Walker / Maskfly (Pigeon) / Mosquito / Durandoo (Acid Walker): the encounter spawns after this bind, so the body is found by
+        // owner every frame (syncFsmEnemiesIn), which also survives a room restart.
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&
+           (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
+            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
+            roomFsms.setExternal(e.owner);e.gp=true;++i;continue;}
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&sceneEnemies.spitterDrive(e.owner,true)){
             roomFsms.setExternal(e.owner);e.spitter=true;Vec2 p{},vel{};Rect b{};bool alive=false;
             sceneEnemies.spitterBody(e.owner,p,vel,b,alive);e.startX=p.x;++i;continue;}
@@ -2238,6 +2267,13 @@ void TutorialSession::syncFsmEnemiesIn()
         if(auto* c=fsmCrawler(e)){if(!c->alive())continue;if(!c->fsmDriven())c->fsmDrive(true);p=c->position;vel=c->velocity;b=c->bounds();injury=c->injurySerial;}
         else if(auto* v=fsmBuzzer(e)){if(!v->alive())continue;if(!v->fsmDriven())v->fsmDrive(true);p=v->position;vel=v->velocity;b=v->bounds();injury=v->injurySerial;}
         else if(e.spitter){bool alive=false;if(!sceneEnemies.spitterBody(e.owner,p,vel,b,alive)||!alive)continue;}
+        else if(e.gp){
+            const int gs=greenpath.slotOf(e.owner);if(gs<0)continue;
+            auto& a=greenpath.actors[unsigned(gs)];if(!a.alive())continue;
+            a.fsmDriven=true;p=a.position;vel=a.velocity;b=a.bounds();e.inX=p.x;e.inY=p.y;
+            if(!e.awake){e.awake=true;e.startX=p.x;}  // start X for the FSM readout
+            const unsigned bonks=a.fsmBonks;a.fsmBonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);
+        }
         else if(e.jelly){auto* jb=sceneEnemies.jellyBaby(e.owner);if(!jb||!sceneEnemies.jellyBabyAlive(e.owner,b))continue;p=jb->position;vel=jb->velocity;}
         else if(e.fungoon){
             auto* fb=sceneEnemies.fungoon(e.owner);if(!fb||!sceneEnemies.fungoonAlive(e.owner,b))continue;
@@ -2280,8 +2316,11 @@ void TutorialSession::syncFsmEnemiesIn()
     for(const auto& c:fsmEnemyChildren_){
         const auto* root=roomFsms.object(c.enemy);auto* o=roomFsms.sharedObject(c.owner);
         if(!root||!o)continue;
-        o->x=root->x+c.x;o->y=root->y+c.y;
-        o->box={root->x+c.box.left,root->y+c.box.bottom,root->x+c.box.right,root->y+c.box.top};
+        // A child follows its root's mirror (FlipScale / SetScale): Moss Walker Wall / Edge Range Obj stay in front.
+        const float k=(root->scaleX<0)!=(c.scaleX0<0)?-1.f:1.f;
+        o->x=root->x+k*c.x;o->y=root->y+c.y;
+        const float l=root->x+k*c.box.left,r=root->x+k*c.box.right;
+        o->box={std::min(l,r),root->y+c.box.bottom,std::max(l,r),root->y+c.box.top};
     }
 }
 void TutorialSession::syncFsmEnemiesOut()
@@ -2296,6 +2335,19 @@ void TutorialSession::syncFsmEnemiesOut()
         }else if(auto* v=fsmBuzzer(e)){
             if(v->alive()&&(o->scaleX<0)!=(v->scaleX<0))++e.turns;
             v->fsmStep(o->vx,o->vy,o->scaleX,clip,replay);
+        }else if(e.gp){
+            const int gs=greenpath.slotOf(e.owner);
+            if(gs>=0){auto& a=greenpath.actors[unsigned(gs)];
+                if(o->destroyed)a.fsmGone=true;
+                a.velocity={o->vx,o->vy};a.fsmGravity=o->gravity;a.fsmDamage=o->damageHero;
+                // Translate / SetPosition moved the object this step: the body follows.
+                if(o->x!=e.inX||o->y!=e.inY){a.position={o->x,o->y};}
+                // The body's mirror is -facing (GreenpathActor::bounds).
+                const float f=o->scaleX<0?1.f:-1.f;if(f!=a.facing){a.facing=f;++e.turns;}
+                a.size={std::fabs(o->scaleX),std::fabs(o->scaleY)};
+                a.rotation=o->angle*.017453293f;
+                if(replay&&clip)greenpath.playOriginal(unsigned(gs),clip);
+            }
         }else if(e.jelly){
             if(auto* jb=sceneEnemies.jellyBaby(e.owner)){
                 jb->fsmVelocity={o->vx,o->vy};
@@ -2349,7 +2401,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
     fsmEnemies_.clear();
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its
@@ -2358,6 +2410,12 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // The native stag (Resting StagPhase: bell, arrival, toll, travel menu, ride) owns the station's Stag. Its Stag Control
     // FSM would ring and leave by LoadLevel Cinematic_Stag_travel, a scene the port replaces with the native ride.
     for(const auto& o:roomFsms.loadedObjects())if(roomFsms.fsm(o.owner,"Stag Control"))roomFsms.disable(o.owner);
+    // The native route toll (routeTolls: prompt, payment, gate art and terrain) owns Fungus1_31, Mines_33 and
+    // Crossroads_49b. Their Toll Machine FSM opened a second "Insert Geo?" yes/no box after the native payment,
+    // took the hero's control and never gave it back, and the Toll Gate FSM fought the native gate art (user
+    // 2026-12-06). Rooms without a native toll keep the FSMs.
+    if(routeTolls.active())for(const auto& o:roomFsms.loadedObjects())
+        if(roomFsms.fsm(o.owner,"Toll Machine")||roomFsms.fsm(o.owner,"Toll Gate"))roomFsms.disable(o.owner);
     // A door with a Door Control FSM is run by it (prompt, Can Enter?, Enter, Change Scene). Doors to rooms the port
     // lacks (unavailable) keep the FSM off, so it never takes the hero's control for a load that cannot happen.
     if(rules_){
@@ -2420,7 +2478,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         if(o.owner<(1u<<16)){if(o.owner>=roomFsmTableBits_.size())roomFsmTableBits_.resize(o.owner+1,0);roomFsmTableBits_[o.owner]=1;}
     roomFsmStartActivation_=activation_;
     roomFsmBridge_.positioned=false;
-    roomFsms.start(roomFsmBridge_);
+    roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
     // Start states that wait one frame (Bone Gate Pause Frame, then its saved Activated) settle before the first
     // drawn frame, so an opened gate never blocks or flashes on re-entry.
     roomFsms.update(0);
@@ -2476,6 +2534,19 @@ void TutorialSession::updateRoomFsms(float seconds)
     auto& ui=worldQuestDialogue;auto& h=simulation.hero;auto& b=roomFsmBridge_;
     const bool available=flow.phase==RoomPhase::Playing&&h.vitals.health>0&&h.actor!=Actor::Dead&&h.actor!=Actor::Damage;
     ui.step(seconds);
+    // The native Mawlek: Mawlek Control Wake sends START to Battle Scene / Battle Control; its death ends the battle.
+    // [H] BATTLE END most likely comes from the Mawlek corpse prefab, which the port does not spawn; its death stands in.
+    {bool dead=false;
+     if(sceneEnemies.mawlekFight(dead)){
+        if(!b.mawlekStart){b.mawlekStart=true;roomFsms.sendToObject("Battle Scene","START");}
+        if(dead&&!b.mawlekEnd){b.mawlekEnd=true;roomFsms.sendToObject("Battle Scene","BATTLE END");}}}
+    // HealthManager.Die of a native enemy an arena counts (SetBattleScene): one off its Battle Enemies.
+    for(std::size_t i=0;i<roomFsms.battleLinks().size();++i){
+        const auto l=roomFsms.battleLinks()[i];if(l.notified)continue;
+        bool found=false;bool dead=sceneEnemies.ownerDead(l.enemy,found);
+        if(!found)dead=greenpath.ownerGone(l.enemy,found);
+        if(found&&dead)roomFsms.enemyKilled(l.enemy);
+    }
     if(b.pending[0]&&ui.opened()){ui.read(b.pending);b.pending[0]=0;}
     // The player ends a conversation on its last page: DialogueManager CONVO_FINISH.
     if(ui.phase()==WorldQuestDialogue::Phase::Reading&&(h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash))&&

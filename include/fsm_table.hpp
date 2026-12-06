@@ -361,7 +361,11 @@ private:
         return false;
     }
     void enter(unsigned s, int depth) {
-        if (depth > 64) throw std::runtime_error("HFT1: transition loop");
+        // PlayMaker allows 1000 transitions per update (Fsm.MaxLoopCount; maxLoopCount 0 = default). The Soul Twister
+        // (Mage) retries Select Target -> Try Again! up to 50 times in one frame: about 104 levels, which the old
+        // limit of 64 threw on (Ruins1_09/23/25/30, 2026-12-07). Host: about 160 B of stack per level, so 1000
+        // levels stay well inside the 1 MB PSP main thread stack.
+        if (depth > 1000) throw std::runtime_error("HFT1: transition loop");
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
         prev_ = int(cur_); depth_ = depth;
         cur_ = s; waits_.clear(); repeat_.clear(); pending_ = 0; next_ = -1;

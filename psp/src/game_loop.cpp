@@ -1115,6 +1115,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             hk3ds::Vec2 p{},v{};float sx=1;int driven=0,alive=0;
             if(const auto* c=g.fsmCrawler(e)){p=c->position;v=c->velocity;sx=c->scaleX;driven=c->fsmDriven();alive=c->alive();}
             else if(const auto* b=g.fsmBuzzer(e)){p=b->position;v=b->velocity;sx=b->scaleX;driven=b->fsmDriven();alive=b->alive();}
+            else if(e.gp){const int gs=game.greenpath.slotOf(e.owner);
+                if(gs>=0){const auto& a=game.greenpath.actors[unsigned(gs)];p=a.position;v=a.velocity;sx=-a.facing;driven=a.fsmDriven;alive=a.alive();}}
             else if(e.jelly){auto& se=const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies);hk3ds::Rect b{};
                 if(const auto* j=se.jellyBaby(e.owner)){p=j->position;v=j->velocity;sx=j->scaleX;driven=1;alive=se.jellyBabyAlive(e.owner,b);}}
             else if(e.fungoon){auto& se=const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies);hk3ds::Rect b{};

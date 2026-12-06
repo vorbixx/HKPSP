@@ -147,6 +147,25 @@ def objects(scene, owners_with_fsm):
             r['shape'] = (c, item.get('type') or 'BoxCollider2D', item.get('chain'))
     for go in owners_with_fsm:
         rows.setdefault(go, dict(owner=go, chain=None, owners=None, renderer=0, collider=0, flags=0))['flags'] |= 2
+    # Every GameObject below an FSM owner gets a row, renderer or collider or not: FSMs find them by name (FindChild)
+    # and use them as points. Fungus1_01's Moss Walker casts its turn rays from its bare Edge / Wall / Ground Range
+    # children; without rows FindChild found nothing and the walker turned on the spot (2026-12-06).
+    lvl = scene_level(vis)
+    todo = list(owners_with_fsm)
+    seen = set(todo)
+    while todo:
+        go = todo.pop()
+        g = read_json(scene, f'level{lvl}-{go}.json') or {}
+        chain = transform_chain(scene, g)
+        t = read_json(scene, chain[0]) if chain else None
+        for c in (t or {}).get('m_Children') or []:
+            if c.get('m_FileID'):
+                continue
+            ct = read_json(scene, f"level{lvl}-{c['m_PathID']}.json") or {}
+            cg = int((ct.get('m_GameObject') or {}).get('m_PathID') or 0)
+            if cg and cg not in seen:
+                seen.add(cg); todo.append(cg)
+                rows.setdefault(cg, dict(owner=cg, chain=None, owners=None, renderer=0, collider=0, flags=0))
     # Every ancestor gets a row, renderer or not: reachability walks parents through it, and the runtime needs its
     # activeSelf. Without one the Shaman temple's White Flash under the inactive 'VS Summon Fx' was dropped from
     # the table, so nothing hid its baked glow and the temple looked fogged (user 2026-12-01).

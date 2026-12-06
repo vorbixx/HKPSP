@@ -87,6 +87,13 @@ void GreenpathEncounter::play(unsigned i,const char* clip,bool hold)
     // hold: start on the last frame, for poses such as a Moss Charger hidden in the grass.
     if(const auto* c=bank_->require(name))actors[i].animation.play(c,hold&&c->count?c->count-1:0,true);
 }
+float GreenpathEncounter::clipSeconds(unsigned i,const char* clip)const
+{
+    if(!bank_||i>=capacity||!clip)return -1;
+    char name[48];std::snprintf(name,sizeof(name),"%s/%s",greenpathProfile(actors[i].kind).prefix,clip);
+    const auto* c=bank_->find(name);
+    return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
+}
 void GreenpathEncounter::enter(unsigned i,GreenpathPhase phase,float time,const char* clip,bool hold)
 {actors[i].phase=phase;actors[i].timer=time;++phaseSerial_;play(i,clip,hold);}
 float GreenpathEncounter::random(float low,float high)
@@ -318,6 +325,24 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
             continue;
         }
         const Vec2 delta{hero.position.x-a.position.x,hero.position.y-a.position.y};const float distance=std::sqrt(delta.x*delta.x+delta.y*delta.y);
+        if(a.fsmDriven){
+            // Its FSM decided velocity, facing and clip this step (TutorialSession::syncFsmEnemiesOut).
+            if(a.fsmGone){a.phase=GreenpathPhase::Gone;objects[i].colliderEnabled=false;continue;}
+            a.velocity.y+=tuning::gravity*a.fsmGravity*dt;
+            if(a.kind==GreenpathKind::Mossfly){a.position.x+=a.velocity.x*dt;a.position.y+=a.velocity.y*dt;}
+            else{
+                // Acid Walker: body and legs collide with terrain, as in the native step below.
+                const Rect terrainBody=a.kind==GreenpathKind::Durandoo?
+                    Rect{-1.42745352f*a.size.x,-2.9843445f*a.size.y,.90066509f*a.size.x,1.60990822f*a.size.y}:a.body();
+                const Contacts c=moveBox(a.position,a.velocity,boxBounds({},terrainBody,-a.facing),dt,world);
+                a.fsmBonks|=(c.roof?1u:0u)|(c.right?2u:0u)|(c.ground?4u:0u)|(c.left?8u:0u);
+            }
+            objects[i].bounds=a.bounds();
+            const int damage=a.fsmDamage>=0?a.fsmDamage:p.damage;
+            if(damage>0&&objects[i].colliderEnabled&&overlap(a.bounds(),bodyBounds(hero.position)))
+                hero.takeDamage(damage,sign(a.position.x-hero.position.x));
+            continue;
+        }
         if(a.kind==GreenpathKind::Hornet){
             if(a.phase==GreenpathPhase::Dormant){
                 const Rect trigger=authoredIntro_?trigger_:Rect{arena.left-1,arena.bottom-1,arena.right+1,arena.top+1};

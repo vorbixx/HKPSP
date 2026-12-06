@@ -453,7 +453,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                     if not _go:return False
                 return False
             import fsm_enemies as _fe  # tools/psp: enemy FSMs the game runs (bindFsmEnemies)
-            _rf=[_x for _x in _rf if not _under(_x[0]) or _fe.keep(_x,_native,scene)]
+            _rf=_fe.run(_rf,_native,scene,_under,_par)
         _rf=list(_rf)+_pf
         _rt=_Table()
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
@@ -467,7 +467,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
         import export_room_health as _erh
         _hp=_erh.health(source,{_o['owner'] for _o in _objs})
-        if _hp:(target/'room-health.bin').write_bytes(_erh.pack(_hp))
+        # Enemies an arena counts: HealthManager.battleScene, and SetBattleScene on a named object at the arena's Init.
+        _bl=sorted(dict(_erh.battle_links(source,_rf)+_erh.fsm_battle_links(source,_rf)).items())
+        if _hp or _bl:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl))
         else:(target/'room-health.bin').unlink(missing_ok=True)
         # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
         _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]
@@ -476,7 +478,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _audit=_erf.audit(_rf,_missing,_erf.supported_actions([ROOT/'include/fsm_table.hpp',ROOT/'include/scene_gate_fsms.hpp',ROOT/'include/room_fsms.hpp']))
         (target/'room-fsm-audit.json').write_text(json.dumps(_audit,indent=1,ensure_ascii=False),encoding='utf-8')
         print(f"ROOM FSM AUDIT {scene}: {_audit['fsms']} FSMs ({_audit['templated']} from templates, "
-              f"{len(_missing)} templates missing), unsupported action types {len(_audit['unsupported'])}: "
+              f"{len(_missing)} templates missing), stub (ignored) action types {len(_audit['stubbed'])}: "
+              + ', '.join(list(_audit['stubbed'])[:20])+'; '
+              f"unsupported action types {len(_audit['unsupported'])}: "
               + ', '.join(list(_audit['unsupported'])[:20]),flush=True)
 
     remasks=observe_scene_remasks(source/'visuals')

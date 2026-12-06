@@ -66,6 +66,11 @@ struct GreenpathActor {
     // Maskfly FaceAngle (radians) and Lazy Flyer Flight Distance (per placement); FSM start latch.
     float rotation=0,flightDistance=10;
     bool fsmStarted=false;
+    // Run on its original FSM (Moss Walker, Pigeon; TutorialSession::bindFsmEnemies): velocity, gravity scale,
+    // facing, angle, size, hero damage and clip come from it; the body still moves and collides here.
+    bool fsmDriven=false,fsmGone=false;float fsmGravity=0;int fsmDamage=-1;
+    // Terrain sides the FSM-driven body touched this step (bit k: 0 up, 1 right, 2 down, 3 left: RoomFsms::sideHit).
+    unsigned fsmBonks=0;
     // Volatile Mosskin gas emitter clock (presentation only; < 0 after the Gas Attack burst).
     float gasClock=0;
     int shotRepeats=0;
@@ -110,10 +115,29 @@ public:
     void clear(std::uint32_t flags=0);
     // facing: the placement's X scale (sign faces, magnitude sizes); scaleY 0 means |facing|.
     bool spawn(GreenpathKind,Vec2,float facing=1,float scaleY=0);
+    // An actor created by a room FSM (arena summon), known by the FSM's handle.
+    bool spawnOwned(GreenpathKind k,Vec2 p,std::uint32_t owner){
+        unsigned slot=0;while(slot<capacity&&actors[slot].visible())++slot;
+        if(slot==capacity||!spawn(k,p))return false;
+        owners_[slot]=owner;return true;}
+    void placeOwned(std::uint32_t owner,Vec2 p){const int i=slotOf(owner);if(i>=0){actors[unsigned(i)].position=p;actors[unsigned(i)].presentation.reset(p);}}
     bool loadScene(const char* path,std::uint32_t flags=0);
     bool restartScene(std::uint32_t flags=0);
     void setLifecycle(EnemyLifeState*,const char* scene,const std::vector<SceneSpawn>&);
     std::uint32_t owner(unsigned slot)const{return owners_[slot];}
+    // The live actor slot of a scene object (-1: none, or gone).
+    int slotOf(std::uint32_t object)const{
+        if(!object)return -1;
+        for(unsigned i=0;i<capacity;++i)if(owners_[i]==object&&actors[i].visible())return int(i);
+        return -1;}
+    // A Greenpath actor of this scene object (found) that is dead or gone.
+    bool ownerGone(std::uint32_t object,bool& found)const{
+        found=false;if(!object)return false;
+        for(unsigned i=0;i<capacity;++i)if(owners_[i]==object){found=true;if(actors[i].alive())return false;}
+        return found;}
+    // An original clip name an FSM plays (the bank carries every original clip under the actor's prefix).
+    void playOriginal(unsigned i,const char* clip){if(i<capacity&&clip)play(i,clip);}
+    float clipSeconds(unsigned i,const char* clip)const;
     void releaseRewards(GeoBank& bank){rewards_.release(bank);}
     void setGreed(bool enabled){rewards_.setGreed(enabled);}
     bool beginHornet(Rect arena,std::uint32_t flags=0);

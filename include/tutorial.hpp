@@ -391,6 +391,8 @@ private:
         TutorialSession* s=nullptr;
         float vx=0;
         bool control=true,held=false,upHeld=false,leftHeld=false,rightHeld=false,battleDone=false,item=false;
+        // Native Mawlek -> Crossroads_09 Battle Control: START sent, BATTLE END sent.
+        bool mawlekStart=false,mawlekEnd=false;
         const char* clip=nullptr;
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
@@ -436,6 +438,12 @@ private:
         void setSceneInt(const char* object,int value) override;
         void fling(const char* asset,int prefab,float x,float y,int count,float speedMin,float speedMax,
                    float angleMin,float angleMax,float variationX,float variationY) override;
+        // Native enemies a room FSM creates (arena summons): hidden until activated, then a Greenpath actor.
+        struct Summoned { std::uint32_t handle=0; unsigned kind=0; float x=0,y=0; bool spawned=false; };
+        std::vector<Summoned> summoned;
+        std::uint32_t createEnemy(const char* asset,std::uint32_t path,float x,float y) override;
+        bool enemyActive(std::uint32_t handle,bool on) override;
+        bool placeEnemy(std::uint32_t handle,float x,float y) override;
     };
     // GeoRock hitsLeft per scene object for this session (SceneData); a broken rock is also a saved scene bool.
     struct RoomInt { std::uint32_t scene=0,object=0; int value=0; };
@@ -518,7 +526,7 @@ private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false;char state[24]{};};
+    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false;float inX=0,inY=0;char state[24]{};};
     const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
     const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
     const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}
@@ -532,7 +540,8 @@ public:
 private:
     // Children of an FSM-run enemy (Attack Range, Alert Range, TileDetector): their table boxes follow the body, as
     // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.
-    struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};};
+    // x / box: offsets from the root at its serialized position and mirror (scaleX0); they mirror with the root.
+    struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;};
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();
     bool enemyOnlyFsms_=false;

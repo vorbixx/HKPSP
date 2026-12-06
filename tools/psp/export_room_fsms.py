@@ -143,13 +143,37 @@ EXACT_RE = re.compile(r'strcmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
 PREFIX_RE = re.compile(r'strncmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
 
 
+STUB_RE = re.compile(r'strcmp\(type, "([A-Za-z0-9_]+)"\)\) return true;')
+
+
+def stub_actions(text):
+    """Action types the runtime accepts but does nothing with: every strcmp of the name sits in a one-line
+    `if (!strcmp(type, "X")) return true;` or in the long OR list of accepted no-ops right before RoomFsms records an
+    unsupported type. A name also compared anywhere else has a real handler (CreateObject: room prefabs) and is not a
+    stub. Stubs used to count as supported, so rooms whose FSMs hit them (SetBattleScene: arena gates never opened)
+    were reported as complete."""
+    spans = [m.span() for m in STUB_RE.finditer(text)]
+    end = text.find('unsupported_.push_back(type)')
+    if end > 0:
+        ret = text.rfind('return true;', 0, end)
+        start = text.rfind(chr(10) + '        if (', 0, ret)
+        if start > 0:
+            spans.append((start, ret))
+    inside = lambda i: any(x <= i < y for x, y in spans)
+    seen = {}
+    for m in re.finditer(r'strcmp\(type, "([A-Za-z0-9_]+)"\)', text):
+        seen[m.group(1)] = seen.get(m.group(1), True) and inside(m.start())
+    return {n for n, stub in seen.items() if stub}
+
+
 def supported_actions(headers):
-    """(exact names, prefixes) the runtime compares action types against (strcmp / strncmp)."""
-    exact, prefixes = set(), set()
+    """(exact names, prefixes, stubs) the runtime compares action types against (strcmp / strncmp); stubs are the
+    accepted no-ops (stub_actions), reported apart from the working types."""
+    exact, prefixes, stubs = set(), set(), set()
     for h in headers:
         text = Path(h).read_text(encoding='utf-8')
-        exact.update(EXACT_RE.findall(text)); prefixes.update(PREFIX_RE.findall(text))
-    return exact, prefixes
+        exact.update(EXACT_RE.findall(text)); prefixes.update(PREFIX_RE.findall(text)); stubs.update(stub_actions(text))
+    return exact, prefixes, stubs
 
 
 def audit(found, missing, supported):
@@ -160,12 +184,16 @@ def audit(found, missing, supported):
                 t = a.get('type') if isinstance(a, dict) else str(a)
                 used[t] += 1
                 owners.setdefault(t, set()).add(name)
-    exact, prefixes = supported
+    exact, prefixes, *rest = supported
+    stubs = rest[0] if rest else set()
     unsupported = {t: n for t, n in used.items()
                    if t not in exact and not any(t.startswith(s) for s in prefixes)}
+    stubbed = {t: n for t, n in used.items() if t in stubs and t not in unsupported}
     return dict(fsms=len(found), templated=sum(1 for x in found if x[3] == 'template'),
                 missing_templates=missing, action_types=len(used),
-                supported_types=sorted(t for t in used if t not in unsupported),
+                supported_types=sorted(t for t in used if t not in unsupported and t not in stubbed),
+                stubbed={t: dict(uses=n, owners=sorted(owners[t])[:8])
+                         for t, n in sorted(stubbed.items(), key=lambda x: -x[1])},
                 unsupported={t: dict(uses=n, owners=sorted(owners[t])[:8])
                              for t, n in sorted(unsupported.items(), key=lambda x: -x[1])})
 

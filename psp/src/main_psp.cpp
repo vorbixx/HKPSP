@@ -9,6 +9,7 @@
 #include "gpu_attrib.hpp"
 #include "diag.hpp"
 #include "../include/memory_report.hpp"
+#include "text_pack.hpp"
 #include <pspkernel.h>
 #include <pspdebug.h>
 #include <psppower.h>
@@ -321,6 +322,8 @@ int main(int argc,char** argv){
             std::fprintf(done,"frames=%u\ncontrol_steps=%u\n",result.frames,result.controlSteps);
 #endif
             std::fprintf(done,"animation_missing_plays=%u\n",unsigned(hk3ds::animationMissingPlayCount()));
+            // Unresolved "@sheet/key" texts: room FSM conversations missing from text.bin showed their bare key.
+            std::fprintf(done,"text_missing=%u\n",unsigned(hk3ds::text::missing()));
             hkpsp::writePageDone(done);
             if(std::fclose(done))throw std::runtime_error("Cannot close done marker");
         }

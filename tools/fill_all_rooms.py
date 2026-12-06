@@ -1,0 +1,53 @@
+"""Usage: python -I tools/fill_all_rooms.py [--dry] [Scene ...]
+
+Fills, for every room-FSM room (tools/room_fsm_scenes.py) converted from the shared export, the child Transforms and
+GameObjects that export misses (tools/fill_room_export.py), into _private/minimum-obstacles/<scene-lower>-room, which
+tools/eastern_rooms.py scene_source then uses. FSMs find such children by name (FindChild) and use them as points:
+Fungus1_01's Moss Walker casts its turn rays from its bare Edge / Wall / Ground Range children, which the shared export
+lacked, so the walker turned on the spot (2026-12-06).
+
+Rooms that already convert from a private copy (hand-mapped supplements, earlier fills) are left alone: refilling
+would replace the copy and drop its supplements. --dry lists what would be filled.
+"""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'tools')]
+import eastern_rooms  # noqa: E402
+import fill_room_export  # noqa: E402
+from room_fsm_scenes import ROOM_FSM_SCENES  # noqa: E402
+
+
+def todo(scenes):
+    out = []
+    for scene in scenes:
+        level = ROOM_FSM_SCENES.get(scene)
+        if not level or Path(eastern_rooms.scene_source(scene)) != eastern_rooms.SOURCE / scene:
+            continue
+        terrain = ROOT / eastern_rooms.SOURCE / scene / 'terrain'
+        if terrain.is_dir() and fill_room_export.missing_children(terrain, level):
+            out.append((scene, level))
+    return out
+
+
+def main(argv):
+    dry = '--dry' in argv
+    scenes = [a for a in argv if not a.startswith('--')] or sorted(ROOM_FSM_SCENES)
+    rooms = todo(scenes)
+    print(len(rooms), 'rooms miss child Transforms', flush=True)
+    failed = []
+    for scene, level in rooms:
+        if dry:
+            print(scene, level); continue
+        try:
+            fill_room_export.main([scene, level, eastern_rooms.filled_name(scene)])
+        except Exception as e:  # one broken room must not stop the batch
+            print(scene, 'FAILED', type(e).__name__, e, flush=True); failed.append(scene)
+        sys.stdout.flush()
+    print('===', len(rooms), 'rooms,', len(failed), 'failed', failed)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

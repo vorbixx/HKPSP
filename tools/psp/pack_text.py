@@ -21,7 +21,8 @@ import text_spec
 SHEETS = ROOT / '_private/research/english-text'
 # Converters that write `text-fragment.json` beside their output (tools/text_fragment.py).
 FRAGMENTS = tuple(ROOT / '_private/converted' / name / 'text-fragment.json'
-                  for name in ('cornifer-original', 'stag', 'sly-shop', 'monomon-presentation'))
+                  for name in ('cornifer-original', 'stag', 'sly-shop', 'monomon-presentation',
+                                               'room-conversations'))
 OUTPUT = ROOT / '_private/converted-psp/text'
 FORMAT_HEADER = ROOT / 'psp/include/data_format.hpp'
 

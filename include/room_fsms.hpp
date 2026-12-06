@@ -90,6 +90,12 @@ struct RoomFsmGame {
     // A prefab with no room data (the Knight's pool prefabs: Knight Dung Trail 5568) spawned at spawnPoint; true when the
     // game spawned its native object for it.
     virtual bool spawnPrefab(int /*prefab*/, std::uint32_t /*spawnPoint*/) { return false; }
+    // An enemy prefab the game runs natively, created by a room FSM (an arena's Mosquito Summon: CreateObject of the
+    // Mosquito, then ActivateGameObject / SetPositionToObject / SetBattleScene on it). Returns the handle the FSM stores
+    // (0: not a game enemy); it stays hidden until activated, and appears where it was last placed.
+    virtual std::uint32_t createEnemy(const char* /*asset*/, std::uint32_t /*path*/, float /*x*/, float /*y*/) { return 0; }
+    virtual bool enemyActive(std::uint32_t /*handle*/, bool /*on*/) { return false; }
+    virtual bool placeEnemy(std::uint32_t /*handle*/, float /*x*/, float /*y*/) { return false; }
     // GameObject.FindGameObjectsWithTag(tag).Length for objects the game runs (Knight Hatchling); -1: not the game's tag.
     virtual int tagCount(const char* /*tag*/) { return -1; }
     // SendMessage to the hero: HeroController.<function>(value) (Hatchling Spawn: TakeMP 8).
@@ -247,10 +253,19 @@ public:
     // HealthManagers of the room's objects (HRH1, tools/psp/export_room_health.py): u32 owner, i32 hp, u8 invincible,
     // pad[3]. Call after load(), before start().
     bool loadHealth(const std::vector<std::uint8_t>& b) {
+        initialBattle_.clear();
         if (b.empty()) return true;
         if (b.size() < 8 || std::memcmp(b.data(), "HRH1", 4)) return false;
         const unsigned n = u32(b, 4);
-        if (b.size() != 8 + 12 * std::size_t(n)) return false;
+        const std::size_t end = 8 + 12 * std::size_t(n);
+        if (b.size() < end) return false;
+        // Serialized HealthManager.battleScene links (HRB1 block, tools/psp/export_room_health.py).
+        if (b.size() != end) {
+            if (b.size() < end + 8 || std::memcmp(b.data() + end, "HRB1", 4)) return false;
+            const unsigned m = u32(b, end + 4);
+            if (b.size() != end + 8 + 8 * std::size_t(m)) return false;
+            for (unsigned i = 0; i < m; ++i) initialBattle_.push_back({u32(b, end + 8 + 8 * i), u32(b, end + 12 + 8 * i), false});
+        }
         for (unsigned i = 0; i < n; ++i) {
             const std::size_t o = 8 + 12 * i;
             const auto owner = u32(b, o);
@@ -272,7 +287,7 @@ public:
         return true;
     }
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); disabled_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -283,6 +298,7 @@ public:
         game_ = &game; objects_ = initial_; ++revision_;
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
+        battleLinks_ = initialBattle_;
         motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); fixed_ = 0;
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
@@ -421,7 +437,7 @@ public:
             if (w.fade) { if (auto* o = find(w.go)) { o->alpha = w.fx + (w.tx - w.fx) * k; o->changed = true; ++revision_; } }
             else place(w.go, w.fx + (w.tx - w.fx) * k, w.fy + (w.ty - w.fy) * k);
             if (k < 1) { tweens_.push_back(w); continue; }
-            if (same && !w.detached) w.slot->fsm.finishAction();
+            if (same && !w.detached) w.slot->fsm.finishAction(w.finish);
         }
         // EaseColor (linear, easeType 21 in the temple; other curves taken as linear): alpha of a colour variable.
         auto& easing = colorEaseScratch_; easing.clear(); easing.swap(colorEases_);
@@ -492,6 +508,28 @@ public:
             if (o && s->started && runnable(*s) && !std::strcmp(o->name, name)) s->fsm.send(event);
         }
     }
+    // HealthManager.battleScene (SetBattleScene): an enemy counted by an arena's Battle Control. HealthManager.Die
+    // decrements that FSM's Battle Enemies once (notifiedBattleScene); the arena's IntCompare then sends END.
+    struct BattleLink { std::uint32_t enemy = 0, scene = 0; bool notified = false; };
+    const std::vector<BattleLink>& battleLinks() const { return battleLinks_; }
+    void linkBattle(std::uint32_t enemy, std::uint32_t scene) {
+        for (auto& l : battleLinks_) if (l.enemy == enemy) { l.scene = scene; return; }
+        battleLinks_.push_back({enemy, scene, false});
+    }
+    // scene with killedLink set: health_manager_enemy "Send KILLED to" (tools/psp/export_room_health.py KILLED_LINK).
+    static constexpr std::uint32_t killedLink = 0x80000000u;
+    void enemyKilled(std::uint32_t enemy) {
+        // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
+        // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
+        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; o->active = false; o->destroyed = true; o->changed = true; ++revision_; }
+        for (auto& l : battleLinks_) {
+            if (l.enemy != enemy || l.notified) continue;
+            l.notified = true;
+            if (l.scene & killedLink) { l.notified = true; sendTo("KILLED", l.scene & ~killedLink, false, nullptr); continue; }
+            if (auto* v = remote(l.scene, "Battle Control", "Battle Enemies")) --v->i;
+        }
+    }
+    std::vector<BattleLink> battleLinks_, initialBattle_;
     // An event to one FSM by its owner object id and FSM name (HeroController -> ProxyFSM, Charm Effects / Thorn
     // Counter, Blocker Shield / Control on the Knight). Works without a room object table.
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {
@@ -661,7 +699,9 @@ private:
     // fade: iTweenFadeTo, fx -> tx is the alpha (fy, ty unused).
     // detached: the tween belongs to a component (ColorFader), not to the action, so it neither stops on state exit nor
     // finishes the action.
-    struct Tween { Slot* slot; unsigned gen; std::uint32_t go; float fx, fy, tx, ty, t, time; bool stopOnExit, fade = false, detached = false; };
+    // finish: the iTween action's finishEvent (iTweenFsmAction oncomplete sends it at once, even while an everyFrame
+    // action of the same state still runs: Mosquito Summon Enter has Tk2dSpriteSetColor everyframe).
+    struct Tween { Slot* slot; unsigned gen; std::uint32_t go; float fx, fy, tx, ty, t, time; bool stopOnExit, fade = false, detached = false; const char* finish = nullptr; };
 
     static std::uint32_t u32(const std::vector<std::uint8_t>& b, std::size_t o) {
         return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24);
@@ -764,7 +804,11 @@ private:
         }
     }
     // HealthManager.Die: hp 0, dead, the object switched off (its FSMs stop running with it).
-    void kill(Object& o) { o.hp = 0; o.dead = true; o.active = false; o.changed = true; ++revision_; }
+    // HealthManager.Die also sends KILLED to sendKilledTo (SetSendKilledToObject), which was stored but never sent.
+    void kill(Object& o) {
+        o.hp = 0; o.dead = true; o.active = false; o.changed = true; ++revision_; enemyKilled(o.owner);
+        if (o.sendKilledTo) sendTo("KILLED", o.sendKilledTo, false, nullptr);
+    }
     // Destroying an object ends the FSMs on it and on its children in the same frame.
     void destroy(std::uint32_t owner) {
         Object* o = find(owner);
@@ -775,14 +819,19 @@ private:
         for (auto& c : objects_) if (!c.destroyed && childOf(c.owner, owner)) { c.destroyed = true; c.changed = true; ++revision_; }
         for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) s->fsm.stop();
     }
-    // Position as GetPosition reports it (the hero: feet centre).
+    // The Knight's transform sits above its body collider's bottom: BoxCollider2D offset y -0.75, size y 1.28125
+    // (_private/knight-fsms resources.assets-13753). GetPosition / SetPosition work on the transform; with the feet
+    // instead, the Maskfly's Hero Range ray ended on the ground under the hero and always reported the view obscured,
+    // so pigeons never flew (Fungus1_01 2026-12-06).
+    static constexpr float heroPivot = 0.75f + 1.28125f / 2;
+    // Position as GetPosition reports it (the hero: its transform, heroPivot above the feet centre).
     bool position(std::uint32_t go, float& x, float& y) {
-        if (go == hero) { const auto b = game_->heroBox(); x = (b.left + b.right) * .5f; y = b.bottom; return true; }
+        if (go == hero) { const auto b = game_->heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; return true; }
         if (const auto* o = find(go)) { x = o->x; y = o->y; return true; }
         return false;
     }
     void place(std::uint32_t go, float x, float y) {
-        if (go == hero) game_->setHeroPosition(x, y); else if (auto* o = find(go)) { o->x = x; o->y = y; }
+        if (go == hero) game_->setHeroPosition(x, y - heroPivot); else if (auto* o = find(go)) { o->x = x; o->y = y; }
     }
     // A pooled instance's collider bounds are stored around its origin; scene objects' bounds are in world space.
     static RoomFsmGame::Box worldBox(const Object& o) {
@@ -1310,6 +1359,7 @@ private:
             f.storeObject(p.get("store"), o ? o->owner : 0); return true;
         }
         if (!std::strcmp(type, "ActivateGameObject")) {
+            if (game_->enemyActive(obj("gameObject"), f.flag(p.get("activate")))) return true;
             if (auto* o = find(obj("gameObject"))) { o->active = f.flag(p.get("activate")); o->changed = true; ++revision_; }
             return true;
         }
@@ -1334,6 +1384,13 @@ private:
                 respawn(sp.owner, anchor || offset || pooled, sx + vx, sy + vy, pooled);
                 f.storeObject(p.get("storeObject"), sp.owner);
                 return true;
+            }
+            // A native enemy prefab (no room copy): the game creates it.
+            {
+                float sx = 0, sy = 0;
+                const auto at = f.object(p.get("spawnPoint"));
+                if (at) position(at, sx, sy);
+                if (const auto h = game_->createEnemy(asset, path, sx, sy)) { f.storeObject(p.get("storeObject"), h); return true; }
             }
             // Every pooled copy is alive: nothing spawns, and the stored object must not point at a live copy
             // (the turret's SetVelocityAsAngle would turn that spore around).
@@ -1379,8 +1436,12 @@ private:
         // RayCast2d / RayCast2dV2 (decompiled): from the owner (+ fromPosition) along direction (rotated by the owner in
         // Space.Self), up to distance (<= 0: unlimited). Only terrain (layer 8) is modelled: a mask without 8 never hits;
         // an empty mask is taken as all layers, of which terrain is the part the PSP knows [H].
-        // Stores didHit, hit point, normal (none), distance; hitEvent on a hit. repeatInterval 0 finishes at once.
-        if (!std::strcmp(type, "RayCast2d") || !std::strcmp(type, "RayCast2dV2")) {
+        // Stores didHit, hit point, normal (none), distance; hitEvent on a hit. repeatInterval 0 finishes at once;
+        // otherwise OnUpdate casts again every repeatInterval frames while the state runs and the action never
+        // finishes (the Moss Walker's Wall / Edge Range rays, repeatInterval 3: cast only on entry, it walked into a
+        // wall and never turned). Frames are taken at 60 per second [A].
+        const bool rayRepeat = !std::strcmp(type, "RayCast2d repeat");
+        if (rayRepeat || !std::strcmp(type, "RayCast2d") || !std::strcmp(type, "RayCast2dV2")) {
             const auto go = obj("fromGameObject"); float x = 0, y = 0, z = 0, dx = 0, dy = 0;
             f.vec(p.get("fromPosition"), x, y, z);
             float ox, oy; const Object* o = find(go);
@@ -1404,7 +1465,11 @@ private:
                 const int e = f.eventId(p.get("hitEvent"));
                 if (e >= 0) defer(s, e, 0, false);
             }
-            return true;
+            if (rayRepeat) return true;
+            const int every = f.integer(p.get("repeatInterval"));
+            if (every <= 0) return true;
+            repeats_.push_back({&s, s.fsm.generation(), "RayCast2d repeat", p, every / 60.f, 0.f});
+            return false;
         }
         // TransformPoint (decompiled): storeResult = owner.TransformPoint(localPosition) (rotation, x scale).
         if (!std::strcmp(type, "TransformPoint")) {
@@ -1779,6 +1844,34 @@ private:
             f.storeObject(p.get("store"), n ? kids[unsigned(i < 0 ? -i : i) % n] : 0);
             return true;
         }
+        // SetParent (PlayMaker): transform.parent = parent; null makes the object a root and keeps its world position
+        // (Moss Charger Init detaches its Attack Range and Range Grass so they stay put while it charges).
+        // resetLocalPosition puts it on the new parent.
+        // BoundsBoxCollider (Hollow Knight action, no decompiled source here [H]): stores the BoxCollider2D bounds size
+        // in scaleVector2 / scaleX / scaleY. Moss Charger Init reads its Attack Range width (Attack Range Length) and
+        // derives X Min / X Max from it; left at 0, Hero Beyond? always cancelled and it never emerged (2026-12-07).
+        if (!std::strcmp(type, "BoundsBoxCollider")) {
+            if (const auto* o = find(obj("gameObject1"))) {
+                const auto b = worldBox(*o); const float w = b.right - b.left, h = b.top - b.bottom;
+                f.store(p.get("scaleX"), w); f.store(p.get("scaleY"), h); f.storeVec(p.get("scaleVector2"), w, h, 0);
+            }
+            return true;
+        }
+        if (!std::strcmp(type, "SetParent")) {
+            const auto go = obj("gameObject"), parent = obj("parent");
+            if (auto* o = go ? find(go) : nullptr) {
+                o->parent = parent; o->parentIndex = parent ? indexOf(objects_, parent) : -1;
+                if (parent && f.flag(p.get("resetLocalPosition"))) if (const auto* q = find(parent)) { o->x = q->x; o->y = q->y; }
+                o->changed = true; ++revision_;
+            }
+            return true;
+        }
+        // SetGravity2dScale (PlayMaker): Rigidbody2D.gravityScale. An enemy run on its FSM takes it as its gravity
+        // (TutorialSession::syncFsmEnemiesOut: Moss Charger 0 while it bursts out, 1.5 in the air).
+        if (!std::strcmp(type, "SetGravity2dScale")) {
+            if (auto* o = find(obj("gameObject"))) o->gravity = f.num(p.get("gravityScale"));
+            return true;
+        }
         if (!std::strcmp(type, "DetachChildren")) {
             const auto go = obj("gameObject");
             if (go) for (auto& c : objects_) if (c.parent == go) { c.parent = 0; c.parentIndex = -1; c.changed = true; ++revision_; }
@@ -1860,7 +1953,13 @@ private:
             return false;
         }
         // SetBattleScene (decompiled): HealthManager.SetBattleScene; enemies run natively on the PSP (no FSM state).
-        if (!std::strcmp(type, "SetBattleScene")) return true;
+        // The link lives here (not on a room object) because the target is often a native enemy (Moss Knight,
+        // Mosquito Summon's Enemy Obj); its death takes one off Battle Control / Battle Enemies (HealthManager.Die).
+        if (!std::strcmp(type, "SetBattleScene")) {
+            const auto enemy = obj("target"), scene = obj("battleScene");
+            if (enemy && scene) linkBattle(enemy, scene);
+            return true;
+        }
         if (!std::strcmp(type, "EaseColor")) {
             const auto v = p.get("colorVariable");
             if (v.tag() == 7) { // FsmColor packs as [r, g, b, a] (tools/psp/export_gate_fsms.py).
@@ -1895,7 +1994,7 @@ private:
         if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject")); return true; }
         if (!std::strcmp(type, "GetPosition")) {
             const auto go = obj("gameObject"); float x = 0, y = 0;
-            if (go == hero) { const auto b = g.heroBox(); x = (b.left + b.right) * .5f; y = b.bottom; }
+            if (go == hero) { const auto b = g.heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; }
             else if (const auto* o = find(go)) { x = o->x; y = o->y; }
             f.store(p.get("x"), x); f.store(p.get("y"), y); f.storeVec(p.get("vector"), x, y, 0); return true;
         }
@@ -1905,7 +2004,7 @@ private:
             if (go && position(obj("targetObject"), x, y)) {
                 if (FsmInstance::given(p.get("xOffset"))) x += f.num(p.get("xOffset"));
                 if (FsmInstance::given(p.get("yOffset"))) y += f.num(p.get("yOffset"));
-                place(go, x, y);
+                if (!game_->placeEnemy(go, x, y)) place(go, x, y);
             }
             return true;
         }
@@ -1954,7 +2053,7 @@ private:
             const bool gx = given(p.get("x")), gy = given(p.get("y"));
             if (go == hero) {
                 const auto b = g.heroBox();
-                g.setHeroPosition(gx ? f.num(p.get("x")) : (b.left + b.right) * .5f, gy ? f.num(p.get("y")) : b.bottom);
+                g.setHeroPosition(gx ? f.num(p.get("x")) : (b.left + b.right) * .5f, gy ? f.num(p.get("y")) - heroPivot : b.bottom);
             } else if (auto* o = find(go)) { if (gx) o->x = f.num(p.get("x")); if (gy) o->y = f.num(p.get("y")); }
             return true;
         }
@@ -2133,6 +2232,7 @@ private:
             const float time = f.num(p.get("time")), delay = f.num(p.get("delay"));
             if (time <= 0 && delay <= 0) { place(go, tx, ty); return true; }
             tweens_.push_back({&s, f.generation(), go, x, y, tx, ty, -delay, time, p.get("stopOnExit").boolean(true)});
+            if (const char* fin = eventName(f, p.get("finishEvent")); fin && *fin) tweens_.back().finish = fin;
             return false;
         }
         // iTweenShakePosition (decompiled): iTween.ShakePosition jitters the object around its position for delay + time
@@ -2242,10 +2342,15 @@ private:
         }
         if (!std::strcmp(type, "SendEventToRegister")) { if (const char* e = f.text(p.get("eventName"))) g.eventRegister(e); return true; }
         // tk2d.
-        if (!std::strcmp(type, "Tk2dPlayAnimation") || !std::strcmp(type, "Tk2dPlayAnimationWithEvents")) {
+        // Tk2dPlayAnimationV2 (Hollow Knight): Play(clip) like Tk2dPlayAnimation, except that with doNotResetCurrentClip
+        // the clip already playing keeps running instead of restarting (Fungus3_39 Moss Knight Fat, 2026-12-07).
+        if (!std::strcmp(type, "Tk2dPlayAnimation") || !std::strcmp(type, "Tk2dPlayAnimationWithEvents") ||
+            !std::strcmp(type, "Tk2dPlayAnimationV2")) {
             const auto go = obj("gameObject"); const char* clip = f.text(p.get("clipName"));
             if (!clip) return true;
-            if (go == hero) g.heroAnimation(clip); else if (auto* o = find(go)) { o->clip = clip; ++o->clipPlays; }
+            const bool keep = type[17] == 'V' && f.flag(p.get("doNotResetCurrentClip"));
+            if (go == hero) g.heroAnimation(clip);
+            else if (auto* o = find(go)) { if (!(keep && o->clip == clip)) { o->clip = clip; ++o->clipPlays; } }
             if (type[17] != 'W') return true;
             const int done = f.eventId(p.get("animationCompleteEvent"));
             if (done < 0) return true;
@@ -2438,7 +2543,19 @@ private:
             const int inside = heroInside(f.object(p.get("target"))) ? 1 : 0;
             // The event arrives next frame: sent at once, a state that re-enters itself on it recursed without end
             // (Crossroads_ShamanTemple with its terrain FSMs, stack overflow 2026-11-29).
-            if (inside == f.integer(p.get("count"))) { const int e = f.eventId(p.get("successEvent")); if (e >= 0) defer(s, e, 0, false); }
+            // test (IntTest, decompiled): 0 Equal, 1 LessThan, 2 MoreThan, 3 LessThanOrEqual, 4 MoreThanOrEqual. Taken as
+            // Equal, Fungus1_32's Darkness Region (Out: MoreThan 0 -> ENTER, Enter: LessThanOrEqual 0 -> EXIT) flipped
+            // ENTER / EXIT every frame with the hero outside (2026-12-06).
+            const int n = f.integer(p.get("count"));
+            bool ok = inside == n;
+            switch (f.integer(p.get("test"))) {
+            case 1: ok = inside < n; break;
+            case 2: ok = inside > n; break;
+            case 3: ok = inside <= n; break;
+            case 4: ok = inside >= n; break;
+            default: break;
+            }
+            if (ok) { const int e = f.eventId(p.get("successEvent")); if (e >= 0) defer(s, e, 0, false); }
             return true;
         }
         if (!std::strcmp(type, "AddTrackTrigger")) return true;
@@ -2622,6 +2739,15 @@ private:
         // (Cliffs_03 lift_platform Check: Layer 0 and Normal Y 0, so FINISHED back to Idle).
         if (!std::strcmp(type, "GetCollision2dInfo")) return true;
         if (!std::strcmp(type, "Collision2dEvent") || !std::strcmp(type, "Collision2dEventLayer")) {
+            // An enemy the game runs on this FSM (external body): its native body reports terrain contacts through
+            // sideHit, which sends this event while the state runs (Mozzie Lunging: HIT WALL -> Pull Out).
+            if (Object* o = find(s.fsm.owner()); o && o->external) {
+                const int e = f.eventId(p.get("sendEvent"));
+                SideCheck c{&s, s.fsm.generation(), o->owner, {e, e, e, e}, true, {false, false, false, false}};
+                for (const auto& other : sides_) if (other.go == c.go && other.gen == c.gen && other.event[2] == c.event[2]) return true;
+                sides_.push_back(c);
+                return true;
+            }
             const char* tag = f.text(p.get("collideTag"));
             const bool ground = (tag && !std::strcmp(tag, "TileMap")) || (given(p.get("collideLayer")) && f.integer(p.get("collideLayer")) == 8);
             if (ground) defer(s, f.eventId(p.get("sendEvent")), 0, false);
@@ -2732,11 +2858,11 @@ private:
             // AnimatorPlay (decompiled): Animator.Play on a Mecanim state (grass sway, cut, push); drawn only.
             !std::strcmp(type, "AnimatorPlay") ||
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
-            !std::strcmp(type, "SendMessage") || !std::strcmp(type, "SendMessageV2") || !std::strcmp(type, "SetGravity2dScale") || !std::strcmp(type, "SetParent") ||
+            !std::strcmp(type, "SendMessage") || !std::strcmp(type, "SendMessageV2") || 
             !std::strcmp(type, "GetTag") || !std::strcmp(type, "HasComponent") || !std::strcmp(type, "FlingObject") ||
             !std::strcmp(type, "SetRotation") || !std::strcmp(type, "GetLanguageString") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
-            !std::strcmp(type, "BoxColliderOffset") || !std::strcmp(type, "BoundsBoxCollider") ||
+            !std::strcmp(type, "BoxColliderOffset") ||
             !std::strcmp(type, "GetVelocity2d") || !std::strcmp(type, "GetSpeed2d") || !std::strcmp(type, "FaceObject") ||
             !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
             !std::strcmp(type, "iTweenScaleBy") ||

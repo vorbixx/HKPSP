@@ -68,6 +68,14 @@ public:
     bool usesBank(unsigned i)const{return used_[i];}
     const char* encounterArtStem()const{return mantisRoom_?"mantis":brokenRoom_?"broken-vessel":"watcher";}
     unsigned count()const{return count_;}
+    // The native Brooding Mawlek's fight: started (Mawlek Control Wake) and, once started, whether it died.
+    bool mawlekFight(bool& dead)const{
+        if(mawlek_>=EnemyCEncounter::capacity)return false;
+        dead=!c_.actors[mawlek_].alive();return mawlekStarted_;}
+    // A bound scene enemy of this owner (found) and whether it died (HealthManager.Die).
+    bool ownerDead(std::uint32_t owner,bool& found)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner){found=true;return objects_[i].health.dead;}
+        found=false;return false;}
     // Every bound scene crawler with its owner (diagnostics: native and FSM-run crawlers side by side).
     template<class F> void eachCrawler(F f){
         for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Crawler)f(slots_[i].owner,crawlers_[slots_[i].actor]);}

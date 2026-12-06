@@ -12,12 +12,34 @@ Walk / Start L / Start R / Maintain with WalkLeftRight; first one, Crossroads_01
 # spitter: the Aspid's Idle / Distance Fly / Fly Back / Fire / Fire Dribble (2026-12-06).
 # Fungus Flyer: the Ambloom's Sleep / Wake / Idle / Spit (2026-12-06).
 FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'Fungus Flyer',
-           'Fungoon baby', 'Jellyfish Baby'}  # Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
+           'Fungoon baby', 'Jellyfish Baby',
+           'Moss Walker', 'Pigeon', 'Mozzie', 'Acid Walker',
+           'Mossy Control'}  # Greenpath Mosscreep / Maskfly / Mosquito / Durandoo / Moss Charger (2026-12-07)
+# Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
 
 
 # Rooms whose enemies stay native: Crossroads_ShamanTemple has no PSP-1000 heap left for them (2026-12-06: the temple
 # door route ends in bad_alloc at the RoomIndex build with the temple's enemy FSMs, passes without them).
 NATIVE_ROOMS = {'Crossroads_ShamanTemple'}
+
+
+# FSMs on objects below a kept enemy FSM stay too: they are the enemy's sensors and helpers and talk to it with
+# SetFsmBool / SendEvent (Moss Walker Wake Range sets its 'Wake Range'; Maskfly Hero Range / Enemy Range set the
+# Pigeon's bools, Waker Activate wakes it). Without them the enemy never left Rest / Idle (2026-12-06).
+def run(found, native, scene, under, parent):
+    """Table entries left in: not on or below a native enemy, a kept enemy FSM, or an FSM below a kept enemy."""
+    roots = {x[0] for x in found if keep(x, native, scene)}
+
+    def below_root(go):
+        go = parent.get(go, 0)
+        for _ in range(64):
+            if not go:
+                return False
+            if go in roots:
+                return True
+            go = parent.get(go, 0)
+        return False
+    return [x for x in found if not under(x[0]) or keep(x, native, scene) or below_root(x[0])]
 
 
 def keep(entry, native, scene=None):
