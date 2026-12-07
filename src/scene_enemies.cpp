@@ -53,6 +53,7 @@ unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::CeilingDropper)return 15;
     if(k==SceneEnemyKind::MossFlyer)return 16;
     if(k==SceneEnemyKind::ZombieMiner)return 17;
+    if(k==SceneEnemyKind::SpiderMini)return 18;
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -140,6 +141,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Ceiling Dropper"))return SceneEnemyKind::CeilingDropper;
     if(prefab(name,"Moss Flyer"))return SceneEnemyKind::MossFlyer;
     if(prefab(name,"Zombie Miner")||prefab(name,"Zombie Miner 1"))return SceneEnemyKind::ZombieMiner;
+    if(prefab(name,"Spider Mini"))return SceneEnemyKind::SpiderMini;
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -251,6 +253,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     }
     if(used_[17]){
         std::snprintf(path,sizeof(path),"%s/zombie-miner-anim.bin",root);if(!banks_[16].load(path))return (failLine=__LINE__,false);
+    }
+    if(used_[18]){
+        std::snprintf(path,sizeof(path),"%s/spider-mini-anim.bin",root);if(!banks_[17].load(path))return (failLine=__LINE__,false);
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
@@ -1110,6 +1115,7 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
     // The first clip the FSM would show before it plays one: Idle (Ceiling Dropper), Rest (Moss Flyer in its grass).
     if(const Clip* idle=bank.find("Idle"))animation.play(idle);
     else if(const Clip* rest=bank.find("Rest"))animation.play(rest);
+    else if(const Clip* run=bank.find("Run"))animation.play(run);  // Spider Mini: no idle clip
     // HP 1 until the game binds the FSM and copies the room's HealthManager HP (TutorialSession::bindFsmEnemies).
     object={};object.hasHealth=true;object.health.hp=1;object.name="FSM enemy";
     object.colliderEnabled=true;object.bounds=boxBounds(position,local,1);

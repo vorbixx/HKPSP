@@ -18,7 +18,7 @@ FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'F
            'Ruins Sentry',  # City of Tears Husk Sentry over the native C-encounter body (2026-12-07)
            'Ruins Sentry Fat',  # Heavy Sentry: jump (Launch y 30, In Air -> LAND by contacts), charge (2026-12-07)
            'Flying Sentry Nail',  # Flying Sentry: flies on its FSM, Lost Hero Check / Go Upper / sensors kept below it (2026-12-07)
-           'Ceiling Dropper', 'Moss Flyer', 'Zombie Miner'}  # Belfly / Mossfly / Husk Miner: no native code, the shared FsmBody carries them (2026-12-07)
+           'Ceiling Dropper', 'Moss Flyer', 'Zombie Miner', 'Spider', 'Shoot'}  # Belfly / Mossfly / Husk Miner / Spider Mini: no native code, the shared FsmBody carries them (2026-12-07)
 # Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
 
 

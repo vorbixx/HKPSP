@@ -15,9 +15,9 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody). Each kind has its own bank slot.
-inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer||k==SceneEnemyKind::ZombieMiner;}
+inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer||k==SceneEnemyKind::ZombieMiner||k==SceneEnemyKind::SpiderMini;}
 // What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
 // the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
 struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;};
@@ -59,7 +59,7 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=18;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=19;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;

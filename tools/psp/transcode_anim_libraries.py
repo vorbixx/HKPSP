@@ -487,6 +487,16 @@ def convert_zombie_miner(args):
     emit_original_clips(args, source, 'zombie-miner', 'zombie-miner-anim.bin', [(library, clip) for clip in clips])
 
 
+def convert_spider_mini(args):
+    # Spider Mini (Deepnest crawling spider): its tk2d library (sharedassets279 object 47).
+    source = Original(args.source_root)
+    library = source.load('sharedassets279.assets')
+    clips = library.objects[47].read_typetree()['clips']
+    if not {'Run', 'Turn', 'Retreat', 'Spit Antic', 'Spit Fire'} <= {clip['name'] for clip in clips}:
+        raise ValueError('Unexpected Spider Mini animation library')
+    emit_original_clips(args, source, 'spider-mini', 'spider-mini-anim.bin', [(library, clip) for clip in clips])
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source-root',type=Path,default=room.source_root())
@@ -525,6 +535,9 @@ def main():
         return
     if args.bank == 'zombie-miner-anim.bin':
         convert_zombie_miner(args)
+        return
+    if args.bank == 'spider-mini-anim.bin':
+        convert_spider_mini(args)
         return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second
