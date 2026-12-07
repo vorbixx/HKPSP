@@ -243,7 +243,24 @@ public:
             constexpr std::size_t record = 76;
             if (objects.size() < 8 || std::memcmp(objects.data(), "HRO2", 4)) { clear(); return fail("objects header"); }
             const unsigned m = u32(objects, 4);
-            if (objects.size() != 8 + record * std::size_t(m)) { clear(); return fail("objects size"); }
+            const std::size_t end = 8 + record * std::size_t(m);
+            if (objects.size() < end) { clear(); return fail("objects size"); }
+            // Optional 'HRB1' section after the records (tools/psp/export_room_objects.py body_record): one Rigidbody2D
+            // per listed object, the rotation state AddTorque2d / SetAngularVelocity2d act on.
+            bodiesInit_.clear();
+            if (objects.size() > end) {
+                if (objects.size() < end + 8 || std::memcmp(objects.data() + end, "HRB1", 4)) { clear(); return fail("bodies header"); }
+                const unsigned k = u32(objects, end + 4);
+                if (objects.size() != end + 8 + 16 * std::size_t(k)) { clear(); return fail("bodies size"); }
+                bodiesInit_.resize(k);
+                for (unsigned i = 0; i < k; ++i) {
+                    const std::size_t o = end + 8 + 16 * std::size_t(i);
+                    auto& b = bodiesInit_[i];
+                    b.owner = u32(objects, o); std::memcpy(&b.inertia, objects.data() + o + 4, 4);
+                    std::memcpy(&b.damping, objects.data() + o + 8, 4); b.flags = objects[o + 12];
+                }
+                std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
+            }
             initial_.resize(m);
             for (unsigned i = 0; i < m; ++i) {
                 const std::size_t o = 8 + record * i;
@@ -307,7 +324,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -315,11 +332,11 @@ public:
 
     // Room entry: every FSM on an active object runs its start state.
     void start(RoomFsmGame& game) {
-        game_ = &game; objects_ = initial_; ++revision_;
+        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; ++revision_;
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); fixed_ = 0;
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
@@ -439,6 +456,14 @@ public:
                 }
                 accels_.push_back(a);
             }
+            // AddTorque2d / SetAngularVelocity2d / SetVelocity2dIfFalse OnFixedUpdate (decompiled), before the physics step.
+            auto& spinning = spinScratch_; spinning.clear(); spinning.swap(spins_);
+            for (auto& sp : spinning) {
+                if (sp.gen != sp.slot->fsm.generation() || !runnable(*sp.slot)) continue;
+                spinAction(*sp.slot, sp.type, sp.p, true);
+                spins_.push_back(sp);
+            }
+            stepBodies();
             for (auto& o : objects_) {
                 if (!((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
                 if (o.driven) { place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep); continue; }
@@ -641,6 +666,14 @@ public:
         if (!v) return false;
         out = v->type == 'f' ? v->f : float(v->i);
         return true;
+    }
+    // A pooled copy the game is done with (the Blocker roller died): destroyed, so the next spawn reuses it.
+    void despawn(std::uint32_t owner) { destroy(owner); }
+    // An FSM's GameObject variable (Blocker Control Shot Instance: the pooled roller Fire spawned).
+    bool fsmObject(std::uint32_t owner, const char* fsmName, const char* variable, float& out) {
+        auto* v = remote(owner, fsmName, variable);
+        if (!v || !v->i) return false;
+        out = float(std::uint32_t(v->i)); return true;
     }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
     // its running CheckCollisionSide actions (Bouncer Control BONK UP / RIGHT / DOWN / LEFT).
@@ -1291,17 +1324,13 @@ private:
             accels_.push_back(a);
             return false;
         }
-        // SetVelocity2dIfFalse (decompiled): while checkBool is false, velocity = vector (or the current one) with x / y
-        // when given (everyFrame repeats; the angularVelocity 3 is not simulated).
-        if (!std::strcmp(type, "SetVelocity2dIfFalse")) {
-            if (auto* o = find(obj("gameObject")); o && !f.flag(p.get("checkBool"))) {
-                float vx = o->vx, vy = o->vy, vz = 0;
-                if (given(p.get("vector"))) f.vec(p.get("vector"), vx, vy, vz);
-                if (given(p.get("x"))) vx = f.num(p.get("x"));
-                if (given(p.get("y"))) vy = f.num(p.get("y"));
-                o->vx = vx; o->vy = vy; if (!(o->flags & 128)) o->driven = true;
-            }
-            return true;
+        // AddTorque2d, SetAngularVelocity2d, SetVelocity2dIfFalse (decompiled, Assembly-CSharp): OnEnter does it once and
+        // finishes unless everyFrame; with everyFrame OnFixedUpdate repeats it every 0.02 s step (sweep in update()).
+        if (!std::strcmp(type, "AddTorque2d") || !std::strcmp(type, "SetAngularVelocity2d") || !std::strcmp(type, "SetVelocity2dIfFalse")) {
+            spinAction(s, type, p, false);
+            if (!p.get("everyFrame").boolean()) return true;
+            spins_.push_back({&s, s.fsm.generation(), type, p});
+            return false;
         }
         // LineCast2d (decompiled): Physics2D.Linecast from fromGameObject + fromPosition to toGameObject + toPosition;
         // storeDidHit, storeHitDistance (fraction) and hitEvent on a hit. Terrain only (the masks these enemies use),
@@ -1426,6 +1455,12 @@ private:
         if (!std::strcmp(type, "FindGameObject")) {
             const char* name = f.text(p.get("objectName"));
             const Object* o = name && *name ? findName(name) : nullptr;
+            // Unity names an instantiated prefab "<name>(Clone)" (Blocker Can Roller? finds a live Spawn Roller v2): a
+            // live pooled instance (flag 128 root) of that prefab.
+            if (!o && name) if (const char* c = std::strstr(name, "(Clone)"); c && !c[7]) {
+                const auto n = std::size_t(c - name);
+                for (auto& x : objects_) if ((x.flags & 128) && !x.parent && x.active && !x.destroyed && !std::strncmp(x.name, name, n) && !x.name[n]) { o = &x; break; }
+            }
             const char* tag = f.text(p.get("withTag"));
             if (!o && (!name || !*name) && tag && !std::strcmp(tag, "CameraParent")) { f.storeObject(p.get("store"), cameraParent); return true; }
             f.storeObject(p.get("store"), o ? o->owner : 0); return true;
@@ -1441,11 +1476,18 @@ private:
         if (!std::strcmp(type, "CreateObject") || !std::strcmp(type, "SpawnObjectFromGlobalPool")) {
             const auto g = p.get("gameObject");
             const char* asset = g.valid() ? g.get("asset").string() : nullptr;
+            // A prefab named through a GameObject variable (SetGameObject of an asset reference: Blocker Control
+            // Projectile = Spawn Roller v2): the variable holds 0x80000000 | path id; a pooled prefab with that path
+            // spawns as if named directly.
+            std::uint32_t path = asset ? std::uint32_t(g.get("go").number()) : 0;
+            if (!asset && g.valid() && g.get("var").valid()) {
+                const std::uint32_t v = f.object(g);
+                if (v & 0x80000000u) for (const auto& sp : spawns_) if (sp.path == (v & 0x7fffffffu)) { asset = sp.asset; path = sp.path; break; }
+            }
             if (!asset) {  // no room prefab data: a game prefab (Knight pools), else presentation only (effects, messages)
                 if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")));
                 return true;
             }
-            const auto path = std::uint32_t(g.get("go").number());
             for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
                 const Object* inst = find(sp.owner);
                 const bool pooled = inst && (inst->flags & 128);
@@ -3029,13 +3071,12 @@ private:
             !std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "PlayParticleEmitter") ||
             !std::strcmp(type, "StopParticleEmitter") || !std::strcmp(type, "ForceHeroFootstepSound") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
-            // AddTorque2d: torque only spins a Rigidbody2D; the PSP does not simulate free rotation (no FSM state).
-            !std::strcmp(type, "SetInterpolateNone") || !std::strcmp(type, "AddTorque2d") ||
+            !std::strcmp(type, "SetInterpolateNone") ||
             // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
             !std::strcmp(type, "MoveLiftChain") || !std::strcmp(type, "StopLiftChain") ||
-            // FadeGroupDown/Up (FadeGroup renderers), SetAngularVelocity2d (spin; free rotation is not simulated) and
-            // PlayVibrationV2 (rumble; the looping variant is taken as finished at once [H]): no FSM state (decompiled).
-            !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") || !std::strcmp(type, "SetAngularVelocity2d") ||
+            // FadeGroupDown/Up (FadeGroup renderers) and PlayVibrationV2 (rumble; the looping variant is taken as finished
+            // at once [H]): no FSM state (decompiled).
+            !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") ||
             !std::strcmp(type, "PlayVibrationV2") || !std::strcmp(type, "StopVibrationV2") ||
             // AnimatorPlay (decompiled): Animator.Play on a Mecanim state (grass sway, cut, push); drawn only.
             !std::strcmp(type, "AnimatorPlay") ||
@@ -3166,6 +3207,71 @@ private:
         return start;
     }
     struct Jitter { Slot* slot; unsigned gen; std::uint32_t go; FsmTable::Value p; float sx = 0, sy = 0; bool move = false; };
+    // A Rigidbody2D's rotation (HRB1 section of room-objects.bin): inertia as Box2D computes it, angular damping, flags
+    // 1 FreezeRotation, 2 kinematic, 4 static, 8 not simulated; w (Rigidbody2D.angularVelocity, deg/s), the torque
+    // AddTorque (Force) queued for the next step, and the Box2D sleep timer. Kept apart from Object: few bodies.
+    struct Body { std::uint32_t owner = 0; float inertia = 1, damping = 0, w = 0, torque = 0, sleep = 0; std::uint8_t flags = 0; };
+    std::vector<Body> bodiesInit_, bodies_;
+    Body* body(std::uint32_t owner) {
+        auto it = std::lower_bound(bodies_.begin(), bodies_.end(), owner, [](const Body& b, std::uint32_t o) { return b.owner < o; });
+        return it != bodies_.end() && it->owner == owner ? &*it : nullptr;
+    }
+    struct Spin { Slot* slot; unsigned gen; const char* type; FsmTable::Value p; };
+    std::vector<Spin> spins_, spinScratch_;
+    // One DoAddTorque / DoSetVelocity (decompiled). AddTorque(torque, ForceMode2D.Force) adds to the torque the next
+    // step applies (w += h torque / I); ForceMode2D.Impulse (1) changes w at once (w += torque / I). Rigidbody2D
+    // angularVelocity is in degrees per second. SetVelocity2dIfFalse sets angularVelocity 3 with the velocity.
+    void spinAction(Slot& s, const char* type, FsmTable::Value p, bool fixed) {
+        auto& f = s.fsm;
+        const auto go = f.object(p.get("gameObject"));
+        Body* b = body(go);
+        if (type[0] == 'A') {
+            if (!b || (b->flags & (2 | 4)) || !given(p.get("torque"))) return;  // kinematic / static: no torque
+            const float t = f.num(p.get("torque"));
+            if (int(p.get("forceMode").number()) == 1) b->w += t / b->inertia * 57.2957795f; else b->torque += t;
+            b->sleep = 0;
+        } else if (type[3] == 'A') {
+            if (b && given(p.get("angularVelocity"))) { b->w = f.num(p.get("angularVelocity")); b->sleep = 0; }
+        } else if (auto* o = find(go); o && !f.flag(p.get("checkBool"))) {
+            float vx = o->vx, vy = o->vy, vz = 0;
+            if (given(p.get("vector"))) f.vec(p.get("vector"), vx, vy, vz);
+            if (given(p.get("x"))) vx = f.num(p.get("x"));
+            if (given(p.get("y"))) vy = f.num(p.get("y"));
+            o->vx = vx; o->vy = vy; if (!(o->flags & 128)) o->driven = true;
+            if (b) { b->w = 3; b->sleep = 0; }
+        }
+        (void)fixed;
+    }
+    // One Box2D step (b2Island::Solve, h = 0.02) of each body's rotation: dynamic bodies w += h torque / I, then
+    // w *= 1 / (1 + h angularDamping); FreezeRotation keeps w 0; the rotation per step is clamped to
+    // Physics2DSettings m_MaxRotationSpeed 360 degrees; angle += h w. Sleep (m_TimeToSleep 0.5, m_LinearSleepTolerance
+    // 0.01, m_AngularSleepTolerance 2 deg/s): a body under both tolerances for 0.5 s sleeps and its velocities are
+    // zeroed; a body the game moves itself (external: FsmBody, native enemies) keeps its own linear motion and only
+    // its rotation stops.
+    void stepBodies() {
+        constexpr float h = fixedStep, maxStep = 360.f;
+        for (auto& b : bodies_) {
+            Object* o = find(b.owner);
+            if (!o || !o->active || o->destroyed || (b.flags & (4 | 8))) { b.torque = 0; continue; }
+            if (b.flags & 1) b.w = 0;
+            else {
+                if (!(b.flags & 2)) {
+                    b.w += h * b.torque / b.inertia * 57.2957795f;
+                    b.w *= 1.f / (1.f + h * b.damping);
+                }
+                if (std::fabs(b.w * h) > maxStep) b.w = (b.w < 0 ? -maxStep : maxStep) / h;
+            }
+            b.torque = 0;
+            if (b.w != 0) { o->angle = wrap360(o->angle + h * b.w); o->changed = true; ++revision_; }
+            if (b.flags & 2) continue;  // kinematic bodies do not sleep on their own here
+            const float v2 = o->vx * o->vx + o->vy * o->vy;
+            if (b.w * b.w > 4.f || v2 > .0001f) b.sleep = 0;
+            else if ((b.sleep += h) >= .5f) {
+                b.w = 0; b.sleep = 0;
+                if (!o->external) { o->vx = 0; o->vy = 0; }
+            }
+        }
+    }
     std::vector<Jitter> jitters_, jitterScratch_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     std::vector<std::pair<int, float>> colors_;

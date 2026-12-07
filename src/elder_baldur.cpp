@@ -1,6 +1,7 @@
 #include "elder_baldur.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace hk3ds {
 bool ElderBaldur::bind(CombatObject& object,const AnimationBank& bank,Vec2 p,float scale,EnemyRandom random,CombatObject* rollerObject){
@@ -96,6 +97,17 @@ void ElderBaldur::fsmStep(Vec2 at,bool invincible,const char* clip,bool replay,b
     const bool asRoller=rollering&&rollerObject_&&roller.phase==RollerPhase::Gone;
     shoot(asRoller,facing,{position.x+2.76f*facing,position.y+.78f},{vx,asRoller?0.f:vy});
 }
+void ElderBaldur::fsmRoller(float vx,float vy,bool setVy,float scale,const char* clip,bool replay){
+    if(roller.phase==RollerPhase::Gone||roller.phase==RollerPhase::Dead)return;
+    roller.velocity.x=vx;if(setVy)roller.velocity.y=vy;
+    if(scale!=0)roller.scaleX=scale;
+    if(replay&&clip){char name[48];std::snprintf(name,sizeof(name),"Roller/%s",clip);
+        if(const Clip* c=bank_->find(name)){roller.animation.play(c,0,true);roller.phase=RollerPhase::Roll;}}
+}
+float ElderBaldur::rollerClipSeconds(const char* clip)const{
+    char name[48];std::snprintf(name,sizeof(name),"Roller/%s",clip?clip:"");
+    const Clip* c=bank_?bank_->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
+}
 void ElderBaldur::shoot(bool asRoller,float facing,Vec2 origin,Vec2 velocity){
     if(asRoller){
         roller={};roller.position=origin;roller.velocity=velocity;roller.scaleX=-facing;roller.presentation.reset(origin);
@@ -113,6 +125,7 @@ void ElderBaldur::shoot(bool asRoller,float facing,Vec2 origin,Vec2 velocity){
 void ElderBaldur::receiveRoller(void* context,const NailHit& hit,HitOutcome outcome){
     auto& self=*static_cast<ElderBaldur*>(context);
     if(outcome==HitOutcome::Killed){self.rollerObject_->colliderEnabled=false;self.rollerEnter(RollerPhase::Dead,"Roller/Death Air");self.roller.timer=.25f;}
+    if(outcome==HitOutcome::Damaged&&(hit.direction==Strike::Left||hit.direction==Strike::Right))++self.rollerHits;
     if(outcome==HitOutcome::Damaged||outcome==HitOutcome::Killed)
         self.roller.velocity.x=(hit.direction==Strike::Right?25.f:hit.direction==Strike::Left?-25.f:0.f)*hit.recoilMultiplier;
 }
@@ -136,7 +149,8 @@ void ElderBaldur::attacks(float dt,Hero& hero,const World& world){
     if(roller.phase==RollerPhase::Gone)return;
     PresentationPosition::Step history(roller.presentation,roller.position);
     const bool dead=roller.phase==RollerPhase::Dead;
-    if(roller.phase==RollerPhase::Roll){
+    if(rollerFsm){}  // the Roller FSM sets velocity and facing (fsmRoller)
+    else if(roller.phase==RollerPhase::Roll){
         const float facing=-roller.scaleX;
         roller.velocity.x=std::clamp(roller.velocity.x+facing*.45f,-14.f,14.f);
         if((roller.timer-=dt)<=0){roller.velocity.x=0;rollerEnter(RollerPhase::Stop,"Roller/Stop");}
@@ -148,8 +162,11 @@ void ElderBaldur::attacks(float dt,Hero& hero,const World& world){
     const Rect body{-.5625f,-.65625f,.53125f,.4375f};
     const auto contact=moveBox(roller.position,roller.velocity,boxBounds({},body,roller.scaleX),dt,world);
     if(dead){if((roller.timer-=dt)<=0)roller.phase=RollerPhase::Gone;return;}
-    if(contact.ground&&roller.phase==RollerPhase::Air){roller.timer=random_.range(2,3);rollerEnter(RollerPhase::Roll,"Roller/Roll");}
-    if(contact.left||contact.right){roller.scaleX=-roller.scaleX;roller.velocity={};rollerEnter(RollerPhase::Air,"Roller/Roll");}
+    if(rollerFsm)rollerBonks|=std::uint8_t((contact.roof?1u:0u)|(contact.right?2u:0u)|(contact.ground?4u:0u)|(contact.left?8u:0u));
+    else{
+        if(contact.ground&&roller.phase==RollerPhase::Air){roller.timer=random_.range(2,3);rollerEnter(RollerPhase::Roll,"Roller/Roll");}
+        if(contact.left||contact.right){roller.scaleX=-roller.scaleX;roller.velocity={};rollerEnter(RollerPhase::Air,"Roller/Roll");}
+    }
     rollerObject_->bounds=boxBounds(roller.position,body,roller.scaleX);
     if(touching(rollerObject_->bounds))hero.takeDamage(1,hero.position.x<roller.position.x?1:-1);
     if(roller.position.y<position.y-100){rollerObject_->colliderEnabled=false;roller.phase=RollerPhase::Gone;}

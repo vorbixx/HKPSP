@@ -21,7 +21,16 @@ public:
     bool fsmDriven=false;
     std::uint32_t injurySerial=0;
     Rect bounds()const{return object_?object_->bounds:Rect{};}
+    Rect rollerBounds()const{return rollerObject_?rollerObject_->bounds:Rect{};}
     void fsmStep(Vec2 at,bool invincible,const char* clip,bool replay,bool fire,bool rollering,float facing,float vx,float vy);
+    // The spawned roller run on its own Roller FSM (a pooled Spawn Roller v2 in the room table): the FSM sets its
+    // velocity, facing and clip; this keeps gravity, collision, health and hero contact. rollerBonks: sides touched
+    // (1 top, 2 right, 4 bottom, 8 left) for CheckCollisionSide; rollerHits: side nail hits for RECOIL HORIZONTAL.
+    bool rollerFsm=false;
+    std::uint8_t rollerBonks=0;
+    std::uint32_t rollerHits=0;
+    void fsmRoller(float vx,float vy,bool setVy,float scale,const char* clip,bool replay);
+    float rollerClipSeconds(const char* clip)const;
     Vec2 position{};
     float scaleX=1;
     AnimationPlayer animation;

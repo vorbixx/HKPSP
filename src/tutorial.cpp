@@ -1701,6 +1701,8 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
         if(e.jelly){const float t=s->sceneEnemies.jellyBabyClipSeconds(name);if(t>=0)return t;}
         if(e.elder){const float t=s->sceneEnemies.elderClipSeconds(name);if(t>=0)return t;}
         if(e.gp){const int gs=s->greenpath.slotOf(e.owner);if(gs>=0){const float t=s->greenpath.clipSeconds(unsigned(gs),name);if(t>=0)return t;}}}
+    for(const auto& e:s->fsmEnemies_){if(!e.elder||!e.slash1||e.slash1!=object)continue;
+        if(auto* eb=s->sceneEnemies.elderFsm(e.owner)){const float t=eb->rollerClipSeconds(name);if(t>=0)return t;}}
     const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
 // Where a start frame (Tk2dPlayFrame) falls in the clip the body or room object draws: frame / fps.
 float TutorialSession::RoomFsmBridge::clipFrameSeconds(std::uint32_t object,const char* name,std::uint32_t frame){
@@ -2377,7 +2379,22 @@ void TutorialSession::syncFsmEnemiesIn()
                 e.attackR=right;e.attackL=left;
             }}
         else if(e.elder){auto* eb=sceneEnemies.elderFsm(e.owner);if(!eb||!eb->alive())continue;
-            p=eb->position;b=eb->bounds();injury=eb->injurySerial;}
+            p=eb->position;b=eb->bounds();injury=eb->injurySerial;
+            // Its spawned roller (slash1: the pooled Spawn Roller v2 its Roller FSM runs on) follows the native body;
+            // a dead or gone roller frees its pooled copy (Can Roller? then finds none).
+            if(e.slash1){
+                auto* ro=roomFsms.sharedObject(e.slash1);const auto& r=eb->roller;
+                if(!ro||r.phase==ElderBaldur::RollerPhase::Gone||r.phase==ElderBaldur::RollerPhase::Dead){
+                    if(ro){roomFsms.despawn(e.slash1);}e.slash1=0;eb->rollerFsm=false;}
+                else{
+                    ro->x=r.position.x;ro->y=r.position.y;
+                    if(physicsSteps_!=e.physicsAtOut){ro->vx=r.velocity.x;ro->vy=r.velocity.y;}
+                    e.inY=ro->vy;
+                    const Rect rb=eb->rollerBounds();ro->box={rb.left,rb.bottom,rb.right,rb.top};
+                    const unsigned bonks=eb->rollerBonks;eb->rollerBonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.slash1,k);
+                    if(eb->rollerHits!=e.slash2){e.slash2=eb->rollerHits;roomFsms.sendTo(e.slash1,"RECOIL HORIZONTAL");}
+                }
+            }}
         else if(auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr){if(!hk->alive())continue;
             p=hk->position;vel=hk->velocity;b=hk->bounds();injury=hk->injurySerial;
             // While the native Walker runs, the FSM reads the walker's facing (FlipScale / SetScale start from it).
@@ -2509,7 +2526,21 @@ void TutorialSession::syncFsmEnemiesOut()
                 float vx=0,vy=20,rollering=0,right=1;
                 roomFsms.fsmNumber(e.owner,"Blocker Control","Chooser",vx);roomFsms.fsmNumber(e.owner,"Blocker Control","Shot Y Speed",vy);
                 roomFsms.fsmNumber(e.owner,"Blocker Control","Rollering",rollering);roomFsms.fsmNumber(e.owner,"Blocker Control","Facing Right",right);
+                const bool hadRoller=eb->roller.phase!=ElderBaldur::RollerPhase::Gone;
                 eb->fsmStep({o->x,o->y},o->invincible,clip,replay,fire,rollering!=0,right!=0?1.f:-1.f,vx,vy);
+                // Fire spawned the pooled roller (Shot Instance) and the native one: the Roller FSM drives it from here.
+                float shot=0;
+                if(fire&&!hadRoller&&eb->roller.phase!=ElderBaldur::RollerPhase::Gone&&
+                   roomFsms.fsmObject(e.owner,"Blocker Control","Shot Instance",shot)&&roomFsms.sharedObject(std::uint32_t(shot))){
+                    if(e.slash1&&e.slash1!=std::uint32_t(shot))roomFsms.despawn(e.slash1);
+                    e.slash1=std::uint32_t(shot);e.slash2=eb->rollerHits;
+                    roomFsms.setExternal(e.slash1);eb->rollerFsm=true;
+                    if(auto* ro=roomFsms.sharedObject(e.slash1)){e.inY=ro->vy;e.rollerPlays=ro->clipPlays;}
+                }
+                if(e.slash1)if(auto* ro=roomFsms.sharedObject(e.slash1)){
+                    const bool rReplay=ro->clipPlays!=e.rollerPlays;e.rollerPlays=ro->clipPlays;
+                    eb->fsmRoller(ro->vx,ro->vy,ro->vy!=e.inY,ro->scaleX,ro->clip.empty()?nullptr:ro->clip.c_str(),rReplay);
+                }
             }
         }else if(auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr){
             if(hk->alive()&&!hk->fsmWalking()&&(o->scaleX<0)!=(hk->scaleX<0))++e.turns;

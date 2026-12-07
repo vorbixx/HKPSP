@@ -16,6 +16,11 @@ Layout, little endian:
 Collider bounds let FSM trigger actions (Trigger2dEvent, CheckTrackTriggerCount) test the hero without terrain data.
 flags: 1 active (activeSelf; parents are checked at run time), 2 has FSM, 4 has renderer, 8 tk2d renderer, 16 has collider, 32 collider is trigger,
 64 WaveEffectControl (the byte after the angle holds its accelStart x 10)
+An optional trailing section follows the records (old tables end after them and stay valid):
+  'HRB1', u32 k, then k records of u32 owner, f32 inertia, f32 angularDamping, u8 body flags, u8 pad[3]
+for every table object with a Rigidbody2D (body_record): the rotation state AddTorque2d / SetAngularVelocity2d /
+SetVelocity2dIfFalse act on. Body flags: 1 FreezeRotation (m_Constraints bit 4), 2 kinematic, 4 static,
+8 not simulated.
 The name's last byte (name[31], never part of the 31-character name) marks objects a C# DeactivateIfPlayerdataTrue/False
 component switches by a PlayerData bool at scene start (1); 2 marks the renderer whose scene activation stands in
 for its nearest marked ancestor (see mark_probes): the runtime applies the scene's activation predicate to
@@ -216,7 +221,114 @@ def objects(scene, owners_with_fsm):
     for o in out:
         if o['owner'] in off:
             o['flags'] &= ~4
+    problems = []
+    chains = {r['owner']: r['chain'] for r in rows.values() if r.get('chain')}
+    for o in out:
+        b = body_record(scene, scene_level(vis), o['owner'], problems, chains.get(o['owner']))
+        if b:
+            o['body'] = b
+    for x in problems:
+        print(f'{scene.name}: Rigidbody2D inertia not exported for {x}', file=sys.stderr)
     return out
+
+
+def body_record(scene, level, go, problems, chain=None):
+    """(inertia, angularDamping, flags) of the GameObject's Rigidbody2D, or None without one.
+
+    Inertia as Unity's Physics2D (Box2D) computes it, measured in the original player (Unity 6000.0.61f1,
+    tools/unity_inertia_probe.cs.txt, 2026-12-08): only enabled non-trigger colliders on the body's GameObject and its
+    active children without their own Rigidbody2D count, each with its density (m_Density); the shapes' mass and
+    moment are summed about the world origin and moved to the combined centroid (parallel axis), then scaled to the set
+    mass when useAutoMass is off. No solid collider: inertia 1. Per shape (density rho, about the origin):
+      polygon / box (corners): area = sum(cross)/2, centroid = sum((p+q) cross) / (6 area),
+        moment = rho * sum(cross (px^2 + px qx + qx^2 + py^2 + py qy + qy^2)) / 12 (cross = p x q, edges p -> q);
+      circle: area = pi r^2 (r x max |lossy scale|), moment = rho area (r^2 / 2 + |c|^2); edges have no mass.
+    Translation and rotation do not change the inertia about the centroid, so world coordinates are used."""
+    import math
+
+    def components(g):
+        for c in g.get('m_Components') or g.get('m_Component') or []:
+            ref = c.get('component', c.get('m_Component', c)) if isinstance(c, dict) else None
+            pid = int(ref.get('m_PathID') or 0) if isinstance(ref, dict) and not ref.get('m_FileID') else 0
+            j = read_json(scene, f'level{level}-{pid}.json') if pid else None
+            if isinstance(j, dict):
+                yield j
+
+    def rigidbody(g):
+        return next((j for j in components(g) if 'm_BodyType' in j and 'm_GravityScale' in j), None)
+
+    g = read_json(scene, f'level{level}-{go}.json') or {}
+    body = rigidbody(g)
+    if body is None:
+        return None
+    mass = area_sum = cx = cy = moment = 0.0
+    todo = [(g, chain)]  # the body's own chain from its inventory row (some Transforms are not exported files)
+    while todo:
+        obj, own = todo.pop()
+        own = own or transform_chain(scene, obj)
+        ts = [read_json(scene, k) for k in own]
+        if not ts or not all(ts):
+            problems.append(f'{go}: no transform chain'); return None
+        for c in components(obj):
+            if 'm_IsTrigger' not in c or c.get('m_IsTrigger') or c.get('m_Enabled', 1) in (0, False):
+                continue
+            if c.get('m_UsedByComposite') or 'm_Direction' in c or c.get('m_EdgeRadius', 0):
+                problems.append(f'{go}: collider shape not supported for inertia'); return None
+            rho = float(c.get('m_Density', 1.0))
+            try:
+                if 'm_Radius' in c:
+                    sx = math.prod(t['m_LocalScale']['m_X'] for t in ts)
+                    sy = math.prod(t['m_LocalScale']['m_Y'] for t in ts)
+                    r = float(c['m_Radius']) * max(abs(sx), abs(sy))
+                    px, py = transform_point([c['m_Offset']['m_X'], c['m_Offset']['m_Y']], ts)
+                    a = math.pi * r * r
+                    m = rho * a
+                    mass += m; area_sum += a; cx += m * px; cy += m * py
+                    moment += m * (r * r / 2 + px * px + py * py)
+                    continue
+                if 'm_Size' in c:
+                    kind = 'BoxCollider2D'
+                elif isinstance(c.get('m_Points'), dict):
+                    kind = 'PolygonCollider2D'
+                else:
+                    continue  # EdgeCollider2D: no area, no mass
+                for path in paths(c, kind):
+                    pts = [transform_point(q, ts) for q in path]
+                    a2 = pcx = pcy = pm = 0.0
+                    for (x, y), (u, v) in zip(pts, pts[1:] + pts[:1]):
+                        cr = x * v - u * y
+                        a2 += cr; pcx += (x + u) * cr; pcy += (y + v) * cr
+                        pm += cr * (x * x + x * u + u * u + y * y + y * v + v * v)
+                    if abs(a2) < 1e-12:
+                        continue
+                    sign = 1.0 if a2 > 0 else -1.0  # clockwise after a mirrored scale
+                    a = sign * a2 / 2
+                    m = rho * a
+                    mass += m; area_sum += a
+                    cx += m * (pcx / (3 * a2)); cy += m * (pcy / (3 * a2))
+                    moment += rho * sign * pm / 12
+            except (KeyError, TypeError, ValueError) as x:
+                problems.append(f'{go}: {x}'); return None
+        t = ts[0]
+        for ch in t.get('m_Children') or []:
+            if ch.get('m_FileID'):
+                continue
+            ckey = f"level{level}-{ch['m_PathID']}.json"
+            ct = read_json(scene, ckey) or {}
+            cg = read_json(scene, f"level{level}-{int((ct.get('m_GameObject') or {}).get('m_PathID') or 0)}.json") or {}
+            if cg and cg.get('m_IsActive', True) and rigidbody(cg) is None:
+                todo.append((cg, [ckey] + own))  # a child's chain: its Transform, then the parent's
+    if mass > 0:
+        ox, oy = cx / mass, cy / mass
+        inertia = moment - mass * (ox * ox + oy * oy)
+        if not body.get('m_UseAutoMass'):
+            inertia *= float(body.get('m_Mass', 1.0)) / mass
+    else:
+        inertia = 1.0
+    kind = int(body.get('m_BodyType', 0))
+    flags = (1 if int(body.get('m_Constraints', 0)) & 4 else 0) | (2 if kind == 1 else 4 if kind == 2 else 0) | \
+        (0 if body.get('m_Simulated', True) else 8)
+    return float(inertia), float(body.get('m_AngularDamping', 0.05)), flags
 
 
 def mark_probes(objs):
@@ -374,6 +486,12 @@ def pack(objs):
         data += struct.pack('<4I6fBHB32s', o['owner'], o['parent'], o['renderer'], o['collider'], o['x'], o['y'],
                             *o.get('bounds', [0.0] * 4), o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
+    bodies = [o for o in objs if o.get('body')]
+    if bodies:
+        data += b'HRB1' + struct.pack('<I', len(bodies))
+        for o in bodies:
+            inertia, damping, flags = o['body']
+            data += struct.pack('<IffB3x', o['owner'], inertia, damping, flags)
     return bytes(data)
 
 

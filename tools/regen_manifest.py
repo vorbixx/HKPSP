@@ -275,6 +275,9 @@ def rules(*, actor_scenes=None, scene_filter=None):
                          'tools/psp/export_room_fsms.py', 'tools/psp/export_room_objects.py',
                          # The room FSM audit reads the action types the PSP FSM runtime supports.
                          'include/fsm_table.hpp', 'include/scene_gate_fsms.hpp')
+        # Room FSM rooms: the converter reads the runtime's action list, the health/spawn exporters and the prefab pool.
+        scene_inputs += ('include/room_fsms.hpp', 'tools/psp/export_room_health.py', 'tools/psp/room_prefab_pool.py',
+                         'tools/psp/room_spawns.py')
         if scene == 'Crossroads_ShamanTemple':
             scene_inputs += ('_private/fsm-templates',)
         scene_inputs += ( 'tools/breakable_hierarchy.py',
