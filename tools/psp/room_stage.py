@@ -32,6 +32,7 @@ SCENE_ENEMY_RENDER = (
     ("fung-crawler", "fung-crawler/fung-crawler-anim"),
     ("ceiling-dropper", "ceiling-dropper/ceiling-dropper-anim"),
     ("moss-flyer", "moss-flyer/moss-flyer-anim"),
+    ("zombie-miner", "zombie-miner/zombie-miner-anim"),
     ("greenpath", "greenpath-enemies/greenpath-scene"),
     ("elder-baldur", "elder-baldur/elder-baldur-art"),
     ("broken-vessel", "broken-vessel/broken-vessel-art"),
@@ -128,6 +129,8 @@ def scene_enemy_banks(table: Path) -> set[str]:
                 banks.add("ceiling-dropper-anim.bin")
             if base == "Moss Flyer":
                 banks.add("moss-flyer-anim.bin")
+            if base in ("Zombie Miner", "Zombie Miner 1"):
+                banks.add("zombie-miner-anim.bin")
     return banks
 
 
@@ -666,6 +669,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             generated = assets / "anim-libraries/host/ceiling-dropper/ceiling-dropper-anim" / name
         if name == "moss-flyer-anim.bin":
             generated = assets / "anim-libraries/host/moss-flyer/moss-flyer-anim" / name
+        if name == "zombie-miner-anim.bin":
+            generated = assets / "anim-libraries/host/zombie-miner/zombie-miner-anim" / name
         add(name, root / name if name.endswith("-art.bin") else generated)
     for stem, folder in SCENE_ENEMY_RENDER:
         name = SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin')

@@ -15,9 +15,15 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody). Each kind has its own bank slot.
-inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer;}
+inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer||k==SceneEnemyKind::ZombieMiner;}
+// What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
+// the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
+struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;};
+inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
+    if(k==SceneEnemyKind::ZombieMiner)return {1,-5,5,"Run","Turn"};
+    return {};}
 SceneEnemyKind sceneEnemyKind(const char* prefab);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
@@ -53,7 +59,7 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=17;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=18;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;
@@ -336,6 +342,10 @@ private:
         // SetDamageHeroAmount on the FSM object: 0 keeps contact harmless (Moss Flyer hidden in its grass until
         // Activate); -1, the serialized amount, hurts as the prefab's DamageHero does.
         int contactDamage=-1;
+        // Walker (StartWalker / StopWalker): walks the way it faces (scale x > 0: right), turning at walls and holes.
+        FsmBodyConfig config{};
+        bool walking=false;
+        const AnimationBank* bank=nullptr;
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
     };
@@ -355,6 +365,20 @@ public:
     void fsmBodyClip(std::uint32_t owner,const char* clip){
         if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,0,true);}
     // The FSM ended the enemy (InstaDeath, deactivated): the body dies once, as a nail kill would.
+    // tk2d frame triggers of the body's clip: seconds from the clip start of its first trigger frame after `after`.
+    float fsmBodyTriggerSeconds(std::uint32_t owner,const char* name,float after)const{
+        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;
+        if(!c||c->fps<=0)return -1;
+        const long from=after<0?-1:long(after*c->fps+1e-3f);
+        for(const auto& e:b->events.entries()){
+            if(e.frame<c->first||e.frame>=c->first+c->count)continue;
+            const long f=long(e.frame-c->first);if(f>from)return float(f)/c->fps;}
+        return -1;}
+    void fsmBodyWalker(std::uint32_t owner,bool walk,int facing){
+        auto* f=fsmBody(owner);if(!f||!f->config.walkClip)return;
+        if(facing)f->scale.x=facing>0?std::fabs(f->scale.x):-std::fabs(f->scale.x);
+        if(walk&&!f->walking&&f->bank)if(const auto* c=f->bank->find(f->config.walkClip))f->animation.play(c,0,true);
+        f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
 private:
 public:

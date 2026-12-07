@@ -52,6 +52,7 @@ unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::FungCrawler)return 14;
     if(k==SceneEnemyKind::CeilingDropper)return 15;
     if(k==SceneEnemyKind::MossFlyer)return 16;
+    if(k==SceneEnemyKind::ZombieMiner)return 17;
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -138,6 +139,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
     if(prefab(name,"Ceiling Dropper"))return SceneEnemyKind::CeilingDropper;
     if(prefab(name,"Moss Flyer"))return SceneEnemyKind::MossFlyer;
+    if(prefab(name,"Zombie Miner")||prefab(name,"Zombie Miner 1"))return SceneEnemyKind::ZombieMiner;
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -247,6 +249,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     if(used_[16]){
         std::snprintf(path,sizeof(path),"%s/moss-flyer-anim.bin",root);if(!banks_[15].load(path))return (failLine=__LINE__,false);
     }
+    if(used_[17]){
+        std::snprintf(path,sizeof(path),"%s/zombie-miner-anim.bin",root);if(!banks_[16].load(path))return (failLine=__LINE__,false);
+    }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
     if(terrain.shapeCount){
@@ -313,6 +318,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         }else if(isFsmBodyKind(k)){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
+            fsmBodies_[count_].config=fsmBodyConfig(k);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -415,6 +421,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     }
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
+        fsmBodies_[slotIndex].config=fsmBodyConfig(k);
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
@@ -1098,7 +1105,7 @@ void SceneEnemies::Jellyfish::step(CombatObject& object,const AnimationBank& ban
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
 bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,Vec2 placementScale){
-    *this={};position=spawn;scale=placementScale;
+    *this={};position=spawn;scale=placementScale;this->bank=&bank;
     presentation.reset(position);
     // The first clip the FSM would show before it plays one: Idle (Ceiling Dropper), Rest (Moss Flyer in its grass).
     if(const Clip* idle=bank.find("Idle"))animation.play(idle);
@@ -1111,7 +1118,22 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
+    // Rigidbody2D gravity (Physics2D -30 x gravity scale), for the kinds that walk (Zombie Miner).
+    if(config.gravity!=0)velocity.y-=30.f*config.gravity*dt;
+    if(walking){
+        const bool right=scale.x>0;
+        velocity.x=right?config.walkR:config.walkL;
+        // Walker turns at a hole ahead (ignoreHoles false): no ground one unit below the leading foot.
+        float hit=0;
+        const Vec2 foot{position.x+(right?local.right:local.left),position.y+local.bottom+.1f};
+        if(!rayTerrain(foot,{0,-1},1.f,terrain,hit)){
+            scale.x=-scale.x;velocity.x=-velocity.x;
+            if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
+    }
     const Contacts contacts=moveBox(position,velocity,local,dt,terrain);
+    if(walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
+        scale.x=-scale.x;
+        if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     object.bounds=boxBounds(position,local,1);
     // HealthManager.TakeDamage: the FSM hears TOOK DAMAGE (Ceiling Dropper Dive -> Explode).

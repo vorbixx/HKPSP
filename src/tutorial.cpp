@@ -1703,19 +1703,23 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
     const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
 // tk2d frame triggers of an FSM-run enemy's clip (animationTriggerEvent); -1: no trigger data here.
 float TutorialSession::RoomFsmBridge::clipTriggerSeconds(std::uint32_t object,const char* name,float after){
+    for(const auto& e:s->fsmEnemies_)if(e.owner==object&&e.body)return s->sceneEnemies.fsmBodyTriggerSeconds(object,name,after);
     for(const auto& e:s->fsmEnemies_)if(e.owner==object&&e.sentry){const int k=s->sceneEnemies.sentryIndex(object);
         if(k>=0)return s->sceneEnemies.encounterC().triggerSeconds(unsigned(k),name,after);}
     return -1;}
 void TutorialSession::RoomFsmBridge::walkerStart(std::uint32_t owner,int facing)
-{if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(true,facing);
+{if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,true,facing);return;}
+ if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(true,facing);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven){
      st->fsmWalking=true;if(facing)st->scaleX=facing>0?-std::fabs(st->scaleX):std::fabs(st->scaleX);
      const int k=s->sceneEnemies.sentryIndex(owner);if(k>=0)s->sceneEnemies.encounterC().fsmPlay(unsigned(k),"Walk");}}
 void TutorialSession::RoomFsmBridge::walkerStop(std::uint32_t owner)
-{if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(false,0);
+{if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,false,0);return;}
+ if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(false,0);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven){st->fsmWalking=false;st->fsmVx=0;st->velocity.x=0;}}
 void TutorialSession::RoomFsmBridge::walkerFacing(std::uint32_t owner,int facing)
-{if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmFacing(facing);
+{if(auto* fb=s->sceneEnemies.fsmBody(owner)){if(facing)fb->scale.x=facing>0?std::fabs(fb->scale.x):-std::fabs(fb->scale.x);return;}
+ if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmFacing(facing);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven&&facing)st->scaleX=facing>0?-std::fabs(st->scaleX):std::fabs(st->scaleX);}
 bool TutorialSession::RoomFsmBridge::terrainRay(float x,float y,float dx,float dy,float length,float& distance)
 {return s->terrain_&&rayTerrain(Vec2{x,y},Vec2{dx,dy},length,s->terrain_->world(),distance);}
@@ -2311,6 +2315,8 @@ void TutorialSession::syncFsmEnemiesIn()
         else if(auto* v=fsmBuzzer(e)){if(!v->alive())continue;if(!v->fsmDriven())v->fsmDrive(true);p=v->position;vel=v->velocity;b=v->bounds();injury=v->injurySerial;}
         else if(e.body){auto* fb=sceneEnemies.fsmBody(e.owner);if(!fb||fb->gone)continue;
             p=fb->position;vel=fb->velocity;injury=fb->injurySerial;
+            // While the Walker runs, the FSM reads its facing (GetScale, FaceObject start from it).
+            if(fb->walking)o->scaleX=fb->scale.x;
             b={p.x+fb->local.left,p.y+fb->local.bottom,p.x+fb->local.right,p.y+fb->local.top};
             // The body's contacts: CheckCollisionSide / Collision2dEventLayer (Ceiling Dropper Dive -> Explode).
             {const unsigned bonks=fb->bonks;fb->bonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}}
@@ -2439,8 +2445,16 @@ void TutorialSession::syncFsmEnemiesOut()
                 // InstaDeath, a deactivated or destroyed object (Ceiling Dropper Explode): the body dies.
                 if(o->dead||o->destroyed||(e.awake&&!o->active))sceneEnemies.fsmBodyEnd(e.owner);
                 else{
-                    fb->velocity={o->vx,o->vy};fb->angle=o->angle;fb->contactDamage=o->damageHero;
-                    if((o->scaleX<0)!=(fb->scale.x<0)){fb->scale.x=-fb->scale.x;++e.turns;}
+                    if(!fb->walking)fb->velocity.x=o->vx;
+                    fb->velocity.y=o->vy;fb->angle=o->angle;fb->contactDamage=o->damageHero;
+                    if(!fb->walking&&(o->scaleX<0)!=(fb->scale.x<0)){fb->scale.x=-fb->scale.x;++e.turns;}
+                    // Attack children (Slash, ... Hit) hurt the hero while the FSM keeps them active; their table boxes
+                    // follow the body (syncFsmEnemiesIn).
+                    for(const auto& c:fsmEnemyChildren_){if(c.enemy!=e.owner)continue;
+                        const auto* ch=roomFsms.object(c.owner);
+                        if(!ch||!ch->active||ch->destroyed||(!std::strstr(ch->name,"Slash")&&!std::strstr(ch->name,"Hit")))continue;
+                        if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},bodyBounds(simulation.hero.position)))
+                            simulation.hero.takeDamage(1,simulation.hero.position.x<fb->position.x?-1:1);}
                     if(replay&&clip)sceneEnemies.fsmBodyClip(e.owner,clip);
                 }
             }
@@ -2493,7 +2507,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
     fsmEnemies_.clear();
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")||roomFsms.fsm(e.owner,"Moss Flyer")){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")||roomFsms.fsm(e.owner,"Moss Flyer")||roomFsms.fsm(e.owner,"Zombie Miner")){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its

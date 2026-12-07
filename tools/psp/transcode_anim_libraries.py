@@ -476,6 +476,17 @@ def convert_moss_flyer(args):
     emit_original_clips(args, source, 'moss-flyer', 'moss-flyer-anim.bin', [(library, clip) for clip in clips])
 
 
+def convert_zombie_miner(args):
+    # Husk Miner (Zombie Miner): its tk2d library (sharedassets73 object 179), with its frame triggers (Attack, Evade).
+    source = Original(args.source_root)
+    library = source.load('sharedassets73.assets')
+    clips = library.objects[179].read_typetree()['clips']
+    names = {clip['name'] for clip in clips}
+    if not {'Idle', 'Run', 'Turn', 'Attack', 'Evade', 'Mining', 'Startle'} <= names:
+        raise ValueError('Unexpected Zombie Miner animation library')
+    emit_original_clips(args, source, 'zombie-miner', 'zombie-miner-anim.bin', [(library, clip) for clip in clips])
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source-root',type=Path,default=room.source_root())
@@ -511,6 +522,9 @@ def main():
         return
     if args.bank == 'moss-flyer-anim.bin':
         convert_moss_flyer(args)
+        return
+    if args.bank == 'zombie-miner-anim.bin':
+        convert_zombie_miner(args)
         return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second
