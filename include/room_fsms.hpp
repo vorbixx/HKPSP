@@ -2378,6 +2378,24 @@ private:
             o->changed = true; ++revision_;
             return true;
         }
+        // SetRandomRotation (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.SetRandomRotation): OnEnter reads
+        // localEulerAngles, replaces each axis whose bool is true (Reset: all true) with Random.Range(0, 360) (the int
+        // overload: 0..359 whole degrees), sets localEulerAngles and finishes. World = parent.rotation * local, as
+        // SetRotation; draws in x, y, z order.
+        if (!std::strcmp(type, "SetRandomRotation")) {
+            Object* o = find(obj("gameObject"));
+            if (!o) return true;
+            const Object* parent = o->parent ? find(o->parent) : nullptr;
+            const Quat pq = parent ? eulerQuat(parent->angleX, parent->angleY, parent->angle) : Quat{};
+            float e[3] = {0, 0, 0};
+            quatEuler(mul(inverse(pq), eulerQuat(o->angleX, o->angleY, o->angle)), e[0], e[1], e[2]);
+            const char* axes[3] = {"x", "y", "z"};
+            for (int k = 0; k < 3; ++k)
+                if (!given(p.get(axes[k])) || f.flag(p.get(axes[k]))) e[k] = float(std::min(359, int(range(0.f, 360.f))));
+            quatEuler(mul(pq, eulerQuat(e[0], e[1], e[2])), o->angleX, o->angleY, o->angle);
+            o->changed = true; ++revision_;
+            return true;
+        }
         if (!std::strcmp(type, "Rotate")) {
             if (auto* o = find(obj("gameObject")); o && given(p.get("zAngle")))
                 o->angle += f.num(p.get("zAngle")) * (p.get("perSecond").boolean() ? f.deltaTime() : 1.f);
@@ -3065,7 +3083,7 @@ private:
             !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProAlignment") ||
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlayInState") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "PlayVibration") || !std::strcmp(type, "VibrationPlayerPlay") || !std::strcmp(type, "VibrationPlayerStop") ||
-            !std::strcmp(type, "SetRandomRotation") || !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
+            !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
             // tk2d mesh warm-up and IInitialisable.DoFullInit before a spawner wakes its children: no PSP state.
             !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") || !std::strcmp(type, "SetParticleEmission") ||
             !std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "PlayParticleEmitter") ||
