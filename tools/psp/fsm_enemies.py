@@ -18,6 +18,7 @@ from fsm_body_kinds import KINDS as FSM_BODY_KINDS  # noqa: E402
 # Fungus Flyer: the Ambloom's Sleep / Wake / Idle / Spit (2026-12-06).
 FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'Fungus Flyer',
            'Fungoon baby', 'Jellyfish Baby',
+           'Random Frame',  # Jellyfish Baby Inert: random start frame (Tk2dPlayFrame), Z shift, IdleBuzzV2 (2026-12-07)
            'Moss Walker', 'Pigeon', 'Mozzie', 'Acid Walker',
            'Mossy Control',  # Greenpath Mosscreep / Maskfly / Mosquito / Durandoo / Moss Charger (2026-12-07)
            'Ruins Sentry',  # City of Tears Husk Sentry over the native C-encounter body (2026-12-07)

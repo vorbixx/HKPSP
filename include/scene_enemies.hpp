@@ -306,6 +306,13 @@ public:
     bool jellyBabyAlive(std::uint32_t owner,Rect& b)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::JellyfishBaby||slots_[i].kind==SceneEnemyKind::JellyfishInert)){b=objects_[i].bounds;return !objects_[i].health.dead;}
         return false;}
+    // Tk2dPlayFrame / Tk2dPlayAnimation on a Jellyfish Baby (or inert) run on its FSM: replay the clip (the default
+    // Baby Idle when none has played) from that frame.
+    void jellyBabyClip(std::uint32_t owner,const char* clip,unsigned frame){
+        if(auto* j=jellyBaby(owner))if(const auto* c=banks_[11].find(clip?clip:"Baby Idle"))
+            j->animation.play(c,std::min(frame,c->count?unsigned(c->count)-1:0u),true);}
+    float jellyBabyFrameSeconds(const char* name,unsigned frame)const{
+        const auto* c=banks_[11].find(name&&*name?name:"Baby Idle");return c&&c->fps>0?float(frame)/float(c->fps):-1.f;}
     float jellyBabyClipSeconds(const char* name)const{const auto* c=banks_[11].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
 private:
     struct FungoonBaby {

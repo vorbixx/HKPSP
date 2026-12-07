@@ -319,7 +319,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); fixed_ = 0;
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
@@ -471,6 +471,31 @@ public:
             setColor(c.var, c.from + (c.to - c.from) * k);
             if (k < 1) colorEases_.push_back(c);
             else c.slot->fsm.finishAction(c.finish);
+        }
+        // EaseFloat (decompiled EaseFsmAction.OnUpdate + EaseFloat.OnUpdate), one Update per frame.
+        auto& floating = floatEaseScratch_; floating.clear(); floating.swap(floatEases_);
+        for (auto& e : floating) {
+            if (e.gen != e.slot->fsm.generation() || !runnable(*e.slot)) continue;
+            bool threw = false;
+            if (e.start && !e.running) {
+                if (e.delay >= 0) e.delay -= dt;  // realTime: the PSP has no time scale, so real and scaled time agree
+                else { e.running = true; e.start = false; }
+            }
+            if (e.running && !e.finished) {
+                e.run += e.hasSpeed ? dt * e.speed : dt;
+                const float pct = e.reverse ? 1.f - e.run / e.time : e.run / e.time;
+                if (e.reverse ? pct > 0.f : pct < 1.f) {
+                    // easeType punch has no SetEasingFunction case: ease stays null and the call throws, ending
+                    // this OnUpdate before EaseFloat writes (the action never finishes while it is in range).
+                    if (e.ease >= 0 && e.ease <= 27) e.result = easeCurve(e.ease, e.from, e.to, pct); else threw = true;
+                } else { e.finishAct = e.finished = true; e.running = false; }
+            }
+            if (!threw) {
+                if (e.hasVar && e.running) e.slot->fsm.store(e.var, e.result);
+                if (e.finishNext) { e.slot->fsm.finishAction(e.finish); continue; }
+                if (e.finishAct) { if (e.hasVar) e.slot->fsm.store(e.var, e.reverse ? e.from : e.to); e.finishNext = true; }
+            }
+            floatEases_.push_back(e);
         }
         // SetMaterialColor everyFrame on the HUD Blanker follows its colour variable while that state runs.
         if (blankerVar_ >= 0) { if (blankerSlot_ && blankerGen_ == blankerSlot_->fsm.generation()) blanker_ = color(blankerVar_, blanker_); else blankerVar_ = -1; }
@@ -1999,6 +2024,23 @@ private:
             if (enemy && scene) linkBattle(enemy, scene);
             return true;
         }
+        // EaseFloat (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.EaseFloat : EaseFsmAction): OnEnter sets
+        // floatVariable = fromValue, percentage from reverse, delayTime = delay (0 when none). Each Update the delay
+        // counts down, then runningTime += deltaTime (x speed when set), percentage = runningTime / time (1 - that
+        // when reversed) and floatVariable = ease(from, to, percentage); past the end it is set to toValue (fromValue
+        // when reversed) and the next Update finishes the action with finishEvent (sweep in update()).
+        if (!std::strcmp(type, "EaseFloat")) {
+            FloatEase e{&s, s.fsm.generation(), p.get("floatVariable")};
+            e.hasVar = given(e.var); e.from = f.num(p.get("fromValue")); e.to = f.num(p.get("toValue"));
+            e.time = f.num(p.get("time")); e.hasSpeed = given(p.get("speed")); if (e.hasSpeed) e.speed = f.num(p.get("speed"));
+            e.delay = given(p.get("delay")) ? f.num(p.get("delay")) : 0.f;
+            e.reverse = given(p.get("reverse")) && f.flag(p.get("reverse"));
+            e.ease = p.get("easeType").valid() ? int(p.get("easeType").number()) : 21;
+            const char* fin = eventName(f, p.get("finishEvent")); e.finish = fin && *fin ? fin : nullptr;
+            if (e.hasVar) f.store(e.var, e.from);
+            floatEases_.push_back(e);
+            return false;
+        }
         if (!std::strcmp(type, "EaseColor")) {
             const auto v = p.get("colorVariable");
             if (v.tag() == 7) { // FsmColor packs as [r, g, b, a] (tools/psp/export_gate_fsms.py).
@@ -2953,7 +2995,7 @@ private:
             !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") || !std::strcmp(type, "SetParticleEmission") ||
             !std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "PlayParticleEmitter") ||
             !std::strcmp(type, "StopParticleEmitter") || !std::strcmp(type, "ForceHeroFootstepSound") ||
-            !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") || !std::strcmp(type, "EaseFloat") ||
+            !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
             // AddTorque2d: torque only spins a Rigidbody2D; the PSP does not simulate free rotation (no FSM state).
             !std::strcmp(type, "SetInterpolateNone") || !std::strcmp(type, "AddTorque2d") ||
             // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
@@ -3033,6 +3075,56 @@ private:
     // Colour variables by name (alpha only; what the HUD Blanker reads) and the EaseColor actions driving them.
     // finish: the action's finishEvent (EaseFsmAction sends it, then Finish()); nullptr for none.
     struct ColorEase { Slot* slot; unsigned gen; int var; float from, to, time, t; const char* finish = nullptr; };
+    struct FloatEase { Slot* slot; unsigned gen; FsmTable::Value var; float from = 0, to = 0, time = 0, speed = 1, delay = 0,
+                       run = 0, result = 0; int ease = 21; const char* finish = nullptr;
+                       bool hasVar = false, hasSpeed = false, reverse = false, start = true, running = false, finished = false,
+                       finishAct = false, finishNext = false; };
+    std::vector<FloatEase> floatEases_, floatEaseScratch_;
+    // EaseFsmAction's easing functions (decompiled), by EaseType: 0 easeInQuad .. 20 easeInOutCirc, 21 linear,
+    // 22 spring, 23 bounce, 24-26 easeIn/Out/InOutBack, 27 elastic.
+    static float easeCurve(int type, float start, float end, float v) {
+        const float pi = 3.14159265f, c = 1.70158f;
+        switch (type) {
+        case 0: end -= start; return end * v * v + start;
+        case 1: end -= start; return -end * v * (v - 2.f) + start;
+        case 2: v /= .5f; end -= start; if (v < 1.f) return end / 2.f * v * v + start; v -= 1.f; return -end / 2.f * (v * (v - 2.f) - 1.f) + start;
+        case 3: end -= start; return end * v * v * v + start;
+        case 4: v -= 1.f; end -= start; return end * (v * v * v + 1.f) + start;
+        case 5: v /= .5f; end -= start; if (v < 1.f) return end / 2.f * v * v * v + start; v -= 2.f; return end / 2.f * (v * v * v + 2.f) + start;
+        case 6: end -= start; return end * v * v * v * v + start;
+        case 7: v -= 1.f; end -= start; return -end * (v * v * v * v - 1.f) + start;
+        case 8: v /= .5f; end -= start; if (v < 1.f) return end / 2.f * v * v * v * v + start; v -= 2.f; return -end / 2.f * (v * v * v * v - 2.f) + start;
+        case 9: end -= start; return end * v * v * v * v * v + start;
+        case 10: v -= 1.f; end -= start; return end * (v * v * v * v * v + 1.f) + start;
+        case 11: v /= .5f; end -= start; if (v < 1.f) return end / 2.f * v * v * v * v * v + start; v -= 2.f; return end / 2.f * (v * v * v * v * v + 2.f) + start;
+        case 12: end -= start; return -end * std::cos(v * (pi / 2.f)) + end + start;
+        case 13: end -= start; return end * std::sin(v * (pi / 2.f)) + start;
+        case 14: end -= start; return -end / 2.f * (std::cos(pi * v) - 1.f) + start;
+        case 15: end -= start; return end * std::pow(2.f, 10.f * (v - 1.f)) + start;
+        case 16: end -= start; return end * (-std::pow(2.f, -10.f * v) + 1.f) + start;
+        case 17: v /= .5f; end -= start; if (v < 1.f) return end / 2.f * std::pow(2.f, 10.f * (v - 1.f)) + start; v -= 1.f; return end / 2.f * (-std::pow(2.f, -10.f * v) + 2.f) + start;
+        case 18: end -= start; return -end * (std::sqrt(1.f - v * v) - 1.f) + start;
+        case 19: v -= 1.f; end -= start; return end * std::sqrt(1.f - v * v) + start;
+        case 20: v /= .5f; end -= start; if (v < 1.f) return -end / 2.f * (std::sqrt(1.f - v * v) - 1.f) + start; v -= 2.f; return end / 2.f * (std::sqrt(1.f - v * v) + 1.f) + start;
+        case 21: return start + (end - start) * std::min(1.f, std::max(0.f, v));  // Mathf.Lerp clamps t
+        case 22: v = std::min(1.f, std::max(0.f, v));
+            v = (std::sin(v * pi * (.2f + 2.5f * v * v * v)) * std::pow(1.f - v, 2.2f) + v) * (1.f + 1.2f * (1.f - v));
+            return start + (end - start) * v;
+        case 23: end -= start;
+            if (v < .36363637f) return end * (7.5625f * v * v) + start;
+            if (v < .72727275f) { v -= .54545456f; return end * (7.5625f * v * v + .75f) + start; }
+            if (double(v) < 0.9090909090909091) { v -= .8181818f; return end * (7.5625f * v * v + .9375f) + start; }
+            v -= 21.f / 22.f; return end * (7.5625f * v * v + 63.f / 64.f) + start;
+        case 24: end -= start; return end * v * v * ((c + 1.f) * v - c) + start;
+        case 25: end -= start; v -= 1.f; return end * (v * v * ((c + 1.f) * v + c) + 1.f) + start;
+        case 26: { const float n = c * 1.525f; end -= start; v /= .5f; if (v < 1.f) return end / 2.f * (v * v * ((n + 1.f) * v - n)) + start;
+            v -= 2.f; return end / 2.f * (v * v * ((n + 1.f) * v + n) + 2.f) + start; }
+        case 27: { end -= start; if (v == 0.f) return start; if (v == 1.f) return start + end;
+            const float period = .3f, shift = period / 4.f;  // num4 == 0 -> num4 = end, num3 = num2 / 4
+            return end * std::pow(2.f, -10.f * v) * std::sin((v - shift) * (pi * 2.f) / period) + end + start; }
+        }
+        return start;
+    }
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     std::vector<std::pair<int, float>> colors_;
     float blanker_ = 0; bool blankerOn_ = false; int blankerVar_ = -1; Slot* blankerSlot_ = nullptr; unsigned blankerGen_ = 0;
