@@ -36,12 +36,16 @@ void ElderBaldur::receive(void* context,const NailHit&,HitOutcome outcome){
         self.phase=Phase::Dead;self.object_->colliderEnabled=false;self.death_=true;
         // Parent Destroy FSM deactivates Blocker immediately on KILLED.
         self.animation={};
-    }else if(outcome==HitOutcome::Damaged)self.enter(Phase::Hit,"Hit");
+    }else if(outcome==HitOutcome::Damaged){
+        ++self.injurySerial;
+        if(!self.fsmDriven)self.enter(Phase::Hit,"Hit");  // on the FSM: TOOK DAMAGE -> Hit Pause -> Hit
+    }
 }
 void ElderBaldur::fixedUpdate(float dt,Hero& hero,const World& world){
     if(dt<=0||!std::isfinite(dt))return;
     attacks(dt,hero,world);
     if(!alive())return;
+    if(fsmDriven){object_->bounds=boxBounds(position,body,scaleX);return;}
     const bool close=inRange(hero,true);
     switch(phase){
     case Phase::Dormant:if(inRange(hero,false))enter(Phase::Open,"Open");break;
@@ -78,7 +82,22 @@ void ElderBaldur::fire(){
     const Vec2 origin{position.x+2.76f*facing,position.y+.78f};
     // Direction states author asymmetric left [-1,-15] and right [3,15] ranges.
     const Vec2 velocity{facing<0?random_.range(-15,-1):random_.range(3,15),spawnRoller_?0.f:20.f};
-    if(spawnRoller_){
+    shoot(spawnRoller_,facing,origin,velocity);
+}
+// Blocker Control Fire: SpawnObjectFromGlobalPool(Projectile, Self + Shot Origin), SetVelocity2d(Chooser, Shot Y Speed);
+// Roller Assign sets the roller's Moving Right from Facing Right.
+void ElderBaldur::fsmStep(Vec2 at,bool invincible,const char* clip,bool replay,bool fire,bool rollering,float facing,float vx,float vy){
+    if(!alive())return;
+    position=at;object_->health.invincible=invincible;object_->bounds=boxBounds(position,body,scaleX);
+    if(replay&&clip)if(const Clip* c=bank_->find(clip))animation.play(c,0,true);
+    if(!fire)return;
+    // Can Roller? looks for "Spawn Roller v2(Clone)"; the roller is native, not a table object, so a live one sends the
+    // shot down the GOOP branch here. The roller keeps its native y 0 (its own Roller FSM is not run).
+    const bool asRoller=rollering&&rollerObject_&&roller.phase==RollerPhase::Gone;
+    shoot(asRoller,facing,{position.x+2.76f*facing,position.y+.78f},{vx,asRoller?0.f:vy});
+}
+void ElderBaldur::shoot(bool asRoller,float facing,Vec2 origin,Vec2 velocity){
+    if(asRoller){
         roller={};roller.position=origin;roller.velocity=velocity;roller.scaleX=-facing;roller.presentation.reset(origin);
         *rollerObject_={};rollerObject_->name="Spawn Roller v2";rollerObject_->hasHealth=true;rollerObject_->health.hp=15;
         rollerObject_->receiver=this;rollerObject_->onHit=receiveRoller;

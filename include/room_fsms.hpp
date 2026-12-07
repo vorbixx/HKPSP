@@ -319,7 +319,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); fixed_ = 0;
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
@@ -354,6 +354,22 @@ public:
         // Rigidbody2D of pooled prefab instances (Spore Bomb): Unity runs FixedUpdate (ChaseObjectV2, DecelerateV2)
         // every 0.02 s, then the physics step moves each body by its velocity (mass 1, no gravity, no damping).
         for (fixed_ += dt; fixed_ >= fixedStep; fixed_ -= fixedStep) {
+            // ObjectJitter.OnFixedUpdate (decompiled DoTranslate): each fixed step, x / y / z read again from the FSM and
+            // Random.Range(-x, x), Random.Range(-y, y), Random.Range(-z, z) drawn in that order (z is not drawn on screen,
+            // its draw keeps the random sequence). allowMovement: transform.Translate(dx, dy, dz) in the default
+            // Space.Self, i.e. position += rotation * (dx, dy, dz), turned by the world rotation and not scaled.
+            auto& shaking = jitterScratch_; shaking.clear(); shaking.swap(jitters_);
+            for (auto& j : shaking) {
+                if (j.gen != j.slot->fsm.generation() || !runnable(*j.slot)) continue;
+                const float jx = j.slot->fsm.num(j.p.get("x")), jy = j.slot->fsm.num(j.p.get("y")),
+                            jz = j.slot->fsm.num(j.p.get("z"));
+                float dx = range(-jx, jx), dy = range(-jy, jy), dz = range(-jz, jz);
+                if (j.move) {
+                    if (const Object* o = find(j.go)) rotateVector(eulerQuat(o->angleX, o->angleY, o->angle), dx, dy, dz);
+                    float cx = 0, cy = 0; if (position(j.go, cx, cy)) place(j.go, cx + dx, cy + dy);
+                } else place(j.go, j.sx + dx, j.sy + dy);  // position = start + jitter (world axes)
+                jitters_.push_back(j);
+            }
             auto& turning = motorScratch_; turning.clear(); turning.swap(motors_);
             for (auto& m : turning) {
                 if (m.gen != m.slot->fsm.generation() || !runnable(*m.slot)) continue;
@@ -617,6 +633,13 @@ public:
         auto* v = remote(owner, fsmName, variable);
         if (!v) return false;
         if (v->type == 'f') v->f = value; else v->i = std::int32_t(value);
+        return true;
+    }
+    // An FSM's int / float / bool variable as a number (Blocker Control Chooser, Rollering for the native shot).
+    bool fsmNumber(std::uint32_t owner, const char* fsmName, const char* variable, float& out) {
+        auto* v = remote(owner, fsmName, variable);
+        if (!v) return false;
+        out = v->type == 'f' ? v->f : float(v->i);
         return true;
     }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
@@ -2041,6 +2064,16 @@ private:
             floatEases_.push_back(e);
             return false;
         }
+        // ObjectJitter (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.ObjectJitter): OnEnter keeps the
+        // target's position; every FixedUpdate it is set to start + Random.Range(-x, x) / (-y, y), or translated by
+        // that much when allowMovement. It never finishes (sweep in update()'s fixed step); z is not drawn here.
+        if (!std::strcmp(type, "ObjectJitter")) {
+            Jitter j{&s, s.fsm.generation(), obj("gameObject"), p};
+            if (!j.go || !position(j.go, j.sx, j.sy)) return false;
+            j.move = given(p.get("allowMovement")) && f.flag(p.get("allowMovement"));
+            jitters_.push_back(j);
+            return false;
+        }
         if (!std::strcmp(type, "EaseColor")) {
             const auto v = p.get("colorVariable");
             if (v.tag() == 7) { // FsmColor packs as [r, g, b, a] (tools/psp/export_gate_fsms.py).
@@ -2990,7 +3023,7 @@ private:
             !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProAlignment") ||
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlayInState") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "PlayVibration") || !std::strcmp(type, "VibrationPlayerPlay") || !std::strcmp(type, "VibrationPlayerStop") ||
-            !std::strcmp(type, "ObjectJitter") || !std::strcmp(type, "SetRandomRotation") || !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
+            !std::strcmp(type, "SetRandomRotation") || !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
             // tk2d mesh warm-up and IInitialisable.DoFullInit before a spawner wakes its children: no PSP state.
             !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") || !std::strcmp(type, "SetParticleEmission") ||
             !std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "PlayParticleEmitter") ||
@@ -3036,6 +3069,13 @@ private:
                 a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
     }
     static Quat inverse(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
+    // q * v * q^-1 (Transform.TransformDirection: rotation only).
+    static void rotateVector(const Quat& q, float& x, float& y, float& z) {
+        const float tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
+        const float rx = x + q.w * tx + (q.y * tz - q.z * ty), ry = y + q.w * ty + (q.z * tx - q.x * tz),
+                    rz = z + q.w * tz + (q.x * ty - q.y * tx);
+        x = rx; y = ry; z = rz;
+    }
     static Quat eulerQuat(float x, float y, float z) {
         const float d = .00872664626f;  // half a degree in radians
         const Quat qx{std::sin(x * d), 0, 0, std::cos(x * d)}, qy{0, std::sin(y * d), 0, std::cos(y * d)},
@@ -3125,6 +3165,8 @@ private:
         }
         return start;
     }
+    struct Jitter { Slot* slot; unsigned gen; std::uint32_t go; FsmTable::Value p; float sx = 0, sy = 0; bool move = false; };
+    std::vector<Jitter> jitters_, jitterScratch_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     std::vector<std::pair<int, float>> colors_;
     float blanker_ = 0; bool blankerOn_ = false; int blankerVar_ = -1; Slot* blankerSlot_ = nullptr; unsigned blankerGen_ = 0;

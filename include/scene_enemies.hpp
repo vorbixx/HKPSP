@@ -313,6 +313,11 @@ public:
             j->animation.play(c,std::min(frame,c->count?unsigned(c->count)-1:0u),true);}
     float jellyBabyFrameSeconds(const char* name,unsigned frame)const{
         const auto* c=banks_[11].find(name&&*name?name:"Baby Idle");return c&&c->fps>0?float(frame)/float(c->fps):-1.f;}
+    // The Blocker run on its Blocker Control FSM, by owner.
+    ElderBaldur* elderFsm(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].active&&slots_[i].kind==SceneEnemyKind::ElderBaldur)return &elder_;
+        return nullptr;}
+    float elderClipSeconds(const char* name)const{const auto* c=banks_[7].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
     float jellyBabyClipSeconds(const char* name)const{const auto* c=banks_[11].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
 private:
     struct FungoonBaby {

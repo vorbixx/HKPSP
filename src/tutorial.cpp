@@ -1699,6 +1699,7 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
         if(e.flyer){const float t=s->sceneEnemies.flyerClipSeconds(name);if(t>=0)return t;}
         if(e.fungoon){const float t=s->sceneEnemies.fungoonClipSeconds(name);if(t>=0)return t;}
         if(e.jelly){const float t=s->sceneEnemies.jellyBabyClipSeconds(name);if(t>=0)return t;}
+        if(e.elder){const float t=s->sceneEnemies.elderClipSeconds(name);if(t>=0)return t;}
         if(e.gp){const int gs=s->greenpath.slotOf(e.owner);if(gs>=0){const float t=s->greenpath.clipSeconds(unsigned(gs),name);if(t>=0)return t;}}}
     const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
 // Where a start frame (Tk2dPlayFrame) falls in the clip the body or room object draws: frame / fps.
@@ -2260,6 +2261,11 @@ void TutorialSession::bindFsmEnemies()
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
             roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
             roomFsms.setExternal(e.owner);e.gp=true;++i;continue;}
+        // Blocker (Elder Baldur): its Blocker Control FSM drives the native body (clip, invincibility, when to shoot); the
+        // native code keeps health, the goop shots and the roller.
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&roomFsms.fsm(e.owner,"Blocker Control")&&sceneEnemies.elderFsm(e.owner)){
+            auto* eb=sceneEnemies.elderFsm(e.owner);roomFsms.setExternal(e.owner);e.elder=true;eb->fsmDriven=true;
+            e.startX=eb->position.x;e.injury=eb->injurySerial;++i;continue;}
         // A Ruins Sentry: its "Ruins Sentry" FSM drives the native C-encounter body (Walker, velocity, Slash1 / Slash2).
         // An enemy with no native code (Ceiling Dropper): the shared FsmBody carries it. Its collider is the FSM object's
         // table box around the placement; its HP the room's HealthManager HP.
@@ -2370,6 +2376,8 @@ void TutorialSession::syncFsmEnemiesIn()
                 if(left&&!e.attackL)roomFsms.sendTo(e.owner,"HERO ENTER L");
                 e.attackR=right;e.attackL=left;
             }}
+        else if(e.elder){auto* eb=sceneEnemies.elderFsm(e.owner);if(!eb||!eb->alive())continue;
+            p=eb->position;b=eb->bounds();injury=eb->injurySerial;}
         else if(auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr){if(!hk->alive())continue;
             p=hk->position;vel=hk->velocity;b=hk->bounds();injury=hk->injurySerial;
             // While the native Walker runs, the FSM reads the walker's facing (FlipScale / SetScale start from it).
@@ -2491,6 +2499,18 @@ void TutorialSession::syncFsmEnemiesOut()
             std::snprintf(e.state,sizeof(e.state),"%s",st);
             if((o->scaleX<0)!=(e.turns&1u))++e.turns;
             sceneEnemies.spitterStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,fire,dribble);
+        }else if(e.elder){
+            // Entering Fire shoots: Rollering picks the roller, Chooser the x speed, Shot Y Speed the y, Facing Right
+            // the Shot Origin side (Right / Left states).
+            const char* st=roomFsms.state(e.owner,"Blocker Control");if(!st)st="";
+            const bool fire=std::strncmp(st,e.state,sizeof(e.state))&&!std::strcmp(st,"Fire");
+            std::snprintf(e.state,sizeof(e.state),"%s",st);
+            if(auto* eb=sceneEnemies.elderFsm(e.owner)){
+                float vx=0,vy=20,rollering=0,right=1;
+                roomFsms.fsmNumber(e.owner,"Blocker Control","Chooser",vx);roomFsms.fsmNumber(e.owner,"Blocker Control","Shot Y Speed",vy);
+                roomFsms.fsmNumber(e.owner,"Blocker Control","Rollering",rollering);roomFsms.fsmNumber(e.owner,"Blocker Control","Facing Right",right);
+                eb->fsmStep({o->x,o->y},o->invincible,clip,replay,fire,rollering!=0,right!=0?1.f:-1.f,vx,vy);
+            }
         }else if(auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr){
             if(hk->alive()&&!hk->fsmWalking()&&(o->scaleX<0)!=(hk->scaleX<0))++e.turns;
             hk->fsmStep(o->vx,o->scaleX,clip,replay);
@@ -2521,7 +2541,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         for(const auto& k:fsmBodyKinds)for(const char* f:k.fsms)if(f&&roomFsms.fsm(owner,f))return true;
         return false;};
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its

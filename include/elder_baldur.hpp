@@ -16,6 +16,12 @@ public:
     bool alive()const{return object_&&!object_->health.dead;}
     bool bound()const{return object_!=nullptr;}
     bool takeDeath(){const bool result=death_;death_=false;return result;}
+    // Run on its Blocker Control FSM (src/tutorial.cpp syncFsmEnemiesOut): the FSM picks the clip, invincibility and
+    // when to shoot; this keeps health, the goop shots and the roller. injurySerial counts hits for TOOK DAMAGE.
+    bool fsmDriven=false;
+    std::uint32_t injurySerial=0;
+    Rect bounds()const{return object_?object_->bounds:Rect{};}
+    void fsmStep(Vec2 at,bool invincible,const char* clip,bool replay,bool fire,bool rollering,float facing,float vx,float vy);
     Vec2 position{};
     float scaleX=1;
     AnimationPlayer animation;
@@ -50,6 +56,7 @@ private:
     static void receive(void*,const NailHit&,HitOutcome);
     static void receiveRoller(void*,const NailHit&,HitOutcome);
     void fire();
+    void shoot(bool asRoller,float facing,Vec2 origin,Vec2 velocity);
     void attacks(float,Hero&,const World&);
     void rollerEnter(RollerPhase,const char*);
 };
