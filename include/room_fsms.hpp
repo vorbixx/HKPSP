@@ -139,6 +139,8 @@ public:
         int parentIndex = -1;
         float x = 0, y = 0, scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
         float scaleY = 1;  // localScale.y an FSM set (SetScale); the room art is baked at the serialized scale
+        // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
+        float angleX = 0, angleY = 0;
         // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
         float vx = 0, vy = 0;
         // A non-pooled Rigidbody2D an FSM drives by velocity (AccelerateVelocity: Ruins1_28 Rope Plat): moved like a pooled one.
@@ -2231,6 +2233,34 @@ private:
             return true;
         }
         // Rotate (decompiled) about z: angle += zAngle (per second when perSecond; everyFrame repeats).
+        // SetRotation (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.SetRotation): euler = quaternion's
+        // eulerAngles, else the vector, else the current (local for Space.Self, world otherwise) eulerAngles; each given
+        // x/y/zAngle replaces its axis; then localEulerAngles (Self) or eulerAngles (World) = euler. everyFrame repeats it;
+        // lateUpdate applies it in the same frame's late update and finishes there when not everyFrame, so it is applied
+        // here and finishes. Unity keeps rotation = parent.rotation * localRotation whatever the scale, and eulerAngles
+        // reads back in [0, 360) (Quaternion.Euler order: z, then x, then y).
+        if (!std::strcmp(type, "SetRotation")) {
+            Object* o = find(obj("gameObject"));
+            if (!o) return true;
+            if (given(p.get("quaternion"))) {  // no FSM in the shipped rooms stores one; the table carries no quaternions
+                if (std::find(unsupported_.begin(), unsupported_.end(), "SetRotation quaternion") == unsupported_.end())
+                    unsupported_.push_back("SetRotation quaternion");
+                return true;
+            }
+            const bool self = f.integer(p.get("space")) == 1;
+            const Object* parent = o->parent ? find(o->parent) : nullptr;
+            const Quat pq = parent ? eulerQuat(parent->angleX, parent->angleY, parent->angle) : Quat{};
+            const Quat wq = eulerQuat(o->angleX, o->angleY, o->angle);
+            float ex = 0, ey = 0, ez = 0;
+            if (!f.vec(p.get("vector"), ex, ey, ez)) quatEuler(self ? mul(inverse(pq), wq) : wq, ex, ey, ez);
+            if (given(p.get("xAngle"))) ex = f.num(p.get("xAngle"));
+            if (given(p.get("yAngle"))) ey = f.num(p.get("yAngle"));
+            if (given(p.get("zAngle"))) ez = f.num(p.get("zAngle"));
+            const Quat q = self ? mul(pq, eulerQuat(ex, ey, ez)) : eulerQuat(ex, ey, ez);
+            quatEuler(q, o->angleX, o->angleY, o->angle);
+            o->changed = true; ++revision_;
+            return true;
+        }
         if (!std::strcmp(type, "Rotate")) {
             if (auto* o = find(obj("gameObject")); o && given(p.get("zAngle")))
                 o->angle += f.num(p.get("zAngle")) * (p.get("perSecond").boolean() ? f.deltaTime() : 1.f);
@@ -2937,7 +2967,7 @@ private:
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
             !std::strcmp(type, "SendMessage") || !std::strcmp(type, "SendMessageV2") || 
             !std::strcmp(type, "GetTag") || !std::strcmp(type, "HasComponent") || !std::strcmp(type, "FlingObject") ||
-            !std::strcmp(type, "SetRotation") || !std::strcmp(type, "GetLanguageString") ||
+            !std::strcmp(type, "GetLanguageString") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "BoxColliderOffset") ||
             !std::strcmp(type, "GetVelocity2d") ||
@@ -2957,6 +2987,32 @@ private:
     std::vector<Object> objects_, initial_;
     double clock_ = 0;  // runtime seconds (update), for clip times
     // Time into the current clip: from its start frame (PlayFromFrame) plus the runtime clock since that play.
+    // Unity quaternions for SetRotation: Quaternion.Euler(x, y, z) = Ry * Rx * Rz, and its eulerAngles back in [0, 360).
+    struct Quat { float x = 0, y = 0, z = 0, w = 1; };
+    static Quat mul(const Quat& a, const Quat& b) {
+        return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    }
+    static Quat inverse(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
+    static Quat eulerQuat(float x, float y, float z) {
+        const float d = .00872664626f;  // half a degree in radians
+        const Quat qx{std::sin(x * d), 0, 0, std::cos(x * d)}, qy{0, std::sin(y * d), 0, std::cos(y * d)},
+                   qz{0, 0, std::sin(z * d), std::cos(z * d)};
+        return mul(mul(qy, qx), qz);
+    }
+    static float wrap360(float a) { a = std::fmod(a, 360.f); if (a < 0) a += 360.f; return a >= 360.f ? 0.f : a; }
+    static void quatEuler(const Quat& q, float& x, float& y, float& z) {
+        const float r = 57.2957795f, s = 2 * (q.w * q.x - q.y * q.z);
+        if (std::fabs(s) < .99999f) {
+            x = std::asin(s) * r;
+            y = std::atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.x * q.x + q.y * q.y)) * r;
+            z = std::atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.x * q.x + q.z * q.z)) * r;
+        } else {  // x at +-90: y and z turn about the same axis; Unity puts it all in y
+            x = s > 0 ? 90.f : -90.f;
+            y = std::atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z)) * r; z = 0;
+        }
+        x = wrap360(x); y = wrap360(y); z = wrap360(z);
+    }
     float clipElapsed(const Object& o) const {
         return (o.clipFrame ? o.clipOffset : 0.f) + (o.clipPlays != o.clipSeen ? 0.f : float(clock_ - o.clipStart));
     }
