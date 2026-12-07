@@ -16,7 +16,7 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool isFsmBodyKind(SceneEnemyKind k){return k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother;}
 static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)==fsmBodyKindCount,

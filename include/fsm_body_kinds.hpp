@@ -30,6 +30,22 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"inflater",{"Inflater",nullptr},{"Inflater",nullptr},{}},  // Waterways_01
     {"heavy-flyer",{"Mantis Heavy Flyer",nullptr},{"Heavy Flyer",nullptr},{}},  // Deepnest_43
     {"lazy-flyer",{"Lazy Flyer",nullptr},{"Lazy Flyer",nullptr},{}},  // Fungus1_26
+    {"mines-crawler",{"Mines Crawler",nullptr},{"Mines Crawler","Hit Crystals"},{1.0f}},  // Mines Crawler, 7 rooms (Mines_11)
+    {"lazer-bug",{"Crystallised Lazer Bug",nullptr},{"Laser Bug",nullptr},{}},  // Crystallised Lazer Bug, 4 rooms (Mines_05)
+    {"mushroom-turret",{"Mushroom Turret",nullptr},{"Shroom Turret",nullptr},{}},  // Mushroom Turret, 8 rooms (Fungus2_03)
+    {"mushroom-baby",{"Mushroom Baby",nullptr},{"Shroom Mini",nullptr},{1.0f}},  // Mushroom Baby, 6 rooms (Fungus2_05)
+    {"mushroom-roller",{"Mushroom Roller",nullptr},{"Mush Roller",nullptr},{1.0f}},  // Mushroom Roller, 5 rooms (Fungus2_07)
+    {"mantis-flyer",{"Mantis Flyer Child",nullptr},{"Mantis Flyer",nullptr},{}},  // Mantis Flyer Child, 4 rooms (Fungus2_12)
+    {"mage",{"Mage",nullptr},{"Mage",nullptr},{}},  // Mage, 7 rooms (Room_Colosseum_Gold)
+    {"mage-blob",{"Mage Blob 1","Mage Blob 2"},{"Blob",nullptr},{1.0f}},  // Mage Blob 1, 5 rooms (Room_Colosseum_Gold)
+    {"plant-trap",{"Plant Trap",nullptr},{"Plant Trap Control",nullptr},{}},  // Plant Trap, 7 rooms (Fungus1_01)
+    {"royal-zombie-coward",{"Royal Zombie Coward",nullptr},{"Coward Swipe",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Royal Zombie Coward, 9 rooms (Ruins1_27)
+    {"great-shield-zombie",{"Great Shield Zombie",nullptr},{"ZombieShieldControl",nullptr},{1.0f,-4.0f,4.0f,"Walk","Turn"}},  // Great Shield Zombie, 6 rooms (RestingGrounds_06)
+    {"garden-zombie",{"Garden Zombie",nullptr},{"Attack",nullptr},{1.0f,-2.5f,2.5f,"Walk","Turn"}},  // Garden Zombie, 4 rooms (Deepnest_43)
+    {"grave-zombie",{"Grave Zombie",nullptr},{"Attack",nullptr},{1.0f,-1.0f,1.0f,"Walk","Turn"}},  // Grave Zombie, 1 rooms (RestingGrounds_10)
+    {"bursting-zombie",{"Bursting Zombie",nullptr},{"Attack",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Bursting Zombie, 8 rooms (Crossroads_01)
+    {"flip-hopper",{"Flip Hopper",nullptr},{"Attack",nullptr},{1.0f,-4.5f,4.5f,"Up Crawl","Side A Turn"}},  // Flip Hopper, 4 rooms (Waterways_01)
+    {"zombie-fungus",{"Zombie Fungus A","Zombie Fungus B"},{"Fungus Zombie Attack",nullptr},{1.0f,-2.0f,2.0f,"Walk","Turn"}},  // Zombie Fungus A, 2 rooms (Fungus2_10)
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }
