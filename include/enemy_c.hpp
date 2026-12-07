@@ -32,6 +32,16 @@ struct EnemyCActor {
     std::uint8_t step=0;
     bool alerted=false;
     float clipTime=0;
+    // Run by its original FSM (Ruins Sentry, 2026-12-07): the native Walker while StartWalker holds, else the FSM's
+    // x velocity; fsmSlash bit 0 / 1: the FSM keeps the Slash1 / Slash2 hitbox active.
+    bool fsmDriven=false,fsmWalking=true;
+    float fsmVx=0;
+    std::uint8_t fsmSlash=0;
+    // Ruins Sentry Fat: a y velocity the FSM set (Launch, once) and the body's contacts since the FSM last read them
+    // (bit 0 roof, 1 right, 2 ground, 3 left: CheckCollisionSide).
+    float fsmVy=0;
+    bool fsmVySet=false;
+    std::uint8_t fsmBonks=0;
     // Ruins Sentry Fat: Air Attack Pause, jump distance and Can Distance Charge.
     float airPause=0,jumpSpeed=0;
     bool canCharge=true;
@@ -114,6 +124,11 @@ public:
     unsigned dropCount=0,rejectedSpawns=0;
     unsigned injurySerial=0,killSerial=0;
     const AnimationBank* bank() const { return bank_; }
+    // An FSM-run actor's clips: play by the FSM's clip name ("<prefix>/<clip>" in the bank), its length and its tk2d
+    // frame triggers (first trigger frame after `after` seconds into the clip; -1: none).
+    void fsmPlay(unsigned i,const char* clip){play(i,clip);}
+    float clipSeconds(unsigned i,const char* clip) const;
+    float triggerSeconds(unsigned i,const char* clip,float after) const;
 private:
     const AnimationBank* bank_=nullptr;
     const NailBank* nails_=nullptr;

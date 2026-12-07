@@ -112,6 +112,31 @@ void EnemyCEncounter::play(unsigned i,const char* clip)
     char name[48];std::snprintf(name,sizeof(name),"%s/%s",enemyCProfile(actors[i].kind).prefix,clip);
     actors[i].animation.play(*bank_,name,0,true);
 }
+namespace {
+const Clip* bankClip(const AnimationBank* bank,EnemyCKind kind,const char* clip)
+{
+    if(!bank||!clip)return nullptr;
+    char name[48];std::snprintf(name,sizeof(name),"%s/%s",enemyCProfile(kind).prefix,clip);
+    const Clip* c=bank->find(name);return c&&c->fps>0?c:nullptr;
+}
+}
+float EnemyCEncounter::clipSeconds(unsigned i,const char* clip)const
+{
+    const Clip* c=i<capacity?bankClip(bank_,actors[i].kind,clip):nullptr;
+    return c?float(c->count)/c->fps:-1.f;
+}
+float EnemyCEncounter::triggerSeconds(unsigned i,const char* clip,float after)const
+{
+    const Clip* c=i<capacity?bankClip(bank_,actors[i].kind,clip):nullptr;
+    if(!c)return -1;
+    // tk2d fires a frame's trigger when the clip reaches that frame: the next one after the current frame.
+    const long from=after<0?-1:long(std::floor(after*c->fps+1e-3f));
+    for(const auto& e:bank_->events.entries()){
+        if(e.frame<c->first||e.frame>=c->first+c->count)continue;
+        const long f=long(e.frame-c->first);if(f>from)return float(f)/c->fps;
+    }
+    return -1;
+}
 void EnemyCEncounter::enter(unsigned i,EnemyCPhase phase,float seconds,const char* clip)
 {auto& a=actors[i];a.phase=phase;a.timer=seconds;play(i,clip);}
 bool EnemyCEncounter::spawn(EnemyCKind kind,Vec2 p,float sourceDepth,Vec2 scale)
@@ -202,7 +227,7 @@ void EnemyCEncounter::hit(unsigned i,const NailHit& hit,HitOutcome outcome)
     if(!a.alive()||(outcome!=HitOutcome::Damaged&&outcome!=HitOutcome::Killed))return;
     ++a.injurySerial;++injurySerial;a.flash=.12f;
     // Ruins Sentry Idle: TOOK DAMAGE -> Init Chase.
-    if((a.kind==EnemyCKind::Sentry||a.kind==EnemyCKind::HeavySentry)&&a.step==Patrol&&outcome==HitOutcome::Damaged){
+    if((a.kind==EnemyCKind::Sentry||a.kind==EnemyCKind::HeavySentry)&&!a.fsmDriven&&a.step==Patrol&&outcome==HitOutcome::Damaged){
         a.alerted=true;a.velocity.x=0;a.face(hero_.x<=a.position.x?1.f:-1.f);
         a.step=Startle;a.clipTime=0;play(i,"Startle");
     }
@@ -383,7 +408,15 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                     else step(Single,"Attack 01");
                 }else step(Triple,"Attack 03");
             };
-            switch(SentryStep(a.step)){
+            if(a.fsmDriven){
+                // Its "Ruins Sentry" FSM decides (TutorialSession::syncFsmEnemiesOut): the Walker (2.4, turning at a
+                // ledge as the native patrol) between StartWalker and StopWalker, else the FSM's velocity; Slash1 /
+                // Slash2 strike while the FSM keeps them active.
+                if(a.fsmWalking){if(!groundAhead())a.scaleX=-a.scaleX;a.velocity.x=-sign(a.scaleX)*2.4f;}
+                else a.velocity.x=a.fsmVx;
+                if(a.fsmSlash&1u)swipe(false);
+                if(a.fsmSlash&2u)swipe(true);
+            }else switch(SentryStep(a.step)){
             case Patrol:
                 if(a.phase==EnemyCPhase::Idle){a.phase=EnemyCPhase::Move;play(i,"Walk");}
                 if(!groundAhead())a.scaleX=-a.scaleX;
@@ -484,7 +517,16 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                 else jump();
             };
             if(a.airPause>0)a.airPause=std::max(0.f,a.airPause-dt);
-            switch(SentryStep(a.step)){
+            if(a.fsmDriven){
+                // Its "Ruins Sentry Fat" FSM decides (TutorialSession::syncFsmEnemiesOut): the Walker (2.4) between
+                // StartWalker and StopWalker, else the FSM's x velocity; Launch sets y once; Ground Slash (bit 0) and
+                // Charge Hit (bit 1) strike while the FSM keeps them active.
+                if(a.fsmWalking){if(!groundAhead())a.scaleX=-a.scaleX;a.velocity.x=-sign(a.scaleX)*2.4f;}
+                else a.velocity.x=a.fsmVx;
+                if(a.fsmVySet){a.velocity.y=a.fsmVy;a.fsmVySet=false;}
+                if(a.fsmSlash&1u)slash();
+                if((a.fsmSlash&2u)&&strikes(a,hero,chargeHit))hero.takeDamage(1,forward>0?-1:1);
+            }else switch(SentryStep(a.step)){
             case Patrol:
                 if(a.phase==EnemyCPhase::Idle){a.phase=EnemyCPhase::Move;play(i,"Walk");}
                 if(!groundAhead())a.scaleX=-a.scaleX;
@@ -598,11 +640,19 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                 a.home=a.position;a.buzzWait=0;a.buzzAcceleration={};step(FlyBuzz,"Idle");
             };
             const auto position=[&]{step(FlyPosition,nullptr);a.timer=8;distanceFly(5,-.5f);faceHero();};
-            if(!a.fsmStarted){
+            if(a.fsmDriven){
+                // Its "Flying Sentry Nail" FSM flies it (DistanceFly, IdleBuzz, AddForce2d, DecelerateV2 on the FSM
+                // object: TutorialSession::syncFsmEnemiesOut); Slash Hit strikes while the FSM keeps it active.
+                a.velocity={a.fsmVx,a.fsmVy};
+                static constexpr float fsmSlashHit[][2]={{-1.6203461f,1.5279846f},{.39477539f,-.070137024f},
+                    {-1.3429565f,-.36462402f},{-2.8532104f,-.33564758f},{-3.7010651f,.19233704f},{-3.1176147f,.87341309f}};
+                if((a.fsmSlash&1u)&&strikes(a,hero,fsmSlashHit))hero.takeDamage(1,hero.position.x<a.position.x?1:-1);
+            }
+            if(!a.fsmDriven&&!a.fsmStarted){
                 a.fsmStarted=true;a.velocity={};
                 if(a.startIdle)buzzStart();else{step(FlyWall,"Wall Rest");}
             }
-            switch(FlyingStep(a.step)){
+            if(!a.fsmDriven)switch(FlyingStep(a.step)){
             case FlyWall:
                 a.velocity={};
                 if(wakeRegion)step(FlyWake,"Wall Startle");
@@ -974,6 +1024,7 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
         if(p.gravity&&a.kind!=EnemyCKind::BroodingMawlek)a.velocity.y-=p.gravity*dt;
         const Rect body=a.kind==EnemyCKind::FlyingSentry?flyingTerrainBox(a):a.body();
         const auto contacts=moveBox(a.position,a.velocity,body,dt,world);
+        if(a.fsmDriven)a.fsmBonks|=std::uint8_t((contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u));
         if(a.kind==EnemyCKind::BroodingMawlek){
             // CheckCollisionSide bottom -> LANDED (Wake In Air, In Air, In Air 2).
             auto& m=mawlek;

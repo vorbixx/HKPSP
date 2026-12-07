@@ -169,7 +169,8 @@ public:
                             !std::strcmp(sceneName(),"Crossroads_49b"),collectibles.saved().contains(158000686)))return fail("tolls");
         if(loadLegacyCityGate&&!cityGate.load(root,sceneName(),*terrain_,playerData_.get("openedCityGate")!=0,playerData_.get("cityGateClosed")!=0))return fail("city gate");
         greenpath.setLifecycle(&enemyLife,sceneName(),scene.enemies);
-        if(!bindRoomFsms(scene))return fail("room fsms");
+        if(!bindRoomFsms(scene)){
+            std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
         if(!sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
                                  watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
         bindFsmEnemies();
@@ -179,6 +180,7 @@ public:
         return true;
     }
     const char* sceneBindFailure="";
+    const char* roomFsmLoadError_="";char roomFsmFailure_[64]={};
     char enemyFailure_[48]={};
     void bindBossArt(const AnimationBank* bank){bossBank_=bank;if(crossroadsBoss.active())crossroadsBoss.bindArt(bank);}
     bool startBossArena(unsigned kind);
@@ -398,6 +400,7 @@ private:
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
         Box heroBox() override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
+        float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
         // Walker on an enemy run on its FSM (Zombie Swipe: StopWalker / StartWalker / SetWalkerFacing).
         void walkerStart(std::uint32_t owner,int facing) override;
         void walkerStop(std::uint32_t owner) override;
@@ -526,7 +529,7 @@ private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false;float inX=0,inY=0;char state[24]{};};
+    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;};
     const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
     const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
     const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}
@@ -550,6 +553,8 @@ private:
     void stepEnemyOnlyFsms(float seconds);
     std::uint32_t fsmCrawlerOwner(unsigned index)const;
     std::vector<FsmEnemy> fsmEnemies_;
+    // Fixed physics steps run so far: an FSM frame with no step since the last one keeps the velocity the FSM set.
+    std::uint32_t physicsSteps_=0;
     void bindFsmEnemies();
     void syncFsmEnemiesIn();
     void syncFsmEnemiesOut();

@@ -103,6 +103,12 @@ public:
             return;}
     }
     float spitterClipSeconds(const char* name)const{const auto* c=banks_[9].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    // The native Ruins Sentry / Ruins Sentry Fat on `owner`: its C-encounter actor (nullptr / -1 when that enemy is not a scene Ruins Sentry).
+    int sentryIndex(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::Sentry||slots_[i].kind==SceneEnemyKind::HeavySentry||slots_[i].kind==SceneEnemyKind::FlyingSentry))return int(slots_[i].actor);
+        return -1;}
+    EnemyCActor* sentry(std::uint32_t owner){const int k=sentryIndex(owner);return k>=0?&c_.actors[unsigned(k)]:nullptr;}
+    EnemyCEncounter& encounterC(){return c_;}
     // The native Gruzzer on `owner` (nullptr when that enemy is not a scene Gruzzer).
     CrossroadsEnemy* gruzzer(std::uint32_t owner){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Gruzzer)return &a_[slots_[i].actor];

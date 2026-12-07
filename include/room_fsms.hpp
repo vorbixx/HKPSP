@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <array>
 #include <cstdio>
+#include <new>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -106,6 +107,9 @@ struct RoomFsmGame {
     virtual void setSceneBool(const char* /*object*/, bool /*value*/) {}
     // tk2d clip length for *WithEvents and WatchAnimationEvents.
     virtual float clipSeconds(std::uint32_t /*object*/, const char* /*clip*/) { return .5f; }
+    // tk2d frame triggers for animationTriggerEvent: seconds from the clip start of its first trigger frame after
+    // `after` seconds into the clip (after < 0: from frame 0); -1 when the game has no trigger data for the clip.
+    virtual float clipTriggerSeconds(std::uint32_t /*object*/, const char* /*clip*/, float /*after*/) { return -1; }
     // GeoRock.geoRockData.hitsLeft: the FSM's int "Hits" is restored on entry and saved back (GeoRock.cs).
     virtual int sceneInt(const char* /*object*/, int fallback) { return fallback; }
     virtual void setSceneInt(const char* /*object*/, int /*value*/) {}
@@ -181,6 +185,8 @@ public:
         bool solid() const { return active && colliderOn && !destroyed; }
         std::string clip;
         std::uint32_t clipPlays = 0;  // Tk2dPlayAnimation count: a replayed clip restarts (RoomFsmAnimation)
+        // When the current clip (re)started on the runtime clock, for frame triggers (clipElapsed).
+        std::uint32_t clipSeen = 0; double clipStart = 0;
     };
     // Handles for objects outside the room table.
     static constexpr std::uint32_t hero = 0xfffffffeu, gameManager = 0xfffffff0u, dialogueManager = 0xfffffff1u,
@@ -210,22 +216,27 @@ public:
         return loadBytes(std::move(a), std::move(b));
     }
     // By reference: the scene keeps these bytes; only the FSM table body is copied (once) into the table.
+    // Why the last load*() returned false ("" after success): the game names it in its error, so a PSP-1000 heap
+    // shortage is told apart from bad data (Fungus1_32 "room fsms" on a console, 2026-12-07).
+    const char* loadError() const { return loadError_; }
     bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
+        loadError_ = "";
         clear();
-        if (fsms.size() < 8 || std::memcmp(fsms.data(), "HRF1", 4)) return false;
+        if (fsms.size() < 8 || std::memcmp(fsms.data(), "HRF1", 4)) return fail("fsms header");
         const unsigned n = u32(fsms, 4);
-        if (n > 4096 || fsms.size() < 8 + 4 * std::size_t(n)) return false;
+        if (n > 4096 || fsms.size() < 8 + 4 * std::size_t(n)) return fail("fsms owners");
         std::vector<std::uint32_t> owners(n);
         for (unsigned i = 0; i < n; ++i) owners[i] = u32(fsms, 8 + 4 * i);
         try {
             table_ = std::make_unique<FsmTable>(std::vector<std::uint8_t>(fsms.begin() + 8 + 4 * std::ptrdiff_t(n), fsms.end()));
-        } catch (const std::exception&) { clear(); return false; }
-        if (table_->fsmCount() != n) { clear(); return false; }
+        } catch (const std::bad_alloc&) { clear(); return fail("out of memory (fsm table)"); }
+        catch (const std::exception&) { clear(); return fail("fsm table data"); }
+        if (table_->fsmCount() != n) { clear(); return fail("fsm count"); }
         if (!objects.empty()) {
             constexpr std::size_t record = 76;
-            if (objects.size() < 8 || std::memcmp(objects.data(), "HRO2", 4)) { clear(); return false; }
+            if (objects.size() < 8 || std::memcmp(objects.data(), "HRO2", 4)) { clear(); return fail("objects header"); }
             const unsigned m = u32(objects, 4);
-            if (objects.size() != 8 + record * std::size_t(m)) { clear(); return false; }
+            if (objects.size() != 8 + record * std::size_t(m)) { clear(); return fail("objects size"); }
             initial_.resize(m);
             for (unsigned i = 0; i < m; ++i) {
                 const std::size_t o = 8 + record * i;
@@ -255,15 +266,15 @@ public:
     bool loadHealth(const std::vector<std::uint8_t>& b) {
         initialBattle_.clear();
         if (b.empty()) return true;
-        if (b.size() < 8 || std::memcmp(b.data(), "HRH1", 4)) return false;
+        if (b.size() < 8 || std::memcmp(b.data(), "HRH1", 4)) return fail("health header");
         const unsigned n = u32(b, 4);
         const std::size_t end = 8 + 12 * std::size_t(n);
-        if (b.size() < end) return false;
+        if (b.size() < end) return fail("health size");
         // Serialized HealthManager.battleScene links (HRB1 block, tools/psp/export_room_health.py).
         if (b.size() != end) {
-            if (b.size() < end + 8 || std::memcmp(b.data() + end, "HRB1", 4)) return false;
+            if (b.size() < end + 8 || std::memcmp(b.data() + end, "HRB1", 4)) return fail("battle header");
             const unsigned m = u32(b, end + 4);
-            if (b.size() != end + 8 + 8 * std::size_t(m)) return false;
+            if (b.size() != end + 8 + 8 * std::size_t(m)) return fail("battle size");
             for (unsigned i = 0; i < m; ++i) initialBattle_.push_back({u32(b, end + 8 + 8 * i), u32(b, end + 12 + 8 * i), false});
         }
         for (unsigned i = 0; i < n; ++i) {
@@ -277,15 +288,17 @@ public:
     bool loadSpawns(const std::vector<std::uint8_t>& b) {
         spawns_.clear();
         if (b.empty()) return true;
-        if (b.size() < 8 || std::memcmp(b.data(), "HRS1", 4)) return false;
+        if (b.size() < 8 || std::memcmp(b.data(), "HRS1", 4)) return fail("spawns header");
         const unsigned n = u32(b, 4);
-        if (b.size() != 8 + 56 * std::size_t(n)) return false;
+        if (b.size() != 8 + 56 * std::size_t(n)) return fail("spawns size");
         for (unsigned i = 0; i < n; ++i) {
             Spawn s; std::memcpy(s.asset, b.data() + 8 + 56 * i, 48); s.asset[47] = 0;
             s.path = u32(b, 8 + 56 * i + 48); s.owner = u32(b, 8 + 56 * i + 52); spawns_.push_back(s);
         }
         return true;
     }
+    bool fail(const char* why) { loadError_ = why; return false; }
+    const char* loadError_ = "";
     void clear() {
         spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
@@ -306,6 +319,7 @@ public:
     }
     void update(float dt) {
         if (!game_) return;
+        clock_ += dt;
         pressed_ = game_->pressed();
         { unsigned h = 0; const bool known = game_->heldButtons(h); released_ = known ? (held_ & ~h) : 0u; held_ = h; }
         auto& listening = inputScratch_; listening.clear(); listening.swap(inputs_);
@@ -319,6 +333,8 @@ public:
             s->fsm.update(dt);
         }
         for (auto& s : slots_) persist(*s);
+        // Clips the FSMs (re)started this step start now (Tk2dWatchAnimationEvents reads the time into the clip).
+        for (auto& o : objects_) if (o.clipPlays != o.clipSeen) { o.clipSeen = o.clipPlays; o.clipStart = clock_; }
         shake(dt);
         // Test trace: the first state changes of each run (frame, FSM, new state, event, hero Y); fixed size, no heap.
         ++frame_;
@@ -376,6 +392,7 @@ public:
                 else if (o && a.mode == 't') fireAt(a.slot->fsm, *o, a);
                 else if (o && a.mode == 'g') chaseGround(*o, a);
                 else if (o && a.mode == 'd') faceDirection(*o, a, fixedStep);
+                else if (o && a.mode == 'o') faceObject(*o, a);
                 else if (o && a.mode == 'C') chaseObject(*o, a, fixedStep);
                 else if (o && a.mode == 'D') distanceFly(*o, a);
                 else if (o && a.mode == 'S') decelerate(*o, a);
@@ -1576,6 +1593,19 @@ private:
             }
             return true;
         }
+        // FaceObject (decompiled): objectA flips (localScale.x = +-|scale.x| at entry) to face objectB on x; on a change of
+        // facing resetFrame restarts the current clip and playNewAnimation plays newAnimationClip. everyFrame repeats it
+        // (OnUpdate; each fixed step here, as FaceDirection).
+        if (!std::strcmp(type, "FaceObject")) {
+            if (auto* o = find(obj("objectA"))) {
+                Accel a{&s, s.fsm.generation(), o->owner, 0, 0, std::fabs(o->scaleX), 0, f.flag(p.get("spriteFacesRight")),
+                        p.get("resetFrame").boolean(), 'o', 0, f.object(p.get("objectB"))};
+                if (p.get("playNewAnimation").boolean()) a.clip = f.text(p.get("newAnimationClip"));
+                faceObject(*o, a);
+                if (p.get("everyFrame").boolean()) { accels_.push_back(a); return false; }  // see FaceAngle
+            }
+            return true;
+        }
         // FireAtTarget (decompiled): velocity = speed toward target + position, the angle spread by Random.Range(-spread,
         // spread) when given; everyFrame repeats it each fixed step.
         if (!std::strcmp(type, "FireAtTarget")) {
@@ -2352,15 +2382,26 @@ private:
             if (go == hero) g.heroAnimation(clip);
             else if (auto* o = find(go)) { if (!(keep && o->clip == clip)) { o->clip = clip; ++o->clipPlays; } }
             if (type[17] != 'W') return true;
+            // animationTriggerEvent fires on the clip's first trigger frame (tk2d AnimationEventTriggered), the
+            // complete event at its end; the first to arrive finishes the action (the other is dropped with the state).
+            bool waits = false;
+            const int trig = f.eventId(p.get("animationTriggerEvent"));
+            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, -1); if (at >= 0) { defer(s, trig, at, true); waits = true; } }
             const int done = f.eventId(p.get("animationCompleteEvent"));
-            if (done < 0) return true;
-            defer(s, done, g.clipSeconds(go, clip), true); return false;
+            if (done >= 0) { defer(s, done, g.clipSeconds(go, clip), true); waits = true; }
+            return !waits;
         }
+        // Tk2dWatchAnimationEvents: the same events for the clip already playing, timed from where it is now.
         if (!std::strcmp(type, "Tk2dWatchAnimationEvents")) {
-            const auto go = obj("gameObject"); const int done = f.eventId(p.get("animationCompleteEvent"));
-            if (done < 0) return true;
-            const Object* o = find(go);
-            defer(s, done, g.clipSeconds(go, o ? o->clip.c_str() : ""), true); return false;
+            const auto go = obj("gameObject"); const Object* o = find(go);
+            const char* clip = o ? o->clip.c_str() : "";
+            const float in = o ? clipElapsed(*o) : 0;
+            bool waits = false;
+            const int trig = f.eventId(p.get("animationTriggerEvent"));
+            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, in); if (at >= 0) { defer(s, trig, std::max(0.f, at - in), true); waits = true; } }
+            const int done = f.eventId(p.get("animationCompleteEvent"));
+            if (done >= 0) { defer(s, done, std::max(0.f, g.clipSeconds(go, clip) - in), true); waits = true; }
+            return !waits;
         }
         // Turn waits read the sprite frame; the PSP has no per-frame tk2d state here, so the turn counts as done.
         if (!std::strcmp(type, "Tk2dSpriteGetId")) { f.storeInt(p.get("spriteID"), 0); return true; }
@@ -2863,7 +2904,7 @@ private:
             !std::strcmp(type, "SetRotation") || !std::strcmp(type, "GetLanguageString") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "BoxColliderOffset") ||
-            !std::strcmp(type, "GetVelocity2d") || !std::strcmp(type, "GetSpeed2d") || !std::strcmp(type, "FaceObject") ||
+            !std::strcmp(type, "GetVelocity2d") || !std::strcmp(type, "GetSpeed2d") ||
             !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
             !std::strcmp(type, "iTweenScaleBy") ||
             // Cave Spikes: the hero takes spike damage from the room hazard triggers (src/room.cpp), not from this FSM.
@@ -2878,6 +2919,8 @@ private:
     std::unique_ptr<FsmTable> table_;
     std::vector<std::unique_ptr<Slot>> slots_;
     std::vector<Object> objects_, initial_;
+    double clock_ = 0;  // runtime seconds (update), for clip times
+    float clipElapsed(const Object& o) const { return o.clipPlays != o.clipSeen ? 0.f : float(clock_ - o.clipStart); }
     std::vector<Listener> listeners_;
     std::vector<Deferred> deferred_;
     std::vector<Tween> tweens_, tweenScratch_;
@@ -2931,6 +2974,16 @@ private:
         const float want = (right == a.x) ? a.mx : -a.mx;
         if (o.scaleX == want) return;
         a.ax = a.offset; o.scaleX = want; o.changed = true; ++revision_;
+        if (a.clip) { o.clip = a.clip; ++o.clipPlays; }
+    }
+    // FaceObject.DoFace, mode 'o': mx the entry |scale.x|, x spriteFacesRight, y resetFrame, target objectB.
+    void faceObject(Object& o, const Accel& a) {
+        float tx, ty; if (!position(a.target, tx, ty)) return;
+        const bool towardRight = o.x < tx;
+        const float want = (towardRight == a.x) ? a.mx : -a.mx;
+        if (std::fabs(o.scaleX - want) <= 1e-6f * std::fmax(1.f, std::fabs(want))) return;  // Mathf.Approximately
+        o.scaleX = want; o.changed = true; ++revision_;
+        if (a.y) ++o.clipPlays;                        // PlayFromFrame(0): the current clip restarts
         if (a.clip) { o.clip = a.clip; ++o.clipPlays; }
     }
     static float clampAbs(float v, float m) { return v > m ? m : v < -m ? -m : v; }
