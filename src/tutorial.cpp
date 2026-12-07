@@ -2439,7 +2439,7 @@ void TutorialSession::syncFsmEnemiesOut()
                 // InstaDeath, a deactivated or destroyed object (Ceiling Dropper Explode): the body dies.
                 if(o->dead||o->destroyed||(e.awake&&!o->active))sceneEnemies.fsmBodyEnd(e.owner);
                 else{
-                    fb->velocity={o->vx,o->vy};fb->angle=o->angle;
+                    fb->velocity={o->vx,o->vy};fb->angle=o->angle;fb->contactDamage=o->damageHero;
                     if((o->scaleX<0)!=(fb->scale.x<0)){fb->scale.x=-fb->scale.x;++e.turns;}
                     if(replay&&clip)sceneEnemies.fsmBodyClip(e.owner,clip);
                 }
@@ -2493,7 +2493,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
     fsmEnemies_.clear();
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")||roomFsms.fsm(e.owner,"Moss Flyer")){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its

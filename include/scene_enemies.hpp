@@ -15,9 +15,9 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody). Each kind has its own bank slot.
-inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper;}
+inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer;}
 SceneEnemyKind sceneEnemyKind(const char* prefab);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
@@ -53,7 +53,7 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=16;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=17;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;
@@ -333,6 +333,9 @@ private:
         unsigned bonks=0,injurySerial=0;
         int lastHp=-1;
         bool dead=false,gone=false;
+        // SetDamageHeroAmount on the FSM object: 0 keeps contact harmless (Moss Flyer hidden in its grass until
+        // Activate); -1, the serialized amount, hurts as the prefab's DamageHero does.
+        int contactDamage=-1;
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
     };

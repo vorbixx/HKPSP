@@ -51,6 +51,7 @@ unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
     if(k==SceneEnemyKind::CeilingDropper)return 15;
+    if(k==SceneEnemyKind::MossFlyer)return 16;
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -136,6 +137,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
     if(prefab(name,"Ceiling Dropper"))return SceneEnemyKind::CeilingDropper;
+    if(prefab(name,"Moss Flyer"))return SceneEnemyKind::MossFlyer;
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -241,6 +243,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     }
     if(used_[15]){
         std::snprintf(path,sizeof(path),"%s/ceiling-dropper-anim.bin",root);if(!banks_[14].load(path))return (failLine=__LINE__,false);
+    }
+    if(used_[16]){
+        std::snprintf(path,sizeof(path),"%s/moss-flyer-anim.bin",root);if(!banks_[15].load(path))return (failLine=__LINE__,false);
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
@@ -1095,7 +1100,9 @@ void SceneEnemies::Jellyfish::step(CombatObject& object,const AnimationBank& ban
 bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,Vec2 placementScale){
     *this={};position=spawn;scale=placementScale;
     presentation.reset(position);
+    // The first clip the FSM would show before it plays one: Idle (Ceiling Dropper), Rest (Moss Flyer in its grass).
     if(const Clip* idle=bank.find("Idle"))animation.play(idle);
+    else if(const Clip* rest=bank.find("Rest"))animation.play(rest);
     // HP 1 until the game binds the FSM and copies the room's HealthManager HP (TutorialSession::bindFsmEnemies).
     object={};object.hasHealth=true;object.health.hp=1;object.name="FSM enemy";
     object.colliderEnabled=true;object.bounds=boxBounds(position,local,1);
@@ -1111,7 +1118,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     if(lastHp>=0&&object.health.hp<lastHp)++injurySerial;
     lastHp=object.health.hp;
     animation.advance(dt);
-    if(object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
+    if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
 bool SceneEnemies::FungoonBaby::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,float scale){

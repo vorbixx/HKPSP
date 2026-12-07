@@ -31,6 +31,7 @@ SCENE_ENEMY_RENDER = (
     ("fungoon-baby", "fungoon-baby/fungoon-baby-anim"),
     ("fung-crawler", "fung-crawler/fung-crawler-anim"),
     ("ceiling-dropper", "ceiling-dropper/ceiling-dropper-anim"),
+    ("moss-flyer", "moss-flyer/moss-flyer-anim"),
     ("greenpath", "greenpath-enemies/greenpath-scene"),
     ("elder-baldur", "elder-baldur/elder-baldur-art"),
     ("broken-vessel", "broken-vessel/broken-vessel-art"),
@@ -125,6 +126,8 @@ def scene_enemy_banks(table: Path) -> set[str]:
             # Enemies with no native code run on the shared FsmBody (src/scene_enemies.cpp); one bank per kind.
             if base == "Ceiling Dropper":
                 banks.add("ceiling-dropper-anim.bin")
+            if base == "Moss Flyer":
+                banks.add("moss-flyer-anim.bin")
     return banks
 
 
@@ -661,6 +664,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             generated = assets / "anim-libraries/host/fung-crawler/fung-crawler-anim" / name
         if name == "ceiling-dropper-anim.bin":
             generated = assets / "anim-libraries/host/ceiling-dropper/ceiling-dropper-anim" / name
+        if name == "moss-flyer-anim.bin":
+            generated = assets / "anim-libraries/host/moss-flyer/moss-flyer-anim" / name
         add(name, root / name if name.endswith("-art.bin") else generated)
     for stem, folder in SCENE_ENEMY_RENDER:
         name = SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin')

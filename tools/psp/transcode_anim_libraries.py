@@ -464,6 +464,18 @@ def convert_ceiling_dropper(args):
     emit_original_clips(args, source, 'ceiling-dropper', 'ceiling-dropper-anim.bin', [(library, clip) for clip in clips])
 
 
+def convert_moss_flyer(args):
+    # Moss Flyer (Mossfly): its tk2d library (sharedassets200 object 16, the animator on Fungus3_04 Moss Flyer).
+    source = Original(args.source_root)
+    library = source.load('sharedassets200.assets')
+    clips = library.objects[16].read_typetree()['clips']
+    if [(clip['name'], len(clip['frames'])) for clip in clips] != [
+        ('Death Air', 4), ('Appear', 6), ('Fly', 4), ('Shake', 3), ('TurnToFly', 6), ('Rest', 1), ('Death Land', 4),
+    ]:
+        raise ValueError('Unexpected Moss Flyer animation library')
+    emit_original_clips(args, source, 'moss-flyer', 'moss-flyer-anim.bin', [(library, clip) for clip in clips])
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source-root',type=Path,default=room.source_root())
@@ -496,6 +508,9 @@ def main():
         return
     if args.bank == 'ceiling-dropper-anim.bin':
         convert_ceiling_dropper(args)
+        return
+    if args.bank == 'moss-flyer-anim.bin':
+        convert_moss_flyer(args)
         return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second
