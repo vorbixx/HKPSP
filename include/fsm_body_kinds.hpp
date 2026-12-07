@@ -61,6 +61,15 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"bursting-bouncer",{"Bursting Bouncer",nullptr},{"Bouncer Control","Drip"},{}},  // Bursting Bouncer, 2 rooms (Crossroads_07)
     {"zombie-shield",{"Zombie Shield",nullptr},{"ZombieShieldControl",nullptr},{1.0f,-2.0f,2.0f,"Walk","Turn"}},  // Zombie Shield, 2 rooms (Crossroads_15)
     {"angry-buzzer",{"Angry Buzzer",nullptr},{"Control",nullptr},{}},  // Angry Buzzer, 11 rooms (Crossroads_01)
+    {"hopper",{"Hopper",nullptr},{"Hopper",nullptr},{1.f}},  // Deepnest_East_06
+    {"giant-hopper",{"Giant Hopper",nullptr},{"Hopper",nullptr},{3.f}},  // Deepnest_East_06
+    {"super-spitter",{"Super Spitter",nullptr},{"spitter",nullptr},{}},  // Deepnest_East_04
+    {"blow-fly",{"Blow Fly",nullptr},{"Blow Fly",nullptr},{}},  // Deepnest_East_01
+    {"centipede-hatcher",{"Centipede Hatcher",nullptr},{"Centipede Hatcher",nullptr},{}},  // Deepnest_26
+    {"zombie-hive",{"Zombie Hive",nullptr},{"Hive Zombie",nullptr},{0.85f,-4.f,4.f,"Run","Turn"}},  // Hive_01
+    {"big-bee",{"Big Bee",nullptr},{"Big Bee",nullptr},{}},  // Hive_03
+    {"lesser-mawlek",{"Lesser Mawlek",nullptr},{"Lesser Mawlek",nullptr},{1.f}},  // Abyss_17
+    {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }

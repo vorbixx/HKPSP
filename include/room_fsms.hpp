@@ -2207,6 +2207,13 @@ private:
             f.store(p.get("x"), x); f.store(p.get("y"), y); f.storeVec(p.get("vector"), x, y, 0);
             return true;
         }
+        // GetSpeed2d (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.GetSpeed2d): storeResult =
+        // rigidbody2d.linearVelocity.magnitude when storeResult is not none; everyFrame repeats it (Fluke Fly).
+        if (!std::strcmp(type, "GetSpeed2d")) {
+            if (const Object* o = find(obj("gameObject")); o && given(p.get("storeResult")))
+                f.store(p.get("storeResult"), std::sqrt(o->vx * o->vx + o->vy * o->vy));
+            return true;
+        }
         // ChaseObjectV2 / DecelerateV2 (decompiled): run on enter and every FixedUpdate until the state exits; they
         // never finish themselves, so the state leaves by its other actions' events.
         if (!std::strcmp(type, "ChaseObjectV2") || !std::strcmp(type, "DecelerateV2")) {
@@ -2918,7 +2925,7 @@ private:
             !std::strcmp(type, "SetRotation") || !std::strcmp(type, "GetLanguageString") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "BoxColliderOffset") ||
-            !std::strcmp(type, "GetVelocity2d") || !std::strcmp(type, "GetSpeed2d") ||
+            !std::strcmp(type, "GetVelocity2d") ||
             !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
             !std::strcmp(type, "iTweenScaleBy") ||
             // Cave Spikes: the hero takes spike damage from the room hazard triggers (src/room.cpp), not from this FSM.
