@@ -18,6 +18,7 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"moss-flyer",{"Moss Flyer",nullptr},{"Moss Flyer",nullptr},{}},
     {"zombie-miner",{"Zombie Miner","Zombie Miner 1"},{"Zombie Miner",nullptr},{1,-5,5,"Run","Turn"}},
     {"spider-mini",{"Spider Mini",nullptr},{"Spider","Shoot"},{}},
+    {"crystal-flyer",{"Crystal Flyer",nullptr},{"Crystal Flyer",nullptr},{}},
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }

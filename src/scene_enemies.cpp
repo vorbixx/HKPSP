@@ -1103,6 +1103,7 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
     if(const Clip* idle=bank.find("Idle"))animation.play(idle);
     else if(const Clip* rest=bank.find("Rest"))animation.play(rest);
     else if(const Clip* run=bank.find("Run"))animation.play(run);  // Spider Mini: no idle clip
+    else if(const Clip* fly=bank.find("Fly"))animation.play(fly);  // Crystal Flyer
     // HP 1 until the game binds the FSM and copies the room's HealthManager HP (TutorialSession::bindFsmEnemies).
     object={};object.hasHealth=true;object.health.hp=1;object.name="FSM enemy";
     object.colliderEnabled=true;object.bounds=boxBounds(position,local,1);

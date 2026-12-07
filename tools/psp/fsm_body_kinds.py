@@ -17,4 +17,6 @@ KINDS = (
          asset='sharedassets73.assets', object=179, clips=('Idle', 'Run', 'Turn', 'Attack', 'Evade', 'Mining', 'Startle')),
     dict(stem='spider-mini', prefabs=('Spider Mini',), fsms=('Spider', 'Shoot'),
          asset='sharedassets279.assets', object=47, clips=('Run', 'Turn', 'Retreat', 'Spit Antic', 'Spit Fire')),
+    dict(stem='crystal-flyer', prefabs=('Crystal Flyer',), fsms=('Crystal Flyer',),
+         asset='sharedassets251.assets', object=78, clips=('Fly', 'Attack', 'Turn To Fly')),
 )
