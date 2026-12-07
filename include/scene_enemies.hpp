@@ -185,7 +185,9 @@ private:
     EnemyRandom random_{};
     CrossroadsBoss* boss_=nullptr;
     EnemyCEncounter c_;
-    ElderBaldur elder_;
+    // One per Blocker placement (elderPlacements): Fungus1_28 has Blocker 1 and Blocker 2.
+    static constexpr unsigned elderCapacity=2;
+    std::array<ElderBaldur,elderCapacity> elders_{};
     struct ZombieGuard {
         enum class Phase { Dormant, Wake, Idle, Turn, Walk, Run, Stop, Return, Anticipate,
             Strike, Recoil, StrikeEnd, StompAntic, StompJump, Land, Cooldown, Dead, Startle };
@@ -315,7 +317,7 @@ public:
         const auto* c=banks_[11].find(name&&*name?name:"Baby Idle");return c&&c->fps>0?float(frame)/float(c->fps):-1.f;}
     // The Blocker run on its Blocker Control FSM, by owner.
     ElderBaldur* elderFsm(std::uint32_t owner){
-        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].active&&slots_[i].kind==SceneEnemyKind::ElderBaldur)return &elder_;
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].active&&slots_[i].kind==SceneEnemyKind::ElderBaldur)return &elders_[slots_[i].actor];
         return nullptr;}
     float elderClipSeconds(const char* name)const{const auto* c=banks_[7].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
     float jellyBabyClipSeconds(const char* name)const{const auto* c=banks_[11].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
@@ -410,7 +412,9 @@ public:
 private:
     SceneBoolSave* sceneBools_=nullptr;
     bool elderPlacement_=false;
-    bool elderDefeated()const;
+    unsigned elderCount_=0;  // Blocker placements in this room; each keeps its roller in objects_[capacity-1-i]
+    int elderIndex(std::uint32_t owner)const;
+    bool elderDefeated(unsigned index)const;
     CombatScene combat_;
     std::vector<Solid> solids_;
     std::vector<TerrainShape> lockShapes_;

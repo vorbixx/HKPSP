@@ -90,18 +90,26 @@ const EnemyRewardConfig& rewardFor(const SceneSpawn& e,SceneEnemyKind k){
     return enemyRewardConfig(EnemyRewardKind(unsigned(k)-unsigned(SceneEnemyKind::Crawler)));
 }
 struct ElderPlacement { unsigned owner, terrainOwner, collider; };
-ElderPlacement elderPlacement(const char* scene){
-    if(!std::strcmp(scene,"Crossroads_11_alt"))return {729,731,2936};
-    if(!std::strcmp(scene,"Crossroads_ShamanTemple"))return {2371,2369,9301};
+// Blocker placements by scene: owner, the wall it guards and that wall's collider (0: none). Fungus1_28 Blocker 2 /
+// Blocker 1 stand in the open (their Blocker Control FSMs, no Battle Scene wall).
+struct ElderPlacements { ElderPlacement at[2]; unsigned count; };
+ElderPlacements elderPlacements(const char* scene){
+    if(!std::strcmp(scene,"Crossroads_11_alt"))return {{{729,731,2936}},1};
+    if(!std::strcmp(scene,"Crossroads_ShamanTemple"))return {{{2371,2369,9301}},1};
+    if(!std::strcmp(scene,"Fungus1_28"))return {{{566,0,0},{1614,0,0}},2};
     return {};
+}
+bool elderPlaced(const char* scene,unsigned owner){
+    const auto p=elderPlacements(scene);
+    for(unsigned i=0;i<p.count;++i)if(p.at[i].owner==owner)return true;
+    return false;
 }
 SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
     const auto k=sceneEnemyKind(e.prefab);
     if(k==SceneEnemyKind::ZombieGuard&&(std::strcmp(scene,"Crossroads_21")||e.owner!=1207))return SceneEnemyKind::Unsupported;
     // Other Blocker instances need their own source placement/range audit.
     if(k==SceneEnemyKind::ElderBaldur){
-        const auto placement=elderPlacement(scene);
-        if(!placement.owner||placement.owner!=e.owner)return SceneEnemyKind::Unsupported;
+        if(!elderPlaced(scene,e.owner))return SceneEnemyKind::Unsupported;
     }
     return k;
 }
@@ -154,7 +162,7 @@ void SceneEnemies::clear(){
     gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
     count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();used_.fill(false);
     rewards_.clear();life_=nullptr;scene_[0]=0;
-    elder_={};elderPlacement_=false;sceneBools_=nullptr;
+    elders_={};elderPlacement_=false;elderCount_=0;sceneBools_=nullptr;
     c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
     for(auto& o:objects_)o.colliderEnabled=false;
 }
@@ -164,9 +172,11 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",sceneName?sceneName:"");
     sceneBools_=sceneBools;
-    const auto placement=elderPlacement(scene_);
-    elderPlacement_=placement.owner&&std::any_of(scene.enemies.begin(),scene.enemies.end(),
-        [placement](const SceneSpawn& e){return e.owner==placement.owner&&sceneEnemyKind(e.prefab)==SceneEnemyKind::ElderBaldur;});
+    {const auto placements=elderPlacements(scene_);
+        if(std::any_of(scene.enemies.begin(),scene.enemies.end(),[this](const SceneSpawn& e){
+            return elderPlaced(scene_,e.owner)&&sceneEnemyKind(e.prefab)==SceneEnemyKind::ElderBaldur;}))
+            elderCount_=placements.count;
+        elderPlacement_=elderCount_!=0;}
     battle.bind(scene.battle,sceneBools);
     // A room on the room FSM runtime runs its gates there (Crossroads_ShamanTemple Bone Gate opens on the Shaman's
     // OPEN). A second copy here kept the gate's collider shut after the room FSM had hidden it: an invisible wall
@@ -275,22 +285,23 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     }
     rewards_.clear();
     c_.bind(used_[6]?&banks_[5]:nullptr,nails_,random_);
-    elder_={};guard_={};spitters_={};flyers_={};
+    elders_={};guard_={};spitters_={};flyers_={};
     unsigned na=0,nb=0,nc=0,spitterCount=0,flyerCount=0;
     for(auto& o:objects_){o={};o.colliderEnabled=false;}
     for(const auto& e:spawns_)if(enabled(e)&&!battle.staged(e.owner)){
         const auto k=placementKind(e,scene_);
         if(k==SceneEnemyKind::Unsupported){++unsupported;continue;}
         if(k>=SceneEnemyKind::GruzMother)continue;
-        if(k==SceneEnemyKind::ElderBaldur&&elderDefeated())continue;
+        if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))continue;
         if(k==SceneEnemyKind::Mawlek&&(flags&TutorialSave::mawlekFlag))continue;
         const auto& reward=rewardFor(e,k);
         if(k!=SceneEnemyKind::Mawlek&&reward.persistent&&life_&&life_->dead(scene_,e.owner))continue;
-        if(count_==capacity-(elderPlacement_?1u:0u))return (failLine=__LINE__,false);
+        if(count_==capacity-elderCount_)return (failLine=__LINE__,false);
         const unsigned spawn=unsigned(&e-spawns_.data());
         auto& slot=slots_[count_];slot={k,0,asset(k),spawn,e.scale.y,true,e.owner,reward};slot.goamRotation=e.goamRotation;auto& object=objects_[count_];
         if(k==SceneEnemyKind::ElderBaldur){
-            if(!elder_.bind(object,banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1]))return (failLine=__LINE__,false);
+            slot.actor=unsigned(elderIndex(e.owner));
+            if(!elders_[slot.actor].bind(object,banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1-slot.actor]))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::ZombieGuard){
             if(!guard_.bind(object,banks_[8],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::Spitter){
@@ -363,7 +374,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     return combat_.bind(objects_.data(),combatObjectCount(),nails_);
 }
 unsigned SceneEnemies::combatObjectCount() const{
-    if(elderPlacement_)return capacity; // Last object is the spawned Roller, independently spell-targetable.
+    if(elderPlacement_)return capacity; // Last objects are the spawned Rollers, independently spell-targetable.
     if(watcherRoom_||mantisRoom_||brokenRoom_)return objects_.size();
     return bossSpawn()?watcherObjectBegin:count_;
 }
@@ -372,7 +383,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     const auto& e=spawns_[spawn];const auto k=placementKind(e,scene_);
     if(k==SceneEnemyKind::Unsupported)return true;
     if(k>=SceneEnemyKind::GruzMother)return false;
-    if(k==SceneEnemyKind::ElderBaldur&&elderDefeated())return true;
+    if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
     if(k==SceneEnemyKind::Mawlek&&(flags_&TutorialSave::mawlekFlag))return true;
     const auto& reward=rewardFor(e,k);
     if(k!=SceneEnemyKind::Mawlek&&reward.persistent&&life_&&life_->dead(scene_,e.owner))return true;
@@ -380,11 +391,12 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn){slotIndex=i;break;}
     if(slotIndex==count_){
         for(unsigned i=0;i<count_;++i)if(!slots_[i].active){slotIndex=i;break;}
-        if(slotIndex==count_&&count_==capacity-(elderPlacement_?1u:0u))return false;
+        if(slotIndex==count_&&count_==capacity-elderCount_)return false;
     }
     if(k==SceneEnemyKind::ElderBaldur){
-        if(!elder_.bind(objects_[slotIndex],banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1]))return false;
-        slots_[slotIndex]={k,0,asset(k),spawn,e.scale.y,true,e.owner,reward};
+        const unsigned index=unsigned(elderIndex(e.owner));
+        if(!elders_[index].bind(objects_[slotIndex],banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1-index]))return false;
+        slots_[slotIndex]={k,index,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
     }
@@ -1218,7 +1230,7 @@ void SceneEnemies::FungoonBaby::step(CombatObject& object,const AnimationBank& b
 void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool frozen){
     if(!frozen)for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
         if(!s.active)continue;
-        if(s.kind==SceneEnemyKind::ElderBaldur)elder_.fixedUpdate(dt,hero,terrain);
+        if(s.kind==SceneEnemyKind::ElderBaldur)elders_[s.actor].fixedUpdate(dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::ZombieGuard)guard_.step(objects_[i],banks_[8],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::Spitter)spitters_[s.actor].step(objects_[i],banks_[9],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::FungusFlyer)flyers_[s.actor].step(objects_[i],banks_[10],random_,dt,hero,terrain);
@@ -1273,10 +1285,12 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
     for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
         if(!s.active)continue;
         if(s.kind==SceneEnemyKind::ElderBaldur){
-            if(!frozen)elder_.update(dt);
-            if(elder_.takeDeath()){
-                killed(s,elder_.position,elder_.scaleX);
-                if(sceneBools_)sceneBools_->set(SceneBoolSave::key(scene_,"Battle Scene"));
+            auto& elder=elders_[s.actor];
+            if(!frozen)elder.update(dt);
+            if(elder.takeDeath()){
+                killed(s,elder.position,elder.scaleX);
+                // The Battle Scene Destroy FSM records the walled Blocker; open-field ones (Fungus1_28) have none.
+                if(sceneBools_&&elderPlacements(scene_).at[s.actor].terrainOwner)sceneBools_->set(SceneBoolSave::key(scene_,"Battle Scene"));
                 freeze_=true;
             }
         }else if(s.kind==SceneEnemyKind::ZombieGuard){
@@ -1452,8 +1466,8 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     out.c.capture(c_,time);
     for(unsigned index=0;index<c_.capacity;++index)out.cOwners[index]=c_.actors[index].cageOwner;
     for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];if(!s.active)continue;SceneEnemyDraw d;d.bank=s.bank;d.scaleY=s.scaleY;d.owner=s.owner;
-        if(s.kind==SceneEnemyKind::ElderBaldur){if(!elder_.alive())continue;
-            d.animation=elder_.animation;d.position=elder_.position;d.scaleX=elder_.artScale();d.depth=.01f;}
+        if(s.kind==SceneEnemyKind::ElderBaldur){const auto& elder=elders_[s.actor];if(!elder.alive())continue;
+            d.animation=elder.animation;d.position=elder.position;d.scaleX=elder.artScale();d.depth=.01f;}
         else if(s.kind==SceneEnemyKind::ZombieGuard){
             if(guard_.phase==ZombieGuard::Phase::Dead)continue;
             d.animation=guard_.animation;d.position=guard_.presentation.sample(guard_.position,time);d.scaleX=guard_.scaleX;
@@ -1553,12 +1567,12 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             out.actors[out.count++]=d;
         }
     }
-    if(elderPlacement_){
-        for(const auto& b:elder_.bullets)if(b.active){
+    for(unsigned ei=0;ei<elderCount_;++ei){const auto& elder=elders_[ei];
+        for(const auto& b:elder.bullets)if(b.active){
             SceneEnemyDraw d;d.bank=8;d.position=b.presentation.sample(b.position,time);d.animation=b.animation;
             d.scaleX=d.scaleY=b.scale;d.rotation=b.rotation;out.actors[out.count++]=d;
         }
-        const auto& r=elder_.roller;
+        const auto& r=elder.roller;
         if(r.phase!=ElderBaldur::RollerPhase::Gone){
             SceneEnemyDraw d;d.bank=8;d.position=r.presentation.sample(r.position,time);d.animation=r.animation;
             d.scaleX=r.artScale();out.actors[out.count++]=d;
@@ -1642,10 +1656,8 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
         if((!battle.empty()||elderPlacement_)&&terrain.shapeCount){
             std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
             for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id)&&!roomFsmCollider(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
-            if(elderDefeated()){
-                const auto collider=elderPlacement(scene_).collider;
+            for(unsigned ei=0;ei<elderCount_;++ei)if(const auto collider=elderPlacements(scene_).at[ei].collider;collider&&elderDefeated(ei))
                 for(unsigned i=0;i<terrain.shapeCount;++i)if(lockShapes_[i].id==collider)lockShapes_[i].enabled=false;
-            }
             result.shapes=lockShapes_.data();
         }
         return result;
@@ -1715,10 +1727,17 @@ bool SceneEnemies::gateFsmCollider(unsigned collider,bool& enabled)const{
     }
     return false;
 }
-bool SceneEnemies::elderDefeated()const{
-    if(!elderPlacement_)return false;
-    return (elder_.bound()&&!elder_.alive())||(life_&&life_->dead(scene_,elderPlacement(scene_).owner))||
-        (sceneBools_&&sceneBools_->get(SceneBoolSave::key(scene_,"Battle Scene")));
+int SceneEnemies::elderIndex(std::uint32_t owner)const{
+    const auto p=elderPlacements(scene_);
+    for(unsigned i=0;i<p.count;++i)if(p.at[i].owner==owner)return int(i);
+    return 0;
+}
+bool SceneEnemies::elderDefeated(unsigned index)const{
+    if(index>=elderCount_)return false;
+    const auto at=elderPlacements(scene_).at[index];
+    const auto& elder=elders_[index];
+    return (elder.bound()&&!elder.alive())||(life_&&life_->dead(scene_,at.owner))||
+        (at.terrainOwner&&sceneBools_&&sceneBools_->get(SceneBoolSave::key(scene_,"Battle Scene")));
 }
 bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
     // Mantis additive opening floors and descending battle cages.
@@ -1732,9 +1751,9 @@ bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
         return contains(bossOwners,owner)||(contains(gateOwners,owner)&&!brokenVessel.locked())||
                (contains(doorOwners,owner)&&brokenVessel.exitOpen());
     }
-    if(elderPlacement_){
-        const auto placement=elderPlacement(scene_);
-        if((owner==placement.owner||owner==placement.terrainOwner)&&elderDefeated())return true;
+    for(unsigned ei=0;ei<elderCount_;++ei){
+        const auto at=elderPlacements(scene_).at[ei];
+        if((owner==at.owner||(at.terrainOwner&&owner==at.terrainOwner))&&elderDefeated(ei))return true;
     }
     for(unsigned i=0;i<gateFsmOwners_.size();++i)if(gateFsmOwners_[i]==owner){
         // Gate art plays no tk2d clips yet: an open or destroyed gate is hidden, a shut one is shown.
