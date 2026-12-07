@@ -1570,7 +1570,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     for(unsigned ei=0;ei<elderCount_;++ei){const auto& elder=elders_[ei];
         for(const auto& b:elder.bullets)if(b.active){
             SceneEnemyDraw d;d.bank=8;d.position=b.presentation.sample(b.position,time);d.animation=b.animation;
-            d.scaleX=d.scaleY=b.scale;d.rotation=b.rotation;out.actors[out.count++]=d;
+            d.scaleX=b.sx;d.scaleY=b.sy;d.rotation=b.rotation;out.actors[out.count++]=d;
         }
         const auto& r=elder.roller;
         if(r.phase!=ElderBaldur::RollerPhase::Gone){

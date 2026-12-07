@@ -118,7 +118,7 @@ void ElderBaldur::shoot(bool asRoller,float facing,Vec2 origin,Vec2 velocity){
     }
     for(auto& bullet:bullets)if(!bullet.active){
         bullet={};bullet.active=true;bullet.position=origin;bullet.velocity=velocity;
-        bullet.scale=random_.range(1.15f,1.45f);bullet.presentation.reset(origin);
+        bullet.scale=random_.range(1.15f,1.45f);bullet.sx=bullet.sy=bullet.scale;bullet.presentation.reset(origin);
         bullet.animation.play(bank_->require("Goop/Idle"),0,true);return;
     }
 }
@@ -133,15 +133,27 @@ void ElderBaldur::attacks(float dt,Hero& hero,const World& world){
     const auto touching=[&](Rect a){const auto b=bodyBounds(hero.position);return a.left<b.right&&a.right>b.left&&a.bottom<b.top&&a.top>b.bottom;};
     for(auto& b:bullets)if(b.active){
         PresentationPosition::Step history(b.presentation,b.position);
-        if(b.impact){if(b.animation.complete)b.active=false;continue;}
+        // EnemyBullet.Collision: the Impact clip, then Recycle after (frames - 1) / fps.
+        if(b.impact){if((b.timer-=dt)<=0)b.active=false;continue;}
         b.velocity.y-=36.f*dt; // Physics2D gravity -60 * prefab gravityScale .6.
+        // EnemyBullet.Update: rotation along the velocity; stretched along it by |v| * stretchFactor 1.2 * 0.01
+        // (x at least stretchMinX .75, y at most stretchMaxY 1.75), times scale. The collider scales with it.
         b.rotation=std::atan2(b.velocity.y,b.velocity.x)*57.2957795f;
-        const Rect body{-.3125f*b.scale,-.28125f*b.scale,.328125f*b.scale,.28125f*b.scale};
+        {const float k=std::hypot(b.velocity.x,b.velocity.y)*1.2f*.01f;
+         b.sx=std::max(1.f+k,.75f)*b.scale;b.sy=std::min(1.f-k,1.75f)*b.scale;}
+        // BoxCollider2D 0.640625 x 0.5625, offset x 0.0078125, under the transform's scale (rotation not applied).
+        const Rect body{-.3125f*b.sx,-.28125f*b.sy,.328125f*b.sx,.28125f*b.sy};
         auto v=b.velocity;const auto contact=moveBox(b.position,v,body,dt,world);
         const bool heroHit=touching(boxBounds(b.position,body));
         if(heroHit)hero.takeDamage(1,hero.position.x<b.position.x?1:-1);
         if(heroHit||contact.ground||contact.roof||contact.left||contact.right){
-            b.impact=true;b.animation.play(bank_->require("Goop/Impact"),0,true);
+            // OnTriggerEnter2D(HeroBox): rotation 0. OnCollisionEnter2D: from the contact normal, floor (normal up) 0,
+            // ceiling 180, a wall on the shot's left (normal +x) 270, on its right 90. Uniform scale again.
+            b.rotation=heroHit||contact.ground?0.f:contact.roof?180.f:contact.left?270.f:90.f;
+            b.sx=b.sy=b.scale;
+            const Clip* impact=bank_->require("Goop/Impact");
+            b.impact=true;b.animation.play(impact,0,true);
+            b.timer=impact->fps>0?float(impact->count?impact->count-1:0)/impact->fps:0.f;
         }
         // Native pool guard for shots which leave all resident collision geometry.
         if(b.position.y<position.y-100)b.active=false;

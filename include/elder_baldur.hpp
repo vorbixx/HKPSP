@@ -39,7 +39,8 @@ public:
     struct Bullet {
         bool active=false,impact=false;
         Vec2 position{},velocity{};
-        float scale=1,rotation=0;
+        // EnemyBullet: scale (Random 1.15-1.45), its stretched draw / collider scale sx, sy, the impact time left.
+        float scale=1,rotation=0,sx=1,sy=1,timer=0;
         AnimationPlayer animation;
         PresentationPosition presentation;
     };
