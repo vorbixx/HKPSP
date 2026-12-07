@@ -147,7 +147,7 @@ void appendCrawlers(DrawList& list,const ActorArt& art,const hk3ds::TutorialSess
 // Rooms-namespace logical names select the PSA1 render tables staged by tools/psp/room_stage.py.
 // Sim bank 1..6 = crossroads registry (Tiktik, Gruzzer, Vengefly, Aspid), then Enemy B, then Enemy C.
 namespace {
-constexpr const char* sceneEnemyStems[SceneEnemyArt::slots]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler"};
+constexpr const char* sceneEnemyStems[SceneEnemyArt::slots]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler","ceiling-dropper"};
 }
 void SceneEnemyArt::clear(){
     for(auto& bank:banks)bank=ActorAtlas{};

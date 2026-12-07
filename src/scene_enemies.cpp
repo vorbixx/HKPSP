@@ -50,6 +50,7 @@ bool isJellyfish(SceneEnemyKind kind){
 unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
+    if(k==SceneEnemyKind::CeilingDropper)return 15;
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -134,6 +135,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Jellyfish Baby Inert"))return SceneEnemyKind::JellyfishInert;
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
+    if(prefab(name,"Ceiling Dropper"))return SceneEnemyKind::CeilingDropper;
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -237,6 +239,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     if(used_[14]){
         std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return (failLine=__LINE__,false);
     }
+    if(used_[15]){
+        std::snprintf(path,sizeof(path),"%s/ceiling-dropper-anim.bin",root);if(!banks_[14].load(path))return (failLine=__LINE__,false);
+    }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
     if(terrain.shapeCount){
@@ -300,6 +305,9 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         }else if(k==SceneEnemyKind::FungoonBaby){
             slot.actor=count_;
             if(!fungoonBabies_[count_].bind(object,banks_[12],e.position,e.scale.x))return (failLine=__LINE__,false);
+        }else if(isFsmBodyKind(k)){
+            slot.actor=count_;
+            if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -397,6 +405,12 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(k==SceneEnemyKind::Spitter?!spitters_[actor].bind(object,banks_[9],e.position,e.scale.x):
             !flyers_[actor].bind(object,banks_[10],e.position,e.scale.x))return false;
         slots_[slotIndex]={k,actor,asset(k),spawn,e.scale.y,true,e.owner,reward};
+        if(slotIndex==count_)++count_;
+        return true;
+    }
+    if(isFsmBodyKind(k)){
+        if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
+        slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
     }
@@ -1078,6 +1092,28 @@ void SceneEnemies::Jellyfish::step(CombatObject& object,const AnimationBank& ban
     if(object.colliderEnabled&&(tentacles||overlaps(object.bounds,heroBox)))
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
+bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,Vec2 placementScale){
+    *this={};position=spawn;scale=placementScale;
+    presentation.reset(position);
+    if(const Clip* idle=bank.find("Idle"))animation.play(idle);
+    // HP 1 until the game binds the FSM and copies the room's HealthManager HP (TutorialSession::bindFsmEnemies).
+    object={};object.hasHealth=true;object.health.hp=1;object.name="FSM enemy";
+    object.colliderEnabled=true;object.bounds=boxBounds(position,local,1);
+    return true;
+}
+void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
+    if(gone)return;
+    PresentationPosition::Step history(presentation,position);
+    const Contacts contacts=moveBox(position,velocity,local,dt,terrain);
+    bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
+    object.bounds=boxBounds(position,local,1);
+    // HealthManager.TakeDamage: the FSM hears TOOK DAMAGE (Ceiling Dropper Dive -> Explode).
+    if(lastHp>=0&&object.health.hp<lastHp)++injurySerial;
+    lastHp=object.health.hp;
+    animation.advance(dt);
+    if(object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
+        hero.takeDamage(1,position.x<hero.position.x?1:-1);
+}
 bool SceneEnemies::FungoonBaby::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,float scale){
     const Clip* idle=bank.find("Idle");
     if(!idle||!bank.find("TurnToIdle")||!bank.find("Death"))return false;
@@ -1163,6 +1199,7 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
         else if(s.kind==SceneEnemyKind::FungusFlyer)flyers_[s.actor].step(objects_[i],banks_[10],random_,dt,hero,terrain);
         else if(isJellyfish(s.kind))jellyfish_[s.actor].step(objects_[i],banks_[11],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::FungoonBaby)fungoonBabies_[s.actor].step(objects_[i],banks_[12],random_,dt,hero,terrain);
+        else if(isFsmBodyKind(s.kind))fsmBodies_[s.actor].step(objects_[i],dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::Crawler){auto& a=crawlers_[s.actor];a.fixedUpdate(dt,terrain);a.afterPhysics(terrain);a.contactHero(hero);}
         else if(s.kind<=SceneEnemyKind::Hatchling){auto& a=a_[s.actor];a.fixedUpdate(dt,hero,terrain);a.contactHero(hero);}
         else if(usesEnemyB(s.kind)){auto& a=b_[s.actor];a.fixedUpdate(dt,hero.position,terrain);a.contactHero(hero);}
@@ -1235,6 +1272,12 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
                 actor.phase=FungusFlyer::Phase::Dead;objects_[i].colliderEnabled=false;
                 actor.animation.play(banks_[10].require("Death"),0,true);actor.effect={};
                 killed(s,actor.position,actor.scaleX);freeze_=true;
+            }
+        }else if(isFsmBodyKind(s.kind)){
+            auto& actor=fsmBodies_[s.actor];
+            if(objects_[i].health.dead&&!actor.dead){
+                actor.dead=actor.gone=true;objects_[i].colliderEnabled=false;
+                killed(s,actor.position,actor.scale.x);freeze_=true;
             }
         }else if(s.kind==SceneEnemyKind::FungoonBaby){
             auto& actor=fungoonBabies_[s.actor];
@@ -1427,6 +1470,12 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             const auto& actor=fungoonBabies_[s.actor];
             if(!actor.animation.clip)continue;
             d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);d.scaleX=actor.scaleX;
+        }
+        else if(isFsmBodyKind(s.kind)){
+            const auto& actor=fsmBodies_[s.actor];
+            if(actor.gone||!actor.animation.clip)continue;
+            d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);
+            d.scaleX=actor.scale.x;d.scaleY=actor.scale.y;d.rotation=actor.angle*.017453293f;
         }
         else if(s.kind==SceneEnemyKind::Crawler){const auto& a=crawlers_[s.actor];if(!a.visible())continue;
             d.animation=a.animation;d.position=a.renderPosition(time);d.scaleX=a.alive()?a.artScale():a.corpseScaleX;}

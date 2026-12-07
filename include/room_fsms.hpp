@@ -1432,7 +1432,9 @@ private:
             return true;
         }
         if (!std::strcmp(type, "InstaDeath")) {
-            if (auto* o = find(obj("target")); o && o->hp >= 0 && !o->dead) kill(*o);
+            // An enemy the game carries (external body) dies too when its table has no HealthManager HP (Ceiling Dropper
+            // Explode: InstaDeath on itself; it stayed in play after its explosion, Waterways_08 2026-12-07).
+            if (auto* o = find(obj("target")); o && (o->hp >= 0 || o->external) && !o->dead) kill(*o);
             return true;
         }
         if (!std::strcmp(type, "CheckInvincibility")) {

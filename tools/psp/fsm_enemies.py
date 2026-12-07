@@ -17,7 +17,8 @@ FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'F
            'Mossy Control',  # Greenpath Mosscreep / Maskfly / Mosquito / Durandoo / Moss Charger (2026-12-07)
            'Ruins Sentry',  # City of Tears Husk Sentry over the native C-encounter body (2026-12-07)
            'Ruins Sentry Fat',  # Heavy Sentry: jump (Launch y 30, In Air -> LAND by contacts), charge (2026-12-07)
-           'Flying Sentry Nail'}  # Flying Sentry: flies on its FSM, Lost Hero Check / Go Upper / sensors kept below it (2026-12-07)
+           'Flying Sentry Nail',  # Flying Sentry: flies on its FSM, Lost Hero Check / Go Upper / sensors kept below it (2026-12-07)
+           'Ceiling Dropper'}  # Belfly: no native code, the shared FsmBody carries it (2026-12-07)
 # Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
 
 

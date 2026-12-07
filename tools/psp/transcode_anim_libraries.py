@@ -451,6 +451,19 @@ def convert_fung_crawler(args):
                          for name, (alias, _) in names.items()])
 
 
+def convert_ceiling_dropper(args):
+    # Ceiling Dropper (Belfly): the original tk2d library its FSM plays (Idle / Idle 2 / Idle To Dive / Dive),
+    # plus the Death Skull and Flare child clips (sharedassets33 object 908, 2026-12-07).
+    source = Original(args.source_root)
+    library = source.load('sharedassets33.assets')
+    clips = library.objects[908].read_typetree()['clips']
+    if [(clip['name'], len(clip['frames'])) for clip in clips] != [
+        ('Dive', 3), ('Idle', 59), ('Idle To Dive', 12), ('Death Skull', 1), ('Idle 2', 70), ('Flare', 12),
+    ]:
+        raise ValueError('Unexpected Ceiling Dropper animation library')
+    emit_original_clips(args, source, 'ceiling-dropper', 'ceiling-dropper-anim.bin', [(library, clip) for clip in clips])
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source-root',type=Path,default=room.source_root())
@@ -480,6 +493,9 @@ def main():
         return
     if args.bank == 'fung-crawler-anim.bin':
         convert_fung_crawler(args)
+        return
+    if args.bank == 'ceiling-dropper-anim.bin':
+        convert_ceiling_dropper(args)
         return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second

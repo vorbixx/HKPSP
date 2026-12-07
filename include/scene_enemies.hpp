@@ -15,7 +15,9 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, GruzMother, FalseKnight, DungDefender };
+// Enemies with no native code: one shared body their original FSM drives (FsmBody). Each kind has its own bank slot.
+inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper;}
 SceneEnemyKind sceneEnemyKind(const char* prefab);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
@@ -51,7 +53,7 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=16;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;
@@ -318,6 +320,40 @@ private:
         void step(CombatObject&,const AnimationBank&,EnemyRandom,float,Hero&,const World&);
     };
     std::array<FungoonBaby,capacity> fungoonBabies_{};
+    // The shared body of an enemy that has only its original FSM (Ceiling Dropper first, 2026-12-07): the FSM sets
+    // velocity, angle and clip (TutorialSession::syncFsmEnemiesOut); the body moves against the terrain, reports the
+    // sides it hits (bonks: 1 roof, 2 right, 4 ground, 8 left), takes nail hits (HP from the room's HealthManager
+    // table) and hurts the hero on contact while its collider is on.
+    struct FsmBody {
+        Vec2 position{},velocity{},scale{1,1};
+        float angle=0;  // degrees (FaceAngle)
+        Rect local{-.5f,-.5f,.5f,.5f};  // collider around the pivot (the FSM object's table box)
+        PresentationPosition presentation;
+        AnimationPlayer animation;
+        unsigned bonks=0,injurySerial=0;
+        int lastHp=-1;
+        bool dead=false,gone=false;
+        bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
+        void step(CombatObject&,float,Hero&,const World&);
+    };
+    std::array<FsmBody,capacity> fsmBodies_{};
+public:
+    FsmBody* fsmBody(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &fsmBodies_[slots_[i].actor];
+        return nullptr;}
+    CombatObject* fsmBodyObject(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &objects_[i];
+        return nullptr;}
+    const AnimationBank* fsmBodyBank(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind)&&slots_[i].bank)return &banks_[slots_[i].bank-1];
+        return nullptr;}
+    float fsmBodyClipSeconds(std::uint32_t owner,const char* name)const{
+        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    void fsmBodyClip(std::uint32_t owner,const char* clip){
+        if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,0,true);}
+    // The FSM ended the enemy (InstaDeath, deactivated): the body dies once, as a nail kill would.
+    void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
+private:
 public:
     // A scene Fungoon Baby run on its FSM, by owner.
     FungoonBaby* fungoon(std::uint32_t owner){

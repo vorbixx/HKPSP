@@ -1692,6 +1692,7 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
         if(const auto* v=s->fsmBuzzer(e);v&&v->fsmDriven()){const float t=v->clipSeconds(name);if(t>=0)return t;}
         if(const auto* gz=s->fsmGruzzer(e);gz&&gz->fsmDriven()){const float t=gz->clipSeconds(name);if(t>=0)return t;}
         if(const auto* hk=s->fsmHusk(e);hk&&hk->fsmDriven()){const float t=hk->clipSeconds(name);if(t>=0)return t;}
+        if(e.body){const float t=s->sceneEnemies.fsmBodyClipSeconds(object,name);if(t>=0)return t;}
         if(e.sentry){const int k=s->sceneEnemies.sentryIndex(e.owner);
             if(k>=0){const float t=s->sceneEnemies.encounterC().clipSeconds(unsigned(k),name);if(t>=0)return t;}}
         if(e.spitter){const float t=s->sceneEnemies.spitterClipSeconds(name);if(t>=0)return t;}
@@ -2248,6 +2249,15 @@ void TutorialSession::bindFsmEnemies()
             roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
             roomFsms.setExternal(e.owner);e.gp=true;++i;continue;}
         // A Ruins Sentry: its "Ruins Sentry" FSM drives the native C-encounter body (Walker, velocity, Slash1 / Slash2).
+        // An enemy with no native code (Ceiling Dropper): the shared FsmBody carries it. Its collider is the FSM object's
+        // table box around the placement; its HP the room's HealthManager HP.
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&sceneEnemies.fsmBody(e.owner)){
+            auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
+            roomFsms.setExternal(e.owner);e.body=true;
+            if(o->box.right>o->box.left&&o->box.top>o->box.bottom)
+                fb->local={o->box.left-o->x,o->box.bottom-o->y,o->box.right-o->x,o->box.top-o->y};
+            if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp>0)co->health.hp=o->hp;
+            e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
         // (syncFsmEnemiesIn), as the Greenpath kinds are.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&(roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail"))){
@@ -2299,6 +2309,11 @@ void TutorialSession::syncFsmEnemiesIn()
         // A King's Pass actor rebinds (activation, retry) with its native walk: hand it back to the FSM.
         if(auto* c=fsmCrawler(e)){if(!c->alive())continue;if(!c->fsmDriven())c->fsmDrive(true);p=c->position;vel=c->velocity;b=c->bounds();injury=c->injurySerial;}
         else if(auto* v=fsmBuzzer(e)){if(!v->alive())continue;if(!v->fsmDriven())v->fsmDrive(true);p=v->position;vel=v->velocity;b=v->bounds();injury=v->injurySerial;}
+        else if(e.body){auto* fb=sceneEnemies.fsmBody(e.owner);if(!fb||fb->gone)continue;
+            p=fb->position;vel=fb->velocity;injury=fb->injurySerial;
+            b={p.x+fb->local.left,p.y+fb->local.bottom,p.x+fb->local.right,p.y+fb->local.top};
+            // The body's contacts: CheckCollisionSide / Collision2dEventLayer (Ceiling Dropper Dive -> Explode).
+            {const unsigned bonks=fb->bonks;fb->bonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}}
         else if(e.sentry){auto* st=sceneEnemies.sentry(e.owner);
             if(!st||!st->alive())continue;
             if(!st->fsmDriven){st->fsmDriven=true;st->fsmWalking=st->kind!=EnemyCKind::FlyingSentry;st->fsmSlash=0;e.injury=st->injurySerial;}
@@ -2418,6 +2433,17 @@ void TutorialSession::syncFsmEnemiesOut()
             const char* st=roomFsms.state(e.owner);if(!st)st="";
             if(std::strncmp(st,e.state,sizeof(e.state))){std::snprintf(e.state,sizeof(e.state),"%s",st);++e.turns;}
             sceneEnemies.flyerStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,!std::strcmp(st,"Spit"),std::strcmp(st,"Sleep")!=0&&std::strcmp(st,"Init")!=0);
+        }else if(e.body){
+            if(auto* fb=sceneEnemies.fsmBody(e.owner);fb&&!fb->gone){
+                if(o->active)e.awake=true;
+                // InstaDeath, a deactivated or destroyed object (Ceiling Dropper Explode): the body dies.
+                if(o->dead||o->destroyed||(e.awake&&!o->active))sceneEnemies.fsmBodyEnd(e.owner);
+                else{
+                    fb->velocity={o->vx,o->vy};fb->angle=o->angle;
+                    if((o->scaleX<0)!=(fb->scale.x<0)){fb->scale.x=-fb->scale.x;++e.turns;}
+                    if(replay&&clip)sceneEnemies.fsmBodyClip(e.owner,clip);
+                }
+            }
         }else if(e.sentry){
             if(auto* st=sceneEnemies.sentry(e.owner);st&&st->alive()){
                 st->fsmVx=o->vx;
@@ -2467,7 +2493,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
     fsmEnemies_.clear();
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its
