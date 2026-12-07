@@ -2506,8 +2506,11 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Enemies run natively; their FSMs would fight the native enemy over the same object. A crawler whose original
     // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
     fsmEnemies_.clear();
+    const auto runsFsmBody=[&](std::uint32_t owner){
+        for(const auto& k:fsmBodyKinds)for(const char* f:k.fsms)if(f&&roomFsms.fsm(owner,f))return true;
+        return false;};
     for(const auto& e:scene.enemies){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||roomFsms.fsm(e.owner,"Ceiling Dropper")||roomFsms.fsm(e.owner,"Moss Flyer")||roomFsms.fsm(e.owner,"Zombie Miner")||roomFsms.fsm(e.owner,"Spider")){fsmEnemies_.push_back({e.owner,0});continue;}
+        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
     // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its

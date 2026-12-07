@@ -50,10 +50,7 @@ bool isJellyfish(SceneEnemyKind kind){
 unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
-    if(k==SceneEnemyKind::CeilingDropper)return 15;
-    if(k==SceneEnemyKind::MossFlyer)return 16;
-    if(k==SceneEnemyKind::ZombieMiner)return 17;
-    if(k==SceneEnemyKind::SpiderMini)return 18;
+    if(isFsmBodyKind(k))return 15+fsmBodyIndex(k);
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -138,10 +135,8 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Jellyfish Baby Inert"))return SceneEnemyKind::JellyfishInert;
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
-    if(prefab(name,"Ceiling Dropper"))return SceneEnemyKind::CeilingDropper;
-    if(prefab(name,"Moss Flyer"))return SceneEnemyKind::MossFlyer;
-    if(prefab(name,"Zombie Miner")||prefab(name,"Zombie Miner 1"))return SceneEnemyKind::ZombieMiner;
-    if(prefab(name,"Spider Mini"))return SceneEnemyKind::SpiderMini;
+    for(unsigned i=0;i<fsmBodyKindCount;++i)for(const char* p:fsmBodyKinds[i].prefabs)
+        if(p&&prefab(name,p))return SceneEnemyKind(unsigned(SceneEnemyKind::CeilingDropper)+i);
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -245,17 +240,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     if(used_[14]){
         std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return (failLine=__LINE__,false);
     }
-    if(used_[15]){
-        std::snprintf(path,sizeof(path),"%s/ceiling-dropper-anim.bin",root);if(!banks_[14].load(path))return (failLine=__LINE__,false);
-    }
-    if(used_[16]){
-        std::snprintf(path,sizeof(path),"%s/moss-flyer-anim.bin",root);if(!banks_[15].load(path))return (failLine=__LINE__,false);
-    }
-    if(used_[17]){
-        std::snprintf(path,sizeof(path),"%s/zombie-miner-anim.bin",root);if(!banks_[16].load(path))return (failLine=__LINE__,false);
-    }
-    if(used_[18]){
-        std::snprintf(path,sizeof(path),"%s/spider-mini-anim.bin",root);if(!banks_[17].load(path))return (failLine=__LINE__,false);
+    for(unsigned i=0;i<fsmBodyKindCount;++i)if(used_[15+i]){
+        std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,fsmBodyKinds[i].stem);
+        if(!banks_[14+i].load(path))return (failLine=__LINE__,false);
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();

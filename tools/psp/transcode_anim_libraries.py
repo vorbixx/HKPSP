@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT/'tools/psp'))
 import animation_audit as audit
 from animation_library import event_bytes, complete_aliases
 import transcode_room as room
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS
 
 CONVERTERS = {
     'greenpath-enemies': 'convert_greenpath_enemies.py',
@@ -451,50 +452,14 @@ def convert_fung_crawler(args):
                          for name, (alias, _) in names.items()])
 
 
-def convert_ceiling_dropper(args):
-    # Ceiling Dropper (Belfly): the original tk2d library its FSM plays (Idle / Idle 2 / Idle To Dive / Dive),
-    # plus the Death Skull and Flare child clips (sharedassets33 object 908, 2026-12-07).
+def convert_fsm_body(args, kind):
+    # An enemy with no native code (tools/psp/fsm_body_kinds.py): its original tk2d library with its frame triggers.
     source = Original(args.source_root)
-    library = source.load('sharedassets33.assets')
-    clips = library.objects[908].read_typetree()['clips']
-    if [(clip['name'], len(clip['frames'])) for clip in clips] != [
-        ('Dive', 3), ('Idle', 59), ('Idle To Dive', 12), ('Death Skull', 1), ('Idle 2', 70), ('Flare', 12),
-    ]:
-        raise ValueError('Unexpected Ceiling Dropper animation library')
-    emit_original_clips(args, source, 'ceiling-dropper', 'ceiling-dropper-anim.bin', [(library, clip) for clip in clips])
-
-
-def convert_moss_flyer(args):
-    # Moss Flyer (Mossfly): its tk2d library (sharedassets200 object 16, the animator on Fungus3_04 Moss Flyer).
-    source = Original(args.source_root)
-    library = source.load('sharedassets200.assets')
-    clips = library.objects[16].read_typetree()['clips']
-    if [(clip['name'], len(clip['frames'])) for clip in clips] != [
-        ('Death Air', 4), ('Appear', 6), ('Fly', 4), ('Shake', 3), ('TurnToFly', 6), ('Rest', 1), ('Death Land', 4),
-    ]:
-        raise ValueError('Unexpected Moss Flyer animation library')
-    emit_original_clips(args, source, 'moss-flyer', 'moss-flyer-anim.bin', [(library, clip) for clip in clips])
-
-
-def convert_zombie_miner(args):
-    # Husk Miner (Zombie Miner): its tk2d library (sharedassets73 object 179), with its frame triggers (Attack, Evade).
-    source = Original(args.source_root)
-    library = source.load('sharedassets73.assets')
-    clips = library.objects[179].read_typetree()['clips']
-    names = {clip['name'] for clip in clips}
-    if not {'Idle', 'Run', 'Turn', 'Attack', 'Evade', 'Mining', 'Startle'} <= names:
-        raise ValueError('Unexpected Zombie Miner animation library')
-    emit_original_clips(args, source, 'zombie-miner', 'zombie-miner-anim.bin', [(library, clip) for clip in clips])
-
-
-def convert_spider_mini(args):
-    # Spider Mini (Deepnest crawling spider): its tk2d library (sharedassets279 object 47).
-    source = Original(args.source_root)
-    library = source.load('sharedassets279.assets')
-    clips = library.objects[47].read_typetree()['clips']
-    if not {'Run', 'Turn', 'Retreat', 'Spit Antic', 'Spit Fire'} <= {clip['name'] for clip in clips}:
-        raise ValueError('Unexpected Spider Mini animation library')
-    emit_original_clips(args, source, 'spider-mini', 'spider-mini-anim.bin', [(library, clip) for clip in clips])
+    library = source.load(kind['asset'])
+    clips = library.objects[kind['object']].read_typetree()['clips']
+    if not set(kind['clips']) <= {clip['name'] for clip in clips}:
+        raise ValueError(f"Unexpected {kind['stem']} animation library")
+    emit_original_clips(args, source, kind['stem'], kind['stem'] + '-anim.bin', [(library, clip) for clip in clips])
 
 
 def main():
@@ -527,18 +492,10 @@ def main():
     if args.bank == 'fung-crawler-anim.bin':
         convert_fung_crawler(args)
         return
-    if args.bank == 'ceiling-dropper-anim.bin':
-        convert_ceiling_dropper(args)
-        return
-    if args.bank == 'moss-flyer-anim.bin':
-        convert_moss_flyer(args)
-        return
-    if args.bank == 'zombie-miner-anim.bin':
-        convert_zombie_miner(args)
-        return
-    if args.bank == 'spider-mini-anim.bin':
-        convert_spider_mini(args)
-        return
+    for kind in FSM_BODY_KINDS:
+        if args.bank == kind['stem'] + '-anim.bin':
+            convert_fsm_body(args, kind)
+            return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second
     # slash, shoot and Grass Ball clips); the shared source root keeps the older one.

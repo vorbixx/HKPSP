@@ -9,6 +9,7 @@
 #include "mantis_lords.hpp"
 #include "broken_vessel.hpp"
 #include "enemy_rewards.hpp"
+#include "fsm_body_kinds.hpp"
 #include "elder_baldur.hpp"
 #include "scene_gate_fsms.hpp"
 
@@ -16,14 +17,12 @@ namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
     Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, GruzMother, FalseKnight, DungDefender };
-// Enemies with no native code: one shared body their original FSM drives (FsmBody). Each kind has its own bank slot.
-inline bool isFsmBodyKind(SceneEnemyKind k){return k==SceneEnemyKind::CeilingDropper||k==SceneEnemyKind::MossFlyer||k==SceneEnemyKind::ZombieMiner||k==SceneEnemyKind::SpiderMini;}
-// What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
-// the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
-struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;};
-inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
-    if(k==SceneEnemyKind::ZombieMiner)return {1,-5,5,"Run","Turn"};
-    return {};}
+// Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
+inline bool isFsmBodyKind(SceneEnemyKind k){return k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother;}
+static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)==fsmBodyKindCount,
+              "One SceneEnemyKind per fsmBodyKinds row, in the same order");
+inline unsigned fsmBodyIndex(SceneEnemyKind k){return unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
+inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};}
 SceneEnemyKind sceneEnemyKind(const char* prefab);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
@@ -59,7 +58,7 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=19;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15+fsmBodyKindCount;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;

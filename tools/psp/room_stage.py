@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from room_packages import DEFAULT_STAGE, explicit_rooms, scene_directory, selected_rooms
 import transcode_room as room
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS
 
 SCENE_ENEMY_RENDER = (
     ("tiktik", "crossroads-enemies-a/tiktik-anim"),
@@ -30,10 +31,8 @@ SCENE_ENEMY_RENDER = (
     ("jellyfish", "jellyfish/jellyfish-anim"),
     ("fungoon-baby", "fungoon-baby/fungoon-baby-anim"),
     ("fung-crawler", "fung-crawler/fung-crawler-anim"),
-    ("ceiling-dropper", "ceiling-dropper/ceiling-dropper-anim"),
-    ("moss-flyer", "moss-flyer/moss-flyer-anim"),
-    ("zombie-miner", "zombie-miner/zombie-miner-anim"),
-    ("spider-mini", "spider-mini/spider-mini-anim"),
+    # Enemies with no native code on the shared FsmBody (tools/psp/fsm_body_kinds.py).
+    *((kind["stem"], f'{kind["stem"]}/{kind["stem"]}-anim') for kind in FSM_BODY_KINDS),
     ("greenpath", "greenpath-enemies/greenpath-scene"),
     ("elder-baldur", "elder-baldur/elder-baldur-art"),
     ("broken-vessel", "broken-vessel/broken-vessel-art"),
@@ -126,14 +125,9 @@ def scene_enemy_banks(table: Path) -> set[str]:
             if base == "Fung Crawler":
                 banks.add("fung-crawler-anim.bin")
             # Enemies with no native code run on the shared FsmBody (src/scene_enemies.cpp); one bank per kind.
-            if base == "Ceiling Dropper":
-                banks.add("ceiling-dropper-anim.bin")
-            if base == "Moss Flyer":
-                banks.add("moss-flyer-anim.bin")
-            if base in ("Zombie Miner", "Zombie Miner 1"):
-                banks.add("zombie-miner-anim.bin")
-            if base == "Spider Mini":
-                banks.add("spider-mini-anim.bin")
+            for kind in FSM_BODY_KINDS:
+                if base in kind["prefabs"]:
+                    banks.add(kind["stem"] + "-anim.bin")
     return banks
 
 
@@ -668,14 +662,9 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             generated = assets / "anim-libraries/host/fungoon-baby/fungoon-baby-anim" / name
         if name == "fung-crawler-anim.bin":
             generated = assets / "anim-libraries/host/fung-crawler/fung-crawler-anim" / name
-        if name == "ceiling-dropper-anim.bin":
-            generated = assets / "anim-libraries/host/ceiling-dropper/ceiling-dropper-anim" / name
-        if name == "moss-flyer-anim.bin":
-            generated = assets / "anim-libraries/host/moss-flyer/moss-flyer-anim" / name
-        if name == "zombie-miner-anim.bin":
-            generated = assets / "anim-libraries/host/zombie-miner/zombie-miner-anim" / name
-        if name == "spider-mini-anim.bin":
-            generated = assets / "anim-libraries/host/spider-mini/spider-mini-anim" / name
+        for kind in FSM_BODY_KINDS:
+            if name == kind["stem"] + "-anim.bin":
+                generated = assets / f'anim-libraries/host/{kind["stem"]}/{kind["stem"]}-anim' / name
         add(name, root / name if name.endswith("-art.bin") else generated)
     for stem, folder in SCENE_ENEMY_RENDER:
         name = SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin')

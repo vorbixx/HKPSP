@@ -5,6 +5,11 @@ named here, on the enemy object itself, stays in the table: src/tutorial.cpp (bi
 actor of the matching kind keeps the body, health, recoil and hero contact (2026-12-06: Crawler, the Crawlid's
 Walk / Start L / Start R / Maintain with WalkLeftRight; first one, Crossroads_01 Crawler 1).
 """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS  # noqa: E402
 
 # chaser: the Vengefly (Buzzer) Idle / Startle / Chase / Stop FSM (2026-12-06).
 # Bouncer Control: the Gruzzer's angle flight and side bonks (2026-12-06).
@@ -18,7 +23,9 @@ FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'F
            'Ruins Sentry',  # City of Tears Husk Sentry over the native C-encounter body (2026-12-07)
            'Ruins Sentry Fat',  # Heavy Sentry: jump (Launch y 30, In Air -> LAND by contacts), charge (2026-12-07)
            'Flying Sentry Nail',  # Flying Sentry: flies on its FSM, Lost Hero Check / Go Upper / sensors kept below it (2026-12-07)
-           'Ceiling Dropper', 'Moss Flyer', 'Zombie Miner', 'Spider', 'Shoot'}  # Belfly / Mossfly / Husk Miner / Spider Mini: no native code, the shared FsmBody carries them (2026-12-07)
+           }
+# Enemies with no native code on the shared FsmBody: their FSMs (tools/psp/fsm_body_kinds.py).
+FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
 # Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
 
 

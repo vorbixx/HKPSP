@@ -147,7 +147,9 @@ void appendCrawlers(DrawList& list,const ActorArt& art,const hk3ds::TutorialSess
 // Rooms-namespace logical names select the PSA1 render tables staged by tools/psp/room_stage.py.
 // Sim bank 1..6 = crossroads registry (Tiktik, Gruzzer, Vengefly, Aspid), then Enemy B, then Enemy C.
 namespace {
-constexpr const char* sceneEnemyStems[SceneEnemyArt::slots]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler","ceiling-dropper","moss-flyer","zombie-miner","spider-mini"};
+constexpr const char* sceneEnemyBaseStems[15]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler"};
+// Slots 15 on: the FSM body kinds (include/fsm_body_kinds.hpp).
+const char* sceneEnemyStem(unsigned i){return i<15?sceneEnemyBaseStems[i]:hk3ds::fsmBodyKinds[i-15].stem;}
 }
 void SceneEnemyArt::clear(){
     for(auto& bank:banks)bank=ActorAtlas{};
@@ -162,7 +164,7 @@ void SceneEnemyArt::load(Platform& platform,std::vector<Texture>& textures,Anima
         const bool encounter=i==7;
         if(encounter ? !(enemies.mantis.active()||enemies.brokenVessel.active()||enemies.watchers.active())
                      : !enemies.usesBank(i))continue;
-        const std::string stem=encounter?enemies.encounterArtStem():sceneEnemyStems[i];
+        const std::string stem=encounter?enemies.encounterArtStem():sceneEnemyStem(i);
         const std::string table=stem+(i==7||i==8?"-art":"-anim");
         banks[i]=pages.load(platform,textures,"rooms/scene-enemy/"+table+".bin","rooms/scene-enemy/"+stem);
         ready[i]=true;
