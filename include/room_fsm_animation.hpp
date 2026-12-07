@@ -5,6 +5,7 @@
 // automatically, like tk2dSpriteAnimator.
 #include "room_fsms.hpp"
 #include "room_visual.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -90,6 +91,13 @@ public:
             if (o && o->clipPlays != e.plays) {
                 e.plays = o->clipPlays; e.seconds = 0;
                 e.clip = find(e, o->clip.c_str());
+                // PlayFromFrame (Tk2dPlayFrame) with no clip played yet replays the default clip.
+                if (e.clip < 0 && o->clip.empty() && e.defaultClip != 0xffffffffu) e.clip = int(e.defaultClip);
+                // It starts on its frame: tk2d sets clipTime = frame, so the clock starts frame / fps in.
+                if (e.clip >= 0 && o->clipFrame) {
+                    const Clip& c = clips_[e.firstClip + std::uint32_t(e.clip)];
+                    e.seconds = float(std::min(o->clipFrame, c.count - 1)) / c.fps;
+                }
             } else if (e.clip < 0 && (!o || o->clipPlays == 0) && e.autoPlay && e.defaultClip != 0xffffffffu) {
                 e.clip = int(e.defaultClip); e.seconds = 0;
             }

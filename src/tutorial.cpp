@@ -2420,7 +2420,7 @@ void TutorialSession::syncFsmEnemiesOut()
                 const float f=o->scaleX<0?1.f:-1.f;if(f!=a.facing){a.facing=f;++e.turns;}
                 a.size={std::fabs(o->scaleX),std::fabs(o->scaleY)};
                 a.rotation=o->angle*.017453293f;
-                if(replay&&clip)greenpath.playOriginal(unsigned(gs),clip);
+                if(replay&&clip)greenpath.playOriginal(unsigned(gs),clip,o->clipFrame);
             }
         }else if(e.jelly){
             if(auto* jb=sceneEnemies.jellyBaby(e.owner)){
@@ -2455,7 +2455,7 @@ void TutorialSession::syncFsmEnemiesOut()
                         if(!ch||!ch->active||ch->destroyed||(!std::strstr(ch->name,"Slash")&&!std::strstr(ch->name,"Hit")))continue;
                         if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},bodyBounds(simulation.hero.position)))
                             simulation.hero.takeDamage(1,simulation.hero.position.x<fb->position.x?-1:1);}
-                    if(replay&&clip)sceneEnemies.fsmBodyClip(e.owner,clip);
+                    if(replay&&clip)sceneEnemies.fsmBodyClip(e.owner,clip,o->clipFrame);
                 }
             }
         }else if(e.sentry){
@@ -2469,7 +2469,7 @@ void TutorialSession::syncFsmEnemiesOut()
                 const auto* s1=e.slash1?roomFsms.object(e.slash1):nullptr;const auto* s2=e.slash2?roomFsms.object(e.slash2):nullptr;
                 st->fsmSlash=std::uint8_t((s1&&s1->active?1u:0u)|(s2&&s2->active?2u:0u));
                 const int k=sceneEnemies.sentryIndex(e.owner);
-                if(replay&&clip&&k>=0)sceneEnemies.encounterC().fsmPlay(unsigned(k),clip);
+                if(replay&&clip&&k>=0)sceneEnemies.encounterC().fsmPlay(unsigned(k),clip,o->clipFrame);
             }
         }else if(e.spitter){
             // Entering Fire / Fire Dribble fires the native shots (the FSM's SpawnObjectFromGlobalPool + FireAtTarget,

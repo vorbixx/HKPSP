@@ -185,6 +185,8 @@ public:
         bool solid() const { return active && colliderOn && !destroyed; }
         std::string clip;
         std::uint32_t clipPlays = 0;  // Tk2dPlayAnimation count: a replayed clip restarts (RoomFsmAnimation)
+        // Frame the current play starts on: tk2dSpriteAnimator.PlayFromFrame (Tk2dPlayFrame); 0 for every other play.
+        std::uint32_t clipFrame = 0;
         // When the current clip (re)started on the runtime clock, for frame triggers (clipElapsed).
         std::uint32_t clipSeen = 0; double clipStart = 0;
     };
@@ -1294,7 +1296,7 @@ private:
             if (!left && !right && !keep && range(0, 100) <= 50) a.spreadOn = true;
             if (given(p.get("startLeft"))) f.store(p.get("startLeft"), 0.f);
             if (given(p.get("startRight"))) f.store(p.get("startRight"), 0.f);
-            if (a.clip) { o->clip = a.clip; ++o->clipPlays; }
+            if (a.clip) { o->clip = a.clip; o->clipFrame = 0; ++o->clipPlays; }
             walkLeftRight(*o, a, 0);
             accels_.push_back(a);
             return false;  // the Walk coroutine runs until the state exits
@@ -2401,7 +2403,7 @@ private:
             if (!clip) return true;
             const bool keep = type[17] == 'V' && f.flag(p.get("doNotResetCurrentClip"));
             if (go == hero) g.heroAnimation(clip);
-            else if (auto* o = find(go)) { if (!(keep && o->clip == clip)) { o->clip = clip; ++o->clipPlays; } }
+            else if (auto* o = find(go)) { if (!(keep && o->clip == clip)) { o->clip = clip; o->clipFrame = 0; ++o->clipPlays; } }
             if (type[17] != 'W') return true;
             // animationTriggerEvent fires on the clip's first trigger frame (tk2d AnimationEventTriggered), the
             // complete event at its end; the first to arrive finishes the action (the other is dropped with the state).
@@ -2426,7 +2428,14 @@ private:
         }
         // Turn waits read the sprite frame; the PSP has no per-frame tk2d state here, so the turn counts as done.
         if (!std::strcmp(type, "Tk2dSpriteGetId")) { f.storeInt(p.get("spriteID"), 0); return true; }
-        if (!std::strcmp(type, "Tk2dPlayFrame")) return true;
+        // Tk2dPlayFrame (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.Tk2dPlayFrame): OnEnter
+        // tk2dSpriteAnimator.PlayFromFrame(frame), then Finish. PlayFromFrame replays the current clip (the default
+        // clip when none has played yet) from that frame; the drawn animation restarts there (clipFrame).
+        if (!std::strcmp(type, "Tk2dPlayFrame")) {
+            const auto go = obj("gameObject"); const int frame = f.integer(p.get("frame"));
+            if (go != hero) if (auto* o = find(go)) { o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays; }
+            return true;
+        }
         // Triggers and input (Trigger2DType: 0 enter, 1 stay, 2 exit).
         if (!std::strcmp(type, "Trigger2dEvent")) {
             // Only the hero is a collider here: a trigger waiting for another tag (Dream Dialogue's "Dream Attack",
@@ -2995,7 +3004,7 @@ private:
         const float want = (right == a.x) ? a.mx : -a.mx;
         if (o.scaleX == want) return;
         a.ax = a.offset; o.scaleX = want; o.changed = true; ++revision_;
-        if (a.clip) { o.clip = a.clip; ++o.clipPlays; }
+        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
     }
     // FaceObject.DoFace, mode 'o': mx the entry |scale.x|, x spriteFacesRight, y resetFrame, target objectB.
     void faceObject(Object& o, const Accel& a) {
@@ -3004,8 +3013,8 @@ private:
         const float want = (towardRight == a.x) ? a.mx : -a.mx;
         if (std::fabs(o.scaleX - want) <= 1e-6f * std::fmax(1.f, std::fabs(want))) return;  // Mathf.Approximately
         o.scaleX = want; o.changed = true; ++revision_;
-        if (a.y) ++o.clipPlays;                        // PlayFromFrame(0): the current clip restarts
-        if (a.clip) { o.clip = a.clip; ++o.clipPlays; }
+        if (a.y) { o.clipFrame = 0; ++o.clipPlays; }                     // PlayFromFrame(0): the current clip restarts
+        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
     }
     static float clampAbs(float v, float m) { return v > m ? m : v < -m ? -m : v; }
     // ChaseObject (decompiled DoBuzz), mode 'C': each axis accelerates toward target + spread (re-drawn every
@@ -3046,7 +3055,7 @@ private:
             o.vx = 0;
             if ((a.reset -= dt) > 0) return;
             o.scaleX = -o.scaleX; o.changed = true; ++revision_;
-            if (a.clip) { o.clip = a.clip; ++o.clipPlays; }
+            if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
             return;
         }
         const float dir = (o.scaleX < 0 ? -1.f : 1.f) * (a.x ? -1.f : 1.f);
@@ -3061,7 +3070,7 @@ private:
             a.spreadOn = false; a.hi = a.timer + a.lo;
             o.vx = 0;
             a.reset = a.clip2 && game_ ? game_->clipSeconds(o.owner, a.clip2) : 0;
-            if (a.clip2) { o.clip = a.clip2; ++o.clipPlays; }
+            if (a.clip2) { o.clip = a.clip2; o.clipFrame = 0; ++o.clipPlays; }
             if (a.reset <= 0) { a.reset = 1e-6f; }
         }
     }

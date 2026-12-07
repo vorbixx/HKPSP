@@ -126,7 +126,8 @@ public:
     const AnimationBank* bank() const { return bank_; }
     // An FSM-run actor's clips: play by the FSM's clip name ("<prefix>/<clip>" in the bank), its length and its tk2d
     // frame triggers (first trigger frame after `after` seconds into the clip; -1: none).
-    void fsmPlay(unsigned i,const char* clip){play(i,clip);}
+    // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there.
+    void fsmPlay(unsigned i,const char* clip,std::uint32_t frame=0){play(i,clip);if(frame)actors[i].animation.play(actors[i].animation.clip,frame,true);}
     float clipSeconds(unsigned i,const char* clip) const;
     float triggerSeconds(unsigned i,const char* clip,float after) const;
 private:

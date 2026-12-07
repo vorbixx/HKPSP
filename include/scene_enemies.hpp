@@ -361,8 +361,9 @@ public:
         return nullptr;}
     float fsmBodyClipSeconds(std::uint32_t owner,const char* name)const{
         const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
-    void fsmBodyClip(std::uint32_t owner,const char* clip){
-        if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,0,true);}
+    // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there; 0 for a plain play.
+    void fsmBodyClip(std::uint32_t owner,const char* clip,std::uint32_t frame=0){
+        if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,frame,true);}
     // The FSM ended the enemy (InstaDeath, deactivated): the body dies once, as a nail kill would.
     // tk2d frame triggers of the body's clip: seconds from the clip start of its first trigger frame after `after`.
     float fsmBodyTriggerSeconds(std::uint32_t owner,const char* name,float after)const{

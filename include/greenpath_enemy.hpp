@@ -136,7 +136,9 @@ public:
         for(unsigned i=0;i<capacity;++i)if(owners_[i]==object){found=true;if(actors[i].alive())return false;}
         return found;}
     // An original clip name an FSM plays (the bank carries every original clip under the actor's prefix).
-    void playOriginal(unsigned i,const char* clip){if(i<capacity&&clip)play(i,clip);}
+    // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there.
+    void playOriginal(unsigned i,const char* clip,std::uint32_t frame=0){
+        if(i<capacity&&clip){play(i,clip);if(frame)actors[i].animation.play(actors[i].animation.clip,frame,true);}}
     float clipSeconds(unsigned i,const char* clip)const;
     void releaseRewards(GeoBank& bank){rewards_.release(bank);}
     void setGreed(bool enabled){rewards_.setGreed(enabled);}
