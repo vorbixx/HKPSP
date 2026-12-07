@@ -19,6 +19,9 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"zombie-miner",{"Zombie Miner","Zombie Miner 1"},{"Zombie Miner",nullptr},{1,-5,5,"Run","Turn"}},
     {"spider-mini",{"Spider Mini",nullptr},{"Spider","Shoot"},{}},
     {"crystal-flyer",{"Crystal Flyer",nullptr},{"Crystal Flyer",nullptr},{}},
+    // Baby Centipede (Deepnest): Centipede and Dig Decision mark it here; Attack Decision and Dig Away run too
+    // (tools/psp/fsm_body_kinds.py). Rigidbody2D gravity 0.9, no Walker (Deepnest_02).
+    {"baby-centipede",{"Baby Centipede",nullptr},{"Centipede","Dig Decision"},{.9f}},
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }

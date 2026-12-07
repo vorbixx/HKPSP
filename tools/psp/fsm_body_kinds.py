@@ -19,4 +19,9 @@ KINDS = (
          asset='sharedassets279.assets', object=47, clips=('Run', 'Turn', 'Retreat', 'Spit Antic', 'Spit Fire')),
     dict(stem='crystal-flyer', prefabs=('Crystal Flyer',), fsms=('Crystal Flyer',),
          asset='sharedassets251.assets', object=78, clips=('Fly', 'Attack', 'Turn To Fly')),
+    dict(stem='baby-centipede', prefabs=('Baby Centipede',),
+         fsms=('Centipede', 'Dig Decision', 'Attack Decision', 'Dig Away'),
+         asset='sharedassets278.assets', object=85,
+         clips=('Appear', 'Walk', 'TurnToWalk', 'WalkToWall', 'Wall Climb', 'Climb Over', 'Leap Antic', 'Leap', 'Land',
+                'Dig', 'Death', 'Death Air', 'Death Land')),
 )
