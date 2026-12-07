@@ -367,6 +367,8 @@ def all_rooms():
 
 
 if __name__ == '__main__':
+    # Worker lines are relayed as read (UTF-8); a cp1251/cp1252 pipe to the builder must not stop the export.
+    sys.stdout.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
     listing = '--list-rooms' in sys.argv
     parser.add_argument('--assetripper', type=Path, required=not listing)
