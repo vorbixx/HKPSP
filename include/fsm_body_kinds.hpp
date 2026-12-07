@@ -22,6 +22,14 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     // Baby Centipede (Deepnest): Centipede and Dig Decision mark it here; Attack Decision and Dig Away run too
     // (tools/psp/fsm_body_kinds.py). Rigidbody2D gravity 0.9, no Walker (Deepnest_02).
     {"baby-centipede",{"Baby Centipede",nullptr},{"Centipede","Dig Decision"},{.9f}},
+    {"slash-spider",{"Slash Spider",nullptr},{"Slash Spider","Set Invincible"},{1.f}},  // Deepnest_34
+    {"bee-stinger",{"Bee Stinger",nullptr},{"Bee Stinger",nullptr},{}},  // Hive_01
+    {"bee-hatchling",{"Bee Hatchling Ambient",nullptr},{"Bee",nullptr},{}},  // Abyss_03_c
+    {"flukeman",{"Flukeman",nullptr},{"Flukeman","Drowner"},{1.f,-3.f,3.f,"Walk",nullptr}},  // Waterways_02
+    {"fluke-fly",{"Fluke Fly",nullptr},{"Fluke Fly","Hit Launch"},{}},  // Waterways_02
+    {"inflater",{"Inflater",nullptr},{"Inflater",nullptr},{}},  // Waterways_01
+    {"heavy-flyer",{"Mantis Heavy Flyer",nullptr},{"Heavy Flyer",nullptr},{}},  // Deepnest_43
+    {"lazy-flyer",{"Lazy Flyer",nullptr},{"Lazy Flyer",nullptr},{}},  // Fungus1_26
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }
