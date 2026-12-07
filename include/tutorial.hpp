@@ -401,6 +401,7 @@ private:
         Box heroBox() override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
+        float clipFrameSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         // Walker on an enemy run on its FSM (Zombie Swipe: StopWalker / StartWalker / SetWalkerFacing).
         void walkerStart(std::uint32_t owner,int facing) override;
         void walkerStop(std::uint32_t owner) override;

@@ -1701,6 +1701,13 @@ float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const cha
         if(e.jelly){const float t=s->sceneEnemies.jellyBabyClipSeconds(name);if(t>=0)return t;}
         if(e.gp){const int gs=s->greenpath.slotOf(e.owner);if(gs>=0){const float t=s->greenpath.clipSeconds(unsigned(gs),name);if(t>=0)return t;}}}
     const float t=s->roomFsmAnimation.clipSeconds(object,name);return t>=0?t:.5f;}
+// Where a start frame (Tk2dPlayFrame) falls in the clip the body or room object draws: frame / fps.
+float TutorialSession::RoomFsmBridge::clipFrameSeconds(std::uint32_t object,const char* name,std::uint32_t frame){
+    for(const auto& e:s->fsmEnemies_){if(e.owner!=object)continue;
+        if(e.body){const float t=s->sceneEnemies.fsmBodyFrameSeconds(object,name,frame);if(t>=0)return t;}
+        if(e.sentry){const int k=s->sceneEnemies.sentryIndex(e.owner);
+            if(k>=0){const float t=s->sceneEnemies.encounterC().frameSeconds(unsigned(k),name,frame);if(t>=0)return t;}}}
+    const float t=s->roomFsmAnimation.clipFrameSeconds(object,name,frame);return t>=0?t:0.f;}
 // tk2d frame triggers of an FSM-run enemy's clip (animationTriggerEvent); -1: no trigger data here.
 float TutorialSession::RoomFsmBridge::clipTriggerSeconds(std::uint32_t object,const char* name,float after){
     for(const auto& e:s->fsmEnemies_)if(e.owner==object&&e.body)return s->sceneEnemies.fsmBodyTriggerSeconds(object,name,after);

@@ -125,6 +125,11 @@ float EnemyCEncounter::clipSeconds(unsigned i,const char* clip)const
     const Clip* c=i<capacity?bankClip(bank_,actors[i].kind,clip):nullptr;
     return c?float(c->count)/c->fps:-1.f;
 }
+float EnemyCEncounter::frameSeconds(unsigned i,const char* clip,std::uint32_t frame)const
+{
+    const Clip* c=i<capacity?bankClip(bank_,actors[i].kind,clip):nullptr;
+    return c&&c->count?float(std::min<std::uint32_t>(frame,c->count-1))/c->fps:-1.f;
+}
 float EnemyCEncounter::triggerSeconds(unsigned i,const char* clip,float after)const
 {
     const Clip* c=i<capacity?bankClip(bank_,actors[i].kind,clip):nullptr;

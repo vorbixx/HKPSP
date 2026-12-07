@@ -69,6 +69,15 @@ public:
             f(e.owner, e.draw >= 0, e.clip >= 0 ? clips_[e.firstClip + std::uint32_t(e.clip)].name : "", e.frameChanges);
     }
     // Seconds of a clip on an object, for Tk2dPlayAnimationWithEvents / WatchAnimationEvents (-1: unknown).
+    float clipFrameSeconds(std::uint32_t owner, const char* name, std::uint32_t frame) const {
+        for (const auto& e : entries_) if (e.owner == owner) {
+            const int c = find(e, name);
+            if (c < 0) return -1;
+            const Clip& k = clips_[e.firstClip + std::uint32_t(c)];
+            return float(std::min(frame, k.count - 1)) / k.fps;
+        }
+        return -1;
+    }
     float clipSeconds(std::uint32_t owner, const char* name) const {
         for (const auto& e : entries_) if (e.owner == owner) {
             const int c = find(e, name);

@@ -359,6 +359,9 @@ public:
     const AnimationBank* fsmBodyBank(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind)&&slots_[i].bank)return &banks_[slots_[i].bank-1];
         return nullptr;}
+    float fsmBodyFrameSeconds(std::uint32_t owner,const char* name,std::uint32_t frame)const{
+        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;
+        return c&&c->fps>0&&c->count?float(std::min<std::uint32_t>(frame,c->count-1))/float(c->fps):-1.f;}
     float fsmBodyClipSeconds(std::uint32_t owner,const char* name)const{
         const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
     // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there; 0 for a plain play.

@@ -110,6 +110,8 @@ struct RoomFsmGame {
     // tk2d frame triggers for animationTriggerEvent: seconds from the clip start of its first trigger frame after
     // `after` seconds into the clip (after < 0: from frame 0); -1 when the game has no trigger data for the clip.
     virtual float clipTriggerSeconds(std::uint32_t /*object*/, const char* /*clip*/, float /*after*/) { return -1; }
+    // Seconds into the clip at which frame starts (frame / fps; tk2d PlayFromFrame sets clipTime = frame).
+    virtual float clipFrameSeconds(std::uint32_t /*object*/, const char* /*clip*/, std::uint32_t /*frame*/) { return 0; }
     // GeoRock.geoRockData.hitsLeft: the FSM's int "Hits" is restored on entry and saved back (GeoRock.cs).
     virtual int sceneInt(const char* /*object*/, int fallback) { return fallback; }
     virtual void setSceneInt(const char* /*object*/, int /*value*/) {}
@@ -187,6 +189,7 @@ public:
         std::uint32_t clipPlays = 0;  // Tk2dPlayAnimation count: a replayed clip restarts (RoomFsmAnimation)
         // Frame the current play starts on: tk2dSpriteAnimator.PlayFromFrame (Tk2dPlayFrame); 0 for every other play.
         std::uint32_t clipFrame = 0;
+        float clipOffset = 0;  // clipFrame in seconds (RoomFsmGame::clipFrameSeconds), counted by clipElapsed
         // When the current clip (re)started on the runtime clock, for frame triggers (clipElapsed).
         std::uint32_t clipSeen = 0; double clipStart = 0;
     };
@@ -2433,7 +2436,10 @@ private:
         // clip when none has played yet) from that frame; the drawn animation restarts there (clipFrame).
         if (!std::strcmp(type, "Tk2dPlayFrame")) {
             const auto go = obj("gameObject"); const int frame = f.integer(p.get("frame"));
-            if (go != hero) if (auto* o = find(go)) { o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays; }
+            if (go != hero) if (auto* o = find(go)) {
+                o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays;
+                o->clipOffset = o->clipFrame ? std::max(0.f, g.clipFrameSeconds(go, o->clip.c_str(), o->clipFrame)) : 0.f;
+            }
             return true;
         }
         // Triggers and input (Trigger2DType: 0 enter, 1 stay, 2 exit).
@@ -2950,7 +2956,10 @@ private:
     std::vector<std::unique_ptr<Slot>> slots_;
     std::vector<Object> objects_, initial_;
     double clock_ = 0;  // runtime seconds (update), for clip times
-    float clipElapsed(const Object& o) const { return o.clipPlays != o.clipSeen ? 0.f : float(clock_ - o.clipStart); }
+    // Time into the current clip: from its start frame (PlayFromFrame) plus the runtime clock since that play.
+    float clipElapsed(const Object& o) const {
+        return (o.clipFrame ? o.clipOffset : 0.f) + (o.clipPlays != o.clipSeen ? 0.f : float(clock_ - o.clipStart));
+    }
     std::vector<Listener> listeners_;
     std::vector<Deferred> deferred_;
     std::vector<Tween> tweens_, tweenScratch_;
