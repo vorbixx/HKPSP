@@ -2251,9 +2251,17 @@ private:
         }
         if (!std::strcmp(type, "iTweenMoveTo") || !std::strcmp(type, "iTweenMoveBy")) {
             const auto go = obj("gameObject"); float x, y, tx = 0, ty = 0, tz = 0;
-            if (!position(go, x, y)) return true;
+            // An object this table cannot move (an FsmBody enemy's own body, Acid Flyer Tween in Fungus1_09) still
+            // takes iTween's delay + time: finishing at once made Tween Up -> Tween Down -> Reset Pos a transition loop.
+            const auto hold = [&] {
+                const float t = std::max(0.f, f.num(p.get("delay"))) + std::max(0.f, f.num(p.get("time")));
+                if (t <= 0) return true;
+                defer(s, -1, t, true);
+                return false;
+            };
+            if (!position(go, x, y)) return hold();
             if (type[10] == 'B') {
-                if (!f.vec(p.get("vector"), tx, ty, tz)) return true;
+                if (!f.vec(p.get("vector"), tx, ty, tz)) return hold();
                 tx += x; ty += y;
             } else {
                 const auto t = f.object(p.get("transformPosition")); float ox = 0, oy = 0;
@@ -2261,7 +2269,11 @@ private:
                 if (!f.vec(p.get("vectorPosition"), tx, ty, tz)) { if (!anchor) return true; tx = ty = 0; }
                 if (anchor) { tx += ox; ty += oy; }
             }
-            const float time = f.num(p.get("time")), delay = f.num(p.get("delay"));
+            float time = f.num(p.get("time")); const float delay = f.num(p.get("delay"));
+            // iTween with no time and a speed: time = path length / speed (Acid Flyer Tween, Fungus1_09: Move Vector
+            // (0, 2) at Speed 4 = .5 s). Reading time 0 placed it at once and looped Tween Up -> Tween Down -> Reset Pos.
+            if (!given(p.get("time")) && given(p.get("speed")) && f.num(p.get("speed")) > 0)
+                time = std::sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y)) / f.num(p.get("speed"));
             if (time <= 0 && delay <= 0) { place(go, tx, ty); return true; }
             tweens_.push_back({&s, f.generation(), go, x, y, tx, ty, -delay, time, p.get("stopOnExit").boolean(true)});
             if (const char* fin = eventName(f, p.get("finishEvent")); fin && *fin) tweens_.back().finish = fin;

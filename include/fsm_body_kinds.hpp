@@ -46,6 +46,21 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"bursting-zombie",{"Bursting Zombie",nullptr},{"Attack",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Bursting Zombie, 8 rooms (Crossroads_01)
     {"flip-hopper",{"Flip Hopper",nullptr},{"Attack",nullptr},{1.0f,-4.5f,4.5f,"Up Crawl","Side A Turn"}},  // Flip Hopper, 4 rooms (Waterways_01)
     {"zombie-fungus",{"Zombie Fungus A","Zombie Fungus B"},{"Fungus Zombie Attack",nullptr},{1.0f,-2.0f,2.0f,"Walk","Turn"}},  // Zombie Fungus A, 2 rooms (Fungus2_10)
+    {"mossman-runner",{"Mossman_Runner",nullptr},{"Zombie Swipe",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Mossman_Runner, 5 rooms (Fungus1_01)
+    {"acid-flyer",{"Acid Flyer",nullptr},{"Acid Flyer","Tween"},{}},  // Acid Flyer, 1 rooms (Fungus1_09)
+    {"fat-fly",{"Fat Fly",nullptr},{"Fatty Fly Attack","fat fly bounce"},{}},  // Fat Fly, 2 rooms (Fungus1_19)
+    {"plant-turret",{"Plant Turret","Plant Turret Right"},{"Plant Turret",nullptr},{}},  // Plant Turret, 3 rooms (Fungus1_11)
+    {"mantis-heavy",{"Mantis Heavy",nullptr},{"Mantis",nullptr},{1.0f}},  // Mantis Heavy, 9 rooms (Fungus3_10)
+    {"crystal-crawler",{"Crystal Crawler",nullptr},{"Crawler","Hit Crystals"},{1.0f}},  // Crystal Crawler, 8 rooms (Mines_02)
+    {"beam-miner",{"Zombie Beam Miner",nullptr},{"Beam Miner",nullptr},{1.0f,-7.0f,7.0f,"Run","Turn"}},  // Zombie Beam Miner, 4 rooms (Mines_23)
+    {"royal-zombie",{"Royal Zombie 1",nullptr},{"Attack",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Royal Zombie 1, 9 rooms (Ruins1_27)
+    {"royal-zombie-fat",{"Royal Zombie Fat",nullptr},{"Attack",nullptr},{1.0f,-1.0f,1.0f,"Walk","Turn"}},  // Royal Zombie Fat, 8 rooms (Ruins2_01)
+    {"mage-balloon",{"Mage Balloon",nullptr},{"Control",nullptr},{}},  // Mage Balloon, 4 rooms (Ruins1_30)
+    {"mage-knight",{"Mage Knight",nullptr},{"Mage Knight",nullptr},{1.0f}},  // Mage Knight, 3 rooms (Room_Colosseum_Gold)
+    {"spitting-zombie",{"Spitting Zombie",nullptr},{"Spit",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Spitting Zombie, 6 rooms (Crossroads_04)
+    {"bursting-bouncer",{"Bursting Bouncer",nullptr},{"Bouncer Control","Drip"},{}},  // Bursting Bouncer, 2 rooms (Crossroads_07)
+    {"zombie-shield",{"Zombie Shield",nullptr},{"ZombieShieldControl",nullptr},{1.0f,-2.0f,2.0f,"Walk","Turn"}},  // Zombie Shield, 2 rooms (Crossroads_15)
+    {"angry-buzzer",{"Angry Buzzer",nullptr},{"Control",nullptr},{}},  // Angry Buzzer, 11 rooms (Crossroads_01)
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 }
