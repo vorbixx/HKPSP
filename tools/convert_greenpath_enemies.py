@@ -133,7 +133,20 @@ def convert(args):
     # The Volatile Mosskin's Gas Idle / Gas Antic / Gas Attack particles draw smoke_cloud_orange (sharedassets128
     # Texture2D 7, material Particle_PoisonSmoke): one quarter-scale frame, one world unit across at size 1.
     from PIL import Image
-    smoke = Image.open(snapshot / 'gas-smoke_cloud_orange.png').convert('RGBA')
+    smoke_path = snapshot / 'gas-smoke_cloud_orange.png'
+    if args.extract:
+        # A clean build has no snapshot yet: read the texture from the original and save it with the snapshot.
+        import sys
+        if args.packages:
+            sys.path.insert(0, str(args.packages))
+        import UnityPy
+        texture = UnityPy.load(str(args.source / 'sharedassets128.assets')).objects
+        texture = next(o for o in texture if o.path_id == 7).read()
+        if texture.m_Name != 'smoke_cloud_orange' or texture.image.size != (118, 109):
+            raise ValueError('Unexpected Volatile Mosskin gas texture')
+        smoke_path.parent.mkdir(parents=True, exist_ok=True)
+        texture.image.convert('RGBA').save(smoke_path)
+    smoke = Image.open(smoke_path).convert('RGBA')
     smoke = smoke.resize((max(1, round(smoke.width * args.scale)), max(1, round(smoke.height * args.scale))),
                          Image.Resampling.LANCZOS)
     pack(args, ALIASES, 'greenpath', scenes, complete_library=True,
