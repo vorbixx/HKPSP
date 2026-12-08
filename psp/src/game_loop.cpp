@@ -101,7 +101,14 @@ class RoomIndex {
     std::unordered_map<unsigned,float> ownerAlpha;
     std::vector<unsigned> drawOwners,owners,ownerOrder;
     std::vector<float> denseAlpha;
+    std::vector<std::uint32_t> denseTint;  // read when denseAlpha is (re)computed; reset with it
     std::vector<hk3ds::VisualAlphaInput> alphaInputs,previousAlphaInputs;
+    // Dense tint of a raw owner as this frame read it (white when not read): the host oracle's full-scan replay uses it.
+    std::uint32_t tintOf(unsigned owner) const{
+        const auto found=std::lower_bound(ownerOrder.begin(),ownerOrder.end(),owner,
+            [&](unsigned id,unsigned raw){return owners[id]<raw;});
+        return found!=ownerOrder.end()&&owners[*found]==owner&&*found<denseTint.size()?denseTint[*found]:0xffffffu;
+    }
     void invalidateAlpha(unsigned owner){
         const auto found=std::lower_bound(ownerOrder.begin(),ownerOrder.end(),owner,
             [&](unsigned id,unsigned raw){return owners[id]<raw;});
@@ -305,7 +312,7 @@ public:
                 if(entry.second)owners.push_back(draw.owner);
                 drawOwners.push_back(entry.first->second);
             }
-            denseAlpha.resize(owners.size(),-1.f);
+            denseAlpha.resize(owners.size(),-1.f);denseTint.resize(owners.size(),0xffffffu);
             ownerOrder.resize(owners.size());
             for(unsigned i=0;i<owners.size();++i)ownerOrder[i]=i;
             std::sort(ownerOrder.begin(),ownerOrder.end(),[&](unsigned a,unsigned b){return owners[a]<owners[b];});
@@ -455,6 +462,7 @@ public:
                     auto& value=denseAlpha[ref.owner];
                     if(value>=0)continue;
                     value=game.visualAlpha(owners[ref.owner]);
+                    denseTint[ref.owner]=game.visualTint(owners[ref.owner]);
                     // Pair evaluation counts with their results; cached draws do no owner check.
                     HKPSP_PROFILE(++perf::current[perf::OwnerChecks];if(value<=0)++perf::current[perf::OwnerRejects];)
                 }
@@ -474,7 +482,7 @@ public:
                 float (*alpha)(unsigned,void*),void* context,const hk3ds::RoomSortBoundary* split=nullptr,bool afterSplit=false){
         (void)alpha;(void)context; // The direct callback is retained by the host oracle.
         auto& candidates=passes[p].candidates;hk3ds::RoomDrawRange particleCut{0,0};
-        RoomSelection selection{0,candidates.size(),&denseAlpha,false};
+        RoomSelection selection{0,candidates.size(),&denseAlpha,false,&denseTint};
         if(cpu::roomCandidates&&split&&passes[p].orderedKeys){
             HKPSP_PHASE(Index,
                 const auto cut=std::size_t(std::partition_point(candidates.begin(),candidates.end(),[&](const auto& ref){
@@ -493,7 +501,9 @@ public:
         // visibility callback and prefix (including the hero). It compares every
         // bit of every quad, so ordering and float reassociation cannot slip by.
         DrawList expected;expandRoomGe(list,expected);
-        appendRoom(expected,room,camera,seconds,p%2==0,p<2,alpha,context,split,afterSplit,particles);
+        static const RoomIndex* tintIndex=nullptr;tintIndex=this;
+        appendRoom(expected,room,camera,seconds,p%2==0,p<2,alpha,context,split,afterSplit,particles,0,nullptr,nullptr,
+                   nullptr,nullptr,[](unsigned owner,void*){return tintIndex->tintOf(owner);});
 #endif
         if(worldGeometry){
             appendRoomGe(geScene.scratch,passes[p].ge,room,camera,seconds,candidates,selection,

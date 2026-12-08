@@ -464,7 +464,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
                 float (*visibility)(unsigned,void*),void* context,const hk3ds::RoomSortBoundary* split,bool afterSplit,
                 const hk3ds::RoomVisualBank* particles,unsigned particleSprite,const std::vector<RoomDrawRef>* selected,
                 const RoomSelection* selection,const hk3ds::RoomDrawRange* particleRange,
-                const std::vector<unsigned>* particleKeep) {
+                const std::vector<unsigned>* particleKeep,std::uint32_t (*tintOf)(unsigned,void*)) {
     // room_renderer.cpp:481-526: exported layer/order/depth order, pass split and owner alpha.
     if(selection&&(!selected||!selection->alpha||selection->first>selection->last||selection->last>selected->size()))
         throw std::invalid_argument("Invalid prepared room selection");
@@ -502,11 +502,17 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     };
     // Cached records project straight into the list's last slot: one Quad copy instead of two
     // (PSP-1000 perf 2026-11-28: projection 1.95 ms for ~190 quads). Same values, same order.
-    const auto emitCached=[&](const RoomQuadCache& cached,const hk3ds::RoomDraw& d,float alpha){
+    // Owner tint, read beside the owner alpha (particles are not room-FSM objects).
+    const auto tintFor=[&](bool particle,const RoomDrawRef& ref,const hk3ds::RoomDraw& d)->std::uint32_t{
+        if(particle)return 0xffffffu;
+        if(selection)return selection->tint?selection->tint->at(ref.owner):0xffffffu;
+        return tintOf?tintOf(d.owner,context):0xffffffu;
+    };
+    const auto emitCached=[&](const RoomQuadCache& cached,const hk3ds::RoomDraw& d,float alpha,std::uint32_t tint){
         list.quads.emplace_back();
         auto& q=list.quads.back();
         if(!projectRoomQuad(cached,camera,focal,q)){list.quads.pop_back();return;}
-        applyRoomAmbient(list,q,d.owner);q.rgba[3]*=alpha;
+        applyRoomAmbient(list,q,d.owner);q.rgba[3]*=alpha;applyRoomTint(q,tint);
         if(!haveGroup||layer!=d.values[11]||depth!=d.values[6]){
             groupFirst=list.quads.size()-1;layer=d.values[11];depth=d.values[6];haveGroup=true;
         }
@@ -517,7 +523,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
 #ifdef HKPSP_RENDER_PROBE
     // Split the coarse filter and projection phases without per-record clocks.
     // Pointers stay valid until this append returns; scratch retains its capacity.
-    struct Candidate {const hk3ds::RoomDraw* draw;hk3ds::RoomSpriteClip clip;const hk3ds::SpriteFrame* sprite;float alpha;const RoomQuadCache* cached;};
+    struct Candidate {const hk3ds::RoomDraw* draw;hk3ds::RoomSpriteClip clip;const hk3ds::SpriteFrame* sprite;float alpha;const RoomQuadCache* cached;std::uint32_t tint;};
     static std::vector<Candidate> filtered;
     filtered.clear();
     HKPSP_PHASE(Filter,
@@ -536,11 +542,12 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
                    hk3ds::roomDrawBefore(d,split->layer,split->order,split->depth)==afterSplit){HKPSP_PROFILE(++perf::current[perf::RejectSplit];)return;}
                 const float alpha=particle?1:selection?selection->alpha->at(ref.owner):visibility?visibility(d.owner,context):1;
                 if(alpha<=0){HKPSP_PROFILE(++perf::current[perf::RejectAlpha];)return;}
-                if(ref.cached){filtered.push_back({&source,{},nullptr,alpha,ref.cached});return;}
+                const auto tint=tintFor(particle,ref,d);
+                if(ref.cached){filtered.push_back({&source,{},nullptr,alpha,ref.cached,tint});return;}
                 roomSprites(list,bank,d.sprite+(particle?particleSprite:0),[&](const auto& sprite){
                 hk3ds::RoomSpriteClip clip{sprite};
                 if(!pspRoomClip(sprite,d,background,clip,bank.blurSplitDepth)){HKPSP_PROFILE(++perf::current[perf::RejectClip];)return;}
-                filtered.push_back({&source,clip,&sprite,alpha,nullptr});
+                filtered.push_back({&source,clip,&sprite,alpha,nullptr,tint});
                 });
             };
             if(cpu::config().c1)admit(source);
@@ -551,7 +558,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
         for(const auto& c:filtered){
             HKPSP_PROFILE(if(!roomGeOwnerOpaque(c.alpha))++perf::current[perf::RoomAlphaFallback];)
             if(c.cached){
-                HKPSP_PROFILE(const auto before=list.quads.size();)emitCached(*c.cached,*c.draw,c.alpha);
+                HKPSP_PROFILE(const auto before=list.quads.size();)emitCached(*c.cached,*c.draw,c.alpha,c.tint);
                 HKPSP_PROFILE(if(list.quads.size()!=before)++perf::current[perf::RoomQuads];)
                 continue;
             }
@@ -562,7 +569,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
                 q.u0=sprite.x+clip.left*sprite.width;q.u1=sprite.x+clip.right*sprite.width;
                 q.v0=sprite.y+clip.top*sprite.height;q.v1=sprite.y+clip.bottom*sprite.height;}
             applyRoomAmbient(list,q,c.draw->owner);
-            q.rgba[3]*=c.alpha;emit(q,*c.draw);
+            q.rgba[3]*=c.alpha;applyRoomTint(q,c.tint);emit(q,*c.draw);
         }
     );
 #else
@@ -580,14 +587,15 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
            hk3ds::roomDrawBefore(d,split->layer,split->order,split->depth)==afterSplit)continue;
         const float alpha=particle?1:selection?selection->alpha->at(ref.owner):visibility?visibility(d.owner,context):1;
         if(alpha<=0)continue;
-        if(ref.cached){emitCached(*ref.cached,d,alpha);continue;}
+        const auto tint=tintFor(particle,ref,d);
+        if(ref.cached){emitCached(*ref.cached,d,alpha,tint);continue;}
         roomSprites(list,bank,d.sprite+(particle?particleSprite:0),[&](const auto& sprite){hk3ds::RoomSpriteClip clip{sprite};
         if(!pspRoomClip(sprite,d,background,clip,bank.blurSplitDepth))return;
         Quad q;if(roomQuad(clip.sprite,d,camera,seconds,q)){
             if(clip.homogeneousClip)throw std::runtime_error("Diagonal split-plane clipping is unsupported");
             q.u0=sprite.x+clip.left*sprite.width;q.u1=sprite.x+clip.right*sprite.width;
             q.v0=sprite.y+clip.top*sprite.height;q.v1=sprite.y+clip.bottom*sprite.height;
-            q.rgba[3]*=alpha;
+            q.rgba[3]*=alpha;applyRoomTint(q,tint);
             applyRoomAmbient(list,q,d.owner);
             emit(q,d);
         }

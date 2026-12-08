@@ -2614,7 +2614,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
     if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
     roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;
-    roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmGovernedBits_.clear();
+    roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
     fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
     if(scene.roomFsms.empty()){roomFsms.clear();return true;}
@@ -2750,6 +2750,14 @@ void TutorialSession::applyRoomFsmObjects()
             const auto id=objs[i].owner;
             if(id>=roomFsmFade_.size())roomFsmFade_.resize(id+1,1.f);
             roomFsmFade_[id]=a;roomFsmFaded_.push_back(id);
+        }
+        // Colour tint: the object's own sprite / material colour (not its children's), objects() sorted by owner.
+        roomFsmTinted_.clear();
+        const auto byte=[](float v){return std::uint32_t(std::lround(std::clamp(v,0.f,1.f)*255.f));};
+        for(const auto& o:objs){
+            if(!o.renderer||o.owner>=(1u<<16)||(o.red==1&&o.green==1&&o.blue==1))continue;
+            const std::uint32_t t=byte(o.red)|byte(o.green)<<8|byte(o.blue)<<16;
+            if(t!=0xffffffu)roomFsmTinted_.push_back({o.owner,t});
         }
     }
     if(!terrain_)return;
@@ -3506,7 +3514,8 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     enum Source : unsigned {
         CityToll, ShamanPillar, MantisGates, RouteTolls, Activation, Monomon, SceneWalls, ArchiveShortcut, RoomMasks, TerrainLevers,
         AbilityPickup, Waterways, SceneEnemies, Collectibles, WorldQuests, Collapse, Floor, ContactEffects, Stalactites, Ambient,
-        RoomBreakables, HealthCocoon, Plants, Decor, Secrets, Remasks, Reveals, Doors, DoorFade, DreamPlatforms, RoomFsmAlpha
+        RoomBreakables, HealthCocoon, Plants, Decor, Secrets, Remasks, Reveals, Doors, DoorFade, DreamPlatforms, RoomFsmAlpha,
+        RoomFsmTint
     };
     output.clear();
     // Capture controller outputs once per affected owner, rather than re-walking
@@ -3532,6 +3541,8 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     for(std::size_t owner=0;owner<roomFsmAlphaBits_.size();++owner)
         if(roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(unsigned(owner)))add(RoomFsmAlpha,unsigned(owner),o->active?o->alpha:0.f);
     for(const auto owner:roomFsmFaded_)add(RoomFsmAlpha,owner,roomFsmFade_[owner],1);
+    // The tint is an input too (its bits as the value), so a colour change resets the owner's cached draw colour.
+    for(const auto& t:roomFsmTinted_){float v;std::memcpy(&v,&t.second,4);add(RoomFsmTint,t.first,v,0,true);}
     roomMasks.visitAlphaOwners([&](unsigned owner){add(RoomMasks,owner,roomMasks.alpha(owner));});
     if(sceneActive_&&terrain_)for(const auto& lever:terrain_->levers)add(TerrainLevers,lever.gate,terrain_->leverAlpha(lever.gate));
     abilityPickup.visitHiddenOwners([&](unsigned owner){add(AbilityPickup,owner,0);});
@@ -3596,6 +3607,11 @@ float TutorialSession::visualAlpha(unsigned owner) const
     if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=std::clamp(o->alpha,0.f,1.f);
     if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
     return a>0?a*visualAlphaFilters(owner):0.f;
+}
+std::uint32_t TutorialSession::visualTint(unsigned owner) const
+{
+    const auto it=std::lower_bound(roomFsmTinted_.begin(),roomFsmTinted_.end(),owner,[](const auto& t,unsigned key){return t.first<key;});
+    return it!=roomFsmTinted_.end()&&it->first==owner?it->second:0xffffffu;
 }
 bool TutorialSession::visualActivated(unsigned owner) const
 {

@@ -169,6 +169,8 @@ public:
         float initialX = 0, initialY = 0;  // serialized position the room art was baked at
         // Material alpha an FSM faded (iTweenFadeTo: Secret Mask, Remasker); the game may draw the object with it.
         float alpha = 1;
+        // Colour r, g, b a colour action set (Tk2dSpriteSetColor, SetMaterialColor); white as exported. Drawn as a tint.
+        float red = 1, green = 1, blue = 1;
         // WaveEffectControl (flag 64): accelStart, and the running wave's timer (-1: not running) and accel.
         float waveAccelStart = 0, waveTimer = -1, waveAccel = 0;
         // DamageHero.damageDealt an FSM set (SetDamageHeroAmount); -1: the serialized amount.
@@ -590,12 +592,18 @@ public:
             if (k < 1) { tweens_.push_back(w); continue; }
             if (same && !w.detached) w.slot->fsm.finishAction(w.finish);
         }
-        // EaseColor (linear, easeType 21 in the temple; other curves taken as linear): alpha of a colour variable.
+        // EaseColor (linear, easeType 21 in the temple; other curves taken as linear) and ColorInterpolate (decompiled:
+        // n colours over time, Color.Lerp between the two around (n - 1) t / time): r, g, b, a of a colour variable.
         auto& easing = colorEaseScratch_; easing.clear(); easing.swap(colorEases_);
         for (auto& c : easing) {
             if (c.gen != c.slot->fsm.generation()) continue;
             c.t += dt; const float k = c.time > 0 && c.t < c.time ? c.t / c.time : 1;
-            setColor(c.var, c.from + (c.to - c.from) * k);
+            Rgba x = lerp(c.from, c.to, k);
+            if (c.count > 2 && k < 1) {
+                const float u = float(c.count - 1) * k; const unsigned i = unsigned(u);
+                x = lerp(colorOf(c.slot->fsm, c.list.at(i), {}), colorOf(c.slot->fsm, c.list.at(i + 1 < c.count ? i + 1 : i), {}), u - float(i));
+            }
+            writeColor(c.slot->fsm, c.var, x);
             if (k < 1) colorEases_.push_back(c);
             else c.slot->fsm.finishAction(c.finish);
         }
@@ -641,7 +649,7 @@ public:
             particles_.update(dt);
         }
         // SetMaterialColor everyFrame on the HUD Blanker follows its colour variable while that state runs.
-        if (blankerVar_ >= 0) { if (blankerSlot_ && blankerGen_ == blankerSlot_->fsm.generation()) blanker_ = color(blankerVar_, blanker_); else blankerVar_ = -1; }
+        if (blankerVar_ >= 0) { if (blankerSlot_ && blankerGen_ == blankerSlot_->fsm.generation()) blanker_ = readColor(blankerSlot_->fsm, blankerVar_, {1, 1, 1, blanker_}).a; else blankerVar_ = -1; }
         // WaveEffectControl (decompiled): OnEnable timer 0, accel = accelStart; Update timer += dt * accel, alpha =
         // 1 - timer; FixedUpdate accel *= .95 (min .5); timer > 1 -> SetActive(false) (doNotRecycle). The PSP draws
         // the baked wave at full alpha until then (the growth and fade are not drawn).
@@ -1986,11 +1994,34 @@ private:
             f.store(p.get("greaterThanBool"), a > b ? 1.f : 0.f);
             return true;
         }
-        // Tk2dSpriteGetColor (decompiled): color = the sprite's colour. Colour variables carry their alpha here (see
-        // GetColorRGBA); the sprite's alpha is the object's material alpha.
+        // Tk2dSpriteGetColor (decompiled): color = the sprite's colour, here the object's drawn colour (opaque white for an
+        // object no colour action has set).
         if (!std::strcmp(type, "Tk2dSpriteGetColor")) {
-            const auto v = p.get("color");
-            if (v.tag() == 7) { const Object* o = find(obj("gameObject")); setColor(v.get("var").stringId(), o ? o->alpha : 1.f); }
+            const Object* o = find(obj("gameObject"));
+            storeColor(f, p.get("color"), o ? drawnColor(*o) : Rgba{});
+            return true;
+        }
+        // GetMaterialColor (decompiled): color = the renderer material's named colour (_Color); nothing when color is
+        // None. Only a room-table object has a renderer here.
+        if (!std::strcmp(type, "GetMaterialColor")) {
+            if (const Object* o = find(obj("gameObject"))) storeColor(f, p.get("color"), drawnColor(*o));
+            return true;
+        }
+        // SetColorValue (decompiled): colorVariable = color; everyFrame repeats it.
+        if (!std::strcmp(type, "SetColorValue")) {
+            const auto v = p.get("colorVariable");
+            storeColor(f, v, colorOf(f, p.get("color"), colorOf(f, v, {})));
+            return true;
+        }
+        // SetColorRGBA (decompiled): colorVariable with each of red / green / blue / alpha that is not None; everyFrame.
+        if (!std::strcmp(type, "SetColorRGBA")) {
+            const auto v = p.get("colorVariable");
+            Rgba x = colorOf(f, v, {});
+            if (given(p.get("red"))) x.r = f.num(p.get("red"));
+            if (given(p.get("green"))) x.g = f.num(p.get("green"));
+            if (given(p.get("blue"))) x.b = f.num(p.get("blue"));
+            if (given(p.get("alpha"))) x.a = f.num(p.get("alpha"));
+            storeColor(f, v, x);
             return true;
         }
         // GGCheckIfBossScene (decompiled): BossSceneController.IsBossScene picks bossSceneEvent, else regularSceneEvent.
@@ -2025,12 +2056,16 @@ private:
             if (auto* v = f.ref(p.get("storeResult"))) if (random01() >= .5f && v->type == 'f') v->f = -v->f;
             return true;
         }
-        // SetFsmColor (decompiled): another FSM's colour variable = setValue. Colour variables carry their alpha here,
-        // kept by variable name (Deepnest_Spider_Town Control -> MainCamera CameraFade "Fade Colour").
+        // SetFsmColor (decompiled): the colour variableName of the FSM fsmName on gameObject = setValue. An FSM outside
+        // the room table (Deepnest_Spider_Town Control -> MainCamera CameraFade "Fade Colour") keeps it by variable name.
         if (!std::strcmp(type, "SetFsmColor")) {
-            const char* name = f.text(p.get("variableName")); const auto v = p.get("setValue");
+            const char* name = f.text(p.get("variableName"));
             const int id = name ? table_->find(name) : -1;
-            if (id >= 0 && v.at(3).valid()) setColor(id, float(v.at(3).number()));
+            if (id < 0) return true;
+            const Rgba x = colorOf(f, p.get("setValue"), {});
+            if (FsmInstance* target = fsm(obj("gameObject"), f.text(p.get("fsmName")))) {
+                if (FsmInstance::Var* var = target->variableById(id); var && var->type == 'c') writeVar(*var, x);
+            } else setColor(id, x);
             return true;
         }
         // GameObjectCompareTag (decompiled): gameObject.CompareTag(tag), stored and trueEvent / falseEvent. Only the hero
@@ -2186,17 +2221,15 @@ private:
         if (!std::strcmp(type, "SetSpriteRenderer") && obj("gameObject") == hudBlanker) { blankerOn_ = f.flag(p.get("active")); return true; }
         if (!std::strcmp(type, "SetMaterialColor") && obj("gameObject") == hudBlanker) {
             const auto c = p.get("color");
-            if (c.tag() == 7) { blankerVar_ = c.get("var").stringId(); blanker_ = color(blankerVar_, 1);
-                if (f.flag(p.get("everyFrame"))) { blankerSlot_ = &s; blankerGen_ = s.fsm.generation(); } else blankerVar_ = -1; }
-            else { blankerVar_ = -1; blanker_ = c.at(3).valid() ? float(c.at(3).number()) : 1.f; }
+            blanker_ = colorOf(f, c, {}).a; blankerVar_ = -1;
+            if (c.tag() == 7 && f.flag(p.get("everyFrame"))) { blankerVar_ = c.get("var").stringId(); blankerSlot_ = &s; blankerGen_ = s.fsm.generation(); }
             return true;
         }
         // SetMaterialColor on a room object: its material alpha (white_light "fade and destroy" follows Colour).
         if (!std::strcmp(type, "SetMaterialColor")) {
             if (auto* o = find(obj("gameObject"))) {
                 const auto c = p.get("color");
-                const float a = c.tag() == 7 ? color(c.get("var").stringId(), o->alpha) : c.at(3).valid() ? float(c.at(3).number()) : 1.f;
-                if (a != o->alpha) { o->alpha = a; o->changed = true; ++revision_; }
+                paint(*o, colorOf(f, c, drawnColor(*o)));
                 return true;
             }
         }
@@ -2205,6 +2238,13 @@ private:
         // updateSpriteColor is a private method of the action, not of any component (Assembly-CSharp defines it only
         // there), so nothing receives it: the sprite colour never changes and the action never finishes. [no-op port]
         if (!std::strcmp(type, "Tk2dSpriteTweenColor")) return false;
+        // Tk2dSpriteSetColor (decompiled): the sprite's colour = color, only when it differs; everyframe repeats it in
+        // OnUpdate (the generic everyFrame repeat), else Finish. A target without a sprite (not in the room table) only
+        // logs a warning in the original.
+        if (!std::strcmp(type, "Tk2dSpriteSetColor")) {
+            if (auto* o = find(obj("gameObject"))) paint(*o, colorOf(f, p.get("color"), drawnColor(*o)));
+            return true;
+        }
         // SetDamageHeroAmount (HutongGames.PlayMaker.Actions): target's DamageHero.damageDealt = damageDealt, then Finish.
         // Kept on the object; contact damage from room-FSM objects is applied by the game's own hazards for now.
         if (!std::strcmp(type, "SetDamageHeroAmount")) {
@@ -2217,28 +2257,26 @@ private:
             if (name && *name) f.store(p.get("store"), g.axis(name) * (given(p.get("multiplier")) ? f.num(p.get("multiplier")) : 1.f));
             return true;
         }
-        // GetColorRGBA (decompiled): store r, g, b, a of the colour (everyFrame repeats). Colour variables carry only
-        // their alpha here (what EaseColor/SetMaterialColor drive); their r, g, b read 1, white as the ones they fade.
+        // GetColorRGBA (decompiled): store r, g, b, a of the colour (everyFrame repeats).
         if (!std::strcmp(type, "GetColorRGBA")) {
-            const auto c = p.get("color");
-            float rgba[4] = {1, 1, 1, 1};
-            if (c.tag() == 7) rgba[3] = color(c.get("var").stringId(), 1);
-            else for (int i = 0; i < 4; ++i) if (c.at(unsigned(i)).valid()) rgba[i] = float(c.at(unsigned(i)).number());
+            const Rgba x = colorOf(f, p.get("color"), {});
+            const float rgba[4] = {x.r, x.g, x.b, x.a};
             const char* out[4] = {"storeRed", "storeGreen", "storeBlue", "storeAlpha"};
             for (int i = 0; i < 4; ++i) f.store(p.get(out[i]), rgba[i]);
             return true;
         }
-        // ColorInterpolate (decompiled): storeColor runs through colors over time (alpha only, as EaseColor here;
-        // more than two colours are taken first -> last), then finishEvent. One colour: stored, finished.
+        // ColorInterpolate (decompiled): storeColor = colors[0], then it runs through colors over time (Color.Lerp between
+        // neighbours), then colors[n - 1] and finishEvent. One colour: stored, finished.
         if (!std::strcmp(type, "ColorInterpolate")) {
             const auto v = p.get("storeColor"), cs = p.get("colors");
             unsigned n = 0; while (cs.at(n).valid()) ++n;
-            const auto alpha = [&](unsigned i) { const auto a = cs.at(i).at(3); return a.valid() ? float(a.number()) : 1.f; };
-            if (v.tag() != 7 || n < 2) { if (v.tag() == 7 && n) setColor(v.get("var").stringId(), alpha(0)); return true; }
+            if (n) storeColor(f, v, colorOf(f, cs.at(0), {}));
+            if (v.tag() != 7 || n < 2) return true;
             const char* fin = eventName(f, p.get("finishEvent"));
-            colorEases_.push_back({&s, s.fsm.generation(), v.get("var").stringId(), alpha(0), alpha(n - 1),
-                                   f.num(p.get("time")), 0, fin && *fin ? fin : nullptr});
-            setColor(v.get("var").stringId(), alpha(0));
+            ColorEase e{&s, s.fsm.generation(), v.get("var").stringId(), colorOf(f, cs.at(0), {}), colorOf(f, cs.at(n - 1), {}),
+                        f.num(p.get("time")), 0, fin && *fin ? fin : nullptr};
+            e.list = cs; e.count = n;
+            colorEases_.push_back(e);
             return false;
         }
         // AnyKey (decompiled): sendEvent on any button press while the state runs.
@@ -2331,11 +2369,10 @@ private:
         if (!std::strcmp(type, "EaseColor")) {
             const auto v = p.get("colorVariable");
             if (v.tag() == 7) { // FsmColor packs as [r, g, b, a] (tools/psp/export_gate_fsms.py).
-                const auto a = p.get("fromValue").at(3), b = p.get("toValue").at(3);
                 const char* fin = eventName(f, p.get("finishEvent"));
-                colorEases_.push_back({&s, s.fsm.generation(), v.get("var").stringId(), a.valid() ? float(a.number()) : 1.f,
-                                       b.valid() ? float(b.number()) : 1.f, f.num(p.get("time")), 0, fin && *fin ? fin : nullptr});
-                setColor(v.get("var").stringId(), colorEases_.back().from);
+                colorEases_.push_back({&s, s.fsm.generation(), v.get("var").stringId(), colorOf(f, p.get("fromValue"), {}),
+                                       colorOf(f, p.get("toValue"), {}), f.num(p.get("time")), 0, fin && *fin ? fin : nullptr});
+                storeColor(f, v, colorEases_.back().from);
                 // EaseFsmAction runs until the ease ends (white_light "fade and destroy": FINISHED -> DestroySelf).
                 return false; }
             return true;
@@ -3325,10 +3362,8 @@ private:
             !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioStop") || !std::strcmp(type, "AudioPlaySimple") ||
             !std::strcmp(type, "SetAudioPitch") ||
             // Colours, text meshes, audio variants, rumble and jitter: drawn or heard, never read back by logic.
-            !std::strcmp(type, "SetColorValue") || !std::strcmp(type, "Tk2dSpriteSetColor") ||
-            // SetColorRGBA (a Color variable), Tk2dSpriteSetId (the drawn sprite) and ShowGodfinderIcon (HUD icon;
-            // unlockedBossScenes is Godhome-only): decompiled, drawn only.
-            !std::strcmp(type, "SetColorRGBA") ||
+            // Tk2dSpriteSetId (the drawn sprite) and ShowGodfinderIcon (HUD icon; unlockedBossScenes is Godhome-only):
+            // decompiled, drawn only.
             !std::strcmp(type, "Tk2dSpriteSetId") || !std::strcmp(type, "ShowGodfinderIcon") ||
             // ProjectileSquash (localScale from the body's speed), SetTrailRenderer (trail width/time): decompiled, drawn only.
             !std::strcmp(type, "ProjectileSquash") || !std::strcmp(type, "SetTrailRenderer") ||
@@ -3354,7 +3389,7 @@ private:
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "BoxColliderOffset") ||
             !std::strcmp(type, "GetVelocity2d") ||
-            !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
+            !std::strcmp(type, "GetPlayerDataString") ||
             !std::strcmp(type, "iTweenScaleBy"))
             return true;
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
@@ -3418,7 +3453,11 @@ private:
     std::vector<Spawn> spawns_;
     // Colour variables by name (alpha only; what the HUD Blanker reads) and the EaseColor actions driving them.
     // finish: the action's finishEvent (EaseFsmAction sends it, then Finish()); nullptr for none.
-    struct ColorEase { Slot* slot; unsigned gen; int var; float from, to, time, t; const char* finish = nullptr; };
+    // A colour: r, g, b, a (Unity Color; opaque white is a sprite's colour before any action).
+    struct Rgba { float r = 1, g = 1, b = 1, a = 1; };
+    // list / count: ColorInterpolate's colours when more than two (else the ease runs from -> to).
+    struct ColorEase { Slot* slot; unsigned gen; int var; Rgba from, to; float time, t; const char* finish = nullptr;
+                       FsmTable::Value list{}; unsigned count = 0; };
     struct FloatEase { Slot* slot; unsigned gen; FsmTable::Value var; float from = 0, to = 0, time = 0, speed = 1, delay = 0,
                        run = 0, result = 0; int ease = 21; const char* finish = nullptr;
                        bool hasVar = false, hasSpeed = false, reverse = false, start = true, running = false, finished = false,
@@ -3670,10 +3709,41 @@ private:
     std::vector<InState> inState_;  // PlayParticleEmitterInState
     EnemyParticles particles_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
-    std::vector<std::pair<int, float>> colors_;
+    // Colour variables of FSMs outside the room table (SetFsmColor to MainCamera CameraFade), by variable name.
+    std::vector<std::pair<int, Rgba>> colors_;
     float blanker_ = 0; bool blankerOn_ = false; int blankerVar_ = -1; Slot* blankerSlot_ = nullptr; unsigned blankerGen_ = 0;
-    float color(int var, float fallback) const { for (const auto& c : colors_) if (c.first == var) return c.second; return fallback; }
-    void setColor(int var, float a) { for (auto& c : colors_) if (c.first == var) { c.second = a; return; } colors_.push_back({var, a}); }
+    void setColor(int var, Rgba x) { for (auto& c : colors_) if (c.first == var) { c.second = x; return; } colors_.push_back({var, x}); }
+    static Rgba lerp(Rgba a, Rgba b, float k) { return {a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, a.a + (b.a - a.a) * k}; }
+    static void writeVar(FsmInstance::Var& v, Rgba x) { v.f = x.r; v.y = x.g; v.z = x.b; v.w = x.a; }
+    // A literal FsmColor [r, g, b, a]; missing channels keep the fallback's.
+    static Rgba literal(FsmTable::Value c, Rgba fallback) {
+        float* ch[4] = {&fallback.r, &fallback.g, &fallback.b, &fallback.a};
+        for (unsigned i = 0; i < 4; ++i) if (c.at(i).valid()) *ch[i] = float(c.at(i).number());
+        return fallback;
+    }
+    // A colour variable of this FSM by name id; one the FSM does not declare falls back to the by-name store.
+    Rgba readColor(FsmInstance& f, int var, Rgba fallback) {
+        if (const auto* v = f.variableById(var); v && v->type == 'c') return {v->f, v->y, v->z, v->w};
+        for (const auto& c : colors_) if (c.first == var) return c.second;
+        return fallback;
+    }
+    void writeColor(FsmInstance& f, int var, Rgba x) {
+        if (auto* v = f.variableById(var); v && v->type == 'c') writeVar(*v, x); else if (var >= 0) setColor(var, x);
+    }
+    // An FsmColor parameter: a variable ({"var"}), None ({"none"}: the fallback) or a literal [r, g, b, a].
+    Rgba colorOf(FsmInstance& f, FsmTable::Value c, Rgba fallback) {
+        if (c.tag() == 7) { const int id = c.get("var").stringId(); return id >= 0 ? readColor(f, id, fallback) : fallback; }
+        return c.tag() == 6 ? literal(c, fallback) : fallback;
+    }
+    void storeColor(FsmInstance& f, FsmTable::Value c, Rgba x) {
+        if (c.tag() == 7) { const int id = c.get("var").stringId(); if (id >= 0) writeColor(f, id, x); }
+    }
+    // The colour an object is drawn with (its sprite / material colour).
+    static Rgba drawnColor(const Object& o) { return {o.red, o.green, o.blue, o.alpha}; }
+    void paint(Object& o, Rgba x) {
+        if (x.r == o.red && x.g == o.green && x.b == o.blue && x.a == o.alpha) return;
+        o.red = x.r; o.green = x.g; o.blue = x.b; o.alpha = x.a; o.changed = true; ++revision_;
+    }
     static constexpr float fixedStep = .02f;  // Time.fixedDeltaTime
     float fixed_ = 0;
     std::vector<Motor> motors_, motorScratch_;

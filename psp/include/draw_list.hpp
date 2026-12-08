@@ -176,7 +176,14 @@ struct RoomSelection {
     std::size_t first=0,last=0;
     const std::vector<float>* alpha=nullptr;
     bool splitSelected=false;
+    // Dense owner tint (0x00BBGGRR, white 0xFFFFFF), beside alpha; null: every owner white.
+    const std::vector<std::uint32_t>* tint=nullptr;
 };
+// Room-FSM colour tint on a room quad's vertex colour; white leaves the quad bit-identical.
+inline void applyRoomTint(Quad& q,std::uint32_t tint){
+    if(tint==0xffffffu)return;
+    q.rgba[0]*=float(tint&0xff)/255.f;q.rgba[1]*=float(tint>>8&0xff)/255.f;q.rgba[2]*=float(tint>>16&0xff)/255.f;
+}
 void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 camera,
                 float seconds,bool behindHero,bool background,
                 float (*visibility)(unsigned,void*)=nullptr,void* context=nullptr,
@@ -185,7 +192,9 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
                 const std::vector<RoomDrawRef>* selected=nullptr,const RoomSelection* selection=nullptr,
                 const hk3ds::RoomDrawRange* particleRange=nullptr,
                 // Sorted particle indices this pass may admit; others are skipped without a test.
-                const std::vector<unsigned>* particleKeep=nullptr);
+                const std::vector<unsigned>* particleKeep=nullptr,
+                // Owner tint for the scan path (without a selection); null: white.
+                std::uint32_t (*tintOf)(unsigned,void*)=nullptr);
 void appendHero(DrawList& list,const hk3ds::AnimationBank& bank,
                 const hk3ds::AnimationPlayer& player,hk3ds::Vec2 position,
                 hk3ds::Vec2 camera,bool facingRight,unsigned firstPage,bool presentation,float flash=0);

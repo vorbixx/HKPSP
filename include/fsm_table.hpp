@@ -186,7 +186,8 @@ struct FsmHost {
 // actions on objects, the hero, dialogue and input go to the host.
 class FsmInstance {
 public:
-    struct Var { std::uint16_t name; char type; std::int32_t i; float f; float y = 0, z = 0; };  // vector3 ('3'): x in f
+    // vector3 ('3'): x in f; colour ('c'): r, g, b, a in f, y, z, w.
+    struct Var { std::uint16_t name; char type; std::int32_t i; float f; float y = 0, z = 0, w = 0; };
     static constexpr int pending = -2;
 
     FsmInstance(const FsmTable& table, unsigned fsm, FsmHost& host) : t_(table), f_(table.fsm(fsm)), host_(host) { reset(); }
@@ -336,6 +337,10 @@ private:
             else if (!std::strcmp(type, "float")) { x.type = 'f'; x.f = value.number(); }
             else if (!std::strcmp(type, "string")) { x.type = 's'; x.i = value.stringId(); }
             else if (!std::strcmp(type, "vector3") || !std::strcmp(type, "vector2")) { x.type = '3'; literalVec(value, x.f, x.y, x.z); }
+            else if (!std::strcmp(type, "color")) {  // exported as {r, g, b, a} (tools/psp/export_gate_fsms.py)
+                x.type = 'c'; x.f = value.get("r").number(); x.y = value.get("g").number(); x.z = value.get("b").number();
+                x.w = value.get("a").number();
+            }
             else if (!std::strcmp(type, "gameobject") || !std::strcmp(type, "object")) {
                 // A default {"go": path id} names a room object (Vengeful Spirit's "Fireball Getter", 2548); without it
                 // the spell pickup activated nothing and the hero stayed frozen (PSP 2026-11-29).

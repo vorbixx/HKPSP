@@ -215,6 +215,9 @@ public:
     Vec2 cameraRenderPosition() const {return testFrameCaptureActive_?flow.camera:flow.renderCamera(accumulator_);}
     bool visible(unsigned owner) const;
     float visualAlpha(unsigned owner) const;
+    // Colour r, g, b a room FSM gave the object (Tk2dSpriteSetColor, SetMaterialColor), packed 0x00BBGGRR; white
+    // (0xFFFFFF) for every other owner. The room draw multiplies it into the vertex colour.
+    std::uint32_t visualTint(unsigned owner) const;
     float visualAlphaFilters(unsigned owner) const;
     // The port layer that hides or dims an owner (test dumps: which hand-made system disagrees with a room FSM).
     const char* visualAlphaLayer(unsigned owner) const;
@@ -514,6 +517,8 @@ private:
     // refreshed when an FSM changes an object. Owners below 1 are listed so they reset and feed the alpha cache.
     std::vector<float> roomFsmFade_;
     std::vector<unsigned> roomFsmFaded_;
+    // Room-FSM objects with a renderer whose colour is not white, sorted by owner, with the packed tint.
+    std::vector<std::pair<unsigned,std::uint32_t>> roomFsmTinted_;
     // Objects a room FSM governs (an FSM on the object or an ancestor): the port's own secret, remask and reveal fades
     // give way to the FSM (Crossroads_ShamanTemple Secret Mask: its unmasker FSM showed it, a remask rule hid it).
     std::vector<std::uint8_t> roomFsmGovernedBits_;

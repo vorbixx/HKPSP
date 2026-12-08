@@ -20,6 +20,7 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
             throw std::invalid_argument("Invalid prepared GE entry");
         out.entries[i-selection.first]=e;
         if(e==~0u||!roomGeOwnerOpaque(selection.alpha->at(ref.owner))||
+           (selection.tint&&selection.tint->at(ref.owner)!=0xffffffu)||
            (plan.buffers.ordered[e].geometry&roomGeCpuBit))out.exactKeys.push_back(key(room.draws.at(ref.index)));
     }
     // Include even currently transparent/offscreen particles. They may have the
@@ -94,7 +95,9 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
             q.u0=sprite.x+clip.left*sprite.width;q.u1=sprite.x+clip.right*sprite.width;
             q.v0=sprite.y+clip.top*sprite.height;q.v1=sprite.y+clip.bottom*sprite.height;
         }
-        q.rgba[3]*=alpha;emit(d,entry,&q);
+        q.rgba[3]*=alpha;
+        if(!particle&&selection.tint)applyRoomTint(q,selection.tint->at(ref.owner));
+        emit(d,entry,&q);
     }
 }
 }
