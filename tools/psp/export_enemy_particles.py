@@ -1,0 +1,213 @@
+"""Particle emitters on room-table objects that game-run enemy FSMs toggle (HRE1 section of room-objects.bin).
+
+PlayParticleEmitter / StopParticleEmitter / SetParticleEmission / SetParticleEmissionRate act on a child object of an
+enemy (Mossman_Shaker Gas Idle / Gas Antic / Gas Attack, Moss Walker Hide / Shake Grass). Those children are rows of
+the room table already, keyed by their GameObject path id in the level file, so each emitter is read here straight
+from the original level (UnityPy), as tools/psp/archive_particles.py does for the Archives tank, and packed in the
+same HAP1 v5 row the ambient particle runtime reads, plus what the FSM actions need: looping, playOnAwake, duration.
+
+    python -I tools/psp/export_enemy_particles.py <levelN> <owner> ...   (prints what it would export)
+
+Record: u32 owner, u32 texture (index into the room's enemy particle textures), u8 looping, u8 playOnAwake,
+u8 stopAction, u8 pad, f32 duration, then the HAP1 v5 row (tools/convert_ambient_particles.py ROW + v5 tail).
+"""
+import math
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tools/psp'))
+
+HEAD = struct.Struct('<IIBBBBf')
+
+
+def environment():
+    import ability_source as A
+    sys.path.insert(0, str(A.SOURCE / '_private/tools/boss-python'))
+    import UnityPy
+    from watcher_unity import AlignedGenerator
+    from managed_dlls import load_managed
+    src = A.SOURCE / '_private/original/Hollow Knight/hollow_knight_Data'
+    env = UnityPy.Environment(path=str(src))
+    g = AlignedGenerator('6000.0.61f1')
+    load_managed(g, str(src / 'Managed'))
+    env.typetree_generator = g
+    return env, src
+
+
+def emitters(level, owners):
+    """[(owner, system typetree, transform typetree, renderer typetree, material ref)] for owners with a ParticleSystem."""
+    env, src = environment()
+    env.load_file(str(src / level))
+    f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
+    out = []
+    for owner in owners:
+        go = f.objects.get(owner)
+        if not go or go.type.name != 'GameObject':
+            continue
+        parts = {}
+        for c in go.read_typetree()['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if o and o.type.name in ('Transform', 'ParticleSystem', 'ParticleSystemRenderer'):
+                parts[o.type.name] = o.read_typetree()
+        if 'ParticleSystem' not in parts or 'ParticleSystemRenderer' not in parts:
+            continue
+        mats = [m for m in parts['ParticleSystemRenderer'].get('m_Materials', []) if m['m_PathID']]
+        material = None
+        if mats:
+            m = mats[0]
+            material = (f.externals[m['m_FileID'] - 1].path.split('/')[-1] if m['m_FileID'] else level, m['m_PathID'])
+        out.append((owner, parts['ParticleSystem'], parts['Transform'], parts['ParticleSystemRenderer'], material))
+    return out
+
+
+def summary(system):
+    init, emission = system['InitialModule'], system['EmissionModule']
+    on = [k for k, v in system.items() if isinstance(v, dict) and v.get('enabled')]
+    return dict(looping=bool(system.get('looping')), awake=bool(system.get('playOnAwake')),
+                duration=float(system.get('lengthInSec', 0)), max=int(init['maxNumParticles']),
+                life=init['startLifetime'].get('scalar'), rate=emission['rateOverTime'].get('scalar'),
+                bursts=int(emission.get('m_BurstCount', 0)), shape=system['ShapeModule'].get('type'), modules=on)
+
+
+# Record: HEAD, then FLOATS fixed floats, then SAMPLES colour (rgba) and SAMPLES size samples over the lifetime.
+# flags: 1 looping, 2 playOnAwake, 4 world simulation space, 8 emission on, 16 colour over life, 32 size over life,
+# 64 force, 128 clamp velocity, 256 rotation over life, 512 rotation by speed, 1024 velocity over life.
+HEAD = struct.Struct('<IHHBBxxfI')
+FLOATS = 52
+SAMPLES = 16
+DEG = 57.29577951308232
+
+
+def pack(owner, system, transform, texture):
+    """One HRE1 record and the live particle count the emitter can need."""
+    from archive_particles import samples, gradient_samples
+    from convert_ambient_particles import _gradient_samples, _minmax_samples, _range
+    def rng(curve):
+        lo, hi = samples(curve, _range)
+        return (min(lo, hi), max(lo, hi))
+    def on(name):
+        return bool((system.get(name) or {}).get('enabled'))
+    init, emission, shape = system['InitialModule'], system['EmissionModule'], system['ShapeModule']
+    looping, awake = bool(system.get('looping')), bool(system.get('playOnAwake'))
+    duration = float(system.get('lengthInSec', 0))
+    flags = (1 if looping else 0) | (2 if awake else 0) | (4 if int(system.get('moveWithTransform', 0)) == 1 else 0)
+    flags |= (8 if emission.get('enabled') else 0) | (16 if on('ColorModule') else 0) | (32 if on('SizeModule') else 0)
+    flags |= (64 if on('ForceModule') else 0) | (128 if on('ClampVelocityModule') else 0)
+    flags |= (256 if on('RotationModule') else 0) | (512 if on('RotationBySpeedModule') else 0)
+    flags |= (1024 if on('VelocityModule') else 0)
+    rate, life = rng(emission['rateOverTime']), rng(init['startLifetime'])
+    bursts = []
+    for b in (emission.get('m_Bursts') or [])[:2]:
+        bursts.append((float(b.get('time', 0)), rng(b['countCurve'])[1] if 'countCurve' in b else float(b.get('maxCount', 0))))
+    start = init['startColor']
+    cmax = [float(start['maxColor'][c]) for c in 'rgba']
+    cmin = [float(start['minColor'][c]) for c in 'rgba'] if start.get('minMaxState') == 2 else cmax
+    lp = transform['m_LocalPosition']
+    scale = shape.get('m_Scale') or {'x': 1, 'y': 1, 'z': 1}
+    vel = system.get('VelocityModule') or {}
+    force = system.get('ForceModule') or {}
+    clamp = system.get('ClampVelocityModule') or {}
+    rot = system.get('RotationModule') or {}
+    rbs = system.get('RotationBySpeedModule') or {}
+    zero = (0.0, 0.0)
+    floats = [*rate, *life, *rng(init['startSpeed']), *rng(init['startSize']),
+              *(v * DEG for v in rng(init['startRotation'])), *rng(init['gravityModifier']), *cmin, *cmax,
+              float((shape.get('radius') or {}).get('value', shape.get('radius', 0)) if isinstance(shape.get('radius'), dict) else shape.get('radius', 0)),
+              float(shape.get('angle', 0)), abs(float(scale['x'])) * .5, abs(float(scale['y'])) * .5,
+              float(lp['x']), float(lp['y']),
+              *(rng(vel['x']) if on('VelocityModule') else zero), *(rng(vel['y']) if on('VelocityModule') else zero),
+              *(rng(force['x']) if on('ForceModule') else zero), *(rng(force['y']) if on('ForceModule') else zero),
+              rng(clamp['magnitude'])[1] if on('ClampVelocityModule') else 0.0, float(clamp.get('dampen', 0)),
+              *((v * DEG for v in rng(rot['curve'])) if on('RotationModule') else zero),
+              *((v * DEG for v in rng(rbs['curve'])) if on('RotationBySpeedModule') else zero),
+              *((float(rbs['range']['x']), float(rbs['range']['y'])) if on('RotationBySpeedModule') else zero),
+              *(v for b in bursts + [(0.0, 0.0)] * (2 - len(bursts)) for v in b)]
+    floats += [0.0] * (FLOATS - len(floats))
+    assert len(floats) == FLOATS, len(floats)
+    colors = (gradient_samples(system['ColorModule']['gradient']['maxGradient'], _gradient_samples)
+              if on('ColorModule') else [(1.0, 1.0, 1.0, 1.0)] * SAMPLES)
+    sizes = samples(system['SizeModule']['curve'], _minmax_samples) if on('SizeModule') else [1.0] * SAMPLES
+    # Live particles: a looping emitter keeps rate x longest life; a one-shot emits for its duration (+ bursts).
+    emitted = rate[1] * (life[1] if looping else min(duration, life[1]) if duration > 0 else 0)
+    need = min(int(init['maxNumParticles']), math.ceil(emitted + sum(c for _, c in bursts)) + 1)
+    rec = HEAD.pack(owner, texture, flags, int(shape.get('type', 0)), len(bursts), duration, need)
+    rec += struct.pack(f'<{FLOATS}f', *floats)
+    rec += struct.pack(f'<{SAMPLES * 4}f', *(v for c in colors for v in c))
+    rec += struct.pack(f'<{SAMPLES}f', *sizes)
+    return rec, need
+
+
+def textures(mats):
+    """RGBA images of each material's _MainTex, in texture index order (appended to the room atlas as sprites, as
+    tools/psp/transcode_room.py does for the Archives particles)."""
+    env, src = environment()
+    out = []
+    for asset, pid in mats:
+        env.load_file(str(src / asset))
+        a = next(x for x in env.files.values() if getattr(x, 'name', '') == asset)
+        m = a.objects[pid].read_typetree()
+        tex = dict(m['m_SavedProperties']['m_TexEnvs'])['_MainTex']['m_Texture']
+        if tex['m_FileID']:
+            name = a.externals[tex['m_FileID'] - 1].path.split('/')[-1]
+            env.load_file(str(src / name)); a = next(x for x in env.files.values() if getattr(x, 'name', '') == name)
+        out.append(a.objects[tex['m_PathID']].read().image.convert('RGBA'))
+    return out
+
+
+def section(level, owners):
+    """(HRE1 bytes, [(asset, material path id)] in texture index order, total live particles)."""
+    found = emitters(level, owners)
+    mats, recs, total = [], [], 0
+    for owner, system, transform, renderer, material in found:
+        if material not in mats:
+            mats.append(material)
+        rec, need = pack(owner, system, transform, mats.index(material))
+        recs.append(rec); total += need
+    return b'HRE1' + struct.pack('<I', len(recs)) + b''.join(recs), mats, total
+
+
+if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == '--pack':
+    data, mats, total = section(sys.argv[2], [int(x) for x in sys.argv[3:]])
+    print('HRE1', len(data), 'bytes', (len(data) - 8) // (HEAD.size + 4 * (FLOATS + SAMPLES * 5)) , 'records', 'textures', mats, 'live', total)
+    sys.exit(0)
+
+if __name__ == '__main__':
+    level, owners = sys.argv[1], [int(x) for x in sys.argv[2:]]
+    for owner, system, transform, renderer, material in emitters(level, owners):
+        s = summary(system)
+        # Live particles an emitter can hold: rate x longest life, capped by maxNumParticles.
+        need = min(s['max'], math.ceil((s['rate'] or 0) * (s['life'] or 0)) + 1)
+        print(owner, material, s, 'live', need)
+
+
+def bank(images, max_sizes, out, stem):
+    """PSA1 table + pages for the room's particle textures: sprite i = texture i, a unit quad (-.5..+.5), one clip
+    'tex<i>' each, written as out/<stem>.psp.bin and out/page-N.hpt like the scene-enemy banks
+    (transcode_anim_libraries.emit_bank). max_sizes: the largest world size a texture is drawn at, for its density."""
+    import transcode_room as room
+    Image = room.import_pil()
+    ppu = room.room_focal_length(480, 272) / 38.1
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    for stale in out.glob('page-*'):
+        stale.unlink()
+    staging = out / 'source'; staging.mkdir(exist_ok=True)
+    places, count = room.pack([im.size for im in images], page=2048)
+    pages = [Image.new('RGBA', (2048, 2048)) for _ in range(count)]
+    records, factors = [], []
+    for i, (im, (page, x, y)) in enumerate(zip(images, places)):
+        room.paste_padded(pages[page], im, x, y)
+        records.append((page, x, y, im.width, im.height, -.5, -.5, .5, .5))
+        world = max(1e-3, float(max_sizes[i]))
+        factors.append((min(1., world * ppu / im.width), min(1., world * ppu / im.height)))
+    for n, im in enumerate(pages):
+        im.save(staging / f'page-{n}.png')
+    sizes, page_count, stats, sprite_bytes = room.build_pages(Image, staging, 'page-{n}.png', count, records, factors, out)
+    clips = b''.join(struct.pack('<48sf4I', f'tex{i}'.encode(), 1.0, 0, 0, i, 1) for i in range(len(images)))
+    frames = struct.pack(f'<{len(images)}I', *range(len(images)))
+    psp = (b'PSA1' + struct.pack('<6I', 1, 512, page_count, len(images), len(images), len(images)) +
+           sprite_bytes + clips + frames)  # no frame events: the AEV1 tail is empty (animation_library.event_bytes)
+    (out / f'{stem}.psp.bin').write_bytes(psp)
+    return dict(pages=page_count, sprites=len(images), bytes=len(psp), page_stats=stats)

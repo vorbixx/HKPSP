@@ -215,6 +215,33 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
         append(6,0,glob.animation,glob.position,{glob.scale,glob.scale},.004f,0,1,0);
     }
 }
+void EnemyParticleArt::load(Platform& platform,std::vector<Texture>& textures,AnimationPages& pages,
+                            const hk3ds::TutorialSession& g,const char* scene){
+    clear();
+    if(g.roomFsms.enemyParticles().empty())return;
+    const std::string table=std::string("scenes/")+scene+"/enemy-particles.bin";
+    // A room table with emitters but no texture bank (an older staging) draws none instead of failing the room.
+    if(std::FILE* f=std::fopen(platform.path(table).c_str(),"rb"))std::fclose(f);else return;
+    atlas=pages.load(platform,textures,table,std::string("scenes/")+scene+"/enemy-particles");
+    ready=true;
+}
+void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds::TutorialSession& g,hk3ds::Vec2 camera){
+    if(!art.ready)return;
+    const auto& ps=g.roomFsms.enemyParticles();
+    std::array<const hk3ds::Clip*,8> clips{};
+    for(unsigned i=0;i<clips.size();++i){char name[8];std::snprintf(name,sizeof(name),"tex%u",i);clips[i]=art.atlas.bank.find(name);}
+    for(const auto& p:ps.particles()){
+        if(!p.alive)continue;
+        const unsigned texture=ps.emitters()[p.emitter].texture;
+        if(texture>=clips.size()||!clips[texture])continue;
+        float size=0;std::array<float,4> c{};ps.look(p,size,c);
+        hk3ds::AnimationPlayer player;player.play(clips[texture]);
+        ActorPose pose;pose.position={p.x,p.y};pose.scale={size,size};pose.depth=.004f;
+        pose.alpha=std::min(1.f,std::max(0.f,c[3]));pose.rotation=p.angle;
+        pose.tint={std::min(1.f,std::max(0.f,c[0])),std::min(1.f,std::max(0.f,c[1])),std::min(1.f,std::max(0.f,c[2]))};
+        appendActor(list,art.atlas.bank,player,pose,camera,art.atlas.page);
+    }
+}
 void GreenpathArt::clear(hk3ds::GreenpathEncounter& encounter){
     encounter.bind(nullptr,nullptr);
     atlas={};

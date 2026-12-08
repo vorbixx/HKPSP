@@ -586,6 +586,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #endif
     auto actorArt=std::make_unique<ActorArt>();actorArt->load(platform,textures,animationPages);
     SceneEnemyArt sceneEnemyArt;
+    EnemyParticleArt enemyParticleArt;
     GreenpathArt greenpathArt;
     BossArt bossArt;
     UumuuArt uumuuArt;
@@ -813,7 +814,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         glowTexture=std::move(textures.at(lanternGlowPage));
         textures.resize(retainedPages);
         regionTitleArt={};
-        sceneEnemyArt.clear();
+        sceneEnemyArt.clear();enemyParticleArt.clear();
         // Initial room pages precede the stable shared banks. Vacate those slots
         // once; following rooms use the replaceable tail after the shared banks.
         for(unsigned i=0;i<heroPage;++i)textures[i]=Texture{};
@@ -949,6 +950,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             // Archives stayed black after Monomon's dream (and on a save restored at that gate). Fade in here.
             if(dreamArrival||!std::strcmp(gate.entry,"door_dreamReturn"))game.flow.fadeIn();
             sceneEnemyArt.load(platform,textures,animationPages,game.sceneEnemies);
+            enemyParticleArt.load(platform,textures,animationPages,game,gate.scene);
             // main.cpp:1926-1934: the boss bank (False Knight, Gruz Mother) is bound once its encounter is entered.
             bossArt.load(platform,textures,animationPages,game,gate.scene);
             uumuuArt.load(platform,textures,animationPages,game.uumuu);
@@ -1609,7 +1611,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             slyShopArt.append(list,game,camera),
             appendFury(list,*actorArt,game,camera,false),appendCrawlers(list,*actorArt,game,camera,enemySurvey.get()),
             appendShade(list,*actorArt,game,camera),appendBuzzers(list,*actorArt,game,camera,enemySurvey.get()),
-            appendGreenpath(list,greenpathArt,game,camera,enemySurvey.get()),appendSceneEnemies(list,sceneEnemyArt,actorArt->crawler,game,camera,enemySurvey.get()),bossArt.append(list,game,camera),
+            appendGreenpath(list,greenpathArt,game,camera,enemySurvey.get()),appendSceneEnemies(list,sceneEnemyArt,actorArt->crawler,game,camera,enemySurvey.get()),appendEnemyParticles(list,enemyParticleArt,game,camera),bossArt.append(list,game,camera),
             monomonArt.append(list,monomonDraw,camera),uumuuArt.append(list,textCanvas,game.uumuu,game.presentationTime(),camera),
             appendConditional(list,*actorArt,game,camera),appendStagStation(list,stagArt,game,game.presentationTime(),camera)));
         HKPSP_PROFILE(perf::current[perf::SrcActorQuads]=unsigned(list.quads.size())-actorQuadsBefore;

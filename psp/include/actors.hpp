@@ -37,6 +37,15 @@ struct GreenpathArt {
     void load(Platform&,std::vector<Texture>&,AnimationPages&,hk3ds::GreenpathEncounter&,
               const hk3ds::NailBank&,const std::string& metadata,std::uint32_t flags);
 };
+// Enemy particle emitters (room table HRE1, include/enemy_particles.hpp): the room's texture bank
+// scenes/<scene>/enemy-particles.bin (tools/psp/export_enemy_particles.py bank), clip 'tex<i>' = texture i.
+struct EnemyParticleArt {
+    ActorAtlas atlas;
+    bool ready=false;
+    void clear(){atlas=ActorAtlas{};ready=false;}
+    void load(Platform&,std::vector<Texture>&,AnimationPages&,const hk3ds::TutorialSession&,const char* scene);
+};
+void appendEnemyParticles(DrawList&,const EnemyParticleArt&,const hk3ds::TutorialSession&,hk3ds::Vec2 camera);
 void appendGreenpath(DrawList&,const GreenpathArt&,const hk3ds::TutorialSession&,hk3ds::Vec2 camera,std::FILE* survey=nullptr);
 void appendShade(DrawList&,const ActorArt&,const hk3ds::TutorialSession&,hk3ds::Vec2);
 void appendBuzzers(DrawList&,const ActorArt&,const hk3ds::TutorialSession&,hk3ds::Vec2,std::FILE* survey=nullptr);

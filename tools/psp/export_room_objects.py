@@ -478,7 +478,7 @@ def scene_level(vis):
     return next((k for k in vis['source_sha256'] if k.startswith('level')), key).split('-')[0][5:]
 
 
-def pack(objs):
+def pack(objs, emitters=b''):
     data = bytearray(b'HRO2' + struct.pack('<I', len(objs)))
     for o in objs:
         # The world Z angle sits in the flags byte's padding (u16, 1/100 degree), so the record stays 76 bytes.
@@ -492,7 +492,23 @@ def pack(objs):
         for o in bodies:
             inertia, damping, flags = o['body']
             data += struct.pack('<IffB3x', o['owner'], inertia, damping, flags)
+    # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
+    data += emitters
     return bytes(data)
+
+
+def particle_candidates(objs):
+    """Table objects below an object that runs an FSM (flags 2): enemy particle emitters are its children."""
+    parent = {o['owner']: o['parent'] for o in objs}
+    fsm = {o['owner'] for o in objs if o['flags'] & 2}
+    out = []
+    for o in objs:
+        p, seen = o['parent'], set()
+        while p and p not in seen:
+            if p in fsm:
+                out.append(o['owner']); break
+            seen.add(p); p = parent.get(p, 0)
+    return out
 
 
 def main(argv=None):
@@ -501,9 +517,26 @@ def main(argv=None):
     a.add_argument('--fsm-owners', type=Path)
     a.add_argument('--out', type=Path, required=True)
     a.add_argument('--json', type=Path)
+    a.add_argument('--no-particles', action='store_true', help='leave out the HRE1 particle emitter section')
     args = a.parse_args(argv)
     objs = objects(args.scene, fsm_owners(args.fsm_owners))
-    blob = pack(objs)
+    emitters, mats = b'', []
+    candidates = particle_candidates(objs)
+    if candidates and not args.no_particles:
+        import export_enemy_particles
+        vis = json.loads((args.scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
+        section, mats, live = export_enemy_particles.section('level' + scene_level(vis), candidates)
+        if mats:
+            emitters = section
+            print(f'{args.out}: {struct.unpack_from("<I", section, 4)[0]} particle emitters, {live} live particles, '
+                  f'textures {mats}')
+    # Textures the HRE1 records index, in order: the room atlas step appends them as sprites.
+    side = args.out.with_name('room-particle-textures.json')
+    if mats:
+        side.write_text(json.dumps([list(m) for m in mats]), encoding='utf-8')
+    elif side.exists():
+        side.unlink()
+    blob = pack(objs, emitters)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
     if args.json:

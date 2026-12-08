@@ -6,6 +6,7 @@
 // Objects, triggers, prompts, FSM-to-FSM events and FSM variables are handled here for every room; the game supplies
 // the hero, input, PlayerData, dialogue and the item message through RoomFsmGame. Action types this host does not
 // know are listed by unsupported() at run time and by the build audit (tools/psp/export_room_fsms.py).
+#include "enemy_particles.hpp"
 #include "fsm_audio.hpp"
 #include "fsm_table.hpp"
 #include <cmath>
@@ -245,21 +246,34 @@ public:
             const unsigned m = u32(objects, 4);
             const std::size_t end = 8 + record * std::size_t(m);
             if (objects.size() < end) { clear(); return fail("objects size"); }
-            // Optional 'HRB1' section after the records (tools/psp/export_room_objects.py body_record): one Rigidbody2D
-            // per listed object, the rotation state AddTorque2d / SetAngularVelocity2d act on.
-            bodiesInit_.clear();
-            if (objects.size() > end) {
-                if (objects.size() < end + 8 || std::memcmp(objects.data() + end, "HRB1", 4)) { clear(); return fail("bodies header"); }
-                const unsigned k = u32(objects, end + 4);
-                if (objects.size() != end + 8 + 16 * std::size_t(k)) { clear(); return fail("bodies size"); }
-                bodiesInit_.resize(k);
-                for (unsigned i = 0; i < k; ++i) {
-                    const std::size_t o = end + 8 + 16 * std::size_t(i);
-                    auto& b = bodiesInit_[i];
-                    b.owner = u32(objects, o); std::memcpy(&b.inertia, objects.data() + o + 4, 4);
-                    std::memcpy(&b.damping, objects.data() + o + 8, 4); b.flags = objects[o + 12];
-                }
-                std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
+            // Optional tagged sections after the records, {4-char tag, u32 count, records}, each at most once, any order;
+            // an unknown tag, a repeat or trailing bytes is a load error. 'HRB1' (tools/psp/export_room_objects.py
+            // body_record): one Rigidbody2D per listed object, the rotation state AddTorque2d / SetAngularVelocity2d act
+            // on. 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
+            bodiesInit_.clear(); particles_.clear();
+            bool haveBodies = false, haveEmitters = false;
+            for (std::size_t at = end; at < objects.size();) {
+                if (objects.size() < at + 8) { clear(); return fail("section header"); }
+                const std::uint8_t* tag = objects.data() + at;
+                if (!std::memcmp(tag, "HRB1", 4) && !haveBodies) {
+                    haveBodies = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 16 * std::size_t(k)) { clear(); return fail("bodies size"); }
+                    bodiesInit_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t o = at + 8 + 16 * std::size_t(i);
+                        auto& b = bodiesInit_[i];
+                        b.owner = u32(objects, o); std::memcpy(&b.inertia, objects.data() + o + 4, 4);
+                        std::memcpy(&b.damping, objects.data() + o + 8, 4); b.flags = objects[o + 12];
+                    }
+                    std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
+                    at += 8 + 16 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRE1", 4) && !haveEmitters) {
+                    haveEmitters = true;
+                    const std::size_t used = particles_.load(objects.data() + at + 4, objects.size() - at - 4);
+                    if (!used) { clear(); return fail("emitters"); }
+                    at += 4 + used;
+                } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
             for (unsigned i = 0; i < m; ++i) {
@@ -324,7 +338,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -332,7 +346,7 @@ public:
 
     // Room entry: every FSM on an active object runs its start state.
     void start(RoomFsmGame& game) {
-        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; ++revision_;
+        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; particles_.reset(); ++revision_;
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
@@ -538,6 +552,14 @@ public:
             }
             floatEases_.push_back(e);
         }
+        if (!particles_.empty()) {
+            for (const auto& em : particles_.emitters()) {
+                float px = 0, py = 0;
+                if (position(em.owner, px, py)) particles_.place(em.owner, px, py);
+                if (!activeInHierarchy(em.owner)) particles_.stop(em.owner);
+            }
+            particles_.update(dt);
+        }
         // SetMaterialColor everyFrame on the HUD Blanker follows its colour variable while that state runs.
         if (blankerVar_ >= 0) { if (blankerSlot_ && blankerGen_ == blankerSlot_->fsm.generation()) blanker_ = color(blankerVar_, blanker_); else blankerVar_ = -1; }
         // WaveEffectControl (decompiled): OnEnable timer 0, accel = accelStart; Update timer += dt * accel, alpha =
@@ -675,6 +697,8 @@ public:
         if (!v || !v->i) return false;
         out = float(std::uint32_t(v->i)); return true;
     }
+    // Particle emitters on table objects (HRE1) for the game to draw.
+    const EnemyParticles& enemyParticles() const { return particles_; }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
     // its running CheckCollisionSide actions (Bouncer Control BONK UP / RIGHT / DOWN / LEFT).
     void setExternal(std::uint32_t owner) { if (auto* o = find(owner)) o->external = true; }
@@ -2253,6 +2277,22 @@ private:
             if (e >= 0) { defer(s, e, 0, true); return false; }
             return true;
         }
+        // PlayParticleEmitter (decompiled): ParticleSystem.Play() when not playing and emit <= 0, Emit(emit) when emit > 0;
+        // StopParticleEmitter: Stop() while playing; SetParticleEmission: enableEmission; SetParticleEmissionRate:
+        // emissionRate, repeated every frame with everyFrame. Emitters come from the HRE1 section; an object without
+        // one (presentation-only effects not exported) is left alone, as the original's GetComponent null check does.
+        if (!std::strcmp(type, "PlayParticleEmitter")) {
+            particles_.play(obj("gameObject"), given(p.get("emit")) ? f.integer(p.get("emit")) : 0);
+            return true;
+        }
+        if (!std::strcmp(type, "StopParticleEmitter")) { particles_.stop(obj("gameObject")); return true; }
+        if (!std::strcmp(type, "SetParticleEmission")) { particles_.emission(obj("gameObject"), f.flag(p.get("emission"))); return true; }
+        if (!std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "SetParticleEmissionRate set")) {
+            particles_.emissionRate(obj("gameObject"), f.num(p.get("emissionRate")));
+            if (type[23] || !p.get("everyFrame").boolean()) return true;
+            repeats_.push_back({&s, s.fsm.generation(), "SetParticleEmissionRate set", p, 0.f, 0.f});
+            return false;
+        }
         // EnemyPusherIgnore (Physics2D.IgnoreCollision with the other's EnemyPusher), SetDamageOverride
         // (HealthManager.SetDamageOverride): no PSP counterpart yet [A]. SetParticleEmissionSpeed: drawn only.
         if (!std::strcmp(type, "EnemyPusherIgnore") || !std::strcmp(type, "SetDamageOverride") ||
@@ -3085,9 +3125,8 @@ private:
             !std::strcmp(type, "PlayVibration") || !std::strcmp(type, "VibrationPlayerPlay") || !std::strcmp(type, "VibrationPlayerStop") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
             // tk2d mesh warm-up and IInitialisable.DoFullInit before a spawner wakes its children: no PSP state.
-            !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") || !std::strcmp(type, "SetParticleEmission") ||
-            !std::strcmp(type, "SetParticleEmissionRate") || !std::strcmp(type, "PlayParticleEmitter") ||
-            !std::strcmp(type, "StopParticleEmitter") || !std::strcmp(type, "ForceHeroFootstepSound") ||
+            !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") ||
+            !std::strcmp(type, "ForceHeroFootstepSound") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
             !std::strcmp(type, "SetInterpolateNone") ||
             // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
@@ -3291,6 +3330,7 @@ private:
         }
     }
     std::vector<Jitter> jitters_, jitterScratch_;
+    EnemyParticles particles_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     std::vector<std::pair<int, float>> colors_;
     float blanker_ = 0; bool blankerOn_ = false; int blankerVar_ = -1; Slot* blankerSlot_ = nullptr; unsigned blankerGen_ = 0;

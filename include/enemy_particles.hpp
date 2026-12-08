@@ -1,0 +1,167 @@
+#pragma once
+// Particle emitters on room-table objects that the enemy FSMs toggle (HRE1 section of room-objects.bin,
+// tools/psp/export_enemy_particles.py): PlayParticleEmitter / StopParticleEmitter / SetParticleEmission /
+// SetParticleEmissionRate act on them. One compact pool per room, sized from the section's live-particle total, so a
+// room without such emitters spends nothing. Simulation follows Unity's ParticleSystem modules the exporter keeps:
+// start lifetime / speed / size / rotation / colour, gravity, velocity / force over lifetime, clamp velocity, rotation
+// over lifetime and by speed, colour and size over lifetime (16 samples).
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace hk3ds {
+class EnemyParticles {
+public:
+    static constexpr unsigned samples = 16, floats = 52;
+    enum Flag : unsigned { Looping = 1, PlayOnAwake = 2, World = 4, EmissionOn = 8, ColorLife = 16, SizeLife = 32,
+                           Force = 64, Clamp = 128, RotLife = 256, RotSpeed = 512, VelLife = 1024 };
+    struct Emitter {
+        std::uint32_t owner = 0, need = 0; unsigned texture = 0, flags = 0, shape = 0, bursts = 0;
+        float duration = 0;
+        std::array<float, floats> f{};
+        std::array<std::array<float, 4>, samples> color{};
+        std::array<float, samples> size{};
+        // Run state: playing (isPlaying), emitting (emission.enabled), time into the duration, emission remainder.
+        bool playing = false, emitting = true; float time = 0, carry = 0, rate = 0;
+        float x = 0, y = 0;  // the owner's world position this frame (set by the game)
+    };
+    struct Particle { float x, y, vx, vy, age, life, size, angle, spin; std::uint16_t emitter, alive; std::uint8_t r, g, b, a; };
+
+    // HRE1 body (after the tag): u32 count, then records. Returns bytes used, 0 on a malformed section.
+    std::size_t load(const std::uint8_t* p, std::size_t n) {
+        clear();
+        if (n < 4) return 0;
+        std::uint32_t count; std::memcpy(&count, p, 4);
+        constexpr std::size_t head = 20, rec = head + 4 * (floats + samples * 5);
+        if (n < 4 + rec * std::size_t(count)) return 0;
+        emitters_.resize(count);
+        std::uint32_t total = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint8_t* r = p + 4 + rec * i; auto& e = emitters_[i];
+            std::uint16_t tex, flags; std::memcpy(&e.owner, r, 4); std::memcpy(&tex, r + 4, 2); std::memcpy(&flags, r + 6, 2);
+            e.texture = tex; e.flags = flags; e.shape = r[8]; e.bursts = r[9];
+            std::memcpy(&e.duration, r + 12, 4); std::memcpy(&e.need, r + 16, 4);
+            std::memcpy(e.f.data(), r + head, 4 * floats);
+            std::memcpy(e.color.data(), r + head + 4 * floats, 4 * 4 * samples);
+            std::memcpy(e.size.data(), r + head + 4 * floats + 16 * samples, 4 * samples);
+            if (!std::isfinite(e.duration) || e.need > 20000) { clear(); return 0; }
+            total += e.need;
+        }
+        particles_.assign(total, Particle{});
+        reset();
+        return 4 + rec * std::size_t(count);
+    }
+    void clear() { emitters_.clear(); particles_.clear(); free_ = 0; seed_ = 1; }
+    bool empty() const { return emitters_.empty(); }
+    // Room entry: playOnAwake emitters start, the rest wait for PlayParticleEmitter.
+    void reset() {
+        for (auto& p : particles_) p.alive = 0;
+        free_ = 0;
+        for (auto& e : emitters_) { e.playing = (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0; e.time = e.carry = 0; e.rate = e.f[1]; }
+    }
+    Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (e.owner == owner) return &e; return nullptr; }
+    // ParticleSystem.Play (PlayParticleEmitter with emit 0) restarts the duration; Emit(n) spawns n at once.
+    void play(std::uint32_t owner, int emit = 0) {
+        Emitter* e = find(owner); if (!e) return;
+        if (emit > 0) { for (int i = 0; i < emit; ++i) spawn(*e); return; }
+        if (!e->playing) { e->playing = true; e->time = 0; e->carry = 0; }
+    }
+    // ParticleSystem.Stop: no new particles; live ones finish their lifetime.
+    void stop(std::uint32_t owner) { if (Emitter* e = find(owner)) e->playing = false; }
+    void emission(std::uint32_t owner, bool on) { if (Emitter* e = find(owner)) e->emitting = on; }
+    void emissionRate(std::uint32_t owner, float rate) { if (Emitter* e = find(owner)) e->rate = rate; }
+    void place(std::uint32_t owner, float x, float y) { if (Emitter* e = find(owner)) { e->x = x; e->y = y; } }
+
+    void update(float dt) {
+        if (dt <= 0) return;
+        for (auto& e : emitters_) {
+            if (!e.playing) continue;
+            if (e.emitting) {
+                e.carry += e.rate * dt;
+                while (e.carry >= 1) { e.carry -= 1; spawn(e); }
+                // Bursts: (time, count) pairs at f[42..45].
+                for (unsigned b = 0; b < e.bursts && b < 2; ++b) {
+                    const float at = e.f[42 + 2 * b];
+                    if (e.time <= at && e.time + dt > at) for (int i = 0; i < int(e.f[43 + 2 * b]); ++i) spawn(e);
+                }
+            }
+            e.time += dt;
+            if (e.duration > 0 && e.time >= e.duration) { if (e.flags & Looping) e.time -= e.duration; else e.playing = false; }
+        }
+        constexpr float gravity = -9.81f;
+        for (auto& p : particles_) {
+            if (!p.alive) continue;
+            p.age += dt;
+            if (p.age >= p.life) { p.alive = 0; continue; }
+            const Emitter& e = emitters_[p.emitter];
+            const float* f = e.f.data();
+            p.vy += gravity * mid(f[10], f[11]) * dt;
+            float ax = 0, ay = 0, vx = 0, vy = 0;
+            if (e.flags & Force) { ax = mid(f[30], f[31]); ay = mid(f[32], f[33]); }
+            if (e.flags & VelLife) { vx = mid(f[26], f[27]); vy = mid(f[28], f[29]); }
+            p.vx += ax * dt; p.vy += ay * dt;
+            if (e.flags & Clamp) {
+                const float lim = f[34], s = std::sqrt(p.vx * p.vx + p.vy * p.vy);
+                if (s > lim && s > 0) { const float k = 1 - f[35] * (1 - lim / s); p.vx *= k; p.vy *= k; }
+            }
+            p.x += (p.vx + vx) * dt; p.y += (p.vy + vy) * dt;
+            float spin = p.spin;
+            if (e.flags & RotSpeed) {
+                const float s = std::sqrt(p.vx * p.vx + p.vy * p.vy), lo = f[40], hi = f[41];
+                const float t = hi > lo ? std::fmin(1.f, std::fmax(0.f, (s - lo) / (hi - lo))) : 0.f;
+                spin += f[38] + (f[39] - f[38]) * t;
+            }
+            p.angle += spin * dt;
+        }
+    }
+    // Colour and size of a live particle now (over-lifetime curves times the start values).
+    void look(const Particle& p, float& size, std::array<float, 4>& rgba) const {
+        const Emitter& e = emitters_[p.emitter];
+        const float t = p.life > 0 ? p.age / p.life : 0;
+        const float k = t * float(samples - 1); const unsigned i = unsigned(k) < samples - 1 ? unsigned(k) : samples - 2; const float u = k - float(i);
+        size = p.size * ((e.flags & SizeLife) ? e.size[i] + (e.size[i + 1] - e.size[i]) * u : 1.f);
+        const float base[4] = {p.r / 255.f, p.g / 255.f, p.b / 255.f, p.a / 255.f};
+        for (int c = 0; c < 4; ++c)
+            rgba[c] = base[c] * ((e.flags & ColorLife) ? e.color[i][c] + (e.color[i + 1][c] - e.color[i][c]) * u : 1.f);
+    }
+    // Particle textures the records index (0..n-1): the last n sprites of the room atlas (tools/psp/transcode_room.py).
+    unsigned textureCount() const { unsigned n = 0; for (const auto& e : emitters_) n = e.texture + 1 > n ? e.texture + 1 : n; return n; }
+    const std::vector<Particle>& particles() const { return particles_; }
+    const std::vector<Emitter>& emitters() const { return emitters_; }
+
+private:
+    std::vector<Emitter> emitters_;
+    std::vector<Particle> particles_;
+    std::size_t free_ = 0;
+    std::uint32_t seed_ = 1;
+    float unit() { seed_ = seed_ * 1664525u + 1013904223u; return float(seed_ >> 8) / 16777216.f; }
+    float pick(float lo, float hi) { return lo + (hi - lo) * unit(); }
+    static float mid(float lo, float hi) { return (lo + hi) * .5f; }
+    void spawn(Emitter& e) {
+        // First free slot from a rolling cursor; a full pool skips the particle (Unity's maxParticles does the same).
+        const std::size_t n = particles_.size();
+        for (std::size_t k = 0; k < n; ++k) {
+            Particle& p = particles_[(free_ + k) % n];
+            if (p.alive) continue;
+            free_ = (free_ + k + 1) % n;
+            const float* f = e.f.data();
+            // Shape: circle / sphere radius f[20], box half extents f[22], f[23]; local offset f[24], f[25].
+            float ox = 0, oy = 0;
+            if (e.shape == 5) { ox = pick(-f[22], f[22]); oy = pick(-f[23], f[23]); }
+            else { const float a = pick(0.f, 6.2831853f), r = f[20] * std::sqrt(unit()); ox = r * std::cos(a); oy = r * std::sin(a); }
+            const float dir = pick(0.f, 6.2831853f), speed = pick(f[4], f[5]);
+            p.x = e.x + f[24] + ox; p.y = e.y + f[25] + oy;
+            p.vx = speed * std::cos(dir); p.vy = speed * std::sin(dir);
+            p.age = 0; p.life = pick(f[2], f[3]); p.size = pick(f[6], f[7]); p.angle = pick(f[8], f[9]);
+            p.spin = (e.flags & RotLife) ? pick(f[36], f[37]) : 0.f;
+            const float t = unit();
+            auto ch = [&](int c) { return std::uint8_t(std::fmin(255.f, std::fmax(0.f, (f[12 + c] + (f[16 + c] - f[12 + c]) * t) * 255.f))); };
+            p.r = ch(0); p.g = ch(1); p.b = ch(2); p.a = ch(3);
+            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = 1;
+            return;
+        }
+    }
+};
+}
