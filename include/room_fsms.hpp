@@ -143,6 +143,8 @@ struct RoomFsmGame {
     virtual void flingVelocity(const char* /*asset*/, int /*prefab*/, float /*x*/, float /*y*/, float /*vx*/, float /*vy*/) {}
     // SetDreamNailConvo: EnemyDreamnailReaction.SetConvoTitle on the object (the line a dream nail hit shows).
     virtual void dreamNailConvo(std::uint32_t /*owner*/, const char* /*title*/) {}
+    // HealthManager.SetPreventInvincibleEffect on an enemy the game runs.
+    virtual void preventInvincibleEffect(std::uint32_t /*owner*/, bool /*set*/) {}
 };
 
 class RoomFsms {
@@ -1373,9 +1375,15 @@ private:
             if (const auto o = obj("target"); o && title && *title) g.dreamNailConvo(o, title);
             return true;
         }
-        // PreventInvincibleEffect (HealthManager.SetPreventInvincibleEffect: the hit-while-invincible flash) is drawn
-        // only. SpawnBloodTime (SpawnBlood every delay seconds, never finishing) spawns blood particles only [A].
-        if (!std::strcmp(type, "PreventInvincibleEffect")) return true;
+        // PreventInvincibleEffect (decompiled): target's HealthManager.SetPreventInvincibleEffect(preventEffect), then
+        // Finish. The flag gates Invincible()'s clink: hero recoil, FreezeMoment, camera shake, block-hit effect and sound
+        // (the events BLOCKED HIT / HIT still go out). Room-table HealthManagers do not model the clink, so only the
+        // game's enemies take it.
+        if (!std::strcmp(type, "PreventInvincibleEffect")) {
+            if (const auto o = obj("target")) g.preventInvincibleEffect(o, f.flag(p.get("preventEffect")));
+            return true;
+        }
+        // SpawnBloodTime (SpawnBlood every delay seconds, never finishing) spawns blood particles only [A].
         if (!std::strcmp(type, "SpawnBloodTime")) return false;
         if (!std::strcmp(type, "SpawnBlood")) return true;  // one burst of blood particles, drawn only [A]
         // RunAway (decompiled DoChase), mode 'U': vx accelerates away from the target in x, clamped to speedMax (turn /

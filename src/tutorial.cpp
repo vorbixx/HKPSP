@@ -1717,6 +1717,14 @@ bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h
     if(greenpath)s->roomFsms.sendTo(target,"TOOK DAMAGE");
     return true;
 }
+// PreventInvincibleEffect on an enemy the game runs: its HealthManager flag, read by the blocked-hit clink
+// (CombatScene::hitResponders).
+void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)
+{
+    CombatObject* o=s->sceneEnemies.combatObject(owner);
+    if(!o){const int i=s->greenpath.slotOf(owner);if(i>=0)o=&s->greenpath.objects[unsigned(i)];}
+    if(o&&o->hasHealth)o->health.preventInvincibleEffect=set;
+}
 RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
 {
     const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};

@@ -451,6 +451,7 @@ private:
         bool placeEnemy(std::uint32_t handle,float x,float y) override;
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;
+        void preventInvincibleEffect(std::uint32_t owner,bool set) override;
     };
     // GeoRock hitsLeft per scene object for this session (SceneData); a broken rock is also a saved scene bool.
     struct RoomInt { std::uint32_t scene=0,object=0; int value=0; };
