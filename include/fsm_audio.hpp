@@ -25,6 +25,8 @@ public:
                       float x, float y, bool positional) { (void)clip; (void)owner; (void)volume; (void)pitch;
         (void)loop; (void)oneShot; (void)x; (void)y; (void)positional; return false; }
     virtual void stop(std::uint32_t owner) { (void)owner; }
+    // AudioSource.isPlaying of the owner's source (AudioPlayInState plays only when it is not).
+    virtual bool playing(std::uint32_t owner) { (void)owner; return false; }
     virtual void setPitch(std::uint32_t owner, float pitch) { (void)owner; (void)pitch; }
     virtual void setVolume(std::uint32_t owner, float volume) { (void)owner; (void)volume; }
     // FadeAudio: volume of the owner's source moves linearly to target over seconds.

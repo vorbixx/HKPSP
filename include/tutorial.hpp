@@ -264,6 +264,9 @@ public:
     // The room's own PlayMaker FSMs (room-fsms.bin); they drive NPC conversations, gates and PlayerData in rooms
     // that have them, through the dialogue box above (general room approach, include/room_fsms.hpp).
     RoomFsms roomFsms;
+    // HeroController.ForceFootstepSound a room FSM set (ForceHeroFootstepSound): 0 None, 1 Walk, 2 Run; the hero
+    // audio plays it while the hero is outside its own running footsteps. None on every room start.
+    std::uint8_t forcedFootstep=0;
     // The Knight's own FSMs (romfs knight-fsms.bin: Blocker Shield / Control, Charm Effects / Thorn Counter). Empty
     // when the table is not loaded; the hero then keeps its native charm rules.
     RoomFsms knightFsms;
@@ -410,6 +413,7 @@ private:
         void walkerStop(std::uint32_t owner) override;
         void walkerFacing(std::uint32_t owner,int facing) override;
         void walkerGo(std::uint32_t owner,int facing) override;
+        void forceFootstepSound(int sound) override;
         bool heroFacingRight() override;
         bool terrainRay(float x,float y,float dx,float dy,float length,float& distance) override;
         bool positioned=true;  // the hero stands at this room's entry (cleared while a room loads)

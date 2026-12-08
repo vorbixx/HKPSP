@@ -34,7 +34,8 @@ def extract(source, output):
                                   ('resources.assets', 1194, 'hero_run_footsteps_grass'),
                                   ('resources.assets', 1310, 'hero_run_footsteps_bones'),
                                   ('resources.assets', 1312, 'hero_run_footsteps_metal'),
-                                  ('resources.assets', 1263, 'hero_run_footsteps_water')]:
+                                  ('resources.assets', 1263, 'hero_run_footsteps_water'),
+                                  ('resources.assets', 1285, 'hero_walk_footsteps_stone')]:
         if bundle not in envs:
             envs[bundle] = UnityPy.load(str(data/bundle))
         env = envs[bundle]

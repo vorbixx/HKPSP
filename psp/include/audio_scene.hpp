@@ -26,6 +26,7 @@ public:
     bool play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
               float x,float y,bool positional)override;
     void stop(std::uint32_t owner)override;
+    bool playing(std::uint32_t owner)override;
     void volumes(unsigned music,unsigned sound,unsigned master){device_->volumes(music,sound,master);}
     void update(const hk3ds::TutorialSession& game,unsigned frame);
     void finish();
@@ -54,6 +55,7 @@ private:
     std::uint32_t uumuuSerial_=0;
     RoomAudio room_;
     hk3ds::FootstepAudioSlot footstep_;
+    bool walking_=false;  // the footstep channel plays the walk clip (ForceFootstepSound Walk)
     unsigned footstepFrame_=0;
     hk3ds::SlashAudioSlots slashes_;
     std::array<unsigned,hk3ds::AudioVoices::VoiceCount> generations_{};
@@ -76,7 +78,8 @@ private:
     float cameraX_=0,cameraY_=0; // Last presented camera: FSM sounds start during the next simulation step.
     void loadRoomClips(const char* scene);
     bool footstepPlaying(unsigned frame)const;
-    void hero(const hk3ds::Hero& hero,unsigned frame);
+    // forced: HeroController.ForceFootstepSound (0 None, 1 Walk, 2 Run) from the room FSMs.
+    void hero(const hk3ds::Hero& hero,unsigned frame,unsigned forced=0);
     void play(unsigned clip,unsigned frame,float pitch=1);
     void worldObjects(const hk3ds::TutorialSession& game);
     void enemies(const hk3ds::TutorialSession& game,unsigned frame);

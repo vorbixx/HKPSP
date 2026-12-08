@@ -1,6 +1,7 @@
 """Export the AudioClips the original PlayMaker FSMs play (rooms, Knight, global prefabs) as PSP HPA1 clips.
 
-The FSM tables carry each clip as {go: path id, asset: file} (include/fsm_audio.hpp). This tool collects them
+The FSM tables carry each clip as {go: path id, asset: file} (include/fsm_audio.hpp); a room's AudioSource clips come
+from its room-objects.bin 'HRS1' section (AudioPlayInState). This tool collects them
 from the compiled tables, decodes the original clips from the Steam files (read only), resamples them to the
 PSP rate and writes:
 
@@ -113,6 +114,24 @@ def table_refs(path, home=None):
     return named, unresolved
 
 
+def source_refs(path):
+    """(asset, path id) of the AudioSource clips in a room-objects.bin 'HRS1' section (tools/psp/export_room_sources.py):
+    AudioPlayInState plays them, so they belong to the room's clips."""
+    if not path.is_file():
+        return set()
+    blob = path.read_bytes()
+    if blob[:4] != b'HRO2':
+        return set()
+    at, end, refs = 8 + 76 * struct.unpack_from('<I', blob, 4)[0], len(blob), set()
+    i = blob.find(b'HRS1', at)
+    if i < 0:
+        return refs
+    for j in range(struct.unpack_from('<I', blob, i + 4)[0]):
+        _, asset, pid, _, _, _ = struct.unpack_from('<I32sIBBxxf', blob, i + 8 + 48 * j)
+        refs.add((asset.rstrip(b'\0').decode('ascii'), pid))
+    return refs
+
+
 def write_records(path, refs, index):
     path.parent.mkdir(parents=True, exist_ok=True)
     body = b''.join(RECORD.pack(a.encode('ascii'), pid, index[(a, pid)]) for a, pid in sorted(refs) if (a, pid) in index)
@@ -139,7 +158,8 @@ def main(argv=None):
             common_unresolved += bad
     rooms = {}
     for table in sorted((args.tables / 'scenes').glob('*/room-fsms.bin')):
-        rooms[table.parent.name] = table_refs(table)
+        named, bad = table_refs(table)
+        rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin'), bad)
     every = sorted(common | set().union(*(r for r, _ in rooms.values())))
     if args.limit:
         every = every[:args.limit]

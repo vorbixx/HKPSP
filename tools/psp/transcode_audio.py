@@ -201,7 +201,8 @@ def convert(source, output, ffmpeg=None):
                 'HeroRunGrass': 'resources.assets:1194',
                 'HeroRunBones': 'resources.assets:1310',
                 'HeroRunMetal': 'resources.assets:1312',
-                'HeroRunWater': 'resources.assets:1263'}
+                'HeroRunWater': 'resources.assets:1263',
+                'HeroWalk': 'resources.assets:1285'}
     # These original clips are absent from the upstream WAV export.
     extractor = Path(__file__).with_name('extract_movement_audio.py')
     # The extractors need UnityPy: run them under this converter's own Python

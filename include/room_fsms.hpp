@@ -36,6 +36,8 @@ struct RoomFsmGame {
     virtual void walkerFacing(std::uint32_t /*owner*/, int /*facing*/) {}
     // Walker.RecieveGoMessage (SendEnemyMessage, SendEnemyMessageTrigger: GO LEFT -1 / GO RIGHT +1).
     virtual void walkerGo(std::uint32_t /*owner*/, int /*facing*/) {}
+    // HeroController.ForceFootstepSound (ForceHeroFootstepSound): 0 None, 1 Walk, 2 Run.
+    virtual void forceFootstepSound(int /*sound*/) {}
     virtual bool heroFacingRight() { return true; }
     // HeroController.isHeroInPosition: the hero stands at the room entry (WaitForHeroInPosition waits for it).
     virtual bool heroInPosition() { return true; }
@@ -201,6 +203,8 @@ public:
         // once hp reached 0 (Fungus2_04 Shroom Turrets: 25 hp).
         int hp = -1;
         bool invincible = false, dead = false;
+        // HealthManager.damageOverride (SetDamageOverride): SubtractHealth then takes 1 whatever the damage.
+        bool damageOverride = false;
         // HealthManager geo drop an FSM set (SetGeoDrop; -1: the serialized amount) and SetSendKilledToObject's target.
         int geoSmall = -1, geoMedium = -1, geoLarge = -1;
         std::uint32_t sendKilledTo = 0;
@@ -273,7 +277,8 @@ public:
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
             bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false;
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false, haveSources = false;
+            tracksInit_.clear(); haveTracks_ = false; sources_.clear();
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -295,6 +300,27 @@ public:
                     }
                     std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
                     at += 8 + rec * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRT1", 4) && !haveTracks_) {
+                    // 'HRT1' (tools/psp/export_room_sources.py): owner, TrackTriggerObjects.ignoreLayers.
+                    haveTracks_ = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 8 * std::size_t(k)) { clear(); return fail("tracks size"); }
+                    for (unsigned i = 0; i < k; ++i) tracksInit_.push_back({u32(objects, at + 8 + 8 * std::size_t(i)), u32(objects, at + 12 + 8 * std::size_t(i))});
+                    at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRS1", 4) && !haveSources) {
+                    // 'HRS1': owner, clip asset[32], clip path id, loop, playOnAwake, volume (48-byte records).
+                    haveSources = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 48 * std::size_t(k)) { clear(); return fail("sources size"); }
+                    sources_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t o = at + 8 + 48 * std::size_t(i);
+                        auto& x = sources_[i];
+                        x.owner = u32(objects, o); std::memcpy(x.asset, objects.data() + o + 4, 32); x.asset[32] = 0;
+                        x.pathId = u32(objects, o + 36); x.loop = objects[o + 40] != 0; x.playOnAwake = objects[o + 41] != 0;
+                        std::memcpy(&x.volume, objects.data() + o + 44, 4);
+                    }
+                    at += 8 + 48 * std::size_t(k);
                 } else if (!std::memcmp(tag, "HRL1", 4) && !haveLayers) {
                     haveLayers = true;
                     const unsigned k = u32(objects, at + 4);
@@ -428,6 +454,7 @@ public:
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
         motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioInState_.clear();
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
         // (OnTriggerStay2D with enteredEnemies cleared each FixedUpdate).
@@ -481,6 +508,16 @@ public:
                 sendTo(go, t.event);  // then SendWalkerGoInDirection for GO LEFT / GO RIGHT
                 if (game_ && !std::strcmp(t.event, "GO LEFT")) game_->walkerGo(go, -1);
                 else if (game_ && !std::strcmp(t.event, "GO RIGHT")) game_->walkerGo(go, 1);
+            }
+            // CheckTrackTriggerCount.OnFixedUpdate with everyFrame: successEvent while the count test holds.
+            for (std::size_t i = 0; i < trackChecks_.size();) {
+                auto& t = trackChecks_[i];
+                if (t.gen != t.slot->fsm.generation() || !runnable(*t.slot)) { t = trackChecks_.back(); trackChecks_.pop_back(); continue; }
+                if (trackTest(t.slot->fsm, t.go, t.p)) {
+                    const int e = t.slot->fsm.eventId(t.p.get("successEvent"));
+                    if (e >= 0) { defer(*t.slot, e, 0, false); t = trackChecks_.back(); trackChecks_.pop_back(); continue; }
+                }
+                ++i;
             }
             // ObjectJitter.OnFixedUpdate (decompiled DoTranslate): each fixed step, x / y / z read again from the FSM and
             // Random.Range(-x, x), Random.Range(-y, y), Random.Range(-z, z) drawn in that order (z is not drawn on screen,
@@ -692,6 +729,20 @@ public:
             floatEases_.push_back(e);
         }
         // PlayParticleEmitterInState OnExit: its state has left (generation moved) -> Stop.
+        // AudioPlayInState.OnExit: AudioSource.Stop.
+        for (std::size_t i = 0; i < audioInState_.size();) {
+            if (audioInState_[i].gen != audioInState_[i].slot->fsm.generation()) {
+                fsmAudio().stop(audioInState_[i].go);
+                audioInState_[i] = audioInState_.back(); audioInState_.pop_back();
+            } else ++i;
+        }
+        // ForceHeroFootstepSound.OnExit with endOnStateExit: ForceFootstepSound = None.
+        for (std::size_t i = 0; i < footsteps_.size();) {
+            if (footsteps_[i].gen != footsteps_[i].slot->fsm.generation()) {
+                if (game_) game_->forceFootstepSound(0);
+                footsteps_[i] = footsteps_.back(); footsteps_.pop_back();
+            } else ++i;
+        }
         for (std::size_t i = 0; i < inState_.size();) {
             if (inState_[i].gen != inState_[i].slot->fsm.generation()) { particles_.stop(inState_[i].go); inState_[i] = inState_.back(); inState_.pop_back(); }
             else ++i;
@@ -876,7 +927,7 @@ public:
     void nailHit(std::uint32_t owner, int attackType, float direction, int damage = 0) {
         attackType_ = attackType; attackDirection_ = direction;
         if (auto* o = find(owner); o && o->hp >= 0 && !o->dead && !o->invincible && damage > 0) {
-            o->hp -= damage;
+            o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : damage));  // HealthManager.SubtractHealth
             if (o->hp <= 0) { kill(*o); return; }
         }
         for (auto& s : slots_)
@@ -2665,9 +2716,21 @@ private:
             if (const auto go = obj("gameObject")) { particles_.play(go); inState_.push_back({&s, s.fsm.generation(), go}); }
             return false;
         }
-        // EnemyPusherIgnore (Physics2D.IgnoreCollision with the other's EnemyPusher), SetDamageOverride
-        // (HealthManager.SetDamageOverride): no PSP counterpart yet [A].
-        if (!std::strcmp(type, "EnemyPusherIgnore") || !std::strcmp(type, "SetDamageOverride")) return true;
+        // ForceHeroFootstepSound (decompiled): HeroController.ForceFootstepSound = forceFootstepSound, then Finish; OnExit
+        // (the state ends, not the action) sets None when endOnStateExit (swept in update()).
+        if (!std::strcmp(type, "ForceHeroFootstepSound")) {
+            if (game_) game_->forceFootstepSound(f.integer(p.get("forceFootstepSound")));
+            if (f.flag(p.get("endOnStateExit"))) footsteps_.push_back({&s, s.fsm.generation(), 0});
+            return true;
+        }
+        // EnemyPusherIgnore (Physics2D.IgnoreCollision with the other's EnemyPusher): no PSP counterpart yet [A].
+        if (!std::strcmp(type, "EnemyPusherIgnore")) return true;
+        // SetDamageOverride (decompiled): the target's HealthManager.SetDamageOverride(damageOverride), then Finish.
+        // A target without one in the room table is left alone.
+        if (!std::strcmp(type, "SetDamageOverride")) {
+            if (auto* o = find(obj("target"))) o->damageOverride = f.flag(p.get("damageOverride"));
+            return true;
+        }
         // GetNamedParent (decompiled): the nearest ancestor named parentName; a tag other than empty/Untagged must match
         // too (only the hero carries a tag here [A]).
         if (!std::strcmp(type, "GetNamedParent")) {
@@ -3242,26 +3305,25 @@ private:
             l.forwardFsm = f.text(t.get("fsmName")); listeners_.push_back(l);
             return true;
         }
+        // CheckTrackTriggerCount (decompiled): the target's TrackTriggerObjects.InsideCount against count (test); on
+        // success successEvent. Without the component it only logs an error and finishes. With everyFrame a failed test
+        // keeps the action and OnFixedUpdate re-tests each step (sweep in update()); otherwise it finishes.
+        // The event arrives next frame: sent at once, a state that re-enters itself on it recursed without end
+        // (Crossroads_ShamanTemple with its terrain FSMs, stack overflow 2026-11-29).
         if (!std::strcmp(type, "CheckTrackTriggerCount")) {
-            const int inside = heroInside(f.object(p.get("target"))) ? 1 : 0;
-            // The event arrives next frame: sent at once, a state that re-enters itself on it recursed without end
-            // (Crossroads_ShamanTemple with its terrain FSMs, stack overflow 2026-11-29).
-            // test (IntTest, decompiled): 0 Equal, 1 LessThan, 2 MoreThan, 3 LessThanOrEqual, 4 MoreThanOrEqual. Taken as
-            // Equal, Fungus1_32's Darkness Region (Out: MoreThan 0 -> ENTER, Enter: LessThanOrEqual 0 -> EXIT) flipped
-            // ENTER / EXIT every frame with the hero outside (2026-12-06).
-            const int n = f.integer(p.get("count"));
-            bool ok = inside == n;
-            switch (f.integer(p.get("test"))) {
-            case 1: ok = inside < n; break;
-            case 2: ok = inside > n; break;
-            case 3: ok = inside <= n; break;
-            case 4: ok = inside >= n; break;
-            default: break;
-            }
-            if (ok) { const int e = f.eventId(p.get("successEvent")); if (e >= 0) defer(s, e, 0, false); }
+            const auto go = obj("target");
+            if (!tracking(go)) return true;
+            if (trackTest(f, go, p)) { const int e = f.eventId(p.get("successEvent")); if (e >= 0) defer(s, e, 0, false); return true; }
+            if (!p.get("everyFrame").boolean()) return true;
+            trackChecks_.push_back({&s, s.fsm.generation(), go, p});
+            return false;
+        }
+        // AddTrackTrigger (decompiled): adds a TrackTriggerObjects (ignoreLayers empty) unless the target has one.
+        if (!std::strcmp(type, "AddTrackTrigger")) {
+            const auto go = obj("target");
+            if (go && !trackFind(go)) tracks_.push_back({go, 0u});
             return true;
         }
-        if (!std::strcmp(type, "AddTrackTrigger")) return true;
         // ListenFor* (decompiled ListenForCast): on entry and every frame until the state exits (once with
         // stateEntryOnly), unless activeBool is false: wasPressed, wasReleased, isPressed and isNotPressed events, and
         // isPressedBool. QuickCast has no PSP binding. Events arrive next frame, as for the other listeners [A].
@@ -3481,6 +3543,20 @@ private:
         // A clip is the table's {go, asset} reference; a bare {go} (not yet named by the exporter) plays nothing.
         // AudioPlay / AudioPlaySimple without a oneShotClip and AudioPlayInState play the AudioSource's own clip,
         // which the tables do not carry: silent [A]. Delays of AudioPlayerOneShot(Single) are not waited for [A].
+        // AudioPlayInState (decompiled): the target's AudioSource Play when it is not playing, volume = volume unless
+        // None; OnExit Stop (swept in update()); it never finishes. The source's clip, loop and volume come from HRS1.
+        if (!std::strcmp(type, "AudioPlayInState")) {
+            const auto go = obj("gameObject");
+            if (const Source* src = source(go)) {
+                const float volume = given(p.get("volume")) ? f.num(p.get("volume")) : src->volume;
+                if (!fsmAudio().playing(go)) {
+                    float x = 0, y = 0; const bool at = position(go, x, y);
+                    if (!fsmAudio().play({src->asset, src->pathId}, go, volume, 1.f, src->loop, false, x, y, at)) ++audioMisses_;
+                } else fsmAudio().setVolume(go, volume);
+                audioInState_.push_back({&s, s.fsm.generation(), go});
+            }
+            return false;
+        }
         if (!std::strcmp(type, "AudioPlayerOneShot") || !std::strcmp(type, "AudioPlayerOneShotSingle") ||
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioPlaySimple")) {
             const bool player = !std::strncmp(type, "AudioPlayerOneShot", 18);
@@ -3545,9 +3621,8 @@ private:
             // knock-back is not simulated [A]; the action finishes at once as in the original.
             !std::strcmp(type, "BeginRecoil") ||
             !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProAlignment") ||
-            !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlayInState") || !std::strcmp(type, "SetAudioVolume") ||
+            !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
-            !std::strcmp(type, "ForceHeroFootstepSound") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
             // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
             !std::strcmp(type, "MoveLiftChain") || !std::strcmp(type, "StopLiftChain") ||
@@ -3907,7 +3982,7 @@ private:
         if (o->invincible) { sendTo(go, "BLOCKED HIT"); sendTo(h.source, "HIT LANDED"); return; }
         sendTo(h.source, "DEALT DAMAGE"); sendTo(go, "HIT"); sendTo(h.source, "HIT LANDED"); sendTo(go, "TOOK DAMAGE");
         const float d = float(h.damage) * h.multiplier;
-        o->hp = std::max(-50, o->hp - int(std::nearbyint(d)));  // Mathf.RoundToInt: to even
+        o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : int(std::nearbyint(d))));  // RoundToInt: to even; SubtractHealth
         if (o->hp <= 0) kill(*o);
     }
     // GameObject.m_Layer by owner (HRL1), sorted; a table object without an entry is on layer 0 (Default). Objects
@@ -3986,7 +4061,58 @@ private:
                         bool stopOnExit = true, keep = false, back = false; };
     std::vector<ScaleTween> scaleTweens_, scaleTweenScratch_;  // iTweenScaleBy
     struct InState { Slot* slot; unsigned gen; std::uint32_t go; };
+    // TrackTriggerObjects: (owner, ignoreLayers mask) of each object that has one; tracksInit_ from the table ('HRT1'),
+    // tracks_ for this visit (AddTrackTrigger adds). A table without the section (exported before it) treats every
+    // object as tracking, as the port did before.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> tracksInit_, tracks_;
+    bool haveTracks_ = false;
+    struct TrackCheck { Slot* slot; unsigned gen; std::uint32_t go; FsmTable::Value p; };
+    std::vector<TrackCheck> trackChecks_;
+    const std::pair<std::uint32_t, std::uint32_t>* trackFind(std::uint32_t go) const {
+        for (const auto& t : tracks_) if (t.first == go) return &t;
+        return nullptr;
+    }
+    bool tracking(std::uint32_t go) const { return go && (!haveTracks_ || trackFind(go)); }
+    // TrackTriggerObjects.InsideCount: the hero and the enemy bodies whose collider overlaps the trigger, on a layer the
+    // trigger's layer collides with and not in ignoreLayers. A disabled or inactive trigger counts nothing (OnDisable).
+    int trackCount(std::uint32_t go) {
+        const Object* t = find(go);
+        if (!t || !t->active || !t->colliderOn || t->destroyed || !activeInHierarchy(go)) return 0;
+        const auto* tr = trackFind(go); const std::uint32_t ignore = tr ? tr->second : 0u;
+        const int own = layerOf(go);
+        const auto counts = [&](int layer) { return layer >= 0 && layer < 32 && !(ignore >> layer & 1u) && layersCollide(own, layer); };
+        int n = counts(9) && heroInside(go) ? 1 : 0;
+        if (game_) {
+            const RoomFsmGame::Box box = worldBox(*t);
+            const unsigned k = game_->enemyBodies(enemyBodies_.data(), unsigned(enemyBodies_.size()));
+            for (unsigned i = 0; i < k; ++i) {
+                const auto& e = enemyBodies_[i];
+                if (overlap(box, e.box) && counts(layerOf(e.owner)) && outlineTouches(*t, e.box)) ++n;
+            }
+        }
+        return n;
+    }
+    // CheckTrackTriggerCount.CheckCount: test (IntTest) 0 Equal, 1 LessThan, 2 MoreThan, 3 LessThanOrEqual,
+    // 4 MoreThanOrEqual. Taken as Equal, Fungus1_32's Darkness Region (Out: MoreThan 0 -> ENTER, Enter:
+    // LessThanOrEqual 0 -> EXIT) flipped ENTER / EXIT every frame with the hero outside (2026-12-06).
+    bool trackTest(FsmInstance& f, std::uint32_t go, FsmTable::Value p) {
+        const int inside = trackCount(go), n = f.integer(p.get("count"));
+        switch (f.integer(p.get("test"))) {
+        case 0: return inside == n;
+        case 1: return inside < n;
+        case 2: return inside > n;
+        case 3: return inside <= n;
+        case 4: return inside >= n;
+        default: return false;
+        }
+    }
     std::vector<InState> inState_;  // PlayParticleEmitterInState
+    std::vector<InState> footsteps_;  // ForceHeroFootstepSound with endOnStateExit
+    std::vector<InState> audioInState_;  // AudioPlayInState
+    // AudioSource of a table object (HRS1): its clip (AudioSource.m_Resource), loop, playOnAwake and volume.
+    struct Source { std::uint32_t owner = 0; char asset[33] = {}; std::uint32_t pathId = 0; bool loop = false, playOnAwake = false; float volume = 1; };
+    std::vector<Source> sources_;
+    const Source* source(std::uint32_t go) const { for (const auto& x : sources_) if (x.owner == go) return &x; return nullptr; }
     EnemyParticles particles_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     // Colour variables of FSMs outside the room table (SetFsmColor to MainCamera CameraFade), by variable name.

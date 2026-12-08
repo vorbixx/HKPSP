@@ -176,7 +176,7 @@ bool AudioVoices::start(EnemyClip clip, std::uint32_t owner, std::uint32_t rando
         {
             if (voices_[i].active && voices_[i].loop && voices_[i].owner == owner)
             {
-                if (voices_[i].clip == clip) return true;
+                if (voices_[i].clip == clip && voices_[i].sourceId == sourceId) return true;
                 slot = i;
                 break;
             }
@@ -296,13 +296,21 @@ bool AudioVoices::playAtPitch(EnemyClip clip,std::uint32_t owner,float pitch)
     return start(clip,owner,0,false,pitch);
 }
 
-std::size_t AudioVoices::playCustom(std::uint32_t sourceId,std::uint32_t owner,float gain,float pitch)
+std::size_t AudioVoices::playCustom(std::uint32_t sourceId,std::uint32_t owner,float gain,float pitch,bool loop)
 {
-    if(!sourceId||!std::isfinite(gain)||gain<0||!std::isfinite(pitch)||pitch<=0||
-       !start(EnemyClip::Count,owner,0,false,pitch,sourceId,gain))return VoiceCount;
-    for(std::size_t i=LoopVoiceCount;i<VoiceCount;++i)
-        if(voices_[i].generation==nextGeneration_)return i;
+    if(!sourceId||!std::isfinite(gain)||gain<0||!std::isfinite(pitch)||pitch<=0)return VoiceCount;
+    if(loop)for(std::size_t i=0;i<EnemyLoopVoiceCount;++i)
+        if(voices_[i].active&&voices_[i].loop&&voices_[i].owner==owner&&voices_[i].sourceId==sourceId)return i;
+    if(!start(EnemyClip::Count,owner,0,loop,pitch,sourceId,gain))return VoiceCount;
+    for(std::size_t i=0;i<VoiceCount;++i)
+        if(voices_[i].active&&voices_[i].generation==nextGeneration_)return i;
     return VoiceCount;
+}
+
+bool AudioVoices::customPlaying(std::uint32_t owner) const
+{
+    for(const auto& voice:voices_)if(voice.active&&voice.sourceId&&voice.owner==owner)return true;
+    return false;
 }
 
 void AudioVoices::stopOwner(std::uint32_t owner)

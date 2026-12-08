@@ -1795,6 +1795,8 @@ void TutorialSession::RoomFsmBridge::walkerFacing(std::uint32_t owner,int facing
  if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmFacing(facing);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven&&facing)st->scaleX=facing>0?-std::fabs(st->scaleX):std::fabs(st->scaleX);}
 // Walker.RecieveGoMessage on an FSM-run walker (SendEnemyMessage / SendEnemyMessageTrigger GO LEFT / GO RIGHT).
+void TutorialSession::RoomFsmBridge::forceFootstepSound(int sound)
+{s->forcedFootstep=std::uint8_t(sound>=0&&sound<=2?sound:0);}
 void TutorialSession::RoomFsmBridge::walkerGo(std::uint32_t owner,int facing)
 {if(auto* fb=s->sceneEnemies.fsmBody(owner);fb&&fb->walker)fb->recieveGo(facing);}
 bool TutorialSession::RoomFsmBridge::terrainRay(float x,float y,float dx,float dy,float length,float& distance)
@@ -2288,7 +2290,7 @@ bool TutorialSession::bindEnemyOnlyFsms(const std::vector<std::uint8_t>& fsms,co
         if(found){e.startX=o.x;fsmEnemies_.push_back(e);}else roomFsms.disable(o.owner);
     }
     roomFsmBridge_.positioned=false;
-    roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
+    forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
     bindFsmEnemyChildren();
     syncFsmEnemiesIn();
     return true;
@@ -2719,7 +2721,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         if(o.owner<(1u<<16)){if(o.owner>=roomFsmTableBits_.size())roomFsmTableBits_.resize(o.owner+1,0);roomFsmTableBits_[o.owner]=1;}
     roomFsmStartActivation_=activation_;
     roomFsmBridge_.positioned=false;
-    roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
+    forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;roomFsms.start(roomFsmBridge_);
     // Start states that wait one frame (Bone Gate Pause Frame, then its saved Activated) settle before the first
     // drawn frame, so an opened gate never blocks or flashes on re-entry.
     roomFsms.update(0);

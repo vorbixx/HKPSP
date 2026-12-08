@@ -88,6 +88,8 @@ enum class EnemyClip : std::uint8_t
     HeroWallSlide, HeroMantisClaw, HeroWallJump, HeroWings, HeroShadeDash, HeroSharpShadow,
     // HeroController footstepsRunGrass/Bone/Metal/Water (checkEnvironment); Spa reuses the water clip.
     HeroRunGrass, HeroRunBones, HeroRunMetal, HeroRunWater,
+    // HeroController footstepsWalkDust/Grass/Bone/Metal: one clip in the data (Spa and water walk with the water run).
+    HeroWalk,
     Count
 };
 constexpr bool streamedEnemyClip(EnemyClip clip){
@@ -164,7 +166,11 @@ public:
     void dispatch(EnemySoundEvent event, std::uint32_t owner, std::uint32_t random);
     bool play(EnemyClip clip, std::uint32_t owner, std::uint32_t random, float* actualPitch=nullptr);
     bool playAtPitch(EnemyClip clip, std::uint32_t owner, float pitch);
-    std::size_t playCustom(std::uint32_t sourceId,std::uint32_t owner,float gain,float pitch);
+    // loop: an AudioSource's own looping clip (Play), on a loop voice; one already looping for this owner and source
+    // keeps playing and its index is returned.
+    std::size_t playCustom(std::uint32_t sourceId,std::uint32_t owner,float gain,float pitch,bool loop=false);
+    // AudioSource.isPlaying of a custom-source owner: any active voice of it.
+    bool customPlaying(std::uint32_t owner) const;
     bool startLoop(EnemyClip clip, std::uint32_t owner, std::uint32_t random);
     void stopOwner(std::uint32_t owner);
     // Custom-source voices (sourceId != 0) of this owner, looping or not: AudioStop on the source.

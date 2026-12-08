@@ -162,16 +162,31 @@ void AudioScene::play(unsigned clip,unsigned frame,float pitch){
     const unsigned id=clip==4?runFootstepClip(surface_):clip;
     device_->play(voice,id,false,centeredAudioGain(device_->clip(id).channels),pitch);
 }
-void AudioScene::hero(const Hero& h,unsigned frame){
+void AudioScene::hero(const Hero& h,unsigned frame,unsigned forced){
     if(observed_){
         const bool running=h.actor==Actor::Running&&!h.dashing&&h.controlEnabled;
+        // HeroController.Update: outside its own running branch the hero plays FOOTSTEPS_RUN while ForceFootstepSound is
+        // Run (landing does not stop it), FOOTSTEPS_WALK while it is Walk, and neither for None.
+        const bool forcedRun=!running&&forced==2,forcedWalk=!running&&forced==1;
+        if(walking_&&!forcedWalk){device_->stop(footstepChannel);walking_=false;}
         const bool landed=h.contacts.ground&&!ground_;
-        if(footstep_.shouldStop(running,landed)){device_->stop(footstepChannel);footstep_.reset();}
+        if(footstep_.shouldStop(running||forcedRun,landed&&!forcedRun)){device_->stop(footstepChannel);footstep_.reset();}
         if(h.jumping&&!jumping_)play(0,frame);
         if(landed)play(h.actor==Actor::HardLanding?2:1,frame);
         if(h.vitals.health<health_&&h.actor!=Actor::Dead)play(3,frame);
         if(h.nail.serial!=nail_)play(h.nail.wall?9:h.nail.direction==Strike::Up?7:h.nail.direction==Strike::Down?8:h.nail.alternate?6:5,frame);
-        if(running&&!footstepPlaying(frame))play(4,frame);
+        if((running||forcedRun)&&!footstepPlaying(frame))play(4,frame);
+        if(forcedWalk){
+            // StopSound(FOOTSTEPS_RUN), then PlaySound(FOOTSTEPS_WALK): HeroAudioController starts it when neither the walk
+            // nor softLanding is playing. checkEnvironment: Spa (3) and water (6) walk with the water run clip.
+            if(footstep_.clip()==4){device_->stop(footstepChannel);footstep_.reset();}
+            const bool soft=footstep_.clip()==1&&footstepPlaying(frame);
+            if(!soft&&(!walking_||!device_->active(footstepChannel))){
+                const unsigned id=surface_==3||surface_==6?enemyId(EnemyClip::HeroRunWater):enemyId(EnemyClip::HeroWalk);
+                device_->play(footstepChannel,id,false,centeredAudioGain(device_->clip(id).channels),1);
+                walking_=true;
+            }
+        }
     }
     ground_=h.contacts.ground;jumping_=h.jumping;health_=h.vitals.health;nail_=h.nail.serial;observed_=true;
 }
@@ -405,7 +420,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
 void AudioScene::update(const TutorialSession& game,unsigned frame){
     capture(game,frame);
     surface_=sceneEnvironment(game.sceneName());
-    hero(game.simulation.hero,frame);
+    hero(game.simulation.hero,frame,game.forcedFootstep);
     const auto decor=game.decorEffects.decorSoundSerial(),plant=game.decorEffects.plantSoundSerial();
     if(decor>decor_)play(10,frame,game.decorEffects.soundPitch());
     if(!decor&&decor_)device_->stop(10);
@@ -447,10 +462,10 @@ void AudioScene::loadRoomClips(const char* scene){
 }
 bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
                       float x,float y,bool positional){
-    // One-shots on the shared pool (custom sources); looping is not applied yet. Positional sources pan with
+    // One-shots on the shared pool (custom sources); Play with loop (an AudioSource's own looping clip) takes a loop
+    // voice. Positional sources pan with
     // the enemies' approximation (src/audio.cpp sourceSpatialMix: equal power, horizontal direction cosine,
     // camera depth 38.1); the gain keeps the action volume because the sources' rolloff is not exported.
-    (void)loop;(void)oneShot;
     if(!roomReady_||!clip.valid()){++fsmMisses_;return false;}
     for(unsigned i=0;i<roomClips_.size();++i){
         if(roomClips_[i].pathId!=clip.pathId||roomClips_[i].asset!=clip.asset)continue;
@@ -458,7 +473,7 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         if(!c.frames||!std::isfinite(volume)||volume<0||!std::isfinite(pitch)||pitch<=0)return false;
         auto& pool=events_.voices();
         const auto index=pool.playCustom(i+1,fsmOwner(owner),centeredAudioGain(c.channels,std::min(volume,4.f)),
-                                         std::min(pitch,4.f));
+                                         std::min(pitch,4.f),loop&&!oneShot);
         if(index==hk3ds::AudioVoices::VoiceCount)return false;
         if(positional&&std::isfinite(x)&&std::isfinite(y)){
             const float dx=x-cameraX_,dy=y-cameraY_,distance=std::sqrt(dx*dx+dy*dy+38.1f*38.1f);
@@ -471,4 +486,5 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
     ++fsmMisses_;return false;
 }
 void AudioScene::stop(std::uint32_t owner){events_.voices().stopCustomOwner(fsmOwner(owner));}
+bool AudioScene::playing(std::uint32_t owner){return events_.voices().customPlaying(fsmOwner(owner));}
 }
