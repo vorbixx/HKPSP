@@ -2376,6 +2376,32 @@ private:
             if (c || o) game_->dialogueCentred(c);
             return true;
         }
+        // ProjectileSquash (decompiled, build/psp/stub-actions2-decomp.txt): localScale = (1 + speed * stretchFactor / 100,
+        // 1 - speed * stretchFactor / 100), x at least stretchMinX, y at most stretchMaxY, both times scaleModifier;
+        // everyFrame repeats it (OnFixedUpdate; here each frame). Mines_35 Spell Get Orb stretches along its flight.
+        if (!std::strcmp(type, "ProjectileSquash") || !std::strcmp(type, "ProjectileSquash run")) {
+            if (auto* o = find(obj("gameObject"))) {
+                const float v = std::sqrt(o->vx * o->vx + o->vy * o->vy) * f.num(p.get("stretchFactor")) * .01f;
+                const float m = given(p.get("scaleModifier")) ? f.num(p.get("scaleModifier")) : 1.f;
+                const float minX = given(p.get("stretchMinX")) ? f.num(p.get("stretchMinX")) : .5f;
+                const float maxY = given(p.get("stretchMaxY")) ? f.num(p.get("stretchMaxY")) : 2.f;
+                o->scaleX = std::max(minX, 1 + v) * m; o->scaleY = std::min(maxY, 1 - v) * m;
+            }
+            if (!type[16] && p.get("everyFrame").boolean()) {
+                repeats_.push_back({&s, s.fsm.generation(), "ProjectileSquash run", p, 0.f, 0.f});
+                return false;
+            }
+            return true;
+        }
+        // ShowGodfinderIcon (decompiled): GodfinderIcon.ShowIcon returns at once in boss rush mode or without the Godtuner
+        // (PlayerData.hasGodfinder); otherwise it sets unlockedNewBossStatue and shows the HUD icon after delay. The boss
+        // scene's own unlock check is not modelled [H]; the port has no Godtuner, so this only matters with that data.
+        if (!std::strcmp(type, "ShowGodfinderIcon")) {
+            if (g.playerBool("hasGodfinder") && !g.playerBool("bossRushMode")) g.setPlayerBool("unlockedNewBossStatue", true);
+            return true;
+        }
+        // SetTrailRenderer (decompiled): TrailRenderer width / time; the PSP draws no TrailRenderer. [no-op port]
+        if (!std::strcmp(type, "SetTrailRenderer")) return true;
         // GetPlayerDataString (decompiled): storeValue = PlayerData.GetString(stringName). A string the port does not
         // keep leaves the variable as it is.
         if (!std::strcmp(type, "GetPlayerDataString")) {
@@ -3808,11 +3834,8 @@ private:
             !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioStop") || !std::strcmp(type, "AudioPlaySimple") ||
             !std::strcmp(type, "SetAudioPitch") ||
             // Colours, text meshes, audio variants, rumble and jitter: drawn or heard, never read back by logic.
-            // Tk2dSpriteSetId (the drawn sprite) and ShowGodfinderIcon (HUD icon; unlockedBossScenes is Godhome-only):
-            // decompiled, drawn only.
-            !std::strcmp(type, "Tk2dSpriteSetId") || !std::strcmp(type, "ShowGodfinderIcon") ||
-            // ProjectileSquash (localScale from the body's speed), SetTrailRenderer (trail width/time): decompiled, drawn only.
-            !std::strcmp(type, "ProjectileSquash") || !std::strcmp(type, "SetTrailRenderer") ||
+            // Tk2dSpriteSetId (the drawn sprite): decompiled, drawn only.
+            !std::strcmp(type, "Tk2dSpriteSetId") ||
             
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
