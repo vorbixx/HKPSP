@@ -321,7 +321,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         }else if(isFsmBodyKind(k)){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
-            fsmBodies_[count_].config=fsmBodyConfig(k);
+            fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -425,7 +425,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     }
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
-        fsmBodies_[slotIndex].config=fsmBodyConfig(k);
+        fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
@@ -1128,7 +1128,9 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     PresentationPosition::Step history(presentation,position);
     // Rigidbody2D gravity (Physics2D -30 x gravity scale), for the kinds that walk (Zombie Miner).
     if(config.gravity!=0)velocity.y-=30.f*config.gravity*dt;
-    if(walking){
+    world=&terrain;heroPos=hero.position;
+    if(walker)walkerUpdate(dt);
+    else if(walking){
         const bool right=scale.x>0;
         velocity.x=right?config.walkR:config.walkL;
         // Walker turns at a hole ahead (ignoreHoles false): no ground one unit below the leading foot.
@@ -1139,7 +1141,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     }
     const Contacts contacts=moveBox(position,velocity,local,dt,terrain);
-    if(walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
+    if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
         scale.x=-scale.x;
         if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
@@ -1151,6 +1153,109 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
+// Walker (decompiled Walker.cs, Assembly-CSharp). Start: currentFacing from localScale.x * rightScale, then
+// WaitingForConditions. Update runs from step() once per frame before the body moves.
+void SceneEnemies::FsmBody::walkerInit(const char* stem){
+    walker=hk3ds::fsmBodyWalker(stem);if(!walker)return;
+    rng=0x9e3779b9u^std::uint32_t(std::int32_t(position.x*977.f))^(std::uint32_t(std::int32_t(position.y*131.f))<<11);
+    inactive=walker->startInactive;
+    facing=scale.x*walker->rightScale>=0?1:-1;turnCooldown=-1e-6f;
+    wstate=WalkerState::Waiting;camOk=heroXOk=false;
+}
+// tk2dSpriteAnimator.Play(clip): a clip already playing is not restarted; a missing clip plays nothing.
+void SceneEnemies::FsmBody::walkerPlay(const char* name){
+    if(!bank||!name||!*name)return;
+    const Clip* c=bank->find(name);if(!c)return;
+    if(animation.clip!=c||animation.complete)animation.play(c);
+}
+// Sweep(collider, cardinal, 3).Check(offset, distance, terrain): three rays from the collider's side (skin 0.1 inside,
+// spread over the side), true when one hits terrain within distance.
+bool SceneEnemies::FsmBody::sweep(int dir,Vec2 off,float dist)const{
+    if(!world||dist<=0)return false;
+    const float dx=dir==0?1.f:dir==2?-1.f:0.f,dy=dir==1?1.f:dir==3?-1.f:0.f;
+    const float cx=(local.left+local.right)*.5f,cy=(local.bottom+local.top)*.5f;
+    const float ex=(local.right-local.left)*.5f,ey=(local.top-local.bottom)*.5f;
+    for(int i=0;i<3;++i){
+        const float k=float(i)-1.f;
+        const Vec2 o{off.x+cx+ex*dx+ex*std::fabs(dy)*k-dx*.1f,off.y+cy+ey*dy+ey*std::fabs(dx)*k-dy*.1f};
+        float h=0;
+        if(rayTerrain(o,Vec2{dx,dy},dist+.1f,*world,h)&&h-.1f<dist)return true;
+    }
+    return false;
+}
+void SceneEnemies::FsmBody::walkerUpdate(float dt){
+    lastDt=dt;turnCooldown-=dt;
+    const WalkerConfig& w=*walker;
+    switch(wstate){
+    case WalkerState::Waiting:{
+        // Main camera within 60 (3D: the camera stands at z -38.1) and, with waitForHeroX, the hero within 1 of waitHeroX.
+        const float cx=camera.x-position.x,cy=camera.y-position.y;
+        if(!camOk&&cx*cx+cy*cy+38.1f*38.1f<3600.f)camOk=true;
+        if(camOk&&!heroXOk&&std::fabs(heroPos.x-w.waitHeroX)<1.f)heroXOk=true;
+        if(camOk&&(!w.waitForHeroX||heroXOk)&&!inactive&&!w.ambush){beginStopped(false);startMoving();}
+        break;}
+    case WalkerState::Stopped:
+        if(!controlled&&(pauseTime-=dt)<=0)endStopping();
+        break;
+    case WalkerState::Walking:{
+        const float ex=(local.right-local.left)*.5f;
+        if(turnCooldown<=0&&world){
+            if(sweep(facing>0?0:2,position,ex+.5f)){beginTurning(-facing);break;}
+            if(!w.preventTurningToFaceHero&&(heroPos.x>position.x)!=(facing>0)&&w.sight&&seesHero){beginTurning(-facing);break;}
+            if(!w.ignoreHoles&&!sweep(3,Vec2{position.x+(ex+.5f+w.edgeXAdjuster)*float(facing),position.y},.25f)){beginTurning(-facing);break;}
+        }
+        if(w.pauses&&(walkTime-=dt)<=0){beginStopped(false);break;}
+        velocity.x=facing>0?w.walkSpeedR:w.walkSpeedL;
+        break;}
+    case WalkerState::Turning:
+        velocity.x=0;
+        if(!animation.clip||animation.complete)endTurning();
+        break;
+    default:break;
+    }
+    walking=wstate==WalkerState::Walking||wstate==WalkerState::Turning;
+}
+void SceneEnemies::FsmBody::beginStopped(bool controlledStop){
+    wstate=WalkerState::Stopped;controlled=controlledStop;
+    if(controlledStop)return;
+    walkerPlay(walker->idleClip);velocity.x=0;
+    if(walker->pauses)pauseTime=range(walker->pauseTimeMin,walker->pauseTimeMax);
+    else endStopping();
+}
+void SceneEnemies::FsmBody::endStopping(){
+    if(facing==0)beginWalkingOrTurning(rand01()<.5f?1:-1);
+    else if(int(rand01()*100.f)<walker->turnAfterIdlePercentage)beginTurning(-facing);
+    else beginWalking(facing);
+}
+void SceneEnemies::FsmBody::beginWalkingOrTurning(int f){if(facing==f)beginWalking(f);else beginTurning(f);}
+void SceneEnemies::FsmBody::beginWalking(int f){
+    wstate=WalkerState::Walking;walkerPlay(walker->walkClip);
+    if(!walker->preventScaleChange)scale.x=float(f)*walker->rightScale;
+    walkTime=range(walker->pauseWaitMin,walker->pauseWaitMax);
+    velocity.x=f>0?walker->walkSpeedR:walker->walkSpeedL;
+    walking=true;
+}
+void SceneEnemies::FsmBody::beginTurning(int f){
+    wstate=WalkerState::Turning;turningFacing=f;
+    if(walker->preventTurn){endTurning();return;}
+    turnCooldown=walker->turnPause;velocity.x=0;walkerPlay(walker->turnClip);
+    walkerEvents|=f>0?1u:2u;walking=true;
+}
+void SceneEnemies::FsmBody::endTurning(){facing=turningFacing;beginWalking(facing);}
+void SceneEnemies::FsmBody::go(int f){
+    turnCooldown=-1e-6f;
+    if(wstate==WalkerState::Stopped||wstate==WalkerState::Walking)beginWalkingOrTurning(f);
+    else if(wstate==WalkerState::Turning&&facing==f)cancelTurn();
+    walkerUpdate(lastDt);
+}
+void SceneEnemies::FsmBody::startMoving(){
+    if(wstate==WalkerState::Stopped||wstate==WalkerState::Waiting){
+        inactive=false;beginWalkingOrTurning(facing?facing:(rand01()<.5f?-1:1));}
+    walkerUpdate(lastDt);
+}
+void SceneEnemies::FsmBody::cancelTurn(){if(wstate==WalkerState::Turning)beginWalking(facing);}
+void SceneEnemies::FsmBody::changeFacing(int f){if(wstate==WalkerState::Turning){turningFacing=f;facing=-f;}else facing=f;}
+void SceneEnemies::FsmBody::recieveGo(int f){if(!(wstate==WalkerState::Stopped&&controlled))go(f);}
 bool SceneEnemies::FungoonBaby::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,float scale){
     const Clip* idle=bank.find("Idle");
     if(!idle||!bank.find("TurnToIdle")||!bank.find("Death"))return false;

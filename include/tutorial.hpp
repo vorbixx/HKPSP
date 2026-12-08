@@ -406,6 +406,7 @@ private:
         void walkerStart(std::uint32_t owner,int facing) override;
         void walkerStop(std::uint32_t owner) override;
         void walkerFacing(std::uint32_t owner,int facing) override;
+        void walkerGo(std::uint32_t owner,int facing) override;
         bool heroFacingRight() override;
         bool terrainRay(float x,float y,float dx,float dy,float length,float& distance) override;
         bool positioned=true;  // the hero stands at this room's entry (cleared while a room loads)

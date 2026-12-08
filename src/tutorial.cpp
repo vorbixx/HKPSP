@@ -1756,19 +1756,26 @@ float TutorialSession::RoomFsmBridge::clipTriggerSeconds(std::uint32_t object,co
         if(k>=0)return s->sceneEnemies.encounterC().triggerSeconds(unsigned(k),name,after);}
     return -1;}
 void TutorialSession::RoomFsmBridge::walkerStart(std::uint32_t owner,int facing)
-{if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,true,facing);return;}
+{// StartWalker (decompiled): StartMoving with walkRight none, else Go(facing); then ClearTurnCooldown.
+ if(auto* fb=s->sceneEnemies.fsmBody(owner);fb&&fb->walker){if(facing)fb->go(facing);else fb->startMoving();fb->turnCooldown=-1e-6f;return;}
+ if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,true,facing);return;}
  if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(true,facing);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven){
      st->fsmWalking=true;if(facing)st->scaleX=facing>0?-std::fabs(st->scaleX):std::fabs(st->scaleX);
      const int k=s->sceneEnemies.sentryIndex(owner);if(k>=0)s->sceneEnemies.encounterC().fsmPlay(unsigned(k),"Walk");}}
 void TutorialSession::RoomFsmBridge::walkerStop(std::uint32_t owner)
-{if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,false,0);return;}
+{if(auto* fb=s->sceneEnemies.fsmBody(owner);fb&&fb->walker){fb->beginStopped(true);return;}  // Stop(Controlled)
+ if(s->sceneEnemies.fsmBody(owner)){s->sceneEnemies.fsmBodyWalker(owner,false,0);return;}
  if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmWalker(false,0);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven){st->fsmWalking=false;st->fsmVx=0;st->velocity.x=0;}}
 void TutorialSession::RoomFsmBridge::walkerFacing(std::uint32_t owner,int facing)
-{if(auto* fb=s->sceneEnemies.fsmBody(owner)){if(facing)fb->scale.x=facing>0?std::fabs(fb->scale.x):-std::fabs(fb->scale.x);return;}
+{if(auto* fb=s->sceneEnemies.fsmBody(owner);fb&&fb->walker){if(facing)fb->changeFacing(facing);return;}  // ChangeFacing
+ if(auto* fb=s->sceneEnemies.fsmBody(owner)){if(facing)fb->scale.x=facing>0?std::fabs(fb->scale.x):-std::fabs(fb->scale.x);return;}
  if(auto* hk=s->sceneEnemies.husk(owner);hk&&hk->fsmDriven())hk->fsmFacing(facing);
  else if(auto* st=s->sceneEnemies.sentry(owner);st&&st->fsmDriven&&facing)st->scaleX=facing>0?-std::fabs(st->scaleX):std::fabs(st->scaleX);}
+// Walker.RecieveGoMessage on an FSM-run walker (SendEnemyMessage / SendEnemyMessageTrigger GO LEFT / GO RIGHT).
+void TutorialSession::RoomFsmBridge::walkerGo(std::uint32_t owner,int facing)
+{if(auto* fb=s->sceneEnemies.fsmBody(owner);fb&&fb->walker)fb->recieveGo(facing);}
 bool TutorialSession::RoomFsmBridge::terrainRay(float x,float y,float dx,float dy,float length,float& distance)
 {return s->terrain_&&rayTerrain(Vec2{x,y},Vec2{dx,dy},length,s->terrain_->world(),distance);}
 bool TutorialSession::RoomFsmBridge::heroFacingRight(){return s->simulation.hero.facingRight;}
@@ -2368,6 +2375,11 @@ void TutorialSession::syncFsmEnemiesIn()
         else if(auto* v=fsmBuzzer(e)){if(!v->alive())continue;if(!v->fsmDriven())v->fsmDrive(true);p=v->position;vel=v->velocity;b=v->bounds();injury=v->injurySerial;}
         else if(e.body){auto* fb=sceneEnemies.fsmBody(e.owner);if(!fb||fb->gone)continue;
             p=fb->position;vel=fb->velocity;injury=fb->injurySerial;e.inX=p.x;e.inY=p.y;
+            // Walker inputs (main camera, hero sight) and the TURN RIGHT / TURN LEFT events it sent.
+            fb->camera=flow.camera;fb->seesHero=fb->walker&&fb->walker->sight&&roomFsms.seesHero(e.owner);
+            if(fb->walkerEvents&1u)roomFsms.sendTo(e.owner,"TURN RIGHT");
+            if(fb->walkerEvents&2u)roomFsms.sendTo(e.owner,"TURN LEFT");
+            fb->walkerEvents=0;
             // While the Walker runs, the FSM reads its facing (GetScale, FaceObject start from it).
             if(fb->walking)o->scaleX=fb->scale.x;
             b={p.x+fb->local.left,p.y+fb->local.bottom,p.x+fb->local.right,p.y+fb->local.top};

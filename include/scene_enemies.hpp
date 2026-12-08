@@ -367,6 +367,24 @@ private:
         FsmBodyConfig config{};
         bool walking=false;
         const AnimationBank* bank=nullptr;
+        // Walker (decompiled Walker.cs) of a kind that has one (fsmBodyWalkers): state, facing, timers, and the TURN RIGHT /
+        // TURN LEFT events it sends to the FSM object (walkerEvents 1 / 2). walking: Walking or Turning (it owns velocity x).
+        const WalkerConfig* walker=nullptr;
+        enum class WalkerState:std::uint8_t{NotReady,Waiting,Stopped,Walking,Turning};
+        WalkerState wstate=WalkerState::NotReady;
+        bool controlled=false,inactive=false,camOk=false,heroXOk=false,seesHero=false;
+        int facing=0,turningFacing=0;
+        float walkTime=0,pauseTime=0,turnCooldown=0,lastDt=0;
+        std::uint32_t rng=1;unsigned walkerEvents=0;
+        Vec2 camera{},heroPos{};
+        const World* world=nullptr;
+        float rand01(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
+        float range(float a,float b){return a+(b-a)*rand01();}
+        void walkerInit(const char* stem);void walkerUpdate(float dt);void walkerPlay(const char* name);
+        bool sweep(int dir,Vec2 off,float dist)const;
+        void beginStopped(bool controlledStop);void endStopping();void beginWalkingOrTurning(int f);
+        void beginWalking(int f);void beginTurning(int f);void endTurning();
+        void go(int f);void startMoving();void cancelTurn();void changeFacing(int f);void recieveGo(int f);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
     };

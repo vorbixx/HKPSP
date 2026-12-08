@@ -17,7 +17,8 @@ Collider bounds let FSM trigger actions (Trigger2dEvent, CheckTrackTriggerCount)
 flags: 1 active (activeSelf; parents are checked at run time), 2 has FSM, 4 has renderer, 8 tk2d renderer, 16 has collider, 32 collider is trigger,
 64 WaveEffectControl (the byte after the angle holds its accelStart x 10)
 An optional trailing section follows the records (old tables end after them and stay valid):
-  'HRB1', u32 k, then k records of u32 owner, f32 inertia, f32 angularDamping, u8 body flags, u8 pad[3]
+  'HRB2', u32 k, then k records of u32 owner, f32 inertia, f32 angularDamping, f32 mass, u8 body flags, u8 pad[3]
+  (older tables carry 'HRB1': the same without mass, read as mass 1)
 for every table object with a Rigidbody2D (body_record): the rotation state AddTorque2d / SetAngularVelocity2d /
 SetVelocity2dIfFalse act on. Body flags: 1 FreezeRotation (m_Constraints bit 4), 2 kinematic, 4 static,
 8 not simulated.
@@ -142,7 +143,8 @@ def objects(scene, owners_with_fsm):
     for item in ter['inventory']:
         for comps, owner in zip(item.get('components') or [], item.get('owners') or []):
             if isinstance(comps, dict):
-                bits = (4 if 'AlertRange' in comps else 0) | (8 if 'LineOfSightDetector' in comps else 0)
+                # 32: SendEnemyMessageTrigger (the runtime disables the object's enemy_message FSM and runs the component).
+                bits = (4 if 'AlertRange' in comps else 0) | (8 if 'LineOfSightDetector' in comps else 0) |                     (32 if 'SendEnemyMessageTrigger' in comps else 0)
                 if bits:
                     marks[ident(owner)] = marks.get(ident(owner), 0) | bits
     # Bit 16: the GameObject's tag is Teleplane (m_Tag 20045), the one tag enemy FSMs look objects up by
@@ -348,17 +350,21 @@ def body_record(scene, level, go, problems, chain=None):
             cg = read_json(scene, f"level{level}-{int((ct.get('m_GameObject') or {}).get('m_PathID') or 0)}.json") or {}
             if cg and cg.get('m_IsActive', True) and rigidbody(cg) is None:
                 todo.append((cg, [ckey] + own))  # a child's chain: its Transform, then the parent's
+    # Rigidbody2D.mass: m_Mass, or with useAutoMass the Box2D mass of the solid colliders (density x area).
+    body_mass = float(body.get('m_Mass', 1.0))
     if mass > 0:
         ox, oy = cx / mass, cy / mass
         inertia = moment - mass * (ox * ox + oy * oy)
         if not body.get('m_UseAutoMass'):
-            inertia *= float(body.get('m_Mass', 1.0)) / mass
+            inertia *= body_mass / mass
+        else:
+            body_mass = mass
     else:
         inertia = 1.0
     kind = int(body.get('m_BodyType', 0))
     flags = (1 if int(body.get('m_Constraints', 0)) & 4 else 0) | (2 if kind == 1 else 4 if kind == 2 else 0) | \
         (0 if body.get('m_Simulated', True) else 8)
-    return float(inertia), float(body.get('m_AngularDamping', 0.05)), flags
+    return float(inertia), float(body.get('m_AngularDamping', 0.05)), flags, float(body_mass)
 
 
 def mark_probes(objs):
@@ -518,10 +524,10 @@ def pack(objs, emitters=b''):
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
     bodies = [o for o in objs if o.get('body')]
     if bodies:
-        data += b'HRB1' + struct.pack('<I', len(bodies))
+        data += b'HRB2' + struct.pack('<I', len(bodies))
         for o in bodies:
-            inertia, damping, flags = o['body']
-            data += struct.pack('<IffB3x', o['owner'], inertia, damping, flags)
+            inertia, damping, flags, mass = o['body']
+            data += struct.pack('<IfffB3x', o['owner'], inertia, damping, mass, flags)
     layered = [o for o in objs if o.get('layer')]
     if layered:
         data += b'HRL1' + struct.pack('<I', len(layered))

@@ -33,6 +33,8 @@ struct RoomFsmGame {
     virtual void walkerStart(std::uint32_t /*owner*/, int /*facing*/) {}
     virtual void walkerStop(std::uint32_t /*owner*/) {}
     virtual void walkerFacing(std::uint32_t /*owner*/, int /*facing*/) {}
+    // Walker.RecieveGoMessage (SendEnemyMessage, SendEnemyMessageTrigger: GO LEFT -1 / GO RIGHT +1).
+    virtual void walkerGo(std::uint32_t /*owner*/, int /*facing*/) {}
     virtual bool heroFacingRight() { return true; }
     // HeroController.isHeroInPosition: the hero stands at the room entry (WaitForHeroInPosition waits for it).
     virtual bool heroInPosition() { return true; }
@@ -188,6 +190,7 @@ public:
         bool componentProbe() const { return mark & 2; }
         std::uint8_t components() const { return mark & 12; }
         bool teleplane() const { return mark & 16; }
+        bool enemyMessageTrigger() const { return mark & 32; }  // SendEnemyMessageTrigger component
         // HealthManager (room-health.bin, tools/psp/export_room_health.py): hp, -1 without one; invincible; dead
         // once hp reached 0 (Fungus2_04 Shroom Turrets: 25 hp).
         int hp = -1;
@@ -258,28 +261,34 @@ public:
             const std::size_t end = 8 + record * std::size_t(m);
             if (objects.size() < end) { clear(); return fail("objects size"); }
             // Optional tagged sections after the records, {4-char tag, u32 count, records}, each at most once, any order;
-            // an unknown tag, a repeat or trailing bytes is a load error. 'HRB1' (tools/psp/export_room_objects.py
-            // body_record): one Rigidbody2D per listed object, the rotation state AddTorque2d / SetAngularVelocity2d act
-            // on. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
+            // an unknown tag, a repeat or trailing bytes is a load error. 'HRB2' (tools/psp/export_room_objects.py
+            // body_record): one Rigidbody2D per listed object, its mass and the rotation state AddTorque2d /
+            // SetAngularVelocity2d act on; older tables carry 'HRB1' (no mass). Both are the one body section, so a table
+            // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
             bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear();
             bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
-                if (!std::memcmp(tag, "HRB1", 4) && !haveBodies) {
+                if ((!std::memcmp(tag, "HRB1", 4) || !std::memcmp(tag, "HRB2", 4)) && !haveBodies) {
+                    // 'HRB2' adds Rigidbody2D.mass after angularDamping; 'HRB1' tables (before it) read as mass 1.
                     haveBodies = true;
+                    const bool withMass = tag[3] == '2';
+                    const std::size_t rec = withMass ? 20 : 16;
                     const unsigned k = u32(objects, at + 4);
-                    if (objects.size() < at + 8 + 16 * std::size_t(k)) { clear(); return fail("bodies size"); }
+                    if (objects.size() < at + 8 + rec * std::size_t(k)) { clear(); return fail("bodies size"); }
                     bodiesInit_.resize(k);
                     for (unsigned i = 0; i < k; ++i) {
-                        const std::size_t o = at + 8 + 16 * std::size_t(i);
+                        const std::size_t o = at + 8 + rec * std::size_t(i);
                         auto& b = bodiesInit_[i];
                         b.owner = u32(objects, o); std::memcpy(&b.inertia, objects.data() + o + 4, 4);
-                        std::memcpy(&b.damping, objects.data() + o + 8, 4); b.flags = objects[o + 12];
+                        std::memcpy(&b.damping, objects.data() + o + 8, 4);
+                        if (withMass) std::memcpy(&b.mass, objects.data() + o + 12, 4);
+                        b.flags = objects[o + (withMass ? 16 : 12)];
                     }
                     std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
-                    at += 8 + 16 * std::size_t(k);
+                    at += 8 + rec * std::size_t(k);
                 } else if (!std::memcmp(tag, "HRL1", 4) && !haveLayers) {
                     haveLayers = true;
                     const unsigned k = u32(objects, at + 4);
@@ -321,7 +330,7 @@ public:
                 std::memcpy(x.name, objects.data() + o + 44, 31); x.name[31] = 0;
                 x.angle = float(unsigned(objects[o + 41]) | unsigned(objects[o + 42]) << 8) / 100.f;
                 x.waveAccelStart = (x.flags & 64) ? float(objects[o + 43]) / 10.f : 0.f;
-                x.mark = std::uint8_t(objects[o + 75] & 31);
+                x.mark = std::uint8_t(objects[o + 75] & 63);
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
             std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });
@@ -372,7 +381,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -384,7 +393,21 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
+        // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
+        // (OnTriggerStay2D with enteredEnemies cleared each FixedUpdate).
+        msgTriggers_.clear();
+        for (const auto& o : objects_) {
+            if (!o.enemyMessageTrigger()) continue;
+            const char* ev = nullptr;
+            if (FsmInstance* m = fsm(o.owner, "enemy_message"))
+                if (const auto* v = m->variable("Event"); v && v->type == 's') ev = m->stringOf(v->i);
+            disable(o.owner);
+            if (!ev || !*ev) continue;
+            msgTriggers_.push_back({o.owner, ev});
+            if (!contact(o.owner)) contacts_.push_back({o.owner, {}, {}});
+        }
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
@@ -419,6 +442,12 @@ public:
         // Rigidbody2D of pooled prefab instances (Spore Bomb): Unity runs FixedUpdate (ChaseObjectV2, DecelerateV2)
         // every 0.02 s, then the physics step moves each body by its velocity (mass 1, no gravity, no damping).
         for (fixed_ += dt; fixed_ >= fixedStep; fixed_ -= fixedStep) {
+            // SendEnemyMessageTrigger.OnTriggerStay2D: the last computed contacts (prev after the frame's swap).
+            for (const auto& t : msgTriggers_) if (const Contact* c = contact(t.object)) for (auto go : c->prev) {
+                sendTo(go, t.event);  // then SendWalkerGoInDirection for GO LEFT / GO RIGHT
+                if (game_ && !std::strcmp(t.event, "GO LEFT")) game_->walkerGo(go, -1);
+                else if (game_ && !std::strcmp(t.event, "GO RIGHT")) game_->walkerGo(go, 1);
+            }
             // ObjectJitter.OnFixedUpdate (decompiled DoTranslate): each fixed step, x / y / z read again from the FSM and
             // Random.Range(-x, x), Random.Range(-y, y), Random.Range(-z, z) drawn in that order (z is not drawn on screen,
             // its draw keeps the random sequence). allowMovement: transform.Translate(dx, dy, dz) in the default
@@ -511,6 +540,13 @@ public:
                 spinAction(*sp.slot, sp.type, sp.p, true);
                 spins_.push_back(sp);
             }
+            for (const auto& q : forces_) if (Object* o = find(q.owner)) {
+                const Body* bd = body(q.owner);
+                const float mass = bd && bd->mass > 0 ? bd->mass : 1.f;
+                o->vx += q.fx / mass * fixedStep; o->vy += q.fy / mass * fixedStep;
+                if (!(o->flags & 128)) o->driven = true;
+            }
+            forces_.clear();
             stepBodies();
             for (auto& o : objects_) {
                 if (!((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
@@ -614,6 +650,7 @@ public:
         auto& heard = heardScratch_; heard.clear(); heard.swap(listeners_);
         if (!contacts_.empty() && game_) {
             const unsigned n = game_->enemyBodies(enemyBodies_.data(), unsigned(enemyBodies_.size()));
+            for (unsigned i = 0; i < n; ++i) enemyLayers_[i] = layerOf(enemyBodies_[i].owner);  // once per step, not per pair
             for (auto& c : contacts_) touching(c, n);
         }
         for (auto& l : heard) {
@@ -657,6 +694,8 @@ public:
     // original (an FSM may activate it again).
     void deactivateAtStart(std::uint32_t owner) { for (auto& o : initial_) if (o.owner == owner) o.active = false; }
     bool disabled(std::uint32_t owner) const { return std::find(disabled_.begin(), disabled_.end(), owner) != disabled_.end(); }
+    // LineOfSightDetector.CanSeeHero and AlertRange.IsHeroInRange of an object (Walker turns to face the hero).
+    bool seesHero(std::uint32_t go) { return canSeeHero(go); }
     // An event to every FSM on the objects with this name (e.g. KILLED to Battle Scene from the game's own enemy).
     void sendToObject(const char* name, const char* event) {
         for (auto& s : slots_) {
@@ -843,6 +882,7 @@ private:
             // An FSM that deals damage to what touches it (TakeDamage: damages_enemy traps): its Trigger2dEvents admit
             // enemy colliders. Other tagless triggers (enemy steering: Enemy Msg, GO UP / DOWN Message, EnemyDetector)
             // also touch enemies in the original; they come with SendEnemyMessage and its receivers.
+            enemyMessage = !std::strcmp(t.string(t.fsm(i).name), "enemy_message");
             const int td = t.find("TakeDamage");
             const auto& f = t.fsm(i);
             for (unsigned k = 0; td >= 0 && k < f.states && !takesDamage; ++k) {
@@ -851,6 +891,9 @@ private:
             }
         }
         bool takesDamage = false;
+        // The enemy_message template (Enemy Msg, EnemyDetector without SendEnemyMessageTrigger): its tagless triggers
+        // admit enemy colliders and send them Event (SendEventByName + SendEnemyMessage).
+        bool enemyMessage = false;
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
         bool playerBool(const char* n) override { return room.game_ && room.game_->playerBool(n); }
         int playerInt(const char* n) override { return room.game_ ? room.game_->playerInt(n) : 0; }
@@ -2119,6 +2162,11 @@ private:
                 return true;
             }
         }
+        // Tk2dSpriteTweenColor (decompiled): iTween.ValueTo on the owner, from the sprite colour to color, ping-pong, with
+        // onupdate "updateSpriteColor". iTween.CallBack delivers it with GameObject.SendMessage(DontRequireReceiver), and
+        // updateSpriteColor is a private method of the action, not of any component (Assembly-CSharp defines it only
+        // there), so nothing receives it: the sprite colour never changes and the action never finishes. [no-op port]
+        if (!std::strcmp(type, "Tk2dSpriteTweenColor")) return false;
         // SetDamageHeroAmount (HutongGames.PlayMaker.Actions): target's DamageHero.damageDealt = damageDealt, then Finish.
         // Kept on the object; contact damage from room-FSM objects is applied by the game's own hazards for now.
         if (!std::strcmp(type, "SetDamageHeroAmount")) {
@@ -2233,6 +2281,13 @@ private:
                 }
                 const Object* o = find(go); go = o ? o->parent : 0;
             }
+            return true;
+        }
+        // SendEnemyMessage (decompiled): GO LEFT / GO RIGHT call Walker.RecieveGoMessage(-1 / +1) on Target; other events
+        // do nothing here (the enemy_message FSM sends them itself with SendEventByName). Finishes at once.
+        if (!std::strcmp(type, "SendEnemyMessage")) {
+            const auto go = obj("Target"); const char* ev = f.text(p.get("EventString"));
+            if (go && ev && game_) { if (!std::strcmp(ev, "GO LEFT")) game_->walkerGo(go, -1); else if (!std::strcmp(ev, "GO RIGHT")) game_->walkerGo(go, 1); }
             return true;
         }
         if (!std::strcmp(type, "EaseColor")) {
@@ -2533,7 +2588,7 @@ private:
         }
         // PreBuildTK2DSprites (decompiled): tk2dSprite.ForceBuild() on the object's (and children's) sprites, then
         // Finish. It only builds the sprite mesh ahead of its first draw; the PSP draws sprites without tk2d meshes, so
-        // there is no state to change. Ported as that: finish at once.
+        // there is no state to change. Ported as that: finish at once. [no-op port]
         if (!std::strcmp(type, "PreBuildTK2DSprites")) return true;
         // CallStaticMethod (decompiled) on IInitialisable.DoFullInit / DoFullInitForcePool (Deepnest_East_06 Hopper
         // Spawn): OnAwake + OnStart of each IInitialisable in the children (EnemyDeathEffects, PersonalObjectPool,
@@ -3220,9 +3275,9 @@ private:
             !std::strcmp(type, "SetAudioPitch") ||
             // Colours, text meshes, audio variants, rumble and jitter: drawn or heard, never read back by logic.
             !std::strcmp(type, "SetColorValue") || !std::strcmp(type, "Tk2dSpriteSetColor") ||
-            // SetColorRGBA (a Color variable), Tk2dSpriteTweenColor (iTween ping-pong of the sprite colour), Tk2dSpriteSetId
-            // (the drawn sprite) and ShowGodfinderIcon (HUD icon; unlockedBossScenes is Godhome-only): decompiled, drawn only.
-            !std::strcmp(type, "SetColorRGBA") || !std::strcmp(type, "Tk2dSpriteTweenColor") ||
+            // SetColorRGBA (a Color variable), Tk2dSpriteSetId (the drawn sprite) and ShowGodfinderIcon (HUD icon;
+            // unlockedBossScenes is Godhome-only): decompiled, drawn only.
+            !std::strcmp(type, "SetColorRGBA") ||
             !std::strcmp(type, "Tk2dSpriteSetId") || !std::strcmp(type, "ShowGodfinderIcon") ||
             // ProjectileSquash (localScale from the body's speed), SetTrailRenderer (trail width/time): decompiled, drawn only.
             // EnsurePersonalPoolCreatedInChildren / PreSpawnCorpsesInChildren: pool and corpse warm-up (CreateStartupPools,
@@ -3256,9 +3311,7 @@ private:
             !std::strcmp(type, "BoxColliderOffset") ||
             !std::strcmp(type, "GetVelocity2d") ||
             !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
-            !std::strcmp(type, "iTweenScaleBy") ||
-            // EnemyDetector / GO RIGHT Message turn walkers (public HK3DS walker_go); the PSP walkers are native.
-            !std::strcmp(type, "SendEnemyMessage"))
+            !std::strcmp(type, "iTweenScaleBy"))
             return true;
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
         return true;
@@ -3376,9 +3429,10 @@ private:
     // A Rigidbody2D's rotation (HRB1 section of room-objects.bin): inertia as Box2D computes it, angular damping, flags
     // 1 FreezeRotation, 2 kinematic, 4 static, 8 not simulated; w (Rigidbody2D.angularVelocity, deg/s), the torque
     // AddTorque (Force) queued for the next step, and the Box2D sleep timer. Kept apart from Object: few bodies.
-    struct Body { std::uint32_t owner = 0; float inertia = 1, damping = 0, w = 0, torque = 0, sleep = 0; std::uint8_t flags = 0; };
+    struct Body { std::uint32_t owner = 0; float inertia = 1, damping = 0, mass = 1, w = 0, torque = 0, sleep = 0; std::uint8_t flags = 0; };
     std::vector<Body> bodiesInit_, bodies_;
     std::array<RoomFsmGame::EnemyBody, 64> enemyBodies_{};
+    std::array<int, 64> enemyLayers_{};  // layerOf(enemyBodies_[i].owner), filled with the list each step
     struct HitRow { unsigned frame = 0; std::uint32_t source = 0, target = 0; int type = 0, damage = 0; bool game = false; RoomFsmGame::Box box{}; };
     std::array<HitRow, 48> hitTrace_{}; unsigned hitTraced_ = 0;
     void enemyListen(Slot& s, Listener::Kind kind, int event, std::uint32_t object, const char* tag, const char* layer,
@@ -3387,7 +3441,7 @@ private:
         if (layer && *layer && std::strcmp(layer, "Enemies")) return;  // LayerMask.NameToLayer: only Enemies (11) here
         const int own = layerOf(object);
         if (own < 0 || !layersCollide(own, 11)) return;
-        if (!s.takesDamage) return;
+        if (!s.takesDamage && !s.enemyMessage) return;
         Listener l{kind, &s, s.fsm.generation(), event, object, 0, false};
         l.enemies = true; l.enemyLayer = layer && *layer ? 11 : -1; l.store = store;
         listeners_.push_back(std::move(l));
@@ -3398,6 +3452,8 @@ private:
     // that had an enemy listener in this room visit; updated once per frame (update()).
     struct Contact { std::uint32_t object; std::vector<std::uint32_t> prev, now; };
     std::vector<Contact> contacts_;
+    struct MsgTrigger { std::uint32_t object; const char* event; };
+    std::vector<MsgTrigger> msgTriggers_;
     // HRP1: world outline (x, y pairs in outlinePoints_) at the exported pose; it follows the object's move since.
     struct Outline { std::uint32_t owner; unsigned first, count; };
     std::vector<Outline> outlines_;
@@ -3448,10 +3504,14 @@ private:
         const Object* t = find(c.object);
         if (!t || !t->active || !t->colliderOn || t->destroyed || !activeInHierarchy(c.object)) return;
         const int own = layerOf(c.object);
+        // The same tests as before in a cheaper order (all are pure): the trigger's box once per step, the body layers
+        // from the step's list, and the AABB reject first (PSP-1000 2026-12-08: almost every trigger x body pair fails it).
+        const RoomFsmGame::Box box = worldBox(*t);
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = enemyBodies_[i];
-            const int el = layerOf(e.owner);
-            if (el >= 0 && layersCollide(own, el) && overlap(worldBox(*t), e.box) && outlineTouches(*t, e.box)) c.now.push_back(e.owner);
+            if (!overlap(box, e.box)) continue;
+            const int el = enemyLayers_[i];
+            if (el >= 0 && layersCollide(own, el) && outlineTouches(*t, e.box)) c.now.push_back(e.owner);
         }
     }
     // OnTriggerStay2D / Enter2D / Exit2D of each enemy collider, one callback per contact per frame. A callback goes to
@@ -3740,8 +3800,12 @@ private:
     }
     // AddForce2dV2 (decompiled), mode 'F': AddForce (mass 1: velocity += force * fixed step; atPosition's torque is not
     // simulated), then the x, y and magnitude caps when the action has them.
+    // AddForce2dV2.DoAddForce (decompiled): rb2d.AddForce(force) (ForceMode2D.Force) only queues the force; the caps
+    // (maxSpeedX / maxSpeedY / maxSpeed: never null after ActionData.GetFsmFloat, so a None field clamps with its
+    // serialized Value) act on linearVelocity at once. The physics step then adds force / mass x h (queued forces, applied
+    // in update()'s fixed step after the FixedUpdate actions). OnEnter and the same step's OnFixedUpdate both queue.
     void addForce(Object& o, const Accel& a) {
-        o.vx += a.ax * fixedStep; o.vy += a.ay * fixedStep;
+        queueForce(o.owner, a.ax, a.ay);
         if (a.capX >= 0) o.vx = clampAbs(o.vx, a.capX);
         if (a.capY >= 0) o.vy = clampAbs(o.vy, a.capY);
         if (a.cap >= 0) { const float v = std::sqrt(o.vx * o.vx + o.vy * o.vy); if (v > a.cap && v > 0) { o.vx *= a.cap / v; o.vy *= a.cap / v; } }
@@ -3756,6 +3820,14 @@ private:
         if (!(o.flags & 128)) o.driven = true;
     }
     std::vector<Accel> accels_, accelScratch_;
+    // Rigidbody2D forces queued this fixed step (AddForce2dV2), integrated before the bodies move: v += F / mass x h,
+    // mass from the body section (HRB2; a body without a record or from an HRB1 table counts as mass 1).
+    struct Force { std::uint32_t owner; float fx, fy; };
+    std::vector<Force> forces_;
+    void queueForce(std::uint32_t owner, float fx, float fy) {
+        for (auto& q : forces_) if (q.owner == owner) { q.fx += fx; q.fy += fy; return; }
+        forces_.push_back({owner, fx, fy});
+    }
     struct InputListen { Slot* slot; unsigned gen; FsmTable::Value p; unsigned button; };
     std::vector<InputListen> inputs_, inputScratch_;
     unsigned held_ = 0, released_ = 0;

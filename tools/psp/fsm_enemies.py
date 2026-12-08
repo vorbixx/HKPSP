@@ -39,9 +39,25 @@ NATIVE_ROOMS = {'Crossroads_ShamanTemple'}
 # FSMs on objects below a kept enemy FSM stay too: they are the enemy's sensors and helpers and talk to it with
 # SetFsmBool / SendEvent (Moss Walker Wake Range sets its 'Wake Range'; Maskfly Hero Range / Enemy Range set the
 # Pigeon's bools, Waker Activate wakes it). Without them the enemy never left Rest / Idle (2026-12-06).
+# Events SendEnemyMessageTrigger and the enemy_message template send to an enemy (decompiled SendEnemyMessageTrigger,
+# enemy_message Event: GO UP / GO DOWN / GO LEFT / GO RIGHT). An FSM on a kept enemy that takes one of them (the shared
+# flyer_receive_direction_msg template, walker_go) is that enemy's receiver and runs with it, whatever its name: generic
+# names such as 'FSM' are shared with unrelated objects, so the rule is per owner, not by name.
+DIRECTION_EVENTS = ('GO UP', 'GO DOWN', 'GO LEFT', 'GO RIGHT')
+
+
+def takes_direction(fsm):
+    """True when a state or global transition of the decoded FSM fires on a direction event."""
+    trs = [t for st in fsm.get('states') or [] for t in st.get('transitions') or []]
+    trs += list(fsm.get('globalTransitions') or fsm.get('global_transitions') or [])
+    return any(isinstance(t, dict) and t.get('event') in DIRECTION_EVENTS for t in trs)
+
+
 def run(found, native, scene, under, parent):
-    """Table entries left in: not on or below a native enemy, a kept enemy FSM, or an FSM below a kept enemy."""
+    """Table entries left in: not on or below a native enemy, a kept enemy FSM, an enemy-message receiver on a kept
+    enemy, or an FSM below a kept enemy."""
     roots = {x[0] for x in found if keep(x, native, scene)}
+    receivers = {id(x) for x in found if x[0] in roots and not keep(x, native, scene) and takes_direction(x[2])}
 
     def below_root(go):
         go = parent.get(go, 0)
@@ -52,7 +68,7 @@ def run(found, native, scene, under, parent):
                 return True
             go = parent.get(go, 0)
         return False
-    return [x for x in found if not under(x[0]) or keep(x, native, scene) or below_root(x[0])]
+    return [x for x in found if not under(x[0]) or keep(x, native, scene) or id(x) in receivers or below_root(x[0])]
 
 
 def keep(entry, native, scene=None):

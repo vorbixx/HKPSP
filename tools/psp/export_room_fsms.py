@@ -152,7 +152,10 @@ def stub_actions(text):
     unsupported type. A name also compared anywhere else has a real handler (CreateObject: room prefabs) and is not a
     stub. Stubs used to count as supported, so rooms whose FSMs hit them (SetBattleScene: arena gates never opened)
     were reported as complete."""
-    spans = [m.span() for m in STUB_RE.finditer(text)]
+    # A one-liner whose comment line right above ends in [no-op port] is a port: the decompiled action changes no
+    # state the PSP keeps (PreBuildTK2DSprites builds a tk2d mesh the PSP never draws), so it is not a stub.
+    prev_line = lambda i: text[text.rfind(chr(10), 0, text.rfind(chr(10), 0, i)) + 1:text.rfind(chr(10), 0, i)]
+    spans = [m.span() for m in STUB_RE.finditer(text) if not prev_line(m.start()).rstrip().endswith('[no-op port]')]
     end = text.find('unsupported_.push_back(type)')
     if end > 0:
         ret = text.rfind('return true;', 0, end)

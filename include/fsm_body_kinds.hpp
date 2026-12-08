@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 // Enemies with no native code: their original FSM drives one shared body (SceneEnemies::FsmBody). One row per kind;
 // its SceneEnemyKind sits between CeilingDropper and GruzMother in the same order (static_assert in scene_enemies.hpp)
 // and tools/psp/fsm_body_kinds.py lists the same kinds for the table builder, the bank converter and the stager.
@@ -72,4 +73,32 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
+// Walker component (decompiled Walker.cs) of the FsmBody kinds that have one, read from the original prefab in the
+// room named in fsmBodyKinds (every placement of a kind in that room had the same values).
+// sight: its lineOfSightDetector and alertRange are both set (UpdateWalking turns to face a hero it can see).
+struct WalkerConfig{const char* idleClip;const char* turnClip;const char* walkClip;float edgeXAdjuster;bool preventScaleChange,preventTurn;
+    float pauseTimeMin,pauseTimeMax,pauseWaitMin,pauseWaitMax;bool pauses;float rightScale;bool startInactive;int turnAfterIdlePercentage;
+    float turnPause;bool waitForHeroX;float waitHeroX,walkSpeedL,walkSpeedR;bool ignoreHoles,preventTurningToFaceHero,ambush,sight;};
+struct FsmBodyWalkerKind{const char* stem;WalkerConfig walker;};
+inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
+    {"flukeman",{"Idle",nullptr,"Walk",0.0f,false,true,2.0f,1.5f,2.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-3.0f,3.0f,false,true,false,false}},
+    {"royal-zombie-coward",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,65,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,true}},
+    {"great-shield-zombie",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,false,1.0f,false,0,1.0f,false,0.0f,-4.0f,4.0f,false,true,false,true}},
+    {"garden-zombie",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.5f,2.0f,true,-1.0f,false,0,1.0f,false,0.0f,-2.5f,2.5f,false,false,false,false}},
+    {"grave-zombie",{"Idle","Turn","Walk",1.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,0,1.0f,false,0.0f,-1.0f,1.0f,false,true,false,true}},
+    {"bursting-zombie",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,0,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,false}},
+    {"flip-hopper",{nullptr,"Side A Turn","Up Crawl",0.0f,false,false,2.5f,1.5f,4.5f,2.0f,false,-1.0f,false,0,1.0f,false,0.0f,-4.5f,4.5f,false,false,false,false}},
+    {"zombie-fungus",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,0,1.0f,false,0.0f,-2.0f,2.0f,false,false,false,true}},
+    {"mossman-runner",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,0,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,false}},
+    {"beam-miner",{"Idle","Turn","Run",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,-1.0f,false,0,1.0f,false,0.0f,-7.0f,7.0f,false,false,false,false}},
+    {"royal-zombie",{"Idle","Turn","Walk",0.0f,false,false,1.0f,1.5f,1.5f,4.0f,true,-1.0f,false,25,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,false}},
+    {"royal-zombie-fat",{"Idle","Turn","Walk",0.0f,false,false,1.0f,2.0f,1.5f,3.0f,true,-1.0f,false,40,1.0f,false,0.0f,-1.0f,1.0f,false,false,false,false}},
+    {"spitting-zombie",{"Idle","Turn","Walk",0.0f,false,false,1.0f,1.5f,1.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,false}},
+    {"zombie-shield",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,false,-1.0f,false,0,1.0f,false,0.0f,-2.0f,2.0f,false,false,false,true}},
+    {"zombie-hive",{"Idle","Turn","Run",0.0f,false,false,1.5f,4.0f,1.0f,2.0f,true,-1.0f,false,50,1.0f,false,0.0f,-4.0f,4.0f,false,true,false,false}},
+    {"zombie-miner",{nullptr,"Turn","Run",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,1.0f,true,0,1.0f,false,0.0f,-5.0f,5.0f,false,false,false,false}},
+};
+inline const WalkerConfig* fsmBodyWalker(const char* stem){
+    for(const auto& k:fsmBodyWalkers)if(!std::strcmp(k.stem,stem))return &k.walker;
+    return nullptr;}
 }
