@@ -72,6 +72,8 @@ public:
     void stop(std::uint32_t owner) { if (Emitter* e = find(owner)) e->playing = false; }
     void emission(std::uint32_t owner, bool on) { if (Emitter* e = find(owner)) e->emitting = on; }
     void emissionRate(std::uint32_t owner, float rate) { if (Emitter* e = find(owner)) e->rate = rate; }
+    // ParticleSystem.startSpeed = v: a constant start speed (both ends of the range).
+    void emissionSpeed(std::uint32_t owner, float v) { if (Emitter* e = find(owner)) e->f[4] = e->f[5] = v; }
     void place(std::uint32_t owner, float x, float y) { if (Emitter* e = find(owner)) { e->x = x; e->y = y; } }
 
     void update(float dt) {

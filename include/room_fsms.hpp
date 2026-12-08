@@ -395,7 +395,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
         // (OnTriggerStay2D with enteredEnemies cleared each FixedUpdate).
@@ -623,6 +623,11 @@ public:
                 if (e.finishAct) { if (e.hasVar) e.slot->fsm.store(e.var, e.reverse ? e.from : e.to); e.finishNext = true; }
             }
             floatEases_.push_back(e);
+        }
+        // PlayParticleEmitterInState OnExit: its state has left (generation moved) -> Stop.
+        for (std::size_t i = 0; i < inState_.size();) {
+            if (inState_[i].gen != inState_[i].slot->fsm.generation()) { particles_.stop(inState_[i].go); inState_[i] = inState_.back(); inState_.pop_back(); }
+            else ++i;
         }
         if (!particles_.empty()) {
             // Each emitter follows its owner and stops when the owner leaves the hierarchy; set in place rather than
@@ -1383,6 +1388,14 @@ private:
             if (const auto o = obj("target")) g.preventInvincibleEffect(o, f.flag(p.get("preventEffect")));
             return true;
         }
+        // EnsurePersonalPoolCreatedInChildren (decompiled): PersonalObjectPool.CreateStartupPools on each pool in the
+        // children that has not started, then Finish; PreSpawnCorpsesInChildren: EnemyDeathEffects.PreInstantiate on
+        // each in the children, then Finish. Both only create instances ahead of their first use (inactive); the PSP
+        // creates a pooled instance or corpse when it is used, so nothing an FSM or the player sees differs.
+        // Ported as finishing at once. [no-op port]
+        if (!std::strcmp(type, "EnsurePersonalPoolCreatedInChildren")) return true;
+        // Same as above: corpse warm-up only. [no-op port]
+        if (!std::strcmp(type, "PreSpawnCorpsesInChildren")) return true;
         // SpawnBloodTime (SpawnBlood every delay seconds, never finishing) spawns blood particles only [A].
         if (!std::strcmp(type, "SpawnBloodTime")) return false;
         if (!std::strcmp(type, "SpawnBlood")) return true;  // one burst of blood particles, drawn only [A]
@@ -1988,7 +2001,24 @@ private:
             defer(s, e, 0, true);
             return false;
         }
-        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() when a boss scene runs; none here.
+        // VibrationPlayerPlay / VibrationPlayerStop (decompiled): VibrationPlayer.Play / Stop, then Finish. The PSP has no
+        // vibration motor, so nothing plays and no state changes. [no-op port]
+        if (!std::strcmp(type, "VibrationPlayerPlay")) return true;
+        // VibrationPlayerStop: as above. [no-op port]
+        if (!std::strcmp(type, "VibrationPlayerStop")) return true;
+        // StopVibrationV2 (decompiled): with no emission playing (none ever plays on the PSP) it stops nothing and
+        // finishes at once. [no-op port]
+        if (!std::strcmp(type, "StopVibrationV2")) return true;
+        // SetInterpolateNone (decompiled): Rigidbody2D.interpolation = None, then Finish; render interpolation only, the
+        // PSP draws bodies at their simulated position. [no-op port]
+        if (!std::strcmp(type, "SetInterpolateNone")) return true;
+        // PlayVibration (decompiled): plays the clip (nothing on the PSP); finishes when loopTime is None or below
+        // Mathf.Epsilon, otherwise replays every loopTime and never finishes.
+        if (!std::strcmp(type, "PlayVibration")) return !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
+        // PlayVibrationV2 (decompiled): loopAuto finishes at once; otherwise the same loopTime rule as PlayVibration.
+        if (!std::strcmp(type, "PlayVibrationV2")) return f.flag(p.get("loopAuto")) || !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
+        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() when a boss scene runs. The controller
+        // exists only in Godhome boss scenes, which the PSP does not ship (Waterways_05 is the only user). [no-op port]
         if (!std::strcmp(type, "EndGGBossScene")) return true;
         // RandomlyFlipFloat (decompiled): storeResult *= -1 when Random.value >= 0.5.
         if (!std::strcmp(type, "RandomlyFlipFloat")) {
@@ -2451,10 +2481,23 @@ private:
             repeats_.push_back({&s, s.fsm.generation(), "SetParticleEmissionRate set", p, 0.f, 0.f});
             return false;
         }
+        // SetParticleEmissionSpeed (decompiled): ParticleSystem.startSpeed = emissionSpeed (a constant start speed);
+        // everyFrame repeats it in OnUpdate.
+        if (!std::strcmp(type, "SetParticleEmissionSpeed") || !std::strcmp(type, "SetParticleEmissionSpeed set")) {
+            particles_.emissionSpeed(obj("gameObject"), f.num(p.get("emissionSpeed")));
+            if (type[24] || !p.get("everyFrame").boolean()) return true;
+            repeats_.push_back({&s, s.fsm.generation(), "SetParticleEmissionSpeed set", p, 0.f, 0.f});
+            return false;
+        }
+        // PlayParticleEmitterInState (decompiled): OnEnter plays the target ParticleSystem when it is not playing, OnExit
+        // stops it when it is; it never finishes. The exit is swept in update() before the particles step.
+        if (!std::strcmp(type, "PlayParticleEmitterInState")) {
+            if (const auto go = obj("gameObject")) { particles_.play(go); inState_.push_back({&s, s.fsm.generation(), go}); }
+            return false;
+        }
         // EnemyPusherIgnore (Physics2D.IgnoreCollision with the other's EnemyPusher), SetDamageOverride
-        // (HealthManager.SetDamageOverride): no PSP counterpart yet [A]. SetParticleEmissionSpeed: drawn only.
-        if (!std::strcmp(type, "EnemyPusherIgnore") || !std::strcmp(type, "SetDamageOverride") ||
-            !std::strcmp(type, "SetParticleEmissionSpeed")) return true;
+        // (HealthManager.SetDamageOverride): no PSP counterpart yet [A].
+        if (!std::strcmp(type, "EnemyPusherIgnore") || !std::strcmp(type, "SetDamageOverride")) return true;
         // GetNamedParent (decompiled): the nearest ancestor named parentName; a tag other than empty/Untagged must match
         // too (only the hero carries a tag here [A]).
         if (!std::strcmp(type, "GetNamedParent")) {
@@ -3288,27 +3331,20 @@ private:
             !std::strcmp(type, "SetColorRGBA") ||
             !std::strcmp(type, "Tk2dSpriteSetId") || !std::strcmp(type, "ShowGodfinderIcon") ||
             // ProjectileSquash (localScale from the body's speed), SetTrailRenderer (trail width/time): decompiled, drawn only.
-            // EnsurePersonalPoolCreatedInChildren / PreSpawnCorpsesInChildren: pool and corpse warm-up (CreateStartupPools,
-            // EnemyDeathEffects.PreInstantiate), no FSM-visible state.
             !std::strcmp(type, "ProjectileSquash") || !std::strcmp(type, "SetTrailRenderer") ||
-            // PlayParticleEmitterInState (play on enter, stop on exit) is drawn only. BeginRecoil (decompiled):
+            // BeginRecoil (decompiled):
             // Recoil.RecoilByDirection on the target's Recoil component, whose speeds are not in the object table, so the
             // knock-back is not simulated [A]; the action finishes at once as in the original.
-            !std::strcmp(type, "PlayParticleEmitterInState") || !std::strcmp(type, "BeginRecoil") ||
-            !std::strcmp(type, "EnsurePersonalPoolCreatedInChildren") || !std::strcmp(type, "PreSpawnCorpsesInChildren") ||
+            !std::strcmp(type, "BeginRecoil") ||
             !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProAlignment") ||
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlayInState") || !std::strcmp(type, "SetAudioVolume") ||
-            !std::strcmp(type, "PlayVibration") || !std::strcmp(type, "VibrationPlayerPlay") || !std::strcmp(type, "VibrationPlayerStop") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
             !std::strcmp(type, "ForceHeroFootstepSound") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
-            !std::strcmp(type, "SetInterpolateNone") ||
             // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
             !std::strcmp(type, "MoveLiftChain") || !std::strcmp(type, "StopLiftChain") ||
-            // FadeGroupDown/Up (FadeGroup renderers) and PlayVibrationV2 (rumble; the looping variant is taken as finished
-            // at once [H]): no FSM state (decompiled).
+            // FadeGroupDown/Up (FadeGroup renderers): no FSM state (decompiled).
             !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") ||
-            !std::strcmp(type, "PlayVibrationV2") || !std::strcmp(type, "StopVibrationV2") ||
             // AnimatorPlay (decompiled): Animator.Play on a Mecanim state (grass sway, cut, push); drawn only.
             !std::strcmp(type, "AnimatorPlay") ||
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
@@ -3630,6 +3666,8 @@ private:
         }
     }
     std::vector<Jitter> jitters_, jitterScratch_;
+    struct InState { Slot* slot; unsigned gen; std::uint32_t go; };
+    std::vector<InState> inState_;  // PlayParticleEmitterInState
     EnemyParticles particles_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     std::vector<std::pair<int, float>> colors_;
