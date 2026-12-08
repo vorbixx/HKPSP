@@ -516,7 +516,10 @@ def main():
             scene_clips = hka1_clips(simulation)
         convert_bank(args,groups[args.bank],scene_clips);return
     selected=[*groups, 'zombie-guard-anim.bin', 'spitter-anim.bin', 'fungus-flyer-anim.bin',
-              'jellyfish-anim.bin', 'fungoon-baby-anim.bin', 'fung-crawler-anim.bin']
+              'jellyfish-anim.bin', 'fungoon-baby-anim.bin', 'fung-crawler-anim.bin',
+              # Shared FSM body kinds (tools/psp/fsm_body_kinds.py): route staging needs every bank; a clean
+              # build had none of them (2026-12-08, acid-flyer-anim.bin missing at packaging).
+              *(kind['stem'] + '-anim.bin' for kind in FSM_BODY_KINDS)]
     if args.from_bank: selected=selected[selected.index(args.from_bank):]
     for bank in selected:
         base=[sys.executable,'-I',__file__,'--source-root',str(args.source_root),

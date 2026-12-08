@@ -339,6 +339,9 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
     return target
 
 
+OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin'))
+
+
 def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=()):
     files = {}
     aliases = {}
@@ -352,6 +355,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             local = Path(__file__).resolve().parents[2].joinpath(*path.parts[path.parts.index('_private'):])
             if local.is_file():
                 path = local
+        # Files the game opens only if present (psp/src/game_loop.cpp: absent King's Pass FSM tables keep the native
+        # enemies). The host trace records the open attempt; a clean build has no such file (2026-12-08).
+        if name in OPTIONAL_ASSETS and not path.exists():
+            return
         path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError(f"Not an asset file: {path}")
