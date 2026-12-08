@@ -83,6 +83,14 @@ public:
     bool ownerDead(std::uint32_t owner,bool& found)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner){found=true;return objects_[i].health.dead;}
         found=false;return false;}
+    // Every bound, live scene enemy with a collider: owner and world bounds (trigger contacts of room FSMs).
+    template<class F> void eachLiveBody(F f)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner&&!objects_[i].health.dead&&objects_[i].colliderEnabled)
+            f(slots_[i].owner,objects_[i].bounds);}
+    // The HealthManager (CombatObject) of a bound scene enemy, nullptr for other owners.
+    CombatObject* combatObject(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner)return &objects_[i];
+        return nullptr;}
     // Every bound scene crawler with its owner (diagnostics: native and FSM-run crawlers side by side).
     template<class F> void eachCrawler(F f){
         for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Crawler)f(slots_[i].owner,crawlers_[slots_[i].actor]);}

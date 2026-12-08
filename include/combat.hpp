@@ -39,7 +39,8 @@ bool nailOverlapsQuad(const Hero&,const NailShape&,const std::array<Vec2,4>&);
 bool nailOverlapsPolygon(const Hero&,const NailShape&,const Vec2*,unsigned count);
 
 enum class HitOutcome { Ignored, Blocked, Damaged, Killed, SpecialDeath };
-enum class AttackType { Nail, Spell, Generic };
+// AttackTypes (decompiled, Assembly-CSharp), in its order: HitInstance.AttackType of a hit.
+enum class AttackType { Nail, Generic, Spell, Acid, Splatter, RuinsWater, SharpShadow, NailBeam };
 struct NailHit
 {
     Strike direction = Strike::Right;
@@ -65,7 +66,8 @@ struct EnemyHealth
 {
     int hp = 0, enemyType = 0, invincibleFromDirection = 0;
     bool invincible = false, dead = false, damageOverride = false;
-    bool spellVulnerable = false; // Original "Spell Vulnerable" tag bypasses blocking for spells.
+    bool spellVulnerable = false; // Original "Spell Vulnerable" tag bypasses blocking for Spell and SharpShadow.
+    bool ignoreAcid = false;      // HealthManager.ignoreAcid: an Acid hit is dropped after the blocking test.
     bool alternateHitAnimation = false, specialDeath = false;
     bool preventInvincibleEffect = false, dontClinkGates = false;
     float evasion = -1;

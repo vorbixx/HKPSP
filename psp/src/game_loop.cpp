@@ -1202,6 +1202,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             }
         }
         game.roomFsms.dumpTrace(csv);
+        game.roomFsms.dumpHits(csv);
         std::fprintf(csv,"view,%.2f,%.2f,%.2f,%.2f%c",double(game.simulation.hero.position.x),double(game.simulation.hero.position.y),
                      double(game.flow.camera.x),double(game.flow.camera.y),10);
         // What the player sees: the room-art opacity of every room-FSM object with a renderer (TutorialSession::visualAlpha,

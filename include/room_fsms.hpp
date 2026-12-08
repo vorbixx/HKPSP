@@ -8,6 +8,7 @@
 // know are listed by unsupported() at run time and by the build audit (tools/psp/export_room_fsms.py).
 #include "enemy_particles.hpp"
 #include "fsm_audio.hpp"
+#include "physics2d_layers.hpp"
 #include "fsm_table.hpp"
 #include <cmath>
 #include <algorithm>
@@ -120,6 +121,16 @@ struct RoomFsmGame {
     // 4328 Particle Rock Small) at x,y, `count` objects.
     // GameObject.layer of a room object; -1 when the game's data does not carry it (GetLayer then stores nothing).
     virtual int objectLayer(std::uint32_t /*owner*/) { return -1; }
+    // Live enemy bodies the game runs (scene enemies, Greenpath actors, FSM bodies) with their table owner and world
+    // collider box, for trigger listeners that admit them (TakeDamage traps). Returns how many were written.
+    struct EnemyBody { std::uint32_t owner = 0; Box box; };
+    virtual unsigned enemyBodies(EnemyBody* /*out*/, unsigned /*max*/) { return 0; }
+    // HitTaker / IHitResponder.Hit on one object (HealthManager.Hit for an enemy the game runs): the decompiled
+    // HitInstance; cardinal is DirectionUtils.GetCardinalDirection(GetActualDirection). False when the game runs no
+    // HealthManager for that object.
+    struct Hit { std::uint32_t source = 0; int attackType = 0, damage = 0, cardinal = 0; float direction = 0, magnitude = 1,
+                 multiplier = 1; bool ignoreInvulnerable = false; };
+    virtual bool hitObject(std::uint32_t /*target*/, const Hit& /*hit*/) { return false; }
     // LimitSendEvents.Add on `owner` for `target`: 1 newly added, 0 already sent, -1 the owner has no LimitSendEvents.
     virtual int limitSendEvents(std::uint32_t /*owner*/, std::uint32_t /*target*/) { return -1; }
     virtual void fling(const char* /*asset*/, int /*prefab*/, float /*x*/, float /*y*/, int /*count*/, float /*speedMin*/, float /*speedMax*/,
@@ -249,9 +260,10 @@ public:
             // Optional tagged sections after the records, {4-char tag, u32 count, records}, each at most once, any order;
             // an unknown tag, a repeat or trailing bytes is a load error. 'HRB1' (tools/psp/export_room_objects.py
             // body_record): one Rigidbody2D per listed object, the rotation state AddTorque2d / SetAngularVelocity2d act
-            // on. 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
-            bodiesInit_.clear(); particles_.clear();
-            bool haveBodies = false, haveEmitters = false;
+            // on. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
+            // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
+            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear();
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -268,6 +280,28 @@ public:
                     }
                     std::sort(bodiesInit_.begin(), bodiesInit_.end(), [](const Body& a, const Body& b) { return a.owner < b.owner; });
                     at += 8 + 16 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRL1", 4) && !haveLayers) {
+                    haveLayers = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 8 * std::size_t(k)) { clear(); return fail("layers size"); }
+                    layers_.resize(k);
+                    for (unsigned i = 0; i < k; ++i)
+                        layers_[i] = {u32(objects, at + 8 + 8 * std::size_t(i)), objects[at + 12 + 8 * std::size_t(i)]};
+                    std::sort(layers_.begin(), layers_.end());
+                    at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRP1", 4) && !haveOutlines) {
+                    haveOutlines = true;
+                    const unsigned k = u32(objects, at + 4); at += 8;
+                    for (unsigned i = 0; i < k; ++i) {
+                        if (objects.size() < at + 8) { clear(); return fail("outlines size"); }
+                        const std::uint32_t owner = u32(objects, at);
+                        const unsigned n = unsigned(objects[at + 4]) | unsigned(objects[at + 5]) << 8; at += 8;
+                        if (n < 3 || objects.size() < at + 8 * std::size_t(n)) { clear(); return fail("outline points"); }
+                        outlines_.push_back({owner, unsigned(outlinePoints_.size() / 2), n});
+                        for (unsigned j = 0; j < 2 * n; ++j) { float v; std::memcpy(&v, objects.data() + at + 4 * std::size_t(j), 4); outlinePoints_.push_back(v); }
+                        at += 8 * std::size_t(n);
+                    }
+                    std::sort(outlines_.begin(), outlines_.end(), [](const Outline& a, const Outline& b) { return a.owner < b.owner; });
                 } else if (!std::memcmp(tag, "HRE1", 4) && !haveEmitters) {
                     haveEmitters = true;
                     const std::size_t used = particles_.load(objects.data() + at + 4, objects.size() - at - 4);
@@ -338,7 +372,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); disabled_.clear(); initialBattle_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -350,7 +384,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); spins_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
@@ -575,8 +609,13 @@ public:
             if (o.waveTimer > 1) { o.active = false; o.waveTimer = -1; o.changed = true; ++revision_; }
         }
         auto& heard = heardScratch_; heard.clear(); heard.swap(listeners_);
+        if (!contacts_.empty() && game_) {
+            const unsigned n = game_->enemyBodies(enemyBodies_.data(), unsigned(enemyBodies_.size()));
+            for (auto& c : contacts_) touching(c, n);
+        }
         for (auto& l : heard) {
             if (l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            if (l.enemies) { listeners_.push_back(std::move(l)); continue; }  // dispatched per contact below
             bool fire = false;
             if (l.kind == Listener::Button) fire = (pressed_ & l.button) != 0;
             else if (l.kind == Listener::Nail) fire = false;  // fired by nailHit
@@ -589,6 +628,8 @@ public:
             if (fire && l.forward) sendTo(l.forward, l.forwardGo, l.forwardChildren, l.forwardFsm);
             else if (fire && l.gen == l.slot->fsm.generation()) l.slot->fsm.sendId(l.event);
         }
+        enemyCallbacks();
+        for (auto& c : contacts_) c.prev.swap(c.now);
     }
     // The conversation the FSM started has ended (DialogueManager CONVO_FINISH).
     void conversationFinished() { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send("CONVO_FINISH"); }
@@ -777,6 +818,12 @@ public:
     std::uint32_t revision() const { return revision_; }
     bool talking() const { return convo_ != nullptr; }
     const std::vector<std::string>& unsupported() const { return unsupported_; }
+    // takedamage,frame,source,target,type,damage,gameHit,box rows: every HitTaker call (test trace).
+    void dumpHits(std::FILE* out) const {
+        for (unsigned i = 0; i < hitTraced_; ++i) { const auto& r = hitTrace_[i];
+            std::fprintf(out, "takedamage,%u,%u,%u,%d,%d,%d,%.2f,%.2f,%.2f,%.2f%c", r.frame, unsigned(r.source), unsigned(r.target), r.type, r.damage,
+                         int(r.game), double(r.box.left), double(r.box.bottom), double(r.box.right), double(r.box.top), 10); }
+    }
     // trace,frame,owner,fsm,state,event,heroBottom rows of the test trace.
     void dumpTrace(std::FILE* f) const {
         for (unsigned k = 0; k < traced_; ++k) {
@@ -788,7 +835,19 @@ public:
 
 private:
     struct Slot final : FsmHost {
-        Slot(RoomFsms& r, const FsmTable& t, unsigned i, std::uint32_t owner) : room(r), fsm(t, i, *this) { fsm.setOwner(owner); }
+        Slot(RoomFsms& r, const FsmTable& t, unsigned i, std::uint32_t owner) : room(r), fsm(t, i, *this) {
+            fsm.setOwner(owner);
+            // An FSM that deals damage to what touches it (TakeDamage: damages_enemy traps): its Trigger2dEvents admit
+            // enemy colliders. Other tagless triggers (enemy steering: Enemy Msg, GO UP / DOWN Message, EnemyDetector)
+            // also touch enemies in the original; they come with SendEnemyMessage and its receivers.
+            const int td = t.find("TakeDamage");
+            const auto& f = t.fsm(i);
+            for (unsigned k = 0; td >= 0 && k < f.states && !takesDamage; ++k) {
+                const auto& st = t.state(f.firstState + k);
+                for (unsigned a = 0; a < st.acts && !takesDamage; ++a) takesDamage = t.action(st.firstAct + a).type == unsigned(td);
+            }
+        }
+        bool takesDamage = false;
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
         bool playerBool(const char* n) override { return room.game_ && room.game_->playerBool(n); }
         int playerInt(const char* n) override { return room.game_ ? room.game_->playerInt(n) : 0; }
@@ -822,6 +881,10 @@ private:
         Slot* slot; unsigned gen; int event; std::uint32_t object; unsigned button; bool inside;
         // SendTrigger2DEventByName: the trigger's event goes to another object's FSMs (Wake Region -> its parent).
         const char* forward = nullptr; const char* forwardFsm = nullptr; std::uint32_t forwardGo = 0; bool forwardChildren = false;
+        // Trigger2dEvent that admits enemy bodies (collideTag empty, collideLayer empty or Enemies, and the layer
+        // collision matrix lets the trigger's layer touch theirs): one OnTriggerEnter/Stay/Exit2D per enemy collider,
+        // each storing that enemy in storeCollider before its event (the hero keeps the hero path above).
+        bool enemies = false; int enemyLayer = -1; FsmTable::Value store{};
     };
     struct Deferred { Slot* slot; unsigned gen; int event; float time; bool pending; };
     // iTweenMoveTo/MoveBy: linear move over time; the action finishes when the move ends (dropped on state exit).
@@ -2140,6 +2203,35 @@ private:
             jitters_.push_back(j);
             return false;
         }
+        // TakeDamage (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.TakeDamage): HitTaker.Hit(Target,
+        // HitInstance{Source = owner, AttackType, CircleDirection, DamageDealt, Direction, IgnoreInvulnerable,
+        // MagnitudeMultiplier, MoveAngle, MoveDirection, Multiplier (1 when none), SpecialType}); HitTaker calls
+        // IHitResponder.Hit on the target and its next two parents. The hero's spike damage stays with the room hazard
+        // triggers (src/room.cpp): the hero is not an IHitResponder.
+        if (!std::strcmp(type, "TakeDamage")) {
+            RoomFsmGame::Hit h;
+            h.source = f.owner(); h.attackType = f.integer(p.get("AttackType")); h.damage = f.integer(p.get("DamageDealt"));
+            h.direction = f.num(p.get("Direction")); h.ignoreInvulnerable = f.flag(p.get("IgnoreInvulnerable"));
+            h.magnitude = f.num(p.get("MagnitudeMultiplier"));
+            h.multiplier = given(p.get("Multiplier")) ? f.num(p.get("Multiplier")) : 1.f;
+            const bool circle = f.flag(p.get("CircleDirection"));
+            std::uint32_t go = obj("Target");
+            for (int depth = 0; go && go != hero && depth < 3; ++depth) {
+                float dir = h.direction, tx, ty, sx, sy;
+                // HitInstance.GetActualDirection: from the source to the target when CircleDirection.
+                if (circle && position(go, tx, ty) && position(h.source, sx, sy)) dir = std::atan2(ty - sy, tx - sx) * 57.29578f;
+                h.cardinal = ((int(std::lround(dir / 90.f)) % 4) + 4) % 4;  // Mathf.RoundToInt, NegSafeMod
+                const bool game = g.hitObject(go, h);
+                if (!game) tableHit(go, h);
+                if (hitTraced_ < hitTrace_.size()) {  // test trace: every HitTaker call (frame, source, target, box)
+                    HitRow r{frame_, h.source, go, h.attackType, h.damage, game};
+                    for (const auto& e : enemyBodies_) if (e.owner == go) { r.box = e.box; break; }
+                    hitTrace_[hitTraced_++] = r;
+                }
+                const Object* o = find(go); go = o ? o->parent : 0;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "EaseColor")) {
             const auto v = p.get("colorVariable");
             if (v.tag() == 7) { // FsmColor packs as [r, g, b, a] (tools/psp/export_gate_fsms.py).
@@ -2570,7 +2662,7 @@ private:
         // (Player); other objects ask the game, which returns -1 when the layer is not in its data.
         if (!std::strcmp(type, "GetLayer")) {
             const auto go = obj("gameObject"); if (!go) return true;
-            const int layer = go == hero ? 9 : g.objectLayer(go);
+            const int layer = go == hero ? 9 : layerOf(go);
             if (layer >= 0) f.storeInt(p.get("storeResult"), layer);
             return true;
         }
@@ -2654,10 +2746,11 @@ private:
             // control of the hero at the gate and opened an empty conversation (user 2026-12-01).
             const char* tag = f.text(p.get("collideTag"));
             if (tag && !std::strcmp(tag, "Nail Attack")) { listen(s, Listener::Nail, f.eventId(p.get("sendEvent")), f.owner(), 0); return true; }
-            if (!heroTag(f, p.get("collideTag"))) return true;
             const int kind = int(p.get("trigger").number());
-            listen(s, kind == 0 ? Listener::Enter : kind == 1 ? Listener::Stay : Listener::Exit,
-                   f.eventId(p.get("sendEvent")), f.owner(), 0);
+            const auto lk = kind == 0 ? Listener::Enter : kind == 1 ? Listener::Stay : Listener::Exit;
+            enemyListen(s, lk, f.eventId(p.get("sendEvent")), f.owner(), tag, f.text(p.get("collideLayer")), p.get("storeCollider"));
+            if (!heroTag(f, p.get("collideTag"))) return true;
+            listen(s, lk, f.eventId(p.get("sendEvent")), f.owner(), 0);
             return true;
         }
         // ReceivedDamage (decompiled): while the state runs, a collider entering or staying on the owner whose tag
@@ -3146,8 +3239,6 @@ private:
             !std::strcmp(type, "GetVelocity2d") ||
             !std::strcmp(type, "GetPlayerDataString") || !std::strcmp(type, "GetMaterialColor") ||
             !std::strcmp(type, "iTweenScaleBy") ||
-            // Cave Spikes: the hero takes spike damage from the room hazard triggers (src/room.cpp), not from this FSM.
-            !std::strcmp(type, "TakeDamage") ||
             // EnemyDetector / GO RIGHT Message turn walkers (public HK3DS walker_go); the PSP walkers are native.
             !std::strcmp(type, "SendEnemyMessage"))
             return true;
@@ -3269,6 +3360,129 @@ private:
     // AddTorque (Force) queued for the next step, and the Box2D sleep timer. Kept apart from Object: few bodies.
     struct Body { std::uint32_t owner = 0; float inertia = 1, damping = 0, w = 0, torque = 0, sleep = 0; std::uint8_t flags = 0; };
     std::vector<Body> bodiesInit_, bodies_;
+    std::array<RoomFsmGame::EnemyBody, 64> enemyBodies_{};
+    struct HitRow { unsigned frame = 0; std::uint32_t source = 0, target = 0; int type = 0, damage = 0; bool game = false; RoomFsmGame::Box box{}; };
+    std::array<HitRow, 48> hitTrace_{}; unsigned hitTraced_ = 0;
+    void enemyListen(Slot& s, Listener::Kind kind, int event, std::uint32_t object, const char* tag, const char* layer,
+                     FsmTable::Value store) {
+        if (event < 0 || (tag && *tag) || !game_) return;
+        if (layer && *layer && std::strcmp(layer, "Enemies")) return;  // LayerMask.NameToLayer: only Enemies (11) here
+        const int own = layerOf(object);
+        if (own < 0 || !layersCollide(own, 11)) return;
+        if (!s.takesDamage) return;
+        Listener l{kind, &s, s.fsm.generation(), event, object, 0, false};
+        l.enemies = true; l.enemyLayer = layer && *layer ? 11 : -1; l.store = store;
+        listeners_.push_back(std::move(l));
+        if (!contact(object)) contacts_.push_back({object, {}, {}});
+    }
+    // Trigger contacts of a trap's collider with enemy colliders, as Physics2D keeps them: a contact begins when the
+    // two first overlap and lasts until they part, whatever the FSM listening to it does. Kept for every trigger object
+    // that had an enemy listener in this room visit; updated once per frame (update()).
+    struct Contact { std::uint32_t object; std::vector<std::uint32_t> prev, now; };
+    std::vector<Contact> contacts_;
+    // HRP1: world outline (x, y pairs in outlinePoints_) at the exported pose; it follows the object's move since.
+    struct Outline { std::uint32_t owner; unsigned first, count; };
+    std::vector<Outline> outlines_;
+    std::vector<float> outlinePoints_;
+    // Area overlap of the trigger's outline with a box (Physics2D trigger contact; the outline may be concave): an edge
+    // crosses a box edge, an outline point is inside the box, or the box centre is inside the outline. Objects without
+    // an outline have an exact AABB (unrotated box) and pass.
+    // Box2D gives every polygon shape a skin (b2_polygonRadius, Physics2D defaultContactOffset 0.01); two shapes touch
+    // once their gap is below the sum of both, 0.02 for the trap's polygon and the enemy's box. Measured in the original
+    // player (tools/unity_thorn_contact_probe.cs.txt): Fungus3_05 Thorn Collider (1) vs the Mantis Heavy Flyer's box
+    // touches from a gap of 0.0203 (Distance 0.0012 no contact, -0.0008 contact). The box is grown by it (square corners).
+    bool outlineTouches(const Object& t, RoomFsmGame::Box b) const {
+        constexpr float skin = .02f;
+        b.left -= skin; b.bottom -= skin; b.right += skin; b.top += skin;
+        auto it = std::lower_bound(outlines_.begin(), outlines_.end(), t.owner, [](const Outline& o, std::uint32_t w) { return o.owner < w; });
+        if (it == outlines_.end() || it->owner != t.owner) return true;
+        const float dx = t.x - t.initialX, dy = t.y - t.initialY;
+        const float* q = outlinePoints_.data() + 2 * std::size_t(it->first);
+        const unsigned n = it->count;
+        const auto px = [&](unsigned i) { return q[2 * i] + dx; };
+        const auto py = [&](unsigned i) { return q[2 * i + 1] + dy; };
+        const float bx[4] = {b.left, b.right, b.right, b.left}, by[4] = {b.bottom, b.bottom, b.top, b.top};
+        const auto cross = [](float ax, float ay, float bx_, float by_, float cx, float cy) { return (bx_ - ax) * (cy - ay) - (by_ - ay) * (cx - ax); };
+        for (unsigned i = 0; i < n; ++i) {
+            const float x0 = px(i), y0 = py(i), x1 = px((i + 1) % n), y1 = py((i + 1) % n);
+            // An edge whose own bounds miss the box can neither cross it nor have an end inside it.
+            if (std::max(x0, x1) < b.left || std::min(x0, x1) > b.right || std::max(y0, y1) < b.bottom || std::min(y0, y1) > b.top) continue;
+            if (x0 >= b.left && x0 <= b.right && y0 >= b.bottom && y0 <= b.top) return true;
+            for (int k = 0; k < 4; ++k) {
+                const float ux = bx[k], uy = by[k], vx = bx[(k + 1) & 3], vy = by[(k + 1) & 3];
+                const float d1 = cross(x0, y0, x1, y1, ux, uy), d2 = cross(x0, y0, x1, y1, vx, vy);
+                const float d3 = cross(ux, uy, vx, vy, x0, y0), d4 = cross(ux, uy, vx, vy, x1, y1);
+                if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0))) return true;
+            }
+        }
+        const float cx = (b.left + b.right) * .5f, cy = (b.bottom + b.top) * .5f;
+        bool in = false;  // even-odd ray cast
+        for (unsigned i = 0, j = n - 1; i < n; j = i++)
+            if ((py(i) > cy) != (py(j) > cy) && cx < (px(j) - px(i)) * (cy - py(i)) / (py(j) - py(i)) + px(i)) in = !in;
+        return in;
+    }
+    Contact* contact(std::uint32_t object) {
+        for (auto& c : contacts_) if (c.object == object) return &c;
+        return nullptr;
+    }
+    void touching(Contact& c, unsigned count) {
+        c.now.clear();
+        const Object* t = find(c.object);
+        if (!t || !t->active || !t->colliderOn || t->destroyed || !activeInHierarchy(c.object)) return;
+        const int own = layerOf(c.object);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& e = enemyBodies_[i];
+            const int el = layerOf(e.owner);
+            if (el >= 0 && layersCollide(own, el) && overlap(worldBox(*t), e.box) && outlineTouches(*t, e.box)) c.now.push_back(e.owner);
+        }
+    }
+    // OnTriggerStay2D / Enter2D / Exit2D of each enemy collider, one callback per contact per frame. A callback goes to
+    // each FSM's Trigger2dEvent of its kind in the FSM's state at that moment (one that a state change earlier in this
+    // frame registered too), at most once per FSM; collideLayer filters the collider.
+    void enemyCallback(const Contact& c, Listener::Kind kind, std::uint32_t go) {
+        std::array<const Slot*, 16> served{}; unsigned servedCount = 0;
+        for (std::size_t i = 0; i < listeners_.size(); ++i) {
+            Listener& l = listeners_[i];  // index: firing may register more listeners
+            if (!l.enemies || l.object != c.object || l.kind != kind || l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            if (l.enemyLayer >= 0 && layerOf(go) != l.enemyLayer) continue;
+            if (std::find(served.begin(), served.begin() + servedCount, l.slot) != served.begin() + servedCount) continue;
+            if (servedCount < served.size()) served[servedCount++] = l.slot;
+            Slot* slot = l.slot; const int event = l.event; const auto store = l.store;
+            slot->fsm.storeObject(store, go); slot->fsm.sendId(event);
+        }
+    }
+    void enemyCallbacks() {
+        const auto has = [](const std::vector<std::uint32_t>& v, std::uint32_t x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+        for (const auto& c : contacts_) {
+            for (auto go : c.now) {
+                if (!has(c.prev, go)) enemyCallback(c, Listener::Enter, go);
+                enemyCallback(c, Listener::Stay, go);
+            }
+            for (auto go : c.prev) if (!has(c.now, go)) enemyCallback(c, Listener::Exit, go);
+        }
+    }
+    // A HealthManager the game does not run (room-table hp, room-health.bin): the same TakeDamage events and hp as
+    // nailHit; its evasion and recoil are not modelled for these objects.
+    void tableHit(std::uint32_t go, const RoomFsmGame::Hit& h) {
+        Object* o = find(go);
+        if (!o || o->hp < 0 || o->dead || h.damage <= 0) return;
+        if (o->invincible) { sendTo(go, "BLOCKED HIT"); sendTo(h.source, "HIT LANDED"); return; }
+        sendTo(h.source, "DEALT DAMAGE"); sendTo(go, "HIT"); sendTo(h.source, "HIT LANDED"); sendTo(go, "TOOK DAMAGE");
+        const float d = float(h.damage) * h.multiplier;
+        o->hp = std::max(-50, o->hp - int(std::nearbyint(d)));  // Mathf.RoundToInt: to even
+        if (o->hp <= 0) kill(*o);
+    }
+    // GameObject.m_Layer by owner (HRL1), sorted; a table object without an entry is on layer 0 (Default). Objects
+    // outside the table (pool instances, the game's own) ask the game.
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> layers_;
+    int layerOf(std::uint32_t go) {
+        if (go == hero) return 9;
+        if (!layers_.empty() && find(go)) {
+            auto it = std::lower_bound(layers_.begin(), layers_.end(), std::make_pair(go, std::uint8_t(0)));
+            return it != layers_.end() && it->first == go ? it->second : 0;
+        }
+        return game_ ? game_->objectLayer(go) : -1;
+    }
     Body* body(std::uint32_t owner) {
         auto it = std::lower_bound(bodies_.begin(), bodies_.end(), owner, [](const Body& b, std::uint32_t o) { return b.owner < o; });
         return it != bodies_.end() && it->owner == owner ? &*it : nullptr;

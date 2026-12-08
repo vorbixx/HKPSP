@@ -21,6 +21,15 @@ An optional trailing section follows the records (old tables end after them and 
 for every table object with a Rigidbody2D (body_record): the rotation state AddTorque2d / SetAngularVelocity2d /
 SetVelocity2dIfFalse act on. Body flags: 1 FreezeRotation (m_Constraints bit 4), 2 kinematic, 4 static,
 8 not simulated.
+A second optional section follows (either may be absent):
+  'HRL1', u32 k, then k records of u32 owner, u8 layer, u8 pad[3]
+for every table object whose GameObject.m_Layer is not 0 (Default): GetLayer reads it, and trigger listeners admit
+enemy bodies (layer 11 Enemies) by it.
+A third optional section follows:
+  'HRP1', u32 k, then k records of u32 owner, u16 n, u16 pad, then n x (f32 x, f32 y)
+the world outline (at the exported pose) of the trigger collider of an FSM object when its AABB is not exact: a
+PolygonCollider2D (one path) or a rotated BoxCollider2D. Enemy trigger contacts test against it (Fungus3_05's Thorn
+Colliders are 40-50 point outlines whose AABB covers enemies that never touch them).
 The name's last byte (name[31], never part of the 31-character name) marks objects a C# DeactivateIfPlayerdataTrue/False
 component switches by a PlayerData bool at scene start (1); 2 marks the renderer whose scene activation stands in
 for its nearest marked ancestor (see mark_probes): the runtime applies the scene's activation predicate to
@@ -221,6 +230,10 @@ def objects(scene, owners_with_fsm):
     for o in out:
         if o['owner'] in off:
             o['flags'] &= ~4
+    for o in out:
+        layer = int((read_json(scene, f"level{scene_level(vis)}-{o['owner']}.json") or {}).get('m_Layer', 0) or 0)
+        if layer:
+            o['layer'] = layer
     problems = []
     chains = {r['owner']: r['chain'] for r in rows.values() if r.get('chain')}
     for o in out:
@@ -229,6 +242,23 @@ def objects(scene, owners_with_fsm):
             o['body'] = b
     for x in problems:
         print(f'{scene.name}: Rigidbody2D inertia not exported for {x}', file=sys.stderr)
+    for o in out:
+        r = rows.get(o['owner']) or {}
+        shape = r.get('shape')
+        if not shape or not (o['flags'] & 2) or not (o['flags'] & 32):
+            continue
+        c, kind, own_chain = shape
+        if kind not in ('PolygonCollider2D', 'BoxCollider2D') or (kind == 'BoxCollider2D' and not o.get('angle')):
+            continue
+        ts = [read_json(scene, k) for k in (own_chain or chains.get(o['owner']) or [])]
+        if not ts or not all(ts):
+            continue
+        try:
+            pts = [transform_point(pt, ts) for path in paths(c, kind) for pt in path]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if 3 <= len(pts) <= 1024:
+            o['outline'] = [(float(x), float(y)) for x, y in pts]
     return out
 
 
@@ -492,6 +522,18 @@ def pack(objs, emitters=b''):
         for o in bodies:
             inertia, damping, flags = o['body']
             data += struct.pack('<IffB3x', o['owner'], inertia, damping, flags)
+    layered = [o for o in objs if o.get('layer')]
+    if layered:
+        data += b'HRL1' + struct.pack('<I', len(layered))
+        for o in layered:
+            data += struct.pack('<IB3x', o['owner'], o['layer'])
+    outlined = [o for o in objs if o.get('outline')]
+    if outlined:
+        data += b'HRP1' + struct.pack('<I', len(outlined))
+        for o in outlined:
+            data += struct.pack('<IH2x', o['owner'], len(o['outline']))
+            for x, y in o['outline']:
+                data += struct.pack('<ff', x, y)
     # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
     data += emitters
     return bytes(data)

@@ -228,10 +228,14 @@ HitOutcome EnemyHealth::hit(const NailHit& hit, Vitals& heroVitals, const Charms
 {
     if (dead || evasion>0 || hit.damage<=0) return HitOutcome::Ignored;
     lastDirection=hit.direction;
-    if (!(spellVulnerable && hit.type==AttackType::Spell) && blocksDirection(hit.direction))
+    // HealthManager.IsBlockingByDirection (decompiled): Spell and SharpShadow pass a "Spell Vulnerable" object.
+    const bool spell=hit.type==AttackType::Spell||hit.type==AttackType::SharpShadow;
+    if (!(spellVulnerable && spell) && blocksDirection(hit.direction))
     {
         ++blocks; evasion=0.15f; return HitOutcome::Blocked;
     }
+    // HealthManager.TakeDamage returns at once for Acid when ignoreAcid (no damage, no evasion).
+    if (hit.type==AttackType::Acid && ignoreAcid) return HitOutcome::Ignored;
     if (accepted.callback) accepted.callback(accepted.receiver,hit,accepted.contact);
     ++hits;
     if (hit.type==AttackType::Nail && enemyType!=3 && enemyType!=6) heroVitals.gainSoul(charms);

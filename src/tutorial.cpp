@@ -1680,6 +1680,43 @@ bool TutorialSession::RoomFsmBridge::placeEnemy(std::uint32_t handle,float x,flo
         return true;}
     return false;
 }
+// Live enemy bodies for room trigger listeners: scene enemies (native and FSM bodies) and Greenpath actors.
+unsigned TutorialSession::RoomFsmBridge::enemyBodies(EnemyBody* out,unsigned max)
+{
+    unsigned n=0;
+    s->sceneEnemies.eachLiveBody([&](std::uint32_t owner,const Rect& b){
+        if(n<max)out[n++]={owner,{b.left,b.bottom,b.right,b.top}};});
+    auto& gp=s->greenpath;
+    for(unsigned i=0;i<gp.capacity&&n<max;++i){
+        const auto& o=gp.objects[i];
+        if(gp.owner(i)&&gp.actors[i].alive()&&o.colliderEnabled&&!o.health.dead)
+            out[n++]={gp.owner(i),{o.bounds.left,o.bounds.bottom,o.bounds.right,o.bounds.top}};
+    }
+    return n;
+}
+// HitTaker / HealthManager.Hit (decompiled) on an enemy the game runs: the same CombatObject.hit and onHit (recoil,
+// death) as a nail hit, with the trap's attack type, direction, damage, multiplier and magnitude. DEALT DAMAGE and
+// HIT LANDED go to the source, HIT (BLOCKED HIT when blocked) to the target; TOOK DAMAGE reaches an FSM-run scene
+// enemy through its injury serial (syncFsmEnemiesIn), and is sent here to Greenpath actors, which have none.
+bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h)
+{
+    CombatObject* o=s->sceneEnemies.combatObject(target);
+    bool greenpath=false;
+    if(!o){const int i=s->greenpath.slotOf(target);if(i>=0){o=&s->greenpath.objects[unsigned(i)];greenpath=true;}}
+    if(!o||!o->hasHealth)return false;
+    if(o->health.dead||o->health.evasion>0||h.damage<=0)return true;  // Hit's entry guard: nothing happens
+    static constexpr Strike cardinal[4]={Strike::Right,Strike::Up,Strike::Left,Strike::Down};
+    NailHit hit{cardinal[h.cardinal&3],h.damage,h.multiplier,h.ignoreInvulnerable,AttackType(h.attackType),h.magnitude};
+    auto& hero=s->simulation.hero;
+    const HitOutcome result=o->hit(hit,hero.vitals,hero.charms);
+    if(o->onHit)o->onHit(o->receiver,hit,result);
+    if(result==HitOutcome::Ignored)return true;  // ignoreAcid
+    s->roomFsms.sendTo(h.source,"DEALT DAMAGE");
+    if(result==HitOutcome::Blocked){s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
+    s->roomFsms.sendTo(target,"HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");
+    if(greenpath)s->roomFsms.sendTo(target,"TOOK DAMAGE");
+    return true;
+}
 RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
 {
     const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};
