@@ -134,3 +134,178 @@ if __name__ == '__main__':
         print(r)
     for r in fall_records(lvl, own):
         print('fall', r)
+
+# 'HRR1', u32 k, then k records of u32 owner, f32 recoilSpeedBase, f32 recoilDuration, u8 flags (1 freezeInPlace,
+# 2 preventRecoilUp), u8 x3 pad: the Recoil component BeginRecoil drives (Recoil.RecoilByDirection, decompiled in
+# build/psp/enemy-bridge-decomp.txt). Only owners with a Recoil MonoBehaviour get a record.
+RECOIL = struct.Struct('<IffBxxx')
+
+
+def recoil_records(level, owners):
+    import export_enemy_particles as eep
+    env, src = eep.environment()
+    env.load_file(str(src / level))
+    files = {getattr(x, 'name', ''): x for x in env.files.values()}
+    f = files[level]
+    out = []
+    for owner in owners:
+        go = f.objects.get(owner)
+        if not go or go.type.name != 'GameObject':
+            continue
+        for c in go.read_typetree()['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if not o or o.type.name != 'MonoBehaviour':
+                continue
+            t = o.read_typetree()
+            if 'recoilSpeedBase' in t and 'recoilDuration' in t and 'freezeInPlace' in t:
+                out.append((owner, float(t['recoilSpeedBase']), float(t['recoilDuration']),
+                            (1 if t.get('freezeInPlace') else 0) | (2 if t.get('preventRecoilUp') else 0)))
+                break
+    return out
+
+
+def recoil_section(level, owners):
+    recs = recoil_records(level, owners)
+    if not recs:
+        return b''
+    return b'HRR1' + struct.pack('<I', len(recs)) + b''.join(RECOIL.pack(*r) for r in recs)
+
+
+# 'HRA1', u32 k, then k clips: u32 owner, char state[32] (NUL padded), f32 length, u32 curves, then per curve u32 target
+# owner, u8 kind (0 position x, 1 position y, 2 position z, 3 GameObject active), u8 x3 pad, u32 segments, then per
+# segment f32 time, f32 a, b, c, d (value = ((a*dt + b)*dt + c)*dt + d, dt = time into the segment).
+# The Mecanim clips of the Animators on table objects (AnimatorController, not override controllers), read from the
+# streamed clip data of their muscle clip: what AnimatorPlay plays (Ruins2_11_b Love Door Open). The state a clip
+# belongs to is the controller state whose name ends the clip name, or the controller's only clip [H].
+ANIM_HEAD = struct.Struct('<I32sfI')
+ANIM_CURVE = struct.Struct('<IBxxxI')
+ANIM_SEGMENT = struct.Struct('<5f')
+
+
+def _streamed(words):
+    """Streamed clip frames: [(time, [(curve index, a, b, c, d)])]."""
+    b = struct.pack(f'<{len(words)}I', *words)
+    o, frames = 0, []
+    while o + 8 <= len(b):
+        t, n = struct.unpack_from('<fI', b, o); o += 8
+        keys = []
+        for _ in range(n):
+            keys.append(struct.unpack_from('<i4f', b, o)); o += 20
+        frames.append((t, keys))
+    return frames
+
+
+def anim_records(level, owners):
+    import zlib
+    import export_enemy_particles as eep
+    env, src = eep.environment()
+    env.load_file(str(src / level))
+    files = {getattr(x, 'name', ''): x for x in env.files.values()}
+    f = files[level]
+    table = set(owners)
+
+    def host(h, ref):
+        if not ref or not ref.get('m_PathID'):
+            return None, None
+        if ref['m_FileID'] == 0:
+            return h, h.objects.get(ref['m_PathID'])
+        ext = h.externals[ref['m_FileID'] - 1].path.split('/')[-1]
+        if ext not in files:
+            env.load_file(str(src / ext))
+            files.update({getattr(x, 'name', ''): x for x in env.files.values()})
+        hh = files.get(ext)
+        return hh, (hh.objects.get(ref['m_PathID']) if hh else None)
+
+    def descendants(go_id):
+        """{crc32 of the path below go_id: object path id} (AnimationClip binding paths)."""
+        out = {}
+        go = f.objects[go_id].read_typetree()
+        tr = next((f.objects[c['component']['m_PathID']] for c in go['m_Component']
+                   if f.objects.get(c['component']['m_PathID']) and f.objects[c['component']['m_PathID']].type.name == 'Transform'), None)
+        stack = [(tr, '')] if tr else []
+        while stack:
+            t, path = stack.pop()
+            for ch in t.read_typetree().get('m_Children', []):
+                co = f.objects.get(ch['m_PathID'])
+                if not co:
+                    continue
+                cgo = co.read_typetree()['m_GameObject']['m_PathID']
+                name = f.objects[cgo].read_typetree()['m_Name']
+                p = name if not path else path + '/' + name
+                out[zlib.crc32(p.encode('utf-8'))] = cgo
+                stack.append((co, p))
+        return out
+
+    out = []
+    for owner in owners:
+        go = f.objects.get(owner)
+        if not go or go.type.name != 'GameObject':
+            continue
+        animator = None
+        for c in go.read_typetree()['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if o and o.type.name == 'Animator':
+                animator = o.read_typetree(); break
+        if not animator:
+            continue
+        h, ctrl = host(f, animator['m_Controller'])
+        if not ctrl or ctrl.type.name != 'AnimatorController':
+            continue
+        ct = ctrl.read_typetree()
+        states = sorted({v for _, v in (ct.get('m_TOS') or []) if v and '.' not in v and '->' not in v and v not in ('Base Layer', 'GravityWeight')})
+        clips = ct.get('m_AnimationClips') or []
+        kids = None
+        for ref in clips:
+            ch, co = host(h, ref)
+            if not co:
+                continue
+            clip = co.read_typetree()
+            name = clip.get('m_Name', '')
+            match = [s for s in states if name.endswith(s)]
+            state = max(match, key=len) if match else (name if len(clips) == 1 else None)
+            if not state:
+                continue
+            mc = clip['m_MuscleClip']; data = mc['m_Clip']['data']
+            if data['m_DenseClip']['m_CurveCount'] or data['m_ConstantClip']['data']:
+                continue  # only streamed clips are read
+            # curve index -> (target, kind) from the generic bindings, in order.
+            targets = []
+            for bnd in clip['m_ClipBindingConstant']['genericBindings']:
+                if bnd['path'] == 0:
+                    target = owner
+                else:
+                    if kids is None:
+                        kids = descendants(owner)
+                    target = kids.get(bnd['path'], 0)
+                if bnd['typeID'] == 4 and bnd['attribute'] == 1:
+                    targets += [(target, 0), (target, 1), (target, 2)]
+                elif bnd['typeID'] == 1:
+                    targets.append((target, 3))
+                else:
+                    targets.append((0, 255))  # not modelled
+            curves = {}
+            for t, keys in _streamed(data['m_StreamedClip']['data']):
+                if not (-1e30 < t < 1e30):
+                    continue
+                for idx, a, b, c, d in keys:
+                    if 0 <= idx < len(targets):
+                        curves.setdefault(idx, []).append((t, a, b, c, d))
+            kept = [(targets[i][0], targets[i][1], segs) for i, segs in sorted(curves.items())
+                    if targets[i][1] != 255 and targets[i][0] in table]
+            if kept:
+                out.append((owner, state, float(mc['m_StopTime']), kept))
+    return out
+
+
+def anim_section(level, owners):
+    recs = anim_records(level, owners)
+    if not recs:
+        return b''
+    data = bytearray(b'HRA1' + struct.pack('<I', len(recs)))
+    for owner, state, length, curves in recs:
+        data += ANIM_HEAD.pack(owner, state.encode('utf-8')[:31], length, len(curves))
+        for target, kind, segs in curves:
+            data += ANIM_CURVE.pack(target, kind, len(segs))
+            for seg in segs:
+                data += ANIM_SEGMENT.pack(*seg)
+    return bytes(data)

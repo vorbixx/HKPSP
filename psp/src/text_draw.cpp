@@ -235,7 +235,7 @@ void TextCanvas::bossTitle(const char* name,float alpha){
     c.text(c.user,name,x,baseline-hk3ds::ui::baselineOffset(hk3ds::ui::Size::Title),
            hk3ds::ui::Size::Title,tint);
 }
-void TextCanvas::dialoguePage(const char* source,bool pageEnd,bool more,const ActorArt& actors){
+void TextCanvas::dialoguePage(const char* source,bool pageEnd,bool more,const ActorArt& actors,bool centred){
     source=hk3ds::text::resolve(source);
     // The one original NPC dialogue box (ornaments, native Perpetua body, page arrow or stop).
     // Reflow inherited LCD line breaks; a form feed ends the visible page when pageEnd is set.
@@ -250,7 +250,8 @@ void TextCanvas::dialoguePage(const char* source,bool pageEnd,bool more,const Ac
     const auto panelIndex=list.quads.size();
     fill(panel,0x99000000u);
     sprite("Dialogue Top",{240,47},1,1,1,&actors.events);
-    const auto result=hk3ds::ui::wrappedText(canvas(),body.data(),textRect,hk3ds::ui::Size::Body,0xffffffffu);
+    const auto result=centred?hk3ds::ui::centredWrappedText(canvas(),body.data(),textRect,hk3ds::ui::Size::Body,0xffffffffu)
+                             :hk3ds::ui::wrappedText(canvas(),body.data(),textRect,hk3ds::ui::Size::Body,0xffffffffu);
     if(result.overflow)throw std::runtime_error("Native dialogue page overflow");
     const float textBottom=textRect.y+result.lines*hk3ds::ui::lineHeight(hk3ds::ui::Size::Body);
     const float bottomY=textBottom+ornamentGap;
@@ -610,7 +611,7 @@ void appendText(DrawList& list,TextCanvas& text,const ActorArt& actors,
             char revealed[768]{};
             const auto count=std::min<std::size_t>(quest.visibleCharacters(),sizeof(revealed)-1);
             std::snprintf(revealed,sizeof(revealed),"%.*s",int(count),quest.text());
-            text.dialoguePage(revealed,true,quest.hasNextPage(),actors);
+            text.dialoguePage(revealed,true,quest.hasNextPage(),actors,game.dialogueCentred);
         }
     }
     // Same menu selection as TutorialRenderState::capture (tutorial_render_state.cpp:78). Not behind

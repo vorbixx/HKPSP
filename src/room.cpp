@@ -486,6 +486,13 @@ void RoomFlow::updateDoorArrival(float scaled,Simulation& simulation,const Anima
     case DoorArrivalStage::EndOfFrame:break;
     }
 }
+void RoomFlow::snapCameraToHero(const Hero& hero)
+{
+    if(!config_)return;
+    camera={std::clamp(hero.position.x,config_->cameraLimits.left,config_->cameraLimits.right),
+            std::clamp(hero.position.y,config_->cameraLimits.bottom,config_->cameraLimits.top)};
+    cameraHistory_.reset(camera);
+}
 void RoomFlow::groundArrival(Hero& hero,const World& world)
 {
     groundHero(hero,world);

@@ -1,8 +1,10 @@
 #include "text_pack.hpp"
 #include "ability_draw.hpp"
 #include "sprite_layout.hpp"
+#include "../include/platform.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 
@@ -214,5 +216,36 @@ void appendAbility(DrawList& list,const hk3ds::AbilityPickup& p,
     // native row for the original stop decoration below the wrapped text.
     if(closing||p.age>=5.5f)sprite(list,art,page,"stop",{240,263},
         closing?1-ease(p.age/.15f):stopAlpha(p.age-5.5f));
+}
+void ItemIconArt::load(Platform& platform,std::vector<Texture>& textures,AnimationPages& pages){
+    tried=true;
+    std::FILE* f=std::fopen(platform.path("item-icons.idx").c_str(),"rb");
+    if(!f)return;  // data without the bank: the message shows its name only
+    char magic[4]{};std::uint32_t n=0;
+    bool ok=std::fread(magic,1,4,f)==4&&!std::memcmp(magic,"HII1",4)&&std::fread(&n,4,1,f)==1&&n<=256;
+    ids.assign(ok?n:0,0);
+    ok=ok&&std::fread(ids.data(),4,n,f)==n;
+    std::fclose(f);
+    if(!ok){ids.clear();return;}
+    atlas=pages.load(platform,textures,"item-icons.bin","item-icons");
+    ready=true;
+}
+void appendItemMsg(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt& icons,const hk3ds::AnimationBank& art,
+                   unsigned page,const HudArt& fonts){
+    const auto& m=fsms.itemMsg();
+    const float t=float(fsms.itemMsgAge());
+    if(!m.serial||t<0||t>=5.25f)return;
+    // Same frame and timing as the Relic Get Msg (appendAbility): .3 s up, .2 s down, recycled at 5.25 s.
+    const float alpha=t<4.25f?ease(t/.3f):1-ease((t-4.25f)/.2f);
+    constexpr Point origin{240-11.91f*abilityPixelsPerUnit,136+6.22f*abilityPixelsPerUnit};
+    sprite(list,art,page,"trink_bg",{origin.x+2.82f*abilityPixelsPerUnit,origin.y+.12f*abilityPixelsPerUnit},alpha*.7019608021f);
+    if(icons.ready)for(unsigned i=0;i<icons.ids.size();++i)if(icons.ids[i]==m.icon){
+        char clip[16];std::snprintf(clip,sizeof clip,"tex%u",i);
+        if(icons.atlas.bank.find(clip))
+            sprite(list,icons.atlas.bank,icons.atlas.page,clip,{origin.x-.46f*abilityPixelsPerUnit,origin.y+.05f*abilityPixelsPerUnit},alpha);
+        break;
+    }
+    const char* name=hk3ds::text::resolve(m.text);
+    if(name&&*name){const auto n=std::strlen(name);line(list,fonts,0,name,n,origin.x+width(fonts,0,name,n)*.5f,origin.y+5,alpha);}
 }
 }

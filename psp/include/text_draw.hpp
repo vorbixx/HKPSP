@@ -41,7 +41,7 @@ class TextCanvas {
     unsigned drawShopView(const hk3ds::ShopMenuView&);
 public:
     // One original NPC dialogue page (panel, ornaments, marker); the test fixture draws it directly.
-    void dialoguePage(const char* source,bool pageEnd,bool more,const ActorArt&);
+    void dialoguePage(const char* source,bool pageEnd,bool more,const ActorArt&,bool centred=false);
     TextCanvas(DrawList&,const FontBank&,unsigned fontPage);
     TextCanvas(DrawList&,const HudArt&);
     void setMenuArrowPage(unsigned page){menuArrowPage=page;hasMenuArrowPage=true;}

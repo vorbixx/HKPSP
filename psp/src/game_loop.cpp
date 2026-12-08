@@ -597,6 +597,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     auto actorArt=std::make_unique<ActorArt>();actorArt->load(platform,textures,animationPages);
     SceneEnemyArt sceneEnemyArt;
     EnemyParticleArt enemyParticleArt;
+    ItemIconArt itemIconArt;
     GreenpathArt greenpathArt;
     BossArt bossArt;
     UumuuArt uumuuArt;
@@ -626,6 +627,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             std::fclose(o);
         }
         if(bytes.empty()||!game.loadKnightFsms(std::move(bytes),std::move(objects)))std::fprintf(stderr,"%s%c","knight-fsms.bin: load failed",10);
+    }
+    // Room map zones (tools/psp/export_map_zones.py): PlayerData.shadeMapZone for Jiji.
+    if(FILE* f=std::fopen(platform.path("map-zones.bin").c_str(),"rb")){
+        std::vector<std::uint8_t> bytes;std::fseek(f,0,SEEK_END);const long n=std::ftell(f);std::fseek(f,0,SEEK_SET);
+        if(n>0){bytes.resize(std::size_t(n));if(std::fread(bytes.data(),1,bytes.size(),f)!=bytes.size())bytes.clear();}
+        std::fclose(f);
+        if(!game.loadMapZones(std::move(bytes)))std::fprintf(stderr,"%s%c","map-zones.bin: load failed",10);
     }
     // The global FSMs (tools/psp/export_global_fsms_table.py): GameCameras CameraParent / CameraShake.
     {
@@ -961,6 +969,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(dreamArrival||!std::strcmp(gate.entry,"door_dreamReturn"))game.flow.fadeIn();
             sceneEnemyArt.load(platform,textures,animationPages,game.sceneEnemies);
             enemyParticleArt.load(platform,textures,animationPages,game,gate.scene);
+            itemIconArt.clear();
             // main.cpp:1926-1934: the boss bank (False Knight, Gruz Mother) is bound once its encounter is entered.
             bossArt.load(platform,textures,animationPages,game,gate.scene);
             uumuuArt.load(platform,textures,animationPages,game.uumuu);
@@ -1686,6 +1695,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             throw std::runtime_error("Cached/uncached HUD mismatch at frame "+std::to_string(frame));
 #endif
         HKPSP_GPU_PASS(list,Hud,appendAbility(list,game.abilityPickup,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
+        if(game.roomFsms.itemMsg().serial&&!itemIconArt.tried)itemIconArt.load(platform,textures,animationPages);
+        HKPSP_GPU_PASS(list,Hud,appendItemMsg(list,game.roomFsms,itemIconArt,abilityArt,abilityPage,hudArt));
         if(map.view()==MapView::Closed)
             HKPSP_GPU_PASS(list,Hud,appendText(list,textCanvas,*actorArt,game,camera));
         HKPSP_GPU_PASS(list,Hud,appendRoomFades(list,game.flow,game.roomFsms.blankerAlpha(),game.hudBlankerWhite()));

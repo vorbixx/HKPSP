@@ -1,7 +1,7 @@
 """Add the HRC1 section (tools/psp/export_room_components.py) to installed room-objects.bin files in place.
 
 The section is read from the original level only (a few seconds a room), so rooms that need nothing else from the
-exporter get it without a full regen. Each section (HRC1, HRG1) is added only when the table lacks it.
+exporter get it without a full regen. Each section (HRC1, HRG1, HRR1, HRA1) is added only when the table lacks it.
 With --sources it adds the HRT1 / HRS1 sections (tools/psp/export_room_sources.py) instead, to any table that has
 neither yet, after whatever sections it already carries (HRC1, HRG1 included).
     python -I tools/psp/patch_room_components.py --data <data dir> [--out <dir>] room ...
@@ -49,9 +49,11 @@ def main(argv=None):
                 section = b''.join(ers.sections(level, own))
             else:
                 section = (b'' if b'HRC1' in tail else erc.section(level, own)) + \
-                    (b'' if b'HRG1' in tail else erc.fall_section(level, own))
+                    (b'' if b'HRG1' in tail else erc.fall_section(level, own)) + \
+                    (b'' if b'HRR1' in tail else erc.recoil_section(level, own)) + \
+                    (b'' if b'HRA1' in tail else erc.anim_section(level, own))
                 if not section:
-                    print(f'skip    {scene} (has HRC1 and HRG1)', flush=True); continue
+                    print(f'skip    {scene} (nothing to add)', flush=True); continue
         except Exception as x:
             failed.append(scene); print(f'FAILED {scene}: {str(x)[:160]}', flush=True); continue
         dst = (args.out / scene / 'room-objects.bin') if args.out else src

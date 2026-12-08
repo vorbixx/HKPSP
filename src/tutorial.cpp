@@ -1732,6 +1732,10 @@ void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float valu
 {
     auto& h=s->simulation.hero;
     if(!std::strcmp(function,"SoulGain")){h.vitals.gainSoul(h.charms);return;}
+    // HeroController.RelinquishControl / RegainControl through SendMessage (Dream_Guardian_* Control Return Control):
+    // the same as the CallMethodProper calls (heroControl).
+    if(!std::strcmp(function,"RelinquishControl")){heroControl(false);return;}
+    if(!std::strcmp(function,"RegainControl")){heroControl(true);return;}
     if(!std::strcmp(function,"AddMPCharge")){
         auto& v=h.vitals;++v.soulGainSerial;const int amount=int(value);
         if(v.soul+amount>v.maxSoul){if(v.reserve<v.reserveMax)v.reserve=std::min(v.reserveMax,v.reserve+amount-(v.maxSoul-v.soul));v.soul=v.maxSoul;}
@@ -1926,6 +1930,7 @@ void TutorialSession::sendCameraParent(const char* event)
     if(cameraParent_)globalFsms.sendToFsm(cameraParent_,"CameraShake",event);
 }
 void TutorialSession::RoomFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::RoomFsmBridge::cameraToHero(){s->flow.snapCameraToHero(s->simulation.hero);}
 void TutorialSession::RoomFsmBridge::hudBlankerEvent(const char* event)
 {
     if(s->hudBlanker_)s->globalFsms.sendToFsm(s->hudBlanker_,"Blanker Control",event);
@@ -1980,6 +1985,7 @@ float TutorialSession::hudBlanker() const
     return o&&o->visible&&o->active?std::clamp(o->alpha,0.f,1.f):0.f;
 }
 void TutorialSession::KnightFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::KnightFsmBridge::cameraToHero(){s->flow.snapCameraToHero(s->simulation.hero);}
 bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
     // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
@@ -2157,6 +2163,43 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
         return value>0?value:1;
     return value;
 }
+bool TutorialSession::loadMapZones(std::vector<std::uint8_t> bytes)
+{
+    if(bytes.size()<8||std::memcmp(bytes.data(),"HMZ1",4))return false;
+    std::uint32_t n=0;std::memcpy(&n,bytes.data()+4,4);
+    if(bytes.size()!=8+36*std::size_t(n))return false;
+    mapZones_=std::move(bytes);return true;
+}
+const char* TutorialSession::mapZoneName(const char* scene) const
+{
+    // GlobalEnums.MapZone (decompiled from the original assembly), in enum order.
+    static constexpr const char* names[]={"NONE","TEST_AREA","KINGS_PASS","CLIFFS","TOWN","CROSSROADS","GREEN_PATH",
+        "ROYAL_GARDENS","FOG_CANYON","WASTES","DEEPNEST","HIVE","BONE_FOREST","PALACE_GROUNDS","MINES","RESTING_GROUNDS",
+        "CITY","DREAM_WORLD","COLOSSEUM","ABYSS","ROYAL_QUARTER","WHITE_PALACE","SHAMAN_TEMPLE","WATERWAYS",
+        "QUEENS_STATION","OUTSKIRTS","KINGS_STATION","MAGE_TOWER","TRAM_UPPER","TRAM_LOWER","FINAL_BOSS","SOUL_SOCIETY",
+        "ACID_LAKE","NOEYES_TEMPLE","MONOMON_ARCHIVE","MANTIS_VILLAGE","RUINED_TRAMWAY","DISTANT_VILLAGE","ABYSS_DEEP",
+        "ISMAS_GROVE","WYRMSKIN","LURIENS_TOWER","LOVE_TOWER","GLADE","BLUE_LAKE","PEAK","JONI_GRAVE","OVERGROWN_MOUND",
+        "CRYSTAL_MOUND","BEASTS_DEN","GODS_GLORY","GODSEEKER_WASTE"};
+    if(!scene||mapZones_.size()<8)return nullptr;
+    std::uint32_t n=0;std::memcpy(&n,mapZones_.data()+4,4);
+    for(std::uint32_t i=0;i<n;++i){
+        const char* row=reinterpret_cast<const char*>(mapZones_.data()+8+36*std::size_t(i));
+        if(std::strncmp(row,scene,32))continue;
+        std::uint32_t z=0;std::memcpy(&z,row+32,4);
+        return z<sizeof(names)/sizeof(names[0])?names[z]:nullptr;
+    }
+    return nullptr;
+}
+// PlayerData.shadeScene: the room of the hero's shade, "None" without one (Jiji's Has Shade? / Shade Present?).
+// shadeMapZone: the GlobalEnums.MapZone name of that room's zone (map-zones.bin; Jiji's Check Location, Shade
+// Control Special Type). dreamReturnScene: the room the hero left for the current dream (enterScene keeps it).
+const char* TutorialSession::RoomFsmBridge::playerString(const char* name)
+{
+    if(!std::strcmp(name,"shadeScene"))return s->shadePresent_?s->resting.saved.shadeScene:"None";
+    if(!std::strcmp(name,"shadeMapZone"))return s->shadePresent_?s->mapZoneName(s->resting.saved.shadeScene):nullptr;
+    if(!std::strcmp(name,"dreamReturnScene"))return s->dreamReturnScene_[0]?s->dreamReturnScene_:nullptr;
+    return nullptr;
+}
 void TutorialSession::RoomFsmBridge::setPlayerInt(const char* name,int value)
 {
     if(s->playerData_.get(name)!=value)s->setPlayerData(name,value);
@@ -2173,6 +2216,25 @@ void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
+    // GameManager.ChangeToScene(scene, gate, pause): the room's transition to another room (dream returns, dream
+    // entries, cutscene rooms). Door Control and Stag Control are left to the game's own doors and stag stations,
+    // which already change the room. Only a room the data holds is entered (map-zones.bin lists them), and never
+    // while another transition runs.
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"ChangeToScene")){
+        const char* owner=fsm.name();
+        if(owner&&(!std::strcmp(owner,"Door Control")||!std::strcmp(owner,"Stag Control")))return true;
+        const auto args=params.get("parameters");
+        auto text=[&](unsigned i)->const char*{
+            const auto a=args.at(i);
+            if(const char* v=a.get("s").string();v&&*v)return v;
+            return fsm.text(a);
+        };
+        const char* scene=text(0);const char* gate=text(1);
+        if(!scene||!*scene||!s->mapZoneName(scene)||s->flow.phase==RoomPhase::Transition)return true;
+        s->requestRestTransition(scene,gate&&*gate?gate:"door1");
+        s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
+        return true;
+    }
     if(std::strcmp(behaviour,"HeroController"))return false;
     if(!std::strcmp(method,"CanInteract")){fsm.storeInt(params.get("storeResult"),heroCanInteract(s->simulation.hero));return true;}
     // CanInspect (inspect FSM, Shiny Item pickup: Can Inspect? cancelled every Up press while it was unknown, so no
@@ -3338,6 +3400,9 @@ void TutorialSession::placeBenchRespawn()
 }
 void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,const char* scene,const char* gate)
 {
+    // Entering a dream from a waking room: that room is where the dream returns (PlayerData.dreamReturnScene).
+    if(scene&&!std::strncmp(scene,"Dream_",6)&&sceneActive_&&std::strncmp(sceneName(),"Dream_",6))
+        std::snprintf(dreamReturnScene_,sizeof dreamReturnScene_,"%s",sceneName());
     // The loader may already have released the departing SceneBank's gates.
     const float entryPause=flow.departureEntryPause();
     roomBreakables.clear();

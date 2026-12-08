@@ -287,6 +287,10 @@ public:
     char missingHeroClip[48]{};
     unsigned knightThornCounters=0,knightBlockerHits=0,knightThornFrames=0,knightShellSpent=0,knightBlocksWhileShelled=0;
     bool loadKnightFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects={});
+    // map-zones.bin (tools/psp/export_map_zones.py): SceneManager.mapZone of every room.
+    bool loadMapZones(std::vector<std::uint8_t> bytes);
+    // GlobalEnums.MapZone name of a room's zone ("CROSSROADS"); nullptr when the room is not in the table.
+    const char* mapZoneName(const char* scene) const;
     const char* lastRoomConversation() const {return roomFsmBridge_.last;}
     // Diagnostic fixture uses the ordinary transition loader, without grants.
     bool testWorldQuestRoom() {
@@ -427,8 +431,10 @@ private:
         bool heldButtons(unsigned& buttons) override;
         float axis(const char* name) override;
         int playerInt(const char* name) override;
+        const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void conversation(const char* sheet,const char* key) override;
+        void dialogueCentred(bool centred) override {s->dialogueCentred=centred;}
         void dialogueBox(bool up) override;
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
         bool sceneBool(const char* object) override;
@@ -441,6 +447,7 @@ private:
         void setPlayerFloat(const char* name,float value) override;
         void cameraFade(std::uint32_t owner,bool out) override;
         void cameraParentEvent(const char* event) override;
+        void cameraToHero() override;
         void hudBlankerEvent(const char* event) override;
         void hudBlankerFloat(const char* variable,float value) override;
         void hudBlankerWhiteEvent(const char* event) override;
@@ -476,6 +483,7 @@ private:
         int playerInt(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void cameraParentEvent(const char* event) override;
+        void cameraToHero() override;
         unsigned pressed() override;
         bool heldButtons(unsigned& buttons) override;
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
@@ -496,6 +504,9 @@ private:
     std::uint32_t cameraParent_=0,hudBlanker_=0,hudBlankerWhite_=0;
     void sendCameraParent(const char* event);
     std::vector<std::uint8_t> knightFsmBytes_,knightObjectBytes_;
+    std::vector<std::uint8_t> mapZones_;
+    // PlayerData.dreamReturnScene: the room the hero left for the current dream (Dream_* rooms read it to go back).
+    char dreamReturnScene_[32]{};
     int knightHealth_=-1,knightBlue_=-1;  // HERO DAMAGED / HEALED / ADD BLUE HEALTH edges for Charm Effects / Fury
     bool knightFocus_=false,knightThorns_=false,knightCharm5_=false,knightCharm12_=false,knightCharm10_=false,knightCharm19_=false,knightStarted_=false;
     unsigned knightBlockSerial_=0,knightFocusSerial_=0;
@@ -537,6 +548,8 @@ private:
     bool roomFsmGoverned(unsigned owner) const { return owner<roomFsmGovernedBits_.size()&&roomFsmGovernedBits_[owner]; }
     std::uint32_t roomFsmRevision_=0;  // RoomFsms::revision() applyRoomFsmObjects last saw  // indexed by owner: 1 when in roomFsmHidden_
 public:
+    // Conversation lines centred (room FSM SetTextMeshProAlignment on DialogueText: lore tablets).
+    bool dialogueCentred=false;
     RoomFsmAnimation roomFsmAnimation;  // FSM tk2d clips swapped into baked draws (room-fsm-anims.bin)
 private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     bool bindRoomFsms(const SceneBank& scene);

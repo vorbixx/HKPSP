@@ -55,6 +55,8 @@ struct RoomFsmGame {
     virtual void cameraFade(std::uint32_t /*owner*/, bool /*out*/) {}
     // An event sent to the GameCameras CameraParent (tag CameraParent): the game hands it to the global CameraShake FSM.
     virtual void cameraParentEvent(const char* /*event*/) {}
+    // CameraController.PositionToHero: the camera jumps to its target on the hero (CameraRepositionToHero).
+    virtual void cameraToHero() {}
     // An event or SetFsmFloat sent to the GameCameras HUD Blanker: the game hands it to the global Blanker Control.
     virtual void hudBlankerEvent(const char* /*event*/) {}
     virtual void hudBlankerFloat(const char* /*variable*/, float /*value*/) {}
@@ -81,6 +83,8 @@ struct RoomFsmGame {
     // WindyGrass SetWindy / SetNotWindy (Abyss_18, Abyss_21): grass wind is not modelled on the PSP yet.
     virtual void messageByTag(const char* /*tag*/, const char* /*message*/) {}
     virtual int playerInt(const char* /*name*/) { return 0; }
+    // A PlayerData string (GetPlayerDataString); nullptr when the game keeps no such value.
+    virtual const char* playerString(const char* /*name*/) { return nullptr; }
     // GeoControl.ActiveCount: geo pieces in the room (CheckGeoCap).
     virtual int activeGeo() { return 0; }
     // GameManager.RespawningHero: the hero is being respawned after a death or hazard (GetRespawningHero, HUD health).
@@ -91,6 +95,8 @@ struct RoomFsmGame {
     // DialogueBox.StartConversation(key, sheet); the game calls RoomFsms::conversationFinished when the player ends it.
     virtual void conversation(const char* /*sheet*/, const char* /*key*/) {}
     virtual void dialogueBox(bool /*up*/) {}
+    // TextMeshPro.alignment of the dialogue text (SetTextMeshProAlignment on DialogueText): centred or left lines.
+    virtual void dialogueCentred(bool /*centred*/) {}
     // CreateUIMsgGetItem; the game calls RoomFsms::itemMessageFinished when the message closes.
     virtual void itemMessage(std::uint32_t /*owner*/) {}
     // Other component methods (CallMethodProper), e.g. HeroController.SetBenchRespawn. Unhandled calls return false.
@@ -219,6 +225,7 @@ public:
         float clipOffset = 0;  // clipFrame in seconds (RoomFsmGame::clipFrameSeconds), counted by clipElapsed
         // When the current clip (re)started on the runtime clock, for frame triggers (clipElapsed).
         std::uint32_t clipSeen = 0; double clipStart = 0;
+        bool clipPaused = false;  // tk2dSpriteAnimator.Pause (StopLiftChain): the drawn clip holds its frame
     };
     // Handles for objects outside the room table.
     static constexpr std::uint32_t hero = 0xfffffffeu, gameManager = 0xfffffff0u, dialogueManager = 0xfffffff1u,
@@ -276,8 +283,8 @@ public:
             // SetAngularVelocity2d act on; older tables carry 'HRB1' (no mass). Both are the one body section, so a table
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
-            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false, haveSources = false;
+            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear();
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
@@ -376,6 +383,40 @@ public:
                     }
                     std::sort(falls_.begin(), falls_.end(), [](const Fall& a, const Fall& b) { return a.owner < b.owner; });
                     at += 8 + 20 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRR1", 4) && !haveRecoils) {
+                    // HRR1 (tools/psp/export_room_components.py): u32 owner, f32 recoilSpeedBase, f32 recoilDuration,
+                    // u8 flags (1 freezeInPlace, 2 preventRecoilUp), 3 pad.
+                    haveRecoils = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 16 * std::size_t(k)) { clear(); return fail("recoils size"); }
+                    recoilsInit_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 16 * std::size_t(i); auto& c = recoilsInit_[i];
+                        c.owner = u32(objects, r); std::memcpy(&c.speedBase, objects.data() + r + 4, 4);
+                        std::memcpy(&c.duration, objects.data() + r + 8, 4); c.flags = objects[r + 12];
+                    }
+                    at += 8 + 16 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRA1", 4) && !haveAnims) {
+                    // HRA1 (tools/psp/export_room_components.py anim_section): Mecanim clips AnimatorPlay plays.
+                    haveAnims = true;
+                    const unsigned k = u32(objects, at + 4); at += 8;
+                    for (unsigned i = 0; i < k; ++i) {
+                        if (objects.size() < at + 44) { clear(); return fail("anims size"); }
+                        AnimClip c; c.owner = u32(objects, at); std::memcpy(c.state, objects.data() + at + 4, 32); c.state[31] = 0;
+                        std::memcpy(&c.length, objects.data() + at + 36, 4);
+                        const unsigned n = u32(objects, at + 40); at += 44;
+                        c.firstCurve = unsigned(animCurves_.size()); c.curves = n;
+                        for (unsigned j = 0; j < n; ++j) {
+                            if (objects.size() < at + 12) { clear(); return fail("anim curve"); }
+                            AnimCurve v; v.target = u32(objects, at); v.kind = objects[at + 4];
+                            const unsigned m = u32(objects, at + 8); at += 12;
+                            if (objects.size() < at + 20 * std::size_t(m)) { clear(); return fail("anim segments"); }
+                            v.first = unsigned(animSegs_.size()); v.count = m;
+                            for (unsigned q = 0; q < m; ++q) { AnimSeg g; std::memcpy(&g, objects.data() + at, 20); animSegs_.push_back(g); at += 20; }
+                            animCurves_.push_back(v);
+                        }
+                        animClips_.push_back(c);
+                    }
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -441,7 +482,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -453,7 +494,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioInState_.clear();
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
@@ -564,12 +605,17 @@ public:
                         // Stop on the surface, as the body's collider would.
                         const float d = hit - .01f;
                         if (d < v * fixedStep) { o->x += dir[k][0] * d; o->y += dir[k][1] * d; if (dir[k][0]) o->vx = 0; else o->vy = 0; }
-                        if (c.event[k] >= 0 && !(c.enter && c.touching[k])) defer(*c.slot, c.event[k], 0, false);
+                        if (c.event[k] >= 0 && !(c.enter && c.touching[k])) {
+                            contact2d(o->owner, -dir[k][0], -dir[k][1], o->x + dir[k][0] * ext[k], o->y + dir[k][1] * ext[k]);
+                            defer(*c.slot, c.event[k], 0, false);
+                        }
                     }
                     c.touching[k] = touch;
                 }
                 sides_.push_back(c);
             }
+            for (auto& r : recoils_) recoilStep(r, fixedStep);
+            animStep(fixedStep);
             auto& buzzing = buzzScratch_; buzzing.clear(); buzzing.swap(buzzes_);
             for (auto& b : buzzing) {
                 if (b.gen != b.slot->fsm.generation() || !runnable(*b.slot)) continue;
@@ -907,13 +953,24 @@ public:
     }
     // Particle emitters on table objects (HRE1) for the game to draw.
     const EnemyParticles& enemyParticles() const { return particles_; }
+    // The item message a room FSM shows (Shiny Control: CreateObject of the Charm Get Msg prefab, sharedassets6 446,
+    // or its tutorial frame 491, then SetSpriteRendererSprite on its Icon and SetTextMeshProText on its Text). The
+    // game draws it: icon = resources.assets Sprite path id, text = a language key ("@UI/INV_NAME_...") or text.
+    struct ItemMsg { unsigned serial = 0; std::uint32_t icon = 0; char text[64] = {}; double started = -1; };
+    const ItemMsg& itemMsg() const { return itemMsg_; }
+    double itemMsgAge() const { return itemMsg_.started < 0 ? -1 : clock_ - itemMsg_.started; }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
     // its running CheckCollisionSide actions (Bouncer Control BONK UP / RIGHT / DOWN / LEFT).
     void setExternal(std::uint32_t owner) { if (auto* o = find(owner)) o->external = true; }
     void sideHit(std::uint32_t owner, int side) {
         for (auto& c : sides_)
-            if (c.go == owner && c.event[side] >= 0 && c.gen == c.slot->fsm.generation() && runnable(*c.slot))
+            if (c.go == owner && c.event[side] >= 0 && c.gen == c.slot->fsm.generation() && runnable(*c.slot)) {
+                // side 0 top, 1 right, 2 bottom, 3 left: the surface normal points back from that side.
+                static constexpr float n[4][2] = {{0, -1}, {-1, 0}, {0, 1}, {1, 0}};
+                float x = 0, y = 0; position(owner, x, y);
+                contact2d(owner, n[side & 3][0], n[side & 3][1], x, y);
                 defer(*c.slot, c.event[side], 0, false);
+            }
     }
     // An event to the running FSMs of one object (HealthManager TOOK DAMAGE to an enemy run on its FSM).
     void sendTo(std::uint32_t owner, const char* event) {
@@ -1730,7 +1787,9 @@ private:
         if (!std::strcmp(type, "FindChild")) {
             const auto parent = obj("gameObject"); const char* name = f.text(p.get("childName"));
             std::uint32_t found = 0;
-            for (auto& o : objects_) if (o.parent == parent && name && !std::strcmp(o.name, name)) { found = o.owner; break; }
+            if (name && parent == kItemTute && !std::strcmp(name, "Charm Get Msg")) found = kItemMsg;
+            else if (name && parent == kItemMsg) found = !std::strcmp(name, "Icon") ? kItemIcon : !std::strcmp(name, "Text") ? kItemText : 0;
+            else for (auto& o : objects_) if (o.parent == parent && name && !std::strcmp(o.name, name)) { found = o.owner; break; }
             f.storeObject(p.get("storeResult"), found); return true;
         }
         if (!std::strcmp(type, "FindGameObject")) {
@@ -1769,6 +1828,27 @@ private:
                 if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")));
                 return true;
             }
+            // The item message (Charm Get Msg, or the charm tutorial frame holding one): drawn by the game.
+            if (!std::strcmp(asset, "sharedassets6.assets") && (path == 446 || path == 491)) {
+                itemMsg_ = ItemMsg{}; itemMsg_.serial = ++itemMsgSerial_; itemMsg_.started = clock_;
+                f.storeObject(p.get("storeObject"), path == 446 ? kItemMsg : kItemTute);
+                return true;
+            }
+            // A native enemy prefab without a scene twin (an arena's Mosquito Summon): the game creates it, also when
+            // the room pools copies of the prefab, so the native enemy is not replaced by an FSM-only copy.
+            {
+                bool twin = false;
+                for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
+                    const Object* inst = find(sp.owner);
+                    if (!(inst && (inst->flags & 128))) { twin = true; break; }
+                }
+                if (!twin) {
+                    float sx = 0, sy = 0;
+                    const auto at = f.object(p.get("spawnPoint"));
+                    if (at) position(at, sx, sy);
+                    if (const auto h = game_->createEnemy(asset, path, sx, sy)) { f.storeObject(p.get("storeObject"), h); return true; }
+                }
+            }
             for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
                 const Object* inst = find(sp.owner);
                 const bool pooled = inst && (inst->flags & 128);
@@ -1779,13 +1859,6 @@ private:
                 respawn(sp.owner, anchor || offset || pooled, sx + vx, sy + vy, pooled);
                 f.storeObject(p.get("storeObject"), sp.owner);
                 return true;
-            }
-            // A native enemy prefab (no room copy): the game creates it.
-            {
-                float sx = 0, sy = 0;
-                const auto at = f.object(p.get("spawnPoint"));
-                if (at) position(at, sx, sy);
-                if (const auto h = game_->createEnemy(asset, path, sx, sy)) { f.storeObject(p.get("storeObject"), h); return true; }
             }
             // Every pooled copy is alive: nothing spawns, and the stored object must not point at a live copy
             // (the turret's SetVelocityAsAngle would turn that spore around).
@@ -2231,6 +2304,85 @@ private:
         // GetLanguageString (decompiled): storeValue = Language.Get(convName, sheetName) with <br> as a line break. The PSP
         // keeps no original text in tables: the value is the text pack key "@sheet/key", which a text draw resolves
         // (text::resolve) when it is shown. The <br> replacement belongs to that draw [A].
+        // The item message's Icon and Text (see itemMsg): the game draws what they are set to.
+        if (!std::strcmp(type, "SetSpriteRendererSprite") && obj("gameObject") == kItemIcon) {
+            const auto sp = p.get("sprite");
+            if (sp.valid() && sp.get("go").valid()) itemMsg_.icon = std::uint32_t(sp.get("go").number());
+            return true;
+        }
+        if (!std::strcmp(type, "SetTextMeshProText") && obj("gameObject") == kItemText) {
+            const char* t = f.text(p.get("textString"));
+            std::snprintf(itemMsg_.text, sizeof itemMsg_.text, "%s", t ? t : "");
+            return true;
+        }
+        // BeginRecoil (decompiled, build/psp/stub-actions-decomp.txt): Recoil.RecoilByDirection(GetCardinalDirection(
+        // attackDirection), attackMagnitude) on the target's Recoil (HRR1), then Finish. Ready only: freezeInPlace freezes
+        // it (Climber Control gets FREEZE IN PLACE); else, unless preventRecoilUp on an upward hit, it recoils at
+        // recoilSpeedBase (SetRecoilSpeed replaces it) * magnitude for recoilDuration and its FSMs get the side event.
+        if (!std::strcmp(type, "BeginRecoil")) {
+            const auto go = obj("target");
+            if (RecoilComp* r = go ? recoilOf(go) : nullptr; r && r->state == 0) {
+                const int card = ((int(std::nearbyint(f.num(p.get("attackDirection")) / 90.f)) % 4) + 4) % 4;
+                if (r->flags & 1) {
+                    r->state = 1; r->remaining = r->duration;
+                    if (Object* o = find(go)) { o->vx = 0; o->vy = 0; }
+                    sendToFsm(go, "Climber Control", "FREEZE IN PLACE");
+                } else if (card != 1 || !(r->flags & 2)) {
+                    const float set = enemyState(go).recoilSpeed, base = set >= 0 ? set : r->speedBase;
+                    static constexpr float dir[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+                    r->state = 2; r->speed = base * f.num(p.get("attackMagnitude")); r->sweeping = true;
+                    r->remaining = r->duration; r->dx = dir[card][0]; r->dy = dir[card][1];
+                    static constexpr const char* side[4] = {"HIT RIGHT", "HIT UP", "HIT LEFT", "HIT DOWN"};
+                    if (card == 0 || card == 2) sendTo(go, "RECOIL HORIZONTAL");
+                    sendTo(go, side[card]);
+                }
+            }
+            return true;
+        }
+        // MoveLiftChain / StopLiftChain (decompiled LiftChain): GoUp / GoDown resume every tk2dSpriteAnimator of the chain
+        // (its own and its children's) and play "Chain Up" / "Chain Down" when the direction changes; Stop pauses them.
+        // The drawn chains follow through RoomFsmAnimation where the room bakes their clips.
+        if (!std::strcmp(type, "MoveLiftChain") || !std::strcmp(type, "StopLiftChain")) {
+            const auto chain = obj("target");
+            if (!chain) return true;
+            const bool move = type[0] == 'M';
+            if (move && !given(p.get("goUp"))) return true;
+            const int dir = move ? (f.flag(p.get("goUp")) ? 1 : -1) : 0;
+            int* current = nullptr;
+            for (auto& c : liftChains_) if (c.first == chain) current = &c.second;
+            if (!current) { liftChains_.push_back({chain, 0}); current = &liftChains_.back().second; }
+            const bool turn = move && *current != dir;
+            for (auto& o : objects_) {
+                bool under = o.owner == chain;
+                for (const Object* q = &o; !under && q && q->parent; q = find(q->parent)) under = q->parent == chain;
+                if (!under) continue;
+                o.clipPaused = !move;
+                if (turn) { o.clip = dir > 0 ? "Chain Up" : "Chain Down"; o.clipFrame = 0; ++o.clipPlays; }
+            }
+            if (move) *current = dir;
+            return true;
+        }
+        // SetTextMeshProAlignment (decompiled): TextMeshPro.alignment = the one flag set (topLeft ... bottomJustified). Every
+        // shipped use targets DialogueText, the conversation box (inspect_region Centre / Top Centre before a lore
+        // tablet, Convo End back to top left): the game centres its lines for the centre column. No flag set (Inspection
+        // Down) leaves the alignment as it is.
+        if (!std::strcmp(type, "SetTextMeshProAlignment")) {
+            static constexpr const char* centre[] = {"topCentre", "centreCentre", "bottomCentre"};
+            static constexpr const char* other[] = {"topLeft", "topRight", "topJustified", "centreLeft", "centreRight",
+                                                    "centreJustified", "bottomLeft", "bottomRight", "bottomJustified"};
+            bool c = false, o = false;
+            for (const char* k : centre) c = c || f.flag(p.get(k));
+            for (const char* k : other) o = o || f.flag(p.get(k));
+            if (c || o) game_->dialogueCentred(c);
+            return true;
+        }
+        // GetPlayerDataString (decompiled): storeValue = PlayerData.GetString(stringName). A string the port does not
+        // keep leaves the variable as it is.
+        if (!std::strcmp(type, "GetPlayerDataString")) {
+            const char* name = f.text(p.get("stringName"));
+            if (const char* v = name ? game_->playerString(name) : nullptr) f.storeString(p.get("storeValue"), v);
+            return true;
+        }
         if (!std::strcmp(type, "GetLanguageString")) {
             const char* sheet = f.text(p.get("sheetName")); const char* key = f.text(p.get("convName"));
             if (sheet && key && given(p.get("storeValue"))) {
@@ -2320,10 +2472,12 @@ private:
             return false;
         }
         // Presentation only (decompiled): SetAudioClip (AudioSource.clip), ApplyMusicCue (AudioManager), GlowResponseEnd
-        // (GlowResponse.FadeEnd), PreSpawnCorpse (EnemyDeathEffects.PreInstantiate), CameraRepositionToHero (the PSP
-        // camera follows the hero already).
+        // (GlowResponse.FadeEnd), PreSpawnCorpse (EnemyDeathEffects.PreInstantiate).
         if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "ApplyMusicCue") || !std::strcmp(type, "GlowResponseEnd") ||
-            !std::strcmp(type, "PreSpawnCorpse") || !std::strcmp(type, "CameraRepositionToHero")) return true;
+            !std::strcmp(type, "PreSpawnCorpse")) return true;
+        // CameraRepositionToHero (decompiled): CameraController.PositionToHero(false), the camera snaps onto the hero
+        // (Dream_Guardian_* Control Start Fade, behind the fade). The game moves its camera (cameraToHero).
+        if (!std::strcmp(type, "CameraRepositionToHero")) { game_->cameraToHero(); return true; }
         // FloatMultiplyV2 (decompiled): floatVariable *= multiplyBy (everyFrame repeats; Attacks / Set Sharp Shadow Damage).
         if (!std::strcmp(type, "FloatMultiplyV2")) {
             if (auto* v = f.ref(p.get("floatVariable"))) { if (v->type == 'f') v->f *= f.num(p.get("multiplyBy")); else v->i = std::int32_t(float(v->i) * f.num(p.get("multiplyBy"))); }
@@ -2392,13 +2546,19 @@ private:
             if (c.tag() == 7 && f.flag(p.get("everyFrame"))) { blankerVar_ = c.get("var").stringId(); blankerSlot_ = &s; blankerGen_ = s.fsm.generation(); }
             return true;
         }
-        // SetMaterialColor on a room object: its material alpha (white_light "fade and destroy" follows Colour).
-        if (!std::strcmp(type, "SetMaterialColor")) {
-            if (auto* o = find(obj("gameObject"))) {
-                const auto c = p.get("color");
-                paint(*o, colorOf(f, c, drawnColor(*o)));
-                return true;
+        // SetMaterialColor on a room object: its material colour (white_light "fade and destroy" follows Colour).
+        // SetTextMeshProColor (decompiled): TextMeshPro.color on the object, the same drawn colour. everyFrame repeats
+        // both each frame until the state exits (color_fader / prompt FSM Up and Down: SetMaterialColor and
+        // SetTextMeshProColor every frame on the colour an EaseColor moves), as the original OnUpdate does.
+        if (!std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "SetMaterialColor run") ||
+            !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProColor run")) {
+            const bool run = std::strstr(type, " run") != nullptr;
+            if (auto* o = find(obj("gameObject"))) paint(*o, colorOf(f, p.get("color"), drawnColor(*o)));
+            if (!run && p.get("everyFrame").boolean()) {
+                repeats_.push_back({&s, s.fsm.generation(), type[3] == 'M' ? "SetMaterialColor run" : "SetTextMeshProColor run", p, 0.f, 0.f});
+                return false;
             }
+            return true;
         }
         // Tk2dSpriteTweenColor (decompiled): iTween.ValueTo on the owner, from the sprite colour to color, ping-pong, with
         // onupdate "updateSpriteColor". iTween.CallBack delivers it with GameObject.SendMessage(DontRequireReceiver), and
@@ -2768,8 +2928,31 @@ private:
             if (e >= 0) { defer(s, e, 0, true); return false; }
             return true;
         }
-        // SetAnimator (decompiled) switches a Unity Animator component; the room runtime runs no Animators.
-        if (!std::strcmp(type, "SetAnimator")) return true;
+        // SetAnimator (decompiled, build/psp/stub-actions-decomp.txt): Animator.enabled = active on the target. A clip
+        // playing on it (HRA1) stops writing its curves while off and goes on from where it was when switched back.
+        if (!std::strcmp(type, "SetAnimator")) {
+            const auto go = obj("target"); const bool on = f.flag(p.get("active"));
+            for (auto& a : animPlays_) if (a.owner == go) a.on = on;
+            return true;
+        }
+        // AnimatorPlay (decompiled): Animator.Play(stateName, layer, normalizedTime) on the object. A state whose clip is
+        // in HRA1 (Ruins2_11_b Love Door Open) plays it from normalizedTime * length; other Animators (Greenpath
+        // grass_control: those objects are inactive in the original scenes, so their FSMs never run) draw nothing here.
+        if (!std::strcmp(type, "AnimatorPlay")) {
+            const auto go = obj("gameObject"); const char* state = f.text(p.get("stateName"));
+            for (unsigned i = 0; go && state && i < animClips_.size(); ++i) {
+                const auto& c = animClips_[i];
+                if (c.owner != go || std::strcmp(c.state, state)) continue;
+                const float nt = given(p.get("normalizedTime")) ? f.num(p.get("normalizedTime")) : 0.f;
+                AnimPlay a{go, i, std::max(0.f, nt) * c.length, true};
+                bool replaced = false;
+                for (auto& x : animPlays_) if (x.owner == go) { x = a; replaced = true; }
+                if (!replaced) animPlays_.push_back(a);
+                animApply(a);
+                break;
+            }
+            return !(p.get("everyFrame").boolean());
+        }
         // CheckGeoCap (decompiled): the cap is 100 geo on the Low graphics tier, which the PSP stands in for.
         if (!std::strcmp(type, "CheckGeoCap")) {
             const bool cap = g.activeGeo() >= 100;
@@ -3499,10 +3682,18 @@ private:
         // the next frame. Other collisions are with enemies the room host does not simulate (Cave Spikes,
         // EnemyDetector): sending them every frame looped those FSMs each frame (PPSSPP temple timing 2026-11-30).
         // GetCollision2dInfo (decompiled): stores Fsm.Collision2DInfo's object, speed, contact and normal, and nothing
-        // while that is null. The room runtime records no 2D collision contact (Collision2dEvent above sends only ground
-        // landings and stores no Collision2D), so like the original with no collision it leaves the variables as they are
-        // (Cliffs_03 lift_platform Check: Layer 0 and Normal Y 0, so FINISHED back to Idle).
-        if (!std::strcmp(type, "GetCollision2dInfo")) return true;
+        // while that is null. The runtime keeps the owner's last terrain contact (contact2d: side checks, landings,
+        // external bodies' side hits): its point and normal are stored; the hit object is terrain, which no FSM
+        // variable can hold, and the relative speed is not simulated, so those stay as they are. With no contact yet,
+        // as in the original, nothing is stored (Cliffs_03 lift_platform Check: Normal Y 0, so FINISHED back to Idle).
+        if (!std::strcmp(type, "GetCollision2dInfo")) {
+            for (const auto& c : contacts2d_) if (c.go == s.fsm.owner()) {
+                f.storeVec(p.get("contactPoint"), c.px, c.py, 0);
+                f.storeVec(p.get("contactNormal"), c.nx, c.ny, 0);
+                break;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "Collision2dEvent") || !std::strcmp(type, "Collision2dEventLayer")) {
             // An enemy the game runs on this FSM (external body): its native body reports terrain contacts through
             // sideHit, which sends this event while the state runs (Mozzie Lunging: HIT WALL -> Pull Out).
@@ -3515,7 +3706,13 @@ private:
             }
             const char* tag = f.text(p.get("collideTag"));
             const bool ground = (tag && !std::strcmp(tag, "TileMap")) || (given(p.get("collideLayer")) && f.integer(p.get("collideLayer")) == 8);
-            if (ground) defer(s, f.eventId(p.get("sendEvent")), 0, false);
+            if (ground) {
+                // A landing: the ground's normal points up, the contact is under the owner.
+                float x = 0, y = 0; const auto go = s.fsm.owner(); position(go, x, y);
+                const Object* o = find(go);
+                contact2d(go, 0, 1, x, o && o->box.right > o->box.left ? y - (o->initialY - o->box.bottom) : y);
+                defer(s, f.eventId(p.get("sendEvent")), 0, false);
+            }
             return true;
         }
         // SendMessage (Unity GameObject.SendMessage) to the hero runs HeroController.<FunctionName>(parameter); the
@@ -3616,25 +3813,16 @@ private:
             !std::strcmp(type, "Tk2dSpriteSetId") || !std::strcmp(type, "ShowGodfinderIcon") ||
             // ProjectileSquash (localScale from the body's speed), SetTrailRenderer (trail width/time): decompiled, drawn only.
             !std::strcmp(type, "ProjectileSquash") || !std::strcmp(type, "SetTrailRenderer") ||
-            // BeginRecoil (decompiled):
-            // Recoil.RecoilByDirection on the target's Recoil component, whose speeds are not in the object table, so the
-            // knock-back is not simulated [A]; the action finishes at once as in the original.
-            !std::strcmp(type, "BeginRecoil") ||
-            !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProAlignment") ||
+            
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
-            // MoveLiftChain / StopLiftChain (decompiled LiftChain): only play, resume or pause the chain sprites.
-            !std::strcmp(type, "MoveLiftChain") || !std::strcmp(type, "StopLiftChain") ||
             // FadeGroupDown/Up (FadeGroup renderers): no FSM state (decompiled).
             !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") ||
-            // AnimatorPlay (decompiled): Animator.Play on a Mecanim state (grass sway, cut, push); drawn only.
-            !std::strcmp(type, "AnimatorPlay") ||
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
             !std::strcmp(type, "SendMessage") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "GetVelocity2d") ||
-            !std::strcmp(type, "GetPlayerDataString") ||
             false)
             return true;
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
@@ -3645,6 +3833,11 @@ private:
     std::vector<std::unique_ptr<Slot>> slots_;
     std::vector<Object> objects_, initial_;
     double clock_ = 0;  // runtime seconds (update), for clip times
+    // Handles of the item message and its children; far above scene and pooled object ids.
+    static constexpr std::uint32_t kItemMsg = 0x7ff00001u, kItemTute = 0x7ff00002u, kItemIcon = 0x7ff00003u,
+                                   kItemText = 0x7ff00004u;
+    ItemMsg itemMsg_;
+    unsigned itemMsgSerial_ = 0;
     // Time into the current clip: from its start frame (PlayFromFrame) plus the runtime clock since that play.
     // Unity quaternions for SetRotation: Quaternion.Euler(x, y, z) = Ry * Rx * Rz, and its eulerAngles back in [0, 360).
     struct Quat { float x = 0, y = 0, z = 0, w = 1; };
@@ -4399,6 +4592,74 @@ private:
     // CheckCollisionSide(Enter): side events of a moving body against the terrain (top, right, bottom, left).
     struct SideCheck { Slot* slot; unsigned gen; std::uint32_t go; int event[4]; bool enter, touching[4]; };
     std::vector<SideCheck> sides_, sideScratch_;
+    // The last 2D collision contact of an object (Fsm.Collision2DInfo for GetCollision2dInfo): the surface normal and
+    // contact point of the terrain contact that sent its collision event (side checks, landings, external bodies).
+    struct Contact2d { std::uint32_t go; float nx, ny, px, py; };
+    std::vector<Contact2d> contacts2d_;
+    // Recoil components (HRR1) and their state (Recoil.cs, decompiled in build/psp/enemy-bridge-decomp.txt):
+    // state 0 Ready, 1 Frozen, 2 Recoiling.
+    struct RecoilComp { std::uint32_t owner = 0; float speedBase = 15, duration = .5f; std::uint8_t flags = 0;
+                        int state = 0; float remaining = 0, speed = 0, dx = 0, dy = 0; bool sweeping = false; };
+    std::vector<RecoilComp> recoilsInit_, recoils_;
+    // Mecanim clips (HRA1) and the ones playing: AnimatorPlay starts a state's clip on its Animator, which then
+    // writes the curves (local position of a root object, GameObject active of its children) every frame until
+    // the clip ends (non-looping clips hold their last value) or SetAnimator switches the Animator off.
+    struct AnimSeg { float t, a, b, c, d; };
+    struct AnimCurve { std::uint32_t target = 0; std::uint8_t kind = 0; unsigned first = 0, count = 0; };
+    struct AnimClip { std::uint32_t owner = 0; char state[32] = {}; float length = 0; unsigned firstCurve = 0, curves = 0; };
+    struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; };
+    std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
+    std::vector<AnimPlay> animPlays_;
+    std::vector<std::pair<std::uint32_t, int>> liftChains_;  // LiftChain.currentDirection per chain (0 none, 1 up, -1 down)
+    float animValue(const AnimCurve& c, float t) const {
+        const AnimSeg* g = &animSegs_[c.first];
+        for (unsigned i = 1; i < c.count && animSegs_[c.first + i].t <= t; ++i) g = &animSegs_[c.first + i];
+        const float d = t - g->t;
+        return ((g->a * d + g->b) * d + g->c) * d + g->d;
+    }
+    void animApply(const AnimPlay& a) {
+        const AnimClip& c = animClips_[a.clip];
+        const float t = std::min(a.t, c.length);
+        float px = 0, py = 0; bool hx = false, hy = false; std::uint32_t root = 0;
+        for (unsigned i = 0; i < c.curves; ++i) {
+            const AnimCurve& v = animCurves_[c.firstCurve + i];
+            const float x = animValue(v, t);
+            if (v.kind == 0) { px = x; hx = true; root = v.target; }
+            else if (v.kind == 1) { py = x; hy = true; root = v.target; }
+            else if (v.kind == 3) setActive(v.target, x > .5f);
+        }
+        if (root && (hx || hy)) if (Object* o = find(root)) place(root, hx ? px : o->x, hy ? py : o->y);
+    }
+    void animStep(float dt) {
+        for (auto& a : animPlays_) {
+            if (!a.on || a.t > animClips_[a.clip].length) continue;
+            a.t += dt; animApply(a);
+        }
+    }
+    RecoilComp* recoilOf(std::uint32_t go) { for (auto& r : recoils_) if (r.owner == go) return &r; return nullptr; }
+    // Recoil.UpdatePhysics for one fixed step: Frozen holds the body still; Recoiling sweeps it along the attack
+    // direction at recoilSpeed against terrain (Sweep, layer 8), stopping the sweep at the first hit.
+    void recoilStep(RecoilComp& r, float dt) {
+        if (r.state == 0) return;
+        Object* o = find(r.owner);
+        if (r.state == 1) { if (o) { o->vx = 0; o->vy = 0; } }
+        else if (r.sweeping && o && !o->external) {
+            const bool box = o->box.right > o->box.left;
+            const float ext = !box ? 0.f : r.dx > 0 ? o->box.right - o->initialX : r.dx < 0 ? o->initialX - o->box.left
+                                              : r.dy > 0 ? o->box.top - o->initialY : o->initialY - o->box.bottom;
+            float d = r.speed * dt, hit = 0;
+            if (game_ && game_->terrainRay(o->x + r.dx * (ext - .01f), o->y + r.dy * (ext - .01f), r.dx, r.dy, d + .01f, hit)) {
+                r.sweeping = false; d = std::max(0.f, std::min(d, hit - .01f));
+            }
+            if (d > 1e-6f) { o->x += r.dx * d; o->y += r.dy * d; }
+        }
+        r.remaining -= dt;
+        if (r.remaining <= 0) r.state = 0;  // CancelRecoil
+    }
+    void contact2d(std::uint32_t go, float nx, float ny, float px, float py) {
+        for (auto& c : contacts2d_) if (c.go == go) { c = {go, nx, ny, px, py}; return; }
+        contacts2d_.push_back({go, nx, ny, px, py});
+    }
     std::uint32_t rng_ = 0x9e3779b9u;  // RandomlyFlipFloat, IdleBuzz (Random.value / Random.Range)
     float random01() { rng_ = rng_ * 1664525u + 1013904223u; return float(rng_ >> 8) / 16777216.f; }
     float range(float a, float b) { return a + (b - a) * random01(); }

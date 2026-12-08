@@ -171,6 +171,8 @@ public:
     const RoomGate* doorPrompt() const {return prompt_;}
     void setActivation(const SceneActivationState* state) {activation_=state;}
     void setEncounterCamera(bool enabled,Rect limits) {encounterCamera_=enabled;encounterLimits_=limits;}
+    // CameraController.PositionToHero (CameraRepositionToHero): the camera jumps onto the hero inside the room limits.
+    void snapCameraToHero(const Hero& hero);
     void setCameraLockFilter(const void* context,bool (*enabled)(const void*,unsigned)) {
         cameraLockContext_=context;cameraLockEnabled_=enabled;
     }

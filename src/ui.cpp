@@ -193,6 +193,18 @@ TextResult wrappedText(Canvas c,const char* text,Rect r,Size size,std::uint32_t 
     }
     return {offset,row,text[offset]!=0};
 }
+TextResult centredWrappedText(Canvas c,const char* text,Rect r,Size size,std::uint32_t color) {
+    struct Centred {Canvas canvas;Rect rect;};
+    Centred state{c,r};
+    Canvas centred{&state,
+        [](void* raw,const char* value,Size z){auto& s=*static_cast<Centred*>(raw);return s.canvas.measure(s.canvas.user,value,z);},
+        [](void* raw,const char* value,float,float y,Size z,std::uint32_t tint){
+            auto& s=*static_cast<Centred*>(raw);
+            s.canvas.text(s.canvas.user,value,std::round(s.rect.x+(s.rect.w-s.canvas.measure(s.canvas.user,value,z))*.5f),y,z,tint);
+        },
+        [](void* raw,Rect area,std::uint32_t tint){auto& s=*static_cast<Centred*>(raw);if(s.canvas.fill)s.canvas.fill(s.canvas.user,area,tint);}};
+    return wrappedText(centred,text,r,size,color);
+}
 TextResult readingText(Canvas c,const char* text,Rect r,unsigned visible,std::uint32_t color) {
     if(!text)return {0,0,false};
     struct Reading {Canvas canvas;const char* source;Rect rect;std::size_t offset;unsigned visible;};

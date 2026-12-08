@@ -546,6 +546,21 @@
   "entry": "CHARM_DESC_3",
   "sheet": "UI"
  },
+ "UI/CHARM_NAME_23_G": {
+  "edits": [],
+  "entry": "CHARM_NAME_23_G",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_24_G": {
+  "edits": [],
+  "entry": "CHARM_NAME_24_G",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_25_G": {
+  "edits": [],
+  "entry": "CHARM_NAME_25_G",
+  "sheet": "UI"
+ },
  "UI/INV_DESC_NAIL1": {
   "edits": [],
   "entry": "INV_DESC_NAIL1",
@@ -571,6 +586,66 @@
    ]
   ],
   "entry": "INV_DESC_SPELL_SCREAM1",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_CITYKEY": {
+  "edits": [],
+  "entry": "INV_NAME_CITYKEY",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_LOVEKEY": {
+  "edits": [],
+  "entry": "INV_NAME_LOVEKEY",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_NOTCH": {
+  "edits": [],
+  "entry": "INV_NAME_NOTCH",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_ORE": {
+  "edits": [],
+  "entry": "INV_NAME_ORE",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_RANCIDEGG": {
+  "edits": [],
+  "entry": "INV_NAME_RANCIDEGG",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_SIMPLEKEY": {
+  "edits": [],
+  "entry": "INV_NAME_SIMPLEKEY",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_STOREKEY": {
+  "edits": [],
+  "entry": "INV_NAME_STOREKEY",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_TRAM_PASS": {
+  "edits": [],
+  "entry": "INV_NAME_TRAM_PASS",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_TRINKET1": {
+  "edits": [],
+  "entry": "INV_NAME_TRINKET1",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_TRINKET2": {
+  "edits": [],
+  "entry": "INV_NAME_TRINKET2",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_TRINKET3": {
+  "edits": [],
+  "entry": "INV_NAME_TRINKET3",
+  "sheet": "UI"
+ },
+ "UI/INV_NAME_TRINKET4": {
+  "edits": [],
+  "entry": "INV_NAME_TRINKET4",
   "sheet": "UI"
  }
 }

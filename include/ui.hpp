@@ -27,6 +27,8 @@ void panel(Canvas,Rect,bool backing=true);
 void bottomBackground(Canvas);
 void unavailableMap(Canvas);
 TextResult wrappedText(Canvas,const char*,Rect,Size=Size::Body,std::uint32_t=white);
+// The same wrap with every line centred in the rect (TextMeshPro centre alignment).
+TextResult centredWrappedText(Canvas,const char*,Rect,Size=Size::Body,std::uint32_t=white);
 // Wrap the full page, then reveal bytes within each centred line. Unrevealed
 // characters still determine line breaks and origins; UTF-8 scalars stay whole.
 TextResult readingText(Canvas,const char*,Rect,unsigned visible,std::uint32_t=white);

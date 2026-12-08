@@ -25,7 +25,7 @@ public:
         std::uint32_t frameChanges = 0;  // sprite swaps on the bound draw (what the player sees animate)
         // Authored draw transform and the object's position/scale it was baked at: SetScale/FlipScale (facing)
         // and SetPosition move the baked draw like Unity moves the live object.
-        std::array<float, 6> base{}; float x0 = 0, y0 = 0, applied = 1, ax = 0, ay = 0;
+        std::array<float, 6> base{}; float x0 = 0, y0 = 0, applied = 1, appliedY = 1, ax = 0, ay = 0;
     };
     void clear() { entries_.clear(); clips_.clear(); frames_.clear(); bound_ = false; }
     bool empty() const { return entries_.empty(); }
@@ -113,18 +113,22 @@ public:
             std::uint32_t sprite = e.authored;
             if (e.clip >= 0) {
                 const Clip& c = clips_[e.firstClip + std::uint32_t(e.clip)];
-                e.seconds += dt; sprite = frames_[c.first + frame(c, e.seconds)];
+                if (!(o && o->clipPaused)) e.seconds += dt;
+                sprite = frames_[c.first + frame(c, e.seconds)];
             }
             auto& draw = room_->draws[std::size_t(e.draw)];
             bool moved = false;
             if (o) {
-                const float s = std::isfinite(o->scaleX) && o->scaleX != 0 ? o->scaleX : 1.f;
+                // Transform scale (SetScale / FlipScale / iTweenScaleBy) times the tk2d sprite scale (Tk2dSpriteSetScale).
+                const float tsx = std::isfinite(o->scaleX) && o->scaleX != 0 ? o->scaleX : 1.f;
+                const float tsy = std::isfinite(o->scaleY) && o->scaleY != 0 ? o->scaleY : 1.f;
+                const float s = tsx * o->spriteScaleX, sy = tsy * o->spriteScaleY;
                 const float dx = o->x - e.x0, dy = o->y - e.y0;
-                if (s != e.applied || dx != e.ax || dy != e.ay) {
+                if (s != e.applied || sy != e.appliedY || dx != e.ax || dy != e.ay) {
                     auto& v = draw.values; const auto& b = e.base;
                     v[0] = b[0] * s; v[1] = b[1] * s; v[2] = e.x0 + s * (b[2] - e.x0) + dx;
-                    v[3] = b[3]; v[4] = b[4]; v[5] = b[5] + dy;
-                    e.applied = s; e.ax = dx; e.ay = dy; moved = true;
+                    v[3] = b[3] * sy; v[4] = b[4] * sy; v[5] = e.y0 + sy * (b[5] - e.y0) + dy;
+                    e.applied = s; e.appliedY = sy; e.ax = dx; e.ay = dy; moved = true;
                 }
             }
             if ((draw.sprite != sprite || moved) && sprite < room_->atlas.sprites.size()) {

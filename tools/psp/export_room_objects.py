@@ -587,7 +587,8 @@ def main(argv=None):
     import export_room_components as erc
     vis_map = json.loads((args.scene / "visuals/room-visuals-map.json").read_text(encoding="utf-8"))
     lvl_name = "level" + scene_level(vis_map)
-    comps = erc.section(lvl_name, [o["owner"] for o in objs]) + erc.fall_section(lvl_name, [o["owner"] for o in objs])
+    owners = [o["owner"] for o in objs]
+    comps = erc.section(lvl_name, owners) + erc.fall_section(lvl_name, owners) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners)
     blob = pack(objs, emitters + comps)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
