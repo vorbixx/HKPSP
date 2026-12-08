@@ -43,6 +43,9 @@ def scene_source(scene):
         'Fungus2_15': 'mantis-15-room',
         'Fungus2_18': 'mantis-18-room',
         'Crossroads_ShamanTemple': 'shaman-gate-room',
+        # Toll Gates (tools/room_tk2d_artwork.py FSM_GATES): their art is recovered into a private copy.
+        'Fungus1_31': 'fungus1-31-gate-room',
+        'Mines_33': 'mines-33-gate-room',
         # Room FSM rooms whose source this checkout supplements (inactive sprites): a private copy, so the
         # shared research export stays untouched.
         'Crossroads_14': 'crossroads-14-room',

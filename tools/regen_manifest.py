@@ -129,13 +129,21 @@ def rules(*, actor_scenes=None, scene_filter=None):
     # (tools/export_knight_fsms.py).
     graph.append(Rule('knight-fsms', (command('psp/export_knight_fsms_table'),),
                       ('_private/knight-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
-                       'tools/psp/export_gate_fsms.py'),
+                       'tools/psp/export_knight_fsms_table.py',
+                       'tools/psp/export_gate_fsms.py',
+                       'tools/assetripper_client.py', 'tools/convert_terrain.py', 'tools/inspect_fsm.py',
+                       'tools/psp/export_room_objects.py', 'tools/scene_activation.py', 'tools/scene_chain_platform.py',
+                       'tools/scene_levers.py', 'tools/scene_vine_platform.py', 'tools/scene_walls.py'),
                       (ROMFS + '/knight-fsms.bin', ROMFS + '/knight-objects.bin')))
     # The global FSMs the game runs (CameraParent / CameraShake), from the global prefab export
     # (tools/export_global_fsms.py).
     graph.append(Rule('global-fsms', (command('psp/export_global_fsms_table'),),
                       ('_private/global-fsms', 'tools/psp/export_room_fsms.py', 'tools/psp/compile_fsm_table.py',
-                       'tools/psp/export_global_fsms_table.py'),
+                       'tools/psp/export_global_fsms_table.py', 'tools/psp/export_gate_fsms.py',
+                       'include/fsm_table.hpp', 'include/room_fsms.hpp', 'include/scene_gate_fsms.hpp',
+                       'tools/assetripper_client.py', 'tools/convert_terrain.py', 'tools/inspect_fsm.py',
+                       'tools/psp/export_room_objects.py', 'tools/scene_activation.py', 'tools/scene_chain_platform.py',
+                       'tools/scene_levers.py', 'tools/scene_vine_platform.py', 'tools/scene_walls.py'),
                       (ROMFS + '/global-fsms.bin', ROMFS + '/global-objects.bin')))
     graph.append(Rule('greenpath-tolls', (command('convert_greenpath_tolls'),),
                       tuple('_private/original/Hollow Knight/hollow_knight_Data/' + name
@@ -331,7 +339,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
             room_outputs += ('shaman-pillar*',)
         if scene == 'Fungus2_04':
             scene_commands += (command('convert_mantis_gates','--output',target),)
-            scene_inputs += ('_private/minimum-obstacles/mantis-gate-art',)
+            # convert_mantis_gates reads the room's own export, not the private room copy the scene converts from.
+            scene_inputs += ('_private/minimum-obstacles/mantis-gate-art', RESEARCH+'crossroads-scenes/Fungus2_04/terrain')
             room_outputs += ('mantis-gate*',)
         if scene == 'Crossroads_47':
             scene_commands += (command('convert_stag_station_art', '--art', '_private/minimum-obstacles/stag-station-art',
@@ -347,7 +356,9 @@ def rules(*, actor_scenes=None, scene_filter=None):
             room_outputs += ('stag-bell-rise.wav',)
         if scene == 'Town':
             scene_commands += (command('convert_town_lift', '--output', target), command('convert_jiji_door', '--output', target))
-            scene_inputs += ('_private/minimum-obstacles/town-art','_private/minimum-obstacles/town-lever-feedback',RESEARCH+'tutorial-reminders/EN_Prompts-decrypted.xml','_private/original/Hollow Knight/hollow_knight_Data/level7')
+            # convert_town_lift and convert_jiji_door read the room's own export, not the private room copy.
+            scene_inputs += (RESEARCH+'crossroads-scenes/Town/terrain', RESEARCH+'crossroads-scenes/Town/visuals',
+                             '_private/minimum-obstacles/town-art','_private/minimum-obstacles/town-lever-feedback',RESEARCH+'tutorial-reminders/EN_Prompts-decrypted.xml','_private/original/Hollow Knight/hollow_knight_Data/level7')
         if scene == 'Fungus2_21':
             scene_commands += (command('convert_city_crest', '--output', target),)
             scene_commands += (command('convert_city_crest_audio', '--output', target), command('convert_city_crest_effects', '--output', target))

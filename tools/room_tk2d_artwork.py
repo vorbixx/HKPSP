@@ -14,7 +14,12 @@ FSM_GATES = {'Crossroads_ShamanTemple': frozenset({'level76-2144.json', 'level76
              # Sly Dazed (Room_ruinhouse): his room FSMs run the rescue (Tk2dPlayAnimation, talk, SetScale).
              'Room_ruinhouse': frozenset({'level20-26.json'}),
              # Fungus2_05 Battle Gates: BG Control plays Opened/Close/Open clips (the PSP hid them while open).
-             'Fungus2_05': frozenset({'level169-645.json', 'level169-31.json'})}
+             'Fungus2_05': frozenset({'level169-645.json', 'level169-31.json'}),
+             # Fungus1_31 bench Toll Gates: their Toll Gate FSM opens them after payment (Gate Open, then removes
+             # itself); RouteTolls hides both owners once opened. Without this the PSP drew no gates (user 2026-12-07).
+             'Fungus1_31': frozenset({'level158-2280.json', 'level158-2713.json'}),
+             # Mines_33 Toll Gates, the same Toll Gate FSM; RouteTolls hides them once paid.
+             'Mines_33': frozenset({'level272-398.json', 'level272-548.json'})}
 
 
 def fsm_gates(mapping):

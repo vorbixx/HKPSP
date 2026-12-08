@@ -376,6 +376,12 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         fields = row.split("\t")
         if len(fields) != 2:
             raise ValueError(f"Invalid trace row: {row}")
+        # FSM audio (tools/psp/export_fsm_audio.py: rooms/fsm-audio-<n>/audio.pak, scenes/<Scene>/room-audio.bin,
+        # fsm-audio-common.bin) is probed by audio_scene.cpp, but package.ps1 Export-FsmAudio writes it into the
+        # staged data only after this step, so on a fresh build folder the host traces files that do not exist yet.
+        if (fields[0].startswith('rooms/fsm-audio-') or fields[0].endswith('/room-audio.bin')
+                or fields[0] == 'fsm-audio-common.bin'):
+            continue
         add(fields[0], Path(fields[1]))
     if not files:
         raise ValueError("Empty startup asset trace")
