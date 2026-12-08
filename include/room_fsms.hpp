@@ -587,10 +587,13 @@ public:
             floatEases_.push_back(e);
         }
         if (!particles_.empty()) {
-            for (const auto& em : particles_.emitters()) {
+            // Each emitter follows its owner and stops when the owner leaves the hierarchy; set in place rather than
+            // through place()/stop(), which search the emitters by owner (58 emitters in Waterways_02). An emitter that
+            // is not playing has nothing to stop, so only playing ones walk the parent chain.
+            for (auto& em : particles_.emitters()) {
                 float px = 0, py = 0;
-                if (position(em.owner, px, py)) particles_.place(em.owner, px, py);
-                if (!activeInHierarchy(em.owner)) particles_.stop(em.owner);
+                if (position(em.owner, px, py)) { em.x = px; em.y = py; }
+                if (em.playing && !activeInHierarchy(em.owner)) em.playing = false;
             }
             particles_.update(dt);
         }

@@ -53,12 +53,12 @@ public:
         reset();
         return 4 + rec * std::size_t(count);
     }
-    void clear() { emitters_.clear(); particles_.clear(); free_ = 0; seed_ = 1; }
+    void clear() { emitters_.clear(); particles_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
     bool empty() const { return emitters_.empty(); }
     // Room entry: playOnAwake emitters start, the rest wait for PlayParticleEmitter.
     void reset() {
         for (auto& p : particles_) p.alive = 0;
-        free_ = 0;
+        free_ = 0; live_ = 0;
         for (auto& e : emitters_) { e.playing = (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0; e.time = e.carry = 0; e.rate = e.f[1]; }
     }
     Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (e.owner == owner) return &e; return nullptr; }
@@ -91,10 +91,16 @@ public:
             if (e.duration > 0 && e.time >= e.duration) { if (e.flags & Looping) e.time -= e.duration; else e.playing = false; }
         }
         constexpr float gravity = -9.81f;
+        // Only live particles are stepped; the walk stops once all of them are seen (an idle pool costs nothing).
+        // The target is the count before this step: particles that die below lower live_ but were still seen.
+        const std::size_t total = live_;
+        std::size_t seen = 0;
         for (auto& p : particles_) {
+            if (seen == total) break;
             if (!p.alive) continue;
+            ++seen;
             p.age += dt;
-            if (p.age >= p.life) { p.alive = 0; continue; }
+            if (p.age >= p.life) { p.alive = 0; --live_; continue; }
             const Emitter& e = emitters_[p.emitter];
             const float* f = e.f.data();
             p.vy += gravity * mid(f[10], f[11]) * dt;
@@ -130,11 +136,13 @@ public:
     unsigned textureCount() const { unsigned n = 0; for (const auto& e : emitters_) n = e.texture + 1 > n ? e.texture + 1 : n; return n; }
     const std::vector<Particle>& particles() const { return particles_; }
     const std::vector<Emitter>& emitters() const { return emitters_; }
+    std::vector<Emitter>& emitters() { return emitters_; }
+    std::size_t live() const { return live_; }
 
 private:
     std::vector<Emitter> emitters_;
     std::vector<Particle> particles_;
-    std::size_t free_ = 0;
+    std::size_t free_ = 0, live_ = 0;
     std::uint32_t seed_ = 1;
     float unit() { seed_ = seed_ * 1664525u + 1013904223u; return float(seed_ >> 8) / 16777216.f; }
     float pick(float lo, float hi) { return lo + (hi - lo) * unit(); }
@@ -159,7 +167,7 @@ private:
             const float t = unit();
             auto ch = [&](int c) { return std::uint8_t(std::fmin(255.f, std::fmax(0.f, (f[12 + c] + (f[16 + c] - f[12 + c]) * t) * 255.f))); };
             p.r = ch(0); p.g = ch(1); p.b = ch(2); p.a = ch(3);
-            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = 1;
+            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = 1; ++live_;
             return;
         }
     }
