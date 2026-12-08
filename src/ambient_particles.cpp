@@ -180,6 +180,19 @@ bool AmbientParticles::bindVisuals(const RoomVisualBank& source,bool roomTexture
             return false;
         }
     }
+    // Room particle textures are unit quads at their own size; a one-texel or room-shaped sprite means the room art
+    // was built without the particle bank (stale data: flat pale squares on screen). That emitter is skipped.
+    for(unsigned i=0;i<activeEmitters_;++i){
+        auto& e=emitters_[i];e.skipped=false;
+        for(unsigned j=0;roomTextures&&!e.skipped&&j<std::max(e.frames,e.spriteCount);++j){
+            const auto& s=source.atlas.sprites[e.sprite+j];
+            if(s.width*s.height<=1||s.left!=-.5f||s.bottom!=-.5f||s.right!=.5f||s.top!=.5f){
+                e.skipped=true;
+                std::fprintf(stderr,"room particles: emitter %u sprite %u is %ux%u, not a particle texture; skipped\n",
+                             i,unsigned(e.sprite+j),unsigned(s.width),unsigned(s.height));
+            }
+        }
+    }
     visuals.atlas=source.atlas;visuals.usesRoomTextures=roomTextures;bound_=true;return true;
 }
 
@@ -262,7 +275,7 @@ float AmbientParticles::random(float low,float high)
 
 void AmbientParticles::spawn(unsigned emitter,Vec2 camera,float age)
 {
-    if(emitter>=activeEmitters_||count_>=activeCapacity_)return;
+    if(emitter>=activeEmitters_||count_>=activeCapacity_||emitters_[emitter].skipped)return;
     unsigned slot=activeCapacity_;
 #if HK3DS_PARTICLE_ANIMATION_FAST
     if(liveByEmitter_[emitter]>=emitters_[emitter].count)return;

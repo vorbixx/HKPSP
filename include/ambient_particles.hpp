@@ -48,6 +48,7 @@ private:
         std::array<float,3> shapeHalf{};
         std::array<float,9> shapeBasis{};
         bool transformedShape=false;
+        bool skipped=false; // bindVisuals: its room sprite is not a particle texture (stale room art)
         std::array<float,4> rotation{0,0,0,1};
         float z=0,scaleX=1,scaleY=1,scaleZ=1,shapeAngle=0,halfHeight=0;
         float rate=0,lifeMin=0,lifeMax=0,sizeMin=0,sizeMax=0,alphaGain=1;

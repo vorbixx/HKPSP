@@ -21,8 +21,7 @@ additional repeated halving is accepted only at >= 40 dB reconstruction PSNR.
 Animation frames that no draw names (plants, spikes, glow bugs) take the factor
 of the draws they are swapped into (tools/psp/room_sidecars.py); HKS1 scale
 curves raise the factor by their maximum. Not done here (remaining work,
-docs/tasks/psp-tutorial-transcode.md): particle
-sprites, colour-similarity page grouping,
+docs/tasks/psp-tutorial-transcode.md): colour-similarity page grouping,
 static vertex buffers.
 """
 from __future__ import annotations
@@ -159,6 +158,55 @@ def density_factors(table: RoomTable, focal: float, swaps=None, scale_max: float
                 old = result[sprite_index]
                 result[sprite_index] = f if old is None else (max(old[0], f[0]), max(old[1], f[1]))
     return result
+
+
+def fsm_clip_sprites(data: bytes) -> dict[int, set[int]]:
+    """Owner -> room atlas sprites of its room-FSM tk2d clips (HFA1, include/room_fsm_animation.hpp load).
+
+    The runtime swaps these frames into the owner's baked draw, which density_factors does not see."""
+    if not data:
+        return {}
+    if len(data) < 8 or data[:4] != b"HFA1":
+        raise ValueError("room FSM animation bank magic")
+    (entries,), o, result = struct.unpack_from("<I", data, 4), 8, {}
+    for _ in range(entries):
+        owner, _authored, _default, _play, clips = struct.unpack_from("<5I", data, o)
+        o += 20
+        for _ in range(clips):
+            _fps, _wrap, _loop, count = struct.unpack_from("<f3I", data, o + 32)
+            o += 48
+            result.setdefault(owner, set()).update(struct.unpack_from(f"<{count}I", data, o))
+            o += 4 * count
+    if o != len(data):
+        raise ValueError("room FSM animation bank size")
+    return result
+
+
+def particle_sprites(data: bytes) -> set[int]:
+    """Room atlas sprites a HAP1 bank (room-particles.bin, src/ambient_particles.cpp load) draws.
+
+    Particles have no room draw, so density_factors leaves them None; they are drawn at full texture size."""
+    if len(data) < 24 or data[:4] != b"HAP1":
+        raise ValueError("room particle bank magic")
+    version, emitters, _total, base, edges = struct.unpack_from("<5I", data, 4)
+    if emitters == 0:
+        return set()
+    transformed = version == 3 and len(data) == 24 + emitters * 620 + edges * 20
+    stride = {2: 556, 3: 620 if transformed else 560, 4: 572, 5: 576}[version]
+    if len(data) != 24 + emitters * stride + edges * 20:
+        raise ValueError("room particle bank size")
+    used = set()
+    for i in range(emitters):
+        o = 24 + i * stride
+        if transformed:
+            sprite = struct.unpack_from("<I", data, o + 4)[0]
+            frames = 1 + ((struct.unpack_from("<I", data, o + 76)[0] >> 8) & 255)
+        else:
+            sprite = struct.unpack_from("<I", data, o)[0] if version >= 3 else base
+            # v4/v5: spin min/max then the sprite count, 568 bytes into the emitter record.
+            frames = struct.unpack_from("<I", data, o + 568)[0] if version >= 4 else 1
+        used.update(range(sprite, sprite + max(1, frames)))
+    return used
 
 
 def scale_curve(data: bytes, owner_count_limit: int = 16384):
@@ -1106,6 +1154,34 @@ def transcode(package: Path, visual: str, page_pattern: str, out: Path, scene: s
     for _, sprite, draw in switch_uses:
         swaps.setdefault(sprite, set()).add(draw)
     factors = density_factors(table, focal, swaps, max(1.0, scale_max), scaled, transforms)
+    # Room-FSM clips (room-fsm-anims.bin: Shaman Talk/Turn, Bone Gate Open) swap their frames into the owner's draw
+    # at run time. Without this those frames were packed as one texel and animated as flat rectangles.
+    anim_bank = next((d / "room-fsm-anims.bin" for d in (sidecar_package, package)
+                      if (d / "room-fsm-anims.bin").is_file()), None)
+    clip_sprites = fsm_clip_sprites(anim_bank.read_bytes()) if anim_bank is not None else {}
+    clips_used = set()
+    for owner, sprites in clip_sprites.items():
+        owner_draws = [v for _, o, v in table.draws if o == owner]
+        for index in sprites:
+            if index >= len(factors):
+                continue
+            clips_used.add(index)
+            for v in owner_draws:
+                f = draw_factor(table.sprites[index], v, focal, max(1.0, scale_max) if owner in scaled else 1.0)
+                if f is not None:
+                    old = factors[index]
+                    factors[index] = f if old is None else (max(old[0], f[0]), max(old[1], f[1]))
+            if factors[index] is None:
+                factors[index] = (1.0, 1.0)
+    # Room particle emitters index this atlas but have no room draw: without this they were packed as one
+    # texel and drew as flat pale squares (Fungus1_31). Particles are drawn at full texture size.
+    particle_bank = next((d / "room-particles.bin" for d in (sidecar_package, package)
+                          if (d / "room-particles.bin").is_file()), None)
+    particles_used = sorted(i for i in particle_sprites(particle_bank.read_bytes())
+                            if i < len(factors)) if particle_bank is not None else []
+    for index in particles_used:
+        if factors[index] is None:
+            factors[index] = (1.0, 1.0)
     mapping, tail, classification = blur_plan(table, swaps, transforms)
     white_wave = white_wave_owners(research, scene, (owner for _, owner, _ in table.draws))
     hidden_draws = [i for i, (_, owner, _) in enumerate(table.draws) if owner in white_wave]
@@ -1191,6 +1267,8 @@ def transcode(package: Path, visual: str, page_pattern: str, out: Path, scene: s
                  "sharp_pixels": "baseline palettes and packing retained"},
         "white_wave_owners": sorted(white_wave), "white_wave_draws": hidden_draws,
         "undrawn_sprites": [i for i, f in enumerate(factors) if f is None],
+        "particle_sprites": particles_used,
+        "fsm_clip_sprites": sorted(clips_used),
         "swapped_sprites": len(set(swaps) | set(transforms)), "sidecars": sorted(tables),
         "source_texels": source_texels, "psp_texels": psp_texels,
         "texel_ratio": round(psp_texels / source_texels, 4),
@@ -1200,8 +1278,7 @@ def transcode(package: Path, visual: str, page_pattern: str, out: Path, scene: s
                           **({switch_path.name: sha256(switch_path)} if switches is not None else {}),
                           **{filename: sha256(sidecar_package / filename) for filename in (sidecars or {}).values()},
                           **{page_pattern.format(n=n): sha256(package / page_pattern.format(n=n)) for n in range(table.pages)}},
-        "not_done": ["particle sprites",
-                     "colour-similarity page grouping", "static vertex buffers"] +
+        "not_done": ["colour-similarity page grouping", "static vertex buffers"] +
                     (["runtime selection of converted room sidecars"] if duplicates and tables else []),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")

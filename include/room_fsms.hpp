@@ -2528,6 +2528,23 @@ private:
             o->changed = true; ++revision_;
             return true;
         }
+        // PreBuildTK2DSprites (decompiled): tk2dSprite.ForceBuild() on the object's (and children's) sprites, then
+        // Finish. It only builds the sprite mesh ahead of its first draw; the PSP draws sprites without tk2d meshes, so
+        // there is no state to change. Ported as that: finish at once.
+        if (!std::strcmp(type, "PreBuildTK2DSprites")) return true;
+        // CallStaticMethod (decompiled) on IInitialisable.DoFullInit / DoFullInitForcePool (Deepnest_East_06 Hopper
+        // Spawn): OnAwake + OnStart of each IInitialisable in the children (EnemyDeathEffects, PersonalObjectPool,
+        // ScuttlerControl), then PersonalObjectPool.CreateIfRequired. All are guarded by hasAwaken / hasStarted and run
+        // anyway from Unity's Awake / Start when the children activate; the call only moves pool and corpse allocation
+        // earlier. The PSP enemies set up their death effects when bound, so nothing changes here. Any other static
+        // method is reported unsupported.
+        if (!std::strcmp(type, "CallStaticMethod")) {
+            const char* cls = f.text(p.get("className")); const char* method = f.text(p.get("methodName"));
+            if (cls && method && !std::strcmp(cls, "IInitialisable") && !std::strncmp(method, "DoFullInit", 10)) return true;
+            if (std::find(unsupported_.begin(), unsupported_.end(), "CallStaticMethod") == unsupported_.end())
+                unsupported_.push_back("CallStaticMethod");
+            return true;
+        }
         if (!std::strcmp(type, "Rotate")) {
             if (auto* o = find(obj("gameObject")); o && given(p.get("zAngle")))
                 o->angle += f.num(p.get("zAngle")) * (p.get("perSecond").boolean() ? f.deltaTime() : 1.f);
@@ -3217,8 +3234,6 @@ private:
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlayInState") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "PlayVibration") || !std::strcmp(type, "VibrationPlayerPlay") || !std::strcmp(type, "VibrationPlayerStop") ||
             !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
-            // tk2d mesh warm-up and IInitialisable.DoFullInit before a spawner wakes its children: no PSP state.
-            !std::strcmp(type, "PreBuildTK2DSprites") || !std::strcmp(type, "CallStaticMethod") ||
             !std::strcmp(type, "ForceHeroFootstepSound") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
             !std::strcmp(type, "SetInterpolateNone") ||
