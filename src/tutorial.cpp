@@ -1725,6 +1725,19 @@ void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner
     if(!o){const int i=s->greenpath.slotOf(owner);if(i>=0)o=&s->greenpath.objects[unsigned(i)];}
     if(o&&o->hasHealth)o->health.preventInvincibleEffect=set;
 }
+// SendMessage / SendMessageV2 from a room FSM to the hero (decompiled HeroController): SoulGain adds 11 (6 when full),
+// with Soul Catcher / Soul Eater, through PlayerData.AddMPCharge (Vitals::gainSoul); AddMPCharge(amount) adds amount
+// the same way, the overflow into the reserve vessels. Both raise the soul-gain serial (MP GAIN to the soul orb).
+void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float value)
+{
+    auto& h=s->simulation.hero;
+    if(!std::strcmp(function,"SoulGain")){h.vitals.gainSoul(h.charms);return;}
+    if(!std::strcmp(function,"AddMPCharge")){
+        auto& v=h.vitals;++v.soulGainSerial;const int amount=int(value);
+        if(v.soul+amount>v.maxSoul){if(v.reserve<v.reserveMax)v.reserve=std::min(v.reserveMax,v.reserve+amount-(v.maxSoul-v.soul));v.soul=v.maxSoul;}
+        else v.soul+=amount;
+    }
+}
 RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
 {
     const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};
@@ -2507,8 +2520,8 @@ void TutorialSession::syncFsmEnemiesOut()
                 // Translate / SetPosition moved the object this step: the body follows.
                 if(o->x!=e.inX||o->y!=e.inY){a.position={o->x,o->y};}
                 // The body's mirror is -facing (GreenpathActor::bounds).
-                const float f=o->scaleX<0?1.f:-1.f;if(f!=a.facing){a.facing=f;++e.turns;}
-                a.size={std::fabs(o->scaleX),std::fabs(o->scaleY)};
+                const float f=o->scaleX*o->spriteScaleX<0?1.f:-1.f;if(f!=a.facing){a.facing=f;++e.turns;}
+                a.size={std::fabs(o->scaleX*o->spriteScaleX),std::fabs(o->scaleY*o->spriteScaleY)};
                 a.rotation=o->angle*.017453293f;
                 if(replay&&clip)greenpath.playOriginal(unsigned(gs),clip,o->clipFrame);
             }

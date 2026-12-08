@@ -19,6 +19,7 @@ flags: 1 active (activeSelf; parents are checked at run time), 2 has FSM, 4 has 
 An optional trailing section follows the records (old tables end after them and stay valid):
   'HRB2', u32 k, then k records of u32 owner, f32 inertia, f32 angularDamping, f32 mass, u8 body flags, u8 pad[3]
   (older tables carry 'HRB1': the same without mass, read as mass 1)
+  'HRC1': tags, component flags and BoxCollider2D offsets (tools/psp/export_room_components.py)
 for every table object with a Rigidbody2D (body_record): the rotation state AddTorque2d / SetAngularVelocity2d /
 SetVelocity2dIfFalse act on. Body flags: 1 FreezeRotation (m_Constraints bit 4), 2 kinematic, 4 static,
 8 not simulated.
@@ -582,7 +583,12 @@ def main(argv=None):
     # The room's particle texture bank beside its tables (removed when the room has no emitters).
     args.out.parent.mkdir(parents=True, exist_ok=True)
     eep.write_bank(args.out.parent, bank)
-    blob = pack(objs, emitters)
+    # HRC1 (tools/psp/export_room_components.py): tags, component flags and box offsets FSMs ask about.
+    import export_room_components as erc
+    vis_map = json.loads((args.scene / "visuals/room-visuals-map.json").read_text(encoding="utf-8"))
+    lvl_name = "level" + scene_level(vis_map)
+    comps = erc.section(lvl_name, [o["owner"] for o in objs]) + erc.fall_section(lvl_name, [o["owner"] for o in objs])
+    blob = pack(objs, emitters + comps)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
     if args.json:

@@ -51,6 +51,9 @@ $steps = [ordered]@{
     ability  = @('tools/ability_panel.py')
     spirit   = @('tools/psp/transcode_spirit.py')
     fonts    = @('tools/psp/transcode_fonts.py')
+    # Lore tablet / conversation text (room FSM strings) as a converter fragment; pack_text.py needs it,
+    # so it runs right before text. 2026-12-08: a clean v0.3.1 build failed at 'regen text' without it.
+    conversations = @('tools/psp/export_conversation_text.py')
     # Original text pack (data/text.bin) and data format (data/format.txt).
     text     = @('tools/psp/pack_text.py')
     menus    = @('tools/psp/transcode_menus.py')

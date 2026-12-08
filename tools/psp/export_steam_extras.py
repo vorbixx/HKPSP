@@ -103,7 +103,10 @@ ROOM_COPIES = (
     ('Fungus1_23', 'level151', 'fungus1-23-room'),
     ('Fungus1_24', 'level152', 'fungus1-24-room'),
     ('Fungus1_29', 'level156', 'fungus1-29-room'),
-    ('Fungus1_31', 'level158', 'fungus1-31-room'),
+    # Fungus1_31 is also a Toll Gate room: the route export already staged fungus1-31-gate-room with the gate
+    # art, so the fill adds the missing children into that copy instead of replacing it (2026-12-08: a
+    # second, art-less fungus1-31-room took over the room and its gates lost their texture).
+    ('Fungus1_31', 'level158', 'fungus1-31-gate-room'),
     ('Fungus1_32', 'level159', 'fungus1-32-room'),
     ('Fungus1_36', 'level162', 'fungus1-36-room'),
     ('Fungus3_40', 'level220', 'fungus3-40-room'),
@@ -236,7 +239,8 @@ JOBS = (
     isolated('global-fsms-source', 'tools/export_global_fsms.py'),
     # Private room copies (eastern_rooms.scene_source): the shared export plus the child Transforms it lacks,
     # filled from the original level. They must exist before the supplements below write into them.
-    *(unitypy(f'room-copy-{scene}', 'tools/fill_room_export.py', scene, level, copy)
+    *(unitypy(f'room-copy-{scene}', 'tools/fill_room_export.py', scene, level, copy,
+              *(('--into-existing',) if copy.endswith('-gate-room') else ()))
       for scene, level, copy in ROOM_COPIES),
     # Supplements the room FSMs need, in the order the room FSM tools require: sprites and spawn prefabs,
     # then actor art, then the clips the FSMs play.

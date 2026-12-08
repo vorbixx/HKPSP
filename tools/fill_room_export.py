@@ -40,9 +40,15 @@ def missing_children(terrain, level):
 
 
 def main(argv):
-    scene, level, name = argv
+    # --into-existing: fill an already staged copy in place (a gate room the route export recovered art into);
+    # replacing it would drop that art.
+    into_existing = '--into-existing' in argv
+    scene, level, name = [a for a in argv if a != '--into-existing']
     out = ROOT / '_private/minimum-obstacles' / name
-    if out.exists():
+    if into_existing:
+        if not (out / 'terrain').is_dir():
+            raise SystemExit(f'{out} is not staged yet; run the route export first')
+    elif out.exists():
         shutil.rmtree(out)
     # Hard links: the fill only adds files, never rewrites the shared ones, and a full copy is ~65 MB per room
     # (295 rooms would take ~19 GB). Falls back to a copy across volumes.
@@ -51,7 +57,8 @@ def main(argv):
             os.link(src, dst)
         except OSError:
             shutil.copy2(src, dst)
-    shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out, copy_function=link)
+    if not into_existing:
+        shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out, copy_function=link)
     terrain = out / 'terrain'
     todo = missing_children(terrain, level)
     if not todo:

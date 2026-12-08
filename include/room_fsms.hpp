@@ -7,6 +7,7 @@
 // the hero, input, PlayerData, dialogue and the item message through RoomFsmGame. Action types this host does not
 // know are listed by unsupported() at run time and by the build audit (tools/psp/export_room_fsms.py).
 #include "enemy_particles.hpp"
+#include "unity_tags.hpp"
 #include "fsm_audio.hpp"
 #include "physics2d_layers.hpp"
 #include "fsm_table.hpp"
@@ -155,6 +156,7 @@ public:
         int parentIndex = -1;
         float x = 0, y = 0, scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
         float scaleY = 1;  // localScale.y an FSM set (SetScale); the room art is baked at the serialized scale
+        float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
         // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
         float angleX = 0, angleY = 0;
         // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
@@ -270,8 +272,8 @@ public:
             // SetAngularVelocity2d act on; older tables carry 'HRB1' (no mass). Both are the one body section, so a table
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
-            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false;
+            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear();
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -320,6 +322,34 @@ public:
                     const std::size_t used = particles_.load(objects.data() + at + 4, objects.size() - at - 4);
                     if (!used) { clear(); return fail("emitters"); }
                     at += 4 + used;
+                } else if (!std::memcmp(tag, "HRC1", 4) && !haveComps) {
+                    // HRC1 (tools/psp/export_room_components.py): u32 owner, u16 tag, u8 flags, u8 pad, f32 box offset x, y.
+                    haveComps = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 16 * std::size_t(k)) { clear(); return fail("components size"); }
+                    comps_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 16 * std::size_t(i); auto& c = comps_[i];
+                        c.owner = u32(objects, r); c.tag = std::uint16_t(objects[r + 4] | objects[r + 5] << 8); c.flags = objects[r + 6];
+                        std::memcpy(&c.ox, objects.data() + r + 8, 4); std::memcpy(&c.oy, objects.data() + r + 12, 4);
+                    }
+                    std::sort(comps_.begin(), comps_.end(), [](const Comp& a, const Comp& b) { return a.owner < b.owner; });
+                    at += 8 + 16 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRG1", 4) && !haveFalls) {
+                    // HRG1 (tools/psp/export_room_components.py): u32 owner, f32 gravityScale, u8 bodyType, u8 flags
+                    // (1 ObjectBounce, 2 its sendFSMEvent), u16 pad, f32 bounceFactor, f32 speedThreshold.
+                    haveFalls = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 20 * std::size_t(k)) { clear(); return fail("falls size"); }
+                    falls_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 20 * std::size_t(i); auto& b = falls_[i];
+                        b.owner = u32(objects, r); std::memcpy(&b.gravity, objects.data() + r + 4, 4);
+                        b.type = objects[r + 8]; b.flags = objects[r + 9];
+                        std::memcpy(&b.bounce, objects.data() + r + 12, 4); std::memcpy(&b.threshold, objects.data() + r + 16, 4);
+                    }
+                    std::sort(falls_.begin(), falls_.end(), [](const Fall& a, const Fall& b) { return a.owner < b.owner; });
+                    at += 8 + 20 * std::size_t(k);
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -385,7 +415,7 @@ public:
     bool fail(const char* why) { loadError_ = why; return false; }
     const char* loadError_ = "";
     void clear() {
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -393,11 +423,11 @@ public:
 
     // Room entry: every FSM on an active object runs its start state.
     void start(RoomFsmGame& game) {
-        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; particles_.reset(); ++revision_;
+        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); ++revision_;
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
         // (OnTriggerStay2D with enteredEnemies cleared each FixedUpdate).
@@ -465,6 +495,9 @@ public:
                 if (j.move) {
                     if (const Object* o = find(j.go)) rotateVector(eulerQuat(o->angleX, o->angleY, o->angle), dx, dy, dz);
                     float cx = 0, cy = 0; if (position(j.go, cx, cy)) place(j.go, cx + dx, cy + dy);
+                } else if (j.local) {
+                    const float lx = dx * j.psx, ly = dy * j.psy;  // localPosition offset through the parent's transform
+                    place(j.go, j.sx + j.pc * lx - j.ps * ly, j.sy + j.ps * lx + j.pc * ly);
                 } else place(j.go, j.sx + dx, j.sy + dy);  // position = start + jitter (world axes)
                 jitters_.push_back(j);
             }
@@ -551,6 +584,7 @@ public:
                 if (!(o->flags & 128)) o->driven = true;
             }
             forces_.clear();
+            stepFalls();
             stepBodies();
             for (auto& o : objects_) {
                 if (!((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
@@ -591,6 +625,31 @@ public:
             else place(w.go, w.fx + (w.tx - w.fx) * k, w.fy + (w.ty - w.fy) * k);
             if (k < 1) { tweens_.push_back(w); continue; }
             if (same && !w.detached) w.slot->fsm.finishAction(w.finish);
+        }
+        auto& scaling = scaleTweenScratch_; scaling.clear(); scaling.swap(scaleTweens_);
+        for (auto& w : scaling) {
+            const bool same = w.gen == w.slot->fsm.generation();
+            if (!same && w.stopOnExit) continue;
+            Object* o = find(w.go);
+            if (!o || o->destroyed) continue;
+            w.t += dt;
+            if (w.t < 0) { scaleTweens_.push_back(w); continue; }
+            float k = w.time > 0 ? w.t / w.time : 1.f;
+            bool done = false;
+            if (k >= 1) {
+                if (w.loop == 0) { k = 1; done = true; }
+                else {
+                    const float cycles = std::floor(k);
+                    k -= cycles;
+                    if (w.loop == 2 && (int(cycles) & 1)) w.back = !w.back;  // ping-pong turns round each period
+                    w.t -= cycles * w.time;
+                }
+            }
+            const float e = w.back ? 1.f - k : k;
+            o->scaleX = easeCurve(w.ease, w.fx, w.tx, e); o->scaleY = easeCurve(w.ease, w.fy, w.ty, e);
+            o->changed = true; ++revision_;
+            if (!done) { scaleTweens_.push_back(w); continue; }
+            if (same && !w.keep) { if (w.finish >= 0) defer(*w.slot, w.finish, 0, true); else w.slot->fsm.finishAction(nullptr); }
         }
         // EaseColor (linear, easeType 21 in the temple; other curves taken as linear) and ColorInterpolate (decompiled:
         // n colours over time, Color.Lerp between the two around (n - 1) t / time): r, g, b, a of a colour variable.
@@ -1456,8 +1515,17 @@ private:
             }
             return true;
         }
-        // Tk2dSpriteSetScale (decompiled): tk2dBaseSprite.scale, drawn only; the baked room art keeps its scale [A].
-        if (!std::strcmp(type, "Tk2dSpriteSetScale")) return true;
+        // Tk2dSpriteSetScale (decompiled): tk2dBaseSprite.scale = scale when it differs (a missing sprite only warns);
+        // everyframe repeats it in OnUpdate. The draw multiplies it into the object's scale where that scale is drawn
+        // (room FSM animation bank, Greenpath actors); other baked art keeps its serialized scale [A].
+        if (!std::strcmp(type, "Tk2dSpriteSetScale") || !std::strcmp(type, "Tk2dSpriteSetScale run")) {
+            if (auto* o = find(obj("gameObject"))) {
+                float x = o->spriteScaleX, y = o->spriteScaleY, z = 1; f.vec(p.get("scale"), x, y, z);
+                if (x != o->spriteScaleX || y != o->spriteScaleY) { o->spriteScaleX = x; o->spriteScaleY = y; o->changed = true; ++revision_; }
+            }
+            if (!type[18] && p.get("everyframe").boolean()) repeats_.push_back({&s, s.fsm.generation(), "Tk2dSpriteSetScale run", p, 0.f, 0.f});
+            return !p.get("everyframe").boolean();
+        }
         // AddForce2dAsAngle (decompiled): AddForce2dV2's mode with force = speed * (cos, sin)(angle); the caps apply
         // only when set (IsNone here, unlike V2's null tests).
         // DistanceFlySmooth (decompiled), mode 'L': outside distance +- targetRadius of target + offset, a force of
@@ -2068,16 +2136,64 @@ private:
             } else setColor(id, x);
             return true;
         }
-        // GameObjectCompareTag (decompiled): gameObject.CompareTag(tag), stored and trueEvent / falseEvent. Only the hero
-        // carries a known tag here ("Player"); every other object compares false [H].
+        // GameObjectCompareTag (decompiled): gameObject.CompareTag(tag), stored and trueEvent / falseEvent. The hero is
+        // "Player", level objects in the table carry their HRC1 tag; pooled copies and the game's own objects compare
+        // false [H].
         if (!std::strcmp(type, "GameObjectCompareTag")) {
             const char* tag = f.text(p.get("tag"));
-            const bool same = f.object(p.get("gameObject")) == hero && tag && !std::strcmp(tag, "Player");
+            const char* own = tagOf(f.object(p.get("gameObject")));
+            const bool same = own && tag && !std::strcmp(tag, own);
             f.store(p.get("storeResult"), same ? 1.f : 0.f);
             const int e = f.eventId(p.get(same ? "trueEvent" : "falseEvent"));
             if (e < 0) return true;
             defer(s, e, 0, true);
             return false;
+        }
+        // HasComponent (decompiled): GetComponent(component) on the target; store = found, then trueEvent / falseEvent
+        // (a missing target is not found); everyFrame repeats it. HRC1 records the components shipped FSMs ask for
+        // (BoxCollider2D, RestBenchTilt, DontClinkGates) on level objects; other names, pooled copies and the game's own
+        // objects are not recorded and keep the accepted no-op [A]. removeOnExit is false in every use.
+        if (!std::strcmp(type, "HasComponent") || !std::strcmp(type, "HasComponent run")) {
+            const auto go = obj("gameObject");
+            const char* name = f.text(p.get("component"));
+            const unsigned bit = !name ? 0u : !std::strcmp(name, "BoxCollider2D") ? 1u : !std::strcmp(name, "RestBenchTilt") ? 2u :
+                                 !std::strcmp(name, "DontClinkGates") ? 4u : 0u;
+            const Object* o = go ? find(go) : nullptr;
+            if (go && (!bit || !o || (o->flags & 128))) return true;
+            const Comp* c = go ? comp(go) : nullptr;
+            const bool has = c && (c->flags & bit);
+            if (given(p.get("store"))) f.store(p.get("store"), has ? 1.f : 0.f);
+            if (!type[12] && p.get("everyFrame").boolean()) repeats_.push_back({&s, s.fsm.generation(), "HasComponent run", p, 0.f, 0.f});
+            const int e = f.eventId(p.get(has ? "trueEvent" : "falseEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            return !p.get("everyFrame").boolean();
+        }
+        // BoxColliderOffset (decompiled): the target's BoxCollider2D.offset into offsetVector2 / offsetX / offsetY; everyFrame
+        // repeats it. A target with no recorded box (HRC1) keeps the variables [A].
+        if (!std::strcmp(type, "BoxColliderOffset") || !std::strcmp(type, "BoxColliderOffset run")) {
+            if (const Comp* c = comp(obj("gameObject1")); c && (c->flags & 1)) {
+                f.store(p.get("offsetX"), c->ox); f.store(p.get("offsetY"), c->oy); f.storeVec(p.get("offsetVector2"), c->ox, c->oy, 0);
+            }
+            if (!type[17] && p.get("everyFrame").boolean()) repeats_.push_back({&s, s.fsm.generation(), "BoxColliderOffset run", p, 0.f, 0.f});
+            return !p.get("everyFrame").boolean();
+        }
+        // GetLanguageString (decompiled): storeValue = Language.Get(convName, sheetName) with <br> as a line break. The PSP
+        // keeps no original text in tables: the value is the text pack key "@sheet/key", which a text draw resolves
+        // (text::resolve) when it is shown. The <br> replacement belongs to that draw [A].
+        if (!std::strcmp(type, "GetLanguageString")) {
+            const char* sheet = f.text(p.get("sheetName")); const char* key = f.text(p.get("convName"));
+            if (sheet && key && given(p.get("storeValue"))) {
+                char buf[160]; std::snprintf(buf, sizeof buf, "@%s/%s", sheet, key);
+                f.storeString(p.get("storeValue"), buf);
+            }
+            return true;
+        }
+        // GetTag (decompiled): storeResult = gameObject.tag; everyFrame repeats it. Level objects read their HRC1 tag, the
+        // hero is "Player"; pooled copies and the game's own objects keep the variable [A].
+        if (!std::strcmp(type, "GetTag") || !std::strcmp(type, "GetTag run")) {
+            if (const char* tag = tagOf(f.object(p.get("gameObject")))) f.storeString(p.get("storeResult"), tag);
+            if (!type[6] && p.get("everyFrame").boolean()) repeats_.push_back({&s, s.fsm.generation(), "GetTag run", p, 0.f, 0.f});
+            return !p.get("everyFrame").boolean();
         }
         // IdleBuzz (decompiled): every fixed step the owner's velocity drifts by random accelerations (accelerationMax /
         // 2000, new ones every waitMin..waitMax s), turned back past roamingRange from its start, clamped to speedMax.
@@ -2323,6 +2439,23 @@ private:
         // ObjectJitter (decompiled, Assembly-CSharp HutongGames.PlayMaker.Actions.ObjectJitter): OnEnter keeps the
         // target's position; every FixedUpdate it is set to start + Random.Range(-x, x) / (-y, y), or translated by
         // that much when allowMovement. It never finishes (sweep in update()'s fixed step); z is not drawn here.
+        // ObjectJitterLocal (decompiled): OnEnter keeps transform.localPosition; every FixedUpdate localPosition = start +
+        // Random.Range(-x, x) / (-y, y) / (-z, z), drawn in that order; it never finishes. A local offset reaches the
+        // world turned by the parent's rotation and scaled by its lossy scale (the parent does not move meanwhile [A]).
+        if (!std::strcmp(type, "ObjectJitterLocal")) {
+            Jitter j{&s, s.fsm.generation(), obj("gameObject"), p};
+            if (!j.go || !position(j.go, j.sx, j.sy)) return false;
+            j.local = true;
+            if (const Object* o = find(j.go)) {
+                const Object* par = o->parent ? find(o->parent) : nullptr;
+                if (par) {
+                    const float a = par->angle * 3.14159265f / 180.f; j.pc = std::cos(a); j.ps = std::sin(a);
+                    for (const Object* q = par; q; q = q->parent ? find(q->parent) : nullptr) { j.psx *= q->scaleX; j.psy *= q->scaleY; }
+                }
+            }
+            jitters_.push_back(j);
+            return false;
+        }
         if (!std::strcmp(type, "ObjectJitter")) {
             Jitter j{&s, s.fsm.generation(), obj("gameObject"), p};
             if (!j.go || !position(j.go, j.sx, j.sy)) return false;
@@ -2556,8 +2689,8 @@ private:
             if (e && *e) sendTo(e, obj("target"), false, nullptr);
             return true;
         }
-        // SetAnimatorBool (Mecanim parameter) and ObjectJitterLocal (jitter around the local position): decompiled, drawn only.
-        if (!std::strcmp(type, "SetAnimatorBool") || !std::strcmp(type, "ObjectJitterLocal")) return true;
+        // SetAnimatorBool (Mecanim parameter): decompiled, drawn only.
+        if (!std::strcmp(type, "SetAnimatorBool")) return true;
         // GetRespawningHero (decompiled): variable = GameManager.RespawningHero.
         if (!std::strcmp(type, "GetRespawningHero")) { f.store(p.get("variable"), g.heroRespawning() ? 1.f : 0.f); return true; }
         // RunGarbageCollector (decompiled): GC.Collect, then finishEvent.
@@ -2592,6 +2725,18 @@ private:
                 if (given(p.get("y"))) y = f.num(p.get("y"));
                 o->vx = x; o->vy = y;
             }
+            return true;
+        }
+        // FlingObject (decompiled): when the target exists, velocity = Random.Range(speedMin, speedMax) *
+        // (cos, sin)(Random.Range(angleMin, angleMax) degrees), drawn in that order, then Finish. The body then falls and
+        // bounces in stepFalls. Pooled copies (Death Skull, Lid, Hatchling) carry no body record yet, so they keep
+        // their velocity unset rather than flying off without gravity [A].
+        if (!std::strcmp(type, "FlingObject")) {
+            const auto go = obj("flungObject");
+            Object* o = go ? find(go) : nullptr;
+            const float v = range(f.num(p.get("speedMin")), f.num(p.get("speedMax")));
+            const float a = range(f.num(p.get("angleMin")), f.num(p.get("angleMax"))) * 3.14159265f / 180.f;
+            if (o && fallOf(go)) { o->vx = v * std::cos(a); o->vy = v * std::sin(a); }
             return true;
         }
         // SetVelocityAsAngle (decompiled): velocity = speed * (cos, sin)(angle in degrees) (Shroom Turret Fire).
@@ -2781,6 +2926,26 @@ private:
                 w.fade = true; w.detached = true; tweens_.push_back(w);
             }
             return true;
+        }
+        // iTweenScaleBy (decompiled iTweenFsmAction + iTween.ScaleBy): from the current localScale to localScale * vector
+        // over time (or vector-length / speed), after delay, through easeType; loopType 1 restarts, 2 ping-pongs; without
+        // a loop it ends on the target and sends finishEvent then Finish; a loop with loopDontFinish never finishes.
+        // stopOnExit stops it where it is when the state exits.
+        if (!std::strcmp(type, "iTweenScaleBy")) {
+            Object* o = find(obj("gameObject"));
+            if (!o) return true;
+            float vx = 0, vy = 0, vz = 0; f.vec(p.get("vector"), vx, vy, vz);
+            ScaleTween w{&s, f.generation(), o->owner, o->scaleX, o->scaleY, o->scaleX * vx, o->scaleY * vy};
+            const float dist = std::sqrt((w.tx - w.fx) * (w.tx - w.fx) + (w.ty - w.fy) * (w.ty - w.fy));
+            w.time = given(p.get("speed")) ? (f.num(p.get("speed")) > 0 ? dist / f.num(p.get("speed")) : 0.f) : given(p.get("time")) ? f.num(p.get("time")) : 1.f;
+            w.t = -std::max(0.f, f.num(p.get("delay")));
+            w.ease = p.get("easeType").valid() ? int(p.get("easeType").number()) : 21;
+            w.loop = p.get("loopType").valid() ? int(p.get("loopType").number()) : 0;
+            w.stopOnExit = p.get("stopOnExit").boolean(true);
+            w.finish = f.eventId(p.get("finishEvent"));
+            w.keep = w.loop != 0 && p.get("loopDontFinish").boolean(true);
+            scaleTweens_.push_back(w);
+            return false;
         }
         if (!std::strcmp(type, "iTweenFadeTo")) {
             auto* o = find(obj("gameObject")); if (!o) return true;
@@ -3304,6 +3469,14 @@ private:
             if (const char* fn = call.valid() ? call.get("function").string() : nullptr) g.heroMessage(fn, f.num(call.get("value")));
             return true;
         }
+        // SendMessageV2 (decompiled): the same FunctionCall through GameObject.SendMessage, from OnUpdate (sent here on enter,
+        // one frame early); shipped rooms use only delivery 0 on the hero (AddMPCharge, SoulGain). everyFrame repeats it.
+        if ((!std::strcmp(type, "SendMessageV2") || !std::strcmp(type, "SendMessageV2 run")) && isHero(obj("gameObject"))) {
+            const auto call = p.get("functionCall");
+            if (const char* fn = call.valid() ? call.get("function").string() : nullptr) g.heroMessage(fn, f.num(call.get("value")));
+            if (!type[13] && p.get("everyFrame").boolean()) repeats_.push_back({&s, s.fsm.generation(), "SendMessageV2 run", p, 0.f, 0.f});
+            return !p.get("everyFrame").boolean();
+        }
         // Audio actions (decompiled, build/psp/audio-actions-decomp.txt) call the platform through hk3ds::fsmAudio().
         // A clip is the table's {go, asset} reference; a bare {go} (not yet named by the exporter) plays nothing.
         // AudioPlay / AudioPlaySimple without a oneShotClip and AudioPlayInState play the AudioSource's own clip,
@@ -3383,14 +3556,11 @@ private:
             // AnimatorPlay (decompiled): Animator.Play on a Mecanim state (grass sway, cut, push); drawn only.
             !std::strcmp(type, "AnimatorPlay") ||
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
-            !std::strcmp(type, "SendMessage") || !std::strcmp(type, "SendMessageV2") || 
-            !std::strcmp(type, "GetTag") || !std::strcmp(type, "HasComponent") || !std::strcmp(type, "FlingObject") ||
-            !std::strcmp(type, "GetLanguageString") ||
+            !std::strcmp(type, "SendMessage") ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
-            !std::strcmp(type, "BoxColliderOffset") ||
             !std::strcmp(type, "GetVelocity2d") ||
             !std::strcmp(type, "GetPlayerDataString") ||
-            !std::strcmp(type, "iTweenScaleBy"))
+            false)
             return true;
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
         return true;
@@ -3508,7 +3678,8 @@ private:
         }
         return start;
     }
-    struct Jitter { Slot* slot; unsigned gen; std::uint32_t go; FsmTable::Value p; float sx = 0, sy = 0; bool move = false; };
+    struct Jitter { Slot* slot; unsigned gen; std::uint32_t go; FsmTable::Value p; float sx = 0, sy = 0; bool move = false;
+                    bool local = false; float pc = 1, ps = 0, psx = 1, psy = 1; };  // local: ObjectJitterLocal, parent turn and scale
     // A Rigidbody2D's rotation (HRB1 section of room-objects.bin): inertia as Box2D computes it, angular damping, flags
     // 1 FreezeRotation, 2 kinematic, 4 static, 8 not simulated; w (Rigidbody2D.angularVelocity, deg/s), the torque
     // AddTorque (Force) queued for the next step, and the Box2D sleep timer. Kept apart from Object: few bodies.
@@ -3540,6 +3711,112 @@ private:
     // HRP1: world outline (x, y pairs in outlinePoints_) at the exported pose; it follows the object's move since.
     struct Outline { std::uint32_t owner; unsigned first, count; };
     std::vector<Outline> outlines_;
+    // Components and tags FSMs ask about (HRC1): flags 1 BoxCollider2D, 2 RestBenchTilt, 4 DontClinkGates; tag is m_Tag.
+    struct Comp { std::uint32_t owner = 0; std::uint16_t tag = 0; std::uint8_t flags = 0; float ox = 0, oy = 0; };
+    std::vector<Comp> comps_;
+    // Rigidbody2D fall of level objects with a body (HRG1): gravity, terrain contact, friction and ObjectBounce.
+    struct Fall { std::uint32_t owner = 0; float gravity = 1, bounce = 0, threshold = 1; std::uint8_t type = 0, flags = 0;
+                  bool awake = false, touching = false; int steps = 0; float lastX = 0, lastY = 0, dirX = 0, dirY = 0, speed = 0, rest = 0; };
+    std::vector<Fall> falls_;
+    Fall* fallOf(std::uint32_t owner) {
+        auto it = std::lower_bound(falls_.begin(), falls_.end(), owner, [](const Fall& b, std::uint32_t o) { return b.owner < o; });
+        return it != falls_.end() && it->owner == owner ? &*it : nullptr;
+    }
+    // Room entry: bodies rest (asleep) with their serialized gravityScale.
+    void resetFalls() {
+        for (auto& b : falls_) {
+            b.awake = b.touching = false; b.steps = 0; b.speed = b.rest = 0;
+            if (Object* o = find(b.owner)) o->gravity = b.gravity;
+        }
+    }
+    // One physics step for every awake dynamic level body the room runtime moves itself (not the game's actors, not
+    // driven or pooled objects): v.y += gravity * gravityScale * h; the move is swept along x, then y, against the
+    // terrain from the collider's sides (Box2D's 2-unit translation cap per step); a side that hits stops there. On a
+    // contact that starts (OnCollisionEnter2D) with ObjectBounce (decompiled) and its sampled speed above
+    // speedThreshold, the velocity becomes Reflect(sampled direction, normal) * speed * bounceFactor *
+    // Random.Range(.8, 1.2) (and BOUNCE is sent when sendFSMEvent); otherwise the normal component stops, and on the
+    // ground Coulomb friction (default material 0.4 [H]) slows the slide. A body still for .5 s sleeps until it
+    // gets a velocity again. A body woken by a velocity starts here; resting ones never pay for it.
+    void stepFalls() {
+        constexpr float h = fixedStep, skin = .01f, friction = .4f, maxMove = 2.f;
+        for (auto& b : falls_) {
+            if (b.type != 0) continue;
+            Object* o = find(b.owner);
+            if (!o || !o->active || o->destroyed || o->external || o->driven || (o->flags & 128)) continue;
+            if (!b.awake) {
+                if (o->vx == 0 && o->vy == 0) continue;
+                b.awake = true; b.touching = false; b.lastX = o->x; b.lastY = o->y; b.steps = 0; b.rest = 0;
+            }
+            // ObjectBounce.FixedUpdate: every fourth step the motion since the last sample and the body speed.
+            if (b.flags & 1) {
+                if (b.steps >= 3) {
+                    b.dirX = o->x - b.lastX; b.dirY = o->y - b.lastY; b.lastX = o->x; b.lastY = o->y;
+                    b.speed = std::sqrt(o->vx * o->vx + o->vy * o->vy); b.steps = 0;
+                } else ++b.steps;
+            }
+            o->vy += gravityY * o->gravity * h;
+            const bool box = o->box.right > o->box.left;
+            const float ext[4] = {box ? o->box.top - o->initialY : 0, box ? o->box.right - o->initialX : 0,
+                                  box ? o->initialY - o->box.bottom : 0, box ? o->initialX - o->box.left : 0};
+            float mx = o->vx * h, my = o->vy * h;
+            const float len = std::sqrt(mx * mx + my * my);
+            if (len > maxMove) { mx *= maxMove / len; my *= maxMove / len; }
+            bool contact = false; float nx = 0, ny = 0;
+            const auto sweep = [&](int axis, float d) {
+                if (d == 0) return;
+                const float s = d > 0 ? 1.f : -1.f;
+                const float e = axis ? (s > 0 ? ext[0] : ext[2]) : (s > 0 ? ext[1] : ext[3]);
+                const float sx = o->x + (axis ? 0.f : s * (e - skin)), sy = o->y + (axis ? s * (e - skin) : 0.f);
+                float hit = 0;
+                if (game_ && game_->terrainRay(sx, sy, axis ? 0.f : s, axis ? s : 0.f, std::fabs(d) + skin, hit)) {
+                    const float move = std::max(0.f, hit - skin);
+                    if (axis) { o->y += s * move; ny = -s; } else { o->x += s * move; nx = -s; }
+                    contact = true;
+                } else if (axis) o->y += d; else o->x += d;
+            };
+            sweep(0, mx); sweep(1, my);
+            o->changed = true; ++revision_;
+            if (contact) {
+                if ((b.flags & 1) && !b.touching && b.speed > b.threshold) {
+                    const float dl = std::sqrt(b.dirX * b.dirX + b.dirY * b.dirY);
+                    const float dx = dl > 0 ? b.dirX / dl : 0.f, dy = dl > 0 ? b.dirY / dl : 0.f;
+                    const float nl = std::sqrt(nx * nx + ny * ny), ux = nx / nl, uy = ny / nl;
+                    const float dot = dx * ux + dy * uy;
+                    float rx = dx - 2 * dot * ux, ry = dy - 2 * dot * uy;
+                    const float rl = std::sqrt(rx * rx + ry * ry);
+                    if (rl > 0) { rx /= rl; ry /= rl; }
+                    const float k = b.speed * b.bounce * range(.8f, 1.2f);
+                    o->vx = rx * k; o->vy = ry * k;
+                    if (b.flags & 2) sendTo(o->owner, "BOUNCE");
+                } else {
+                    if (nx != 0) o->vx = 0;
+                    if (ny != 0) {
+                        o->vy = 0;
+                        if (ny > 0) {
+                            const float dv = friction * -gravityY * o->gravity * h;
+                            o->vx = std::fabs(o->vx) <= dv ? 0.f : o->vx - (o->vx > 0 ? dv : -dv);
+                        }
+                    }
+                }
+            }
+            b.touching = contact;
+            if (o->vx * o->vx + o->vy * o->vy > 1e-4f) b.rest = 0;
+            else if ((b.rest += h) >= .5f) { b.awake = false; o->vx = o->vy = 0; }
+        }
+    }
+    const Comp* comp(std::uint32_t owner) const {
+        auto it = std::lower_bound(comps_.begin(), comps_.end(), owner, [](const Comp& c, std::uint32_t o) { return c.owner < o; });
+        return it != comps_.end() && it->owner == owner ? &*it : nullptr;
+    }
+    // The tag of a level object in the table (Untagged without a record), the hero's "Player"; nullptr for pooled
+    // copies and the game's own objects, whose tags the table does not carry.
+    const char* tagOf(std::uint32_t go) {
+        if (go == hero) return "Player";
+        const Object* o = go ? find(go) : nullptr;
+        if (!o || (o->flags & 128)) return nullptr;
+        const Comp* c = comp(go);
+        return unityTagName(c ? c->tag : 0);
+    }
     std::vector<float> outlinePoints_;
     // Area overlap of the trigger's outline with a box (Physics2D trigger contact; the outline may be concave): an edge
     // crosses a box edge, an outline point is inside the box, or the box centre is inside the outline. Objects without
@@ -3705,6 +3982,9 @@ private:
         }
     }
     std::vector<Jitter> jitters_, jitterScratch_;
+    struct ScaleTween { Slot* slot; unsigned gen; std::uint32_t go; float fx, fy, tx, ty; float time = 1, t = 0; int ease = 21, loop = 0, finish = -1;
+                        bool stopOnExit = true, keep = false, back = false; };
+    std::vector<ScaleTween> scaleTweens_, scaleTweenScratch_;  // iTweenScaleBy
     struct InState { Slot* slot; unsigned gen; std::uint32_t go; };
     std::vector<InState> inState_;  // PlayParticleEmitterInState
     EnemyParticles particles_;

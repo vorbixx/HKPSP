@@ -1,0 +1,136 @@
+"""Room object components and tags the room FSMs ask about: the 'HRC1' section of room-objects.bin.
+
+HasComponent (BoxCollider2D on breakables, RestBenchTilt on benches, DontClinkGates), BoxColliderOffset (the
+breakables' hit effects) and GetTag (Shiny Control: 'Extra Tag' grub, 'Boss' bubble) read these per object, so each
+table object is read here straight from the original level (UnityPy, as tools/psp/export_enemy_particles.py does).
+
+  'HRC1', u32 k, then k records of u32 owner, u16 tag (GameObject.m_Tag: 0 Untagged, 1..7 built-in, 20000 + i the
+  TagManager's i-th tag), u8 flags (1 BoxCollider2D, 2 RestBenchTilt, 4 DontClinkGates), u8 pad,
+  f32 offset x, f32 offset y (the first BoxCollider2D's m_Offset, as GetComponent<BoxCollider2D>() returns it)
+
+Only objects with a tag other than Untagged or a flag get a record. Usage (prints what it would export):
+    python -I tools/psp/export_room_components.py <levelN> <owner> ...
+"""
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tools/psp'))
+
+RECORD = struct.Struct('<IHBxff')
+SCRIPTS = {'RestBenchTilt': 2, 'DontClinkGates': 4}
+
+
+def _vec(v):
+    return float(v.get('x', v.get('m_X', 0.0))), float(v.get('y', v.get('m_Y', 0.0)))
+
+
+def records(level, owners):
+    """[(owner, tag, flags, offset x, offset y)] for the owners that carry a tag or a flagged component."""
+    import export_enemy_particles as eep
+    env, src = eep.environment()
+    env.load_file(str(src / level))
+    files = {getattr(x, 'name', ''): x for x in env.files.values()}
+    f = files[level]
+    names = {}
+
+    def script_name(mono):
+        ref = mono.read_typetree().get('m_Script') or {}
+        fid, pid = int(ref.get('m_FileID', 0)), int(ref.get('m_PathID', 0))
+        if not pid:
+            return ''
+        host = f if fid == 0 else None
+        if host is None:
+            ext = f.externals[fid - 1].path.split('/')[-1]
+            if ext not in files:
+                env.load_file(str(src / ext))
+                files.update({getattr(x, 'name', ''): x for x in env.files.values()})
+            host = files.get(ext)
+        key = (id(host), pid)
+        if key not in names:
+            o = host.objects.get(pid) if host else None
+            names[key] = (o.read_typetree().get('m_ClassName', '') if o else '')
+        return names[key]
+
+    out = []
+    for owner in owners:
+        go = f.objects.get(owner)
+        if not go or go.type.name != 'GameObject':
+            continue
+        t = go.read_typetree()
+        tag, flags, ox, oy = int(t.get('m_Tag', 0)), 0, 0.0, 0.0
+        for c in t['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if not o:
+                continue
+            kind = o.type.name
+            if kind == 'BoxCollider2D' and not flags & 1:
+                flags |= 1
+                ox, oy = _vec(o.read_typetree().get('m_Offset') or {})
+            elif kind == 'MonoBehaviour':
+                flags |= SCRIPTS.get(script_name(o), 0)
+        if tag or flags:
+            out.append((owner, tag, flags, ox, oy))
+    return out
+
+
+def section(level, owners):
+    """The packed HRC1 section, or b'' when no owner has a record."""
+    recs = records(level, owners)
+    if not recs:
+        return b''
+    return b'HRC1' + struct.pack('<I', len(recs)) + b''.join(RECORD.pack(*r) for r in recs)
+
+
+# 'HRG1', u32 k, then k records of u32 owner, f32 Rigidbody2D gravityScale, u8 bodyType (0 dynamic, 1 kinematic,
+# 2 static), u8 flags (1 ObjectBounce, 2 its sendFSMEvent), u16 pad, f32 bounceFactor, f32 speedThreshold: the fall
+# and bounce of flung objects (FlingObject: shinies, Hit Around, Hurl). Only owners with a Rigidbody2D get a record.
+FALL = struct.Struct('<IfBBxxff')
+
+
+def fall_records(level, owners):
+    import export_enemy_particles as eep
+    env, src = eep.environment()
+    env.load_file(str(src / level))
+    files = {getattr(x, 'name', ''): x for x in env.files.values()}
+    f = files[level]
+    out = []
+    for owner in owners:
+        go = f.objects.get(owner)
+        if not go or go.type.name != 'GameObject':
+            continue
+        body, bounce = None, None
+        for c in go.read_typetree()['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if not o:
+                continue
+            if o.type.name == 'Rigidbody2D' and body is None:
+                body = o.read_typetree()
+            elif o.type.name == 'MonoBehaviour':
+                t = o.read_typetree()
+                if 'bounceFactor' in t and 'speedThreshold' in t:
+                    bounce = t
+        if body is None:
+            continue
+        flags = (1 if bounce else 0) | (2 if bounce and bounce.get('sendFSMEvent') else 0)
+        out.append((owner, float(body.get('m_GravityScale', 1.0)), int(body.get('m_BodyType', 0)), flags,
+                    float(bounce.get('bounceFactor', 0.0)) if bounce else 0.0,
+                    float(bounce.get('speedThreshold', 1.0)) if bounce else 1.0))
+    return out
+
+
+def fall_section(level, owners):
+    recs = fall_records(level, owners)
+    if not recs:
+        return b''
+    return b'HRG1' + struct.pack('<I', len(recs)) + b''.join(FALL.pack(*r) for r in recs)
+
+
+if __name__ == '__main__':
+    lvl, own = sys.argv[1], [int(x) for x in sys.argv[2:]]
+    for r in records(lvl, own):
+        print(r)
+    for r in fall_records(lvl, own):
+        print('fall', r)

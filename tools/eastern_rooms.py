@@ -87,7 +87,6 @@ def scene_source(scene):
         'Fungus1_23': 'fungus1-23-room',
         'Fungus1_24': 'fungus1-24-room',
         'Fungus1_29': 'fungus1-29-room',
-        'Fungus1_31': 'fungus1-31-room',
         'Fungus1_36': 'fungus1-36-room',
         'Fungus3_40': 'fungus3-40-room',
         'Room_Fungus_Shaman': 'room-fungus-shaman-room',
