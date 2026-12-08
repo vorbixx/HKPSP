@@ -286,6 +286,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
         # Room FSM rooms: the converter reads the runtime's action list, the health/spawn exporters and the prefab pool.
         scene_inputs += ('include/room_fsms.hpp', 'tools/psp/export_room_health.py', 'tools/psp/room_prefab_pool.py',
                          'tools/psp/room_spawns.py')
+        # FSM-driven enemy bodies: the converter reads the enemy kind tables.
+        scene_inputs += ('tools/psp/fsm_enemies.py', 'tools/psp/fsm_body_kinds.py')
         if scene == 'Crossroads_ShamanTemple':
             scene_inputs += ('_private/fsm-templates',)
         scene_inputs += ( 'tools/breakable_hierarchy.py',
