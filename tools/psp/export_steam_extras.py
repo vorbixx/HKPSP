@@ -58,6 +58,60 @@ def isolated(name, script, *args):
 HAZARD_SCENES = ('Crossroads_11_alt', 'Fungus1_01', 'Fungus1_02', 'Fungus1_03', 'Fungus1_04', 'Fungus1_06',
                  'Fungus1_07', 'Fungus1_17')
 
+# Private room copies made by tools/fill_room_export.py (scene, level, copy under _private/minimum-obstacles).
+ROOM_COPIES = (
+    ('Cliffs_02', 'level231', 'cliffs-02-room'),
+    ('Crossroads_01', 'level37', 'crossroads-01-room'),
+    ('Crossroads_04', 'level40', 'crossroads-04-room'),
+    ('Crossroads_14', 'level53', 'crossroads-14-room'),
+    ('Crossroads_42', 'level71', 'crossroads-42-room'),
+    ('Deepnest_10', 'level282', 'deepnest-10-room'),
+    ('Deepnest_39', 'level297', 'deepnest-39-room'),
+    ('Deepnest_East_14', 'level318', 'deepnest-east-14-room'),
+    ('Fungus1_15', 'level144', 'fungus1-15-room'),
+    ('Fungus1_26', 'level154', 'fungus1-26-room'),
+    ('Fungus1_34', 'level160', 'fungus1-34-room'),
+    ('Fungus2_04', 'level168', 'fungus2-04-room'),
+    ('Fungus2_05', 'level169', 'fungus2-05-room'),
+    ('Fungus3_44', 'level222', 'fungus3-44-room'),
+    ('Fungus3_47', 'level223', 'fungus3-47-room'),
+    ('Fungus3_48', 'level224', 'fungus3-48-room'),
+    ('Mines_28', 'level267', 'mines-28-room'),
+    ('RestingGrounds_12', 'level246', 'restinggrounds-12-room'),
+    ('Room_Bretta', 'level25', 'room-bretta-room'),
+    ('Room_Bretta_Basement', 'level26', 'room-bretta-basement-room'),
+    ('Room_Sly_Storeroom', 'level18', 'room-sly-storeroom-room'),
+    ('Room_shop', 'level17', 'room-shop-room'),
+    ('Ruins1_04', 'level91', 'ruins1-04-room'),
+    ('Ruins2_04', 'level116', 'ruins2-04-room'),
+    ('Town', 'level7', 'town-room'),
+    ('Waterways_07', 'level357', 'waterways-07-room'),
+)
+# Room FSM supplements (script, scene, level, extra arguments), run in this order.
+ROOM_SUPPLEMENTS = (
+    ('supplement_inactive_sprites', 'Crossroads_14', 'level53', ()),
+    ('supplement_inactive_sprites', 'Fungus2_05', 'level169', ()),
+    ('supplement_inactive_sprites', 'Fungus2_17', 'level182', ()),
+    ('supplement_inactive_sprites', 'Room_ruinhouse', 'level20', ()),
+    ('supplement_sprite_animators', 'Crossroads_ShamanTemple', 'level76', ()),
+    ('supplement_sprite_animators', 'Fungus2_05', 'level169', ()),
+    ('supplement_sprite_animators', 'Fungus2_17', 'level182', ()),
+    ('supplement_spawn_prefabs', 'Crossroads_ShamanTemple', 'level76', ()),
+    # The FSM templates the temple's FSMs reference (after the spawn prefabs, which write level76-externals.json).
+    ('export_fsm_templates', 'Crossroads_ShamanTemple', 'level76', ('sharedassets19.assets-88', 'sharedassets27.assets-775', 'sharedassets27.assets-776', 'sharedassets37.assets-138', 'sharedassets6.assets-1063', 'sharedassets6.assets-1064', 'sharedassets6.assets-1065', 'sharedassets6.assets-1066', 'sharedassets6.assets-1069', 'sharedassets6.assets-1071', 'sharedassets6.assets-1072', 'sharedassets6.assets-1073', 'sharedassets6.assets-1076', 'sharedassets66.assets-14', 'sharedassets7.assets-641', 'sharedassets7.assets-648', 'sharedassets76.assets-99')),
+    ('supplement_spawn_prefabs', 'Fungus2_04', 'level168', ()),
+    ('export_room_fsm_actor_art', 'Fungus2_04', 'level168', ('level168-172.json', 'level168-683.json', 'level168-926.json')),
+    ('supplement_fsm_animators', 'Crossroads_ShamanTemple', 'level76', ()),
+    ('supplement_fsm_animators', 'Crossroads_ShamanTemple', 'level76', ('--clips-only',)),
+    ('supplement_fsm_animators', 'Crossroads_42', 'level71', ()),
+    ('supplement_fsm_animators', 'Fungus2_04', 'level168', ()),
+    ('supplement_fsm_animators', 'Fungus2_05', 'level169', ()),
+    ('supplement_fsm_animators', 'Crossroads_06', 'level42', ()),
+    ('supplement_fsm_animators', 'Room_ruinhouse', 'level20', ()),
+    ('supplement_fsm_animators', 'Fungus3_02', 'level198', ()),
+    ('supplement_fsm_animators', 'Fungus3_archive', 'level227', ()),
+)
+
 JOBS = (
     # Tutorial_01 (level6) session: ambient, decor, plants, map and events.
     session('ambient-particles', 'tools/extract_ambient_particles.py'),
@@ -154,6 +208,17 @@ JOBS = (
             '--save-snapshot', '_private/research/crossroads-bosses'),
     unitypy('dung-defender', 'tools/convert_dung_defender.py', '--save-snapshot', '_private/research/dung-defender'),
     unitypy('greenpath-enemies', 'tools/convert_greenpath_enemies.py', '--extract', '--no-romfs-copy'),
+    # Room FSM inputs (v0.3). The Knight's and the global prefabs' FSMs, one AssetRipper session each.
+    isolated('knight-fsms-source', 'tools/export_knight_fsms.py'),
+    isolated('global-fsms-source', 'tools/export_global_fsms.py'),
+    # Private room copies (eastern_rooms.scene_source): the shared export plus the child Transforms it lacks,
+    # filled from the original level. They must exist before the supplements below write into them.
+    *(unitypy(f'room-copy-{scene}', 'tools/fill_room_export.py', scene, level, copy)
+      for scene, level, copy in ROOM_COPIES),
+    # Supplements the room FSMs need, in the order the room FSM tools require: sprites and spawn prefabs,
+    # then actor art, then the clips the FSMs play.
+    *(isolated(f'{script}-{scene}' + ('-clips' if '--clips-only' in extra else ''), f'tools/{script}.py', f'{scene}:{level}', *extra)
+      for script, scene, level, extra in ROOM_SUPPLEMENTS),
 )
 
 
