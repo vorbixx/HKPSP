@@ -520,22 +520,20 @@ def main(argv=None):
     a.add_argument('--no-particles', action='store_true', help='leave out the HRE1 particle emitter section')
     args = a.parse_args(argv)
     objs = objects(args.scene, fsm_owners(args.fsm_owners))
-    emitters, mats = b'', []
+    emitters, bank = b'', {}
     candidates = particle_candidates(objs)
+    import export_enemy_particles as eep
     if candidates and not args.no_particles:
-        import export_enemy_particles
         vis = json.loads((args.scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
-        section, mats, live = export_enemy_particles.section('level' + scene_level(vis), candidates)
+        section, mats, live, sizes = eep.section_sizes('level' + scene_level(vis), candidates)
         if mats:
             emitters = section
+            bank = eep.bank_files(mats, sizes, args.out.parent / '.enemy-particles-work')
             print(f'{args.out}: {struct.unpack_from("<I", section, 4)[0]} particle emitters, {live} live particles, '
                   f'textures {mats}')
-    # Textures the HRE1 records index, in order: the room atlas step appends them as sprites.
-    side = args.out.with_name('room-particle-textures.json')
-    if mats:
-        side.write_text(json.dumps([list(m) for m in mats]), encoding='utf-8')
-    elif side.exists():
-        side.unlink()
+    # The room's particle texture bank beside its tables (removed when the room has no emitters).
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    eep.write_bank(args.out.parent, bank)
     blob = pack(objs, emitters)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)

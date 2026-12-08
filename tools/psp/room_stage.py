@@ -445,6 +445,9 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
                 path = local_root / 'scenes' / scene / leaf
                 if path.is_file():
                     add(f'scenes/{scene}/{leaf}', path)
+            # Enemy particle texture bank beside the tables (tools/psp/export_enemy_particles.py write_bank).
+            for path in sorted((local_root / 'scenes' / scene).glob('enemy-particles*')):
+                add(f'scenes/{scene}/{path.name}', path)
         if scene in ('Crossroads_33', 'Fungus1_06', 'Fungus2_18', 'Abyss_04', 'Fungus2_25'):
             cornifer_package = assets / 'Crossroads_33'
             cornifer = cornifer_package / 'cornifer-visual.bin'

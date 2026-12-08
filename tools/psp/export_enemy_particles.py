@@ -159,14 +159,51 @@ def textures(mats):
 
 def section(level, owners):
     """(HRE1 bytes, [(asset, material path id)] in texture index order, total live particles)."""
+    data, mats, total, _sizes = section_sizes(level, owners)
+    return data, mats, total
+
+
+def section_sizes(level, owners):
+    """section() plus the largest start size each texture is drawn at (the bank's page density)."""
+    from archive_particles import samples
+    from convert_ambient_particles import _range
     found = emitters(level, owners)
-    mats, recs, total = [], [], 0
+    mats, recs, total, sizes = [], [], 0, []
     for owner, system, transform, renderer, material in found:
         if material not in mats:
-            mats.append(material)
-        rec, need = pack(owner, system, transform, mats.index(material))
+            mats.append(material); sizes.append(0.0)
+        i = mats.index(material)
+        rec, need = pack(owner, system, transform, i)
         recs.append(rec); total += need
-    return b'HRE1' + struct.pack('<I', len(recs)) + b''.join(recs), mats, total
+        sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)))
+    return b'HRE1' + struct.pack('<I', len(recs)) + b''.join(recs), mats, total, sizes
+
+
+BANK = 'enemy-particles'
+
+
+def bank_files(mats, sizes, work):
+    """{file name: bytes} of the room's particle texture bank: enemy-particles.bin and enemy-particles-page-N.hpt,
+    the names the PSP loads next to the room tables (psp/src/actors.cpp EnemyParticleArt)."""
+    import shutil
+    work = Path(work)
+    shutil.rmtree(work, ignore_errors=True)
+    bank(textures(mats), sizes, work, BANK)
+    out = {BANK + '.bin': (work / (BANK + '.psp.bin')).read_bytes()}
+    for page in sorted(work.glob('page-*.hpt')):
+        out[BANK + '-' + page.name] = page.read_bytes()
+    shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def write_bank(dst, files):
+    """Replace the room's particle bank in dst with files ({} removes a stale one)."""
+    dst = Path(dst)
+    for old in dst.glob(BANK + '*'):
+        if old.name not in files:
+            old.unlink()
+    for name, data in files.items():
+        (dst / name).write_bytes(data)
 
 
 if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == '--pack':
@@ -201,7 +238,10 @@ def bank(images, max_sizes, out, stem):
         room.paste_padded(pages[page], im, x, y)
         records.append((page, x, y, im.width, im.height, -.5, -.5, .5, .5))
         world = max(1e-3, float(max_sizes[i]))
-        factors.append((min(1., world * ppu / im.width), min(1., world * ppu / im.height)))
+        # Texels the largest particle covers on screen, capped at 256 on the long side (about the PSP screen height,
+        # 272): a large source (Crossroads_04 210 x 550) would not fit a 512 page and would fail the room's regen.
+        k = min(1., world * ppu / max(im.width, im.height), 256. / max(im.width, im.height))
+        factors.append((k, k))
     for n, im in enumerate(pages):
         im.save(staging / f'page-{n}.png')
     sizes, page_count, stats, sprite_bytes = room.build_pages(Image, staging, 'page-{n}.png', count, records, factors, out)
