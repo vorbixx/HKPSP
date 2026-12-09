@@ -206,8 +206,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
         converter, scene_args = scene_command(scene)
         room_outputs = ('scene*.bin', 'activation.bin', 'battle-gates.bin', 'battle-gate-fsms.bin', 'rest.bin', 'stag.bin', 'doors.bin', 'breakables.bin',
                         'greenpath-enemies.bin', 'tutorial*.bin', 'terrain-motion.bin', 'terrain-walls.bin', 'terrain-levers.bin', 'room-*')
-        # enemy-particles*: the room-FSM tail sections pack enemy particle banks (2026-12-09 Cliffs_02).
-        room_outputs += ('gate-inputs.bin', 'world-obstacles.bin', 'enemy-particles*')
+        room_outputs += ('gate-inputs.bin', 'world-obstacles.bin')
         if scene == 'Crossroads_03':
             room_outputs += ('world-switch*',)
         if scene == 'Crossroads_47':
@@ -422,9 +421,10 @@ def rules(*, actor_scenes=None, scene_filter=None):
                           # Old static files are temporary migration outputs removed during replacement.
                           temporary_outputs=((target + 'static-*',) if scene in ('Town', 'Crossroads_07') else ()) +
                                             (CONVERTED + 'scenes/' + scene + '/.scene-*/*',) +
-                                            # Enemy particle bank staging for room-FSM tail sections (convert_scenes.py,
-                                            # removed after packing; 2026-12-09 Cliffs_02).
-                                            (target + '.enemy-particles-work/**/*',) +
+                                            # Enemy particle banks of room-FSM tail sections and their staging folder
+                                            # (convert_scenes.py; 2026-12-09 Cliffs_02). Only rooms whose FSM enemies have
+                                            # particles write them, so they cannot be required outputs.
+                                            (target + 'enemy-particles*', target + '.enemy-particles-work/**/*') +
                                             tuple(ROMFS + '/.scene-*/' + scene + '/' + pattern
                                                   for pattern in room_outputs + ('acid.bin',))))
         if scene in ('Town', 'Crossroads_07'):
