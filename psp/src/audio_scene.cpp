@@ -4,6 +4,7 @@
 #include "audio_gameplay_state.hpp"
 #ifdef __PSP__
 #include "../include/memory_report.hpp"
+#include "../include/test_mode.hpp"
 #endif
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,8 @@ using namespace hk3ds;
 static_assert(audioTensionVoice==ndspChannelCount&&audioCaveNoisesVoice==ndspChannelCount+1&&
               audioRainIndoorVoice==ndspChannelCount+2&&audioRainOutdoorVoice==ndspChannelCount+3&&
               audioActionVoice==ndspChannelCount+4&&audioSurfaceWindVoice==ndspChannelCount+5&&
-              audioSurfaceGateVoice==ndspChannelCount+6&&audioVoiceCount==ndspChannelCount+7&&audioChannelLayoutValid(),
+              audioSurfaceGateVoice==ndspChannelCount+6&&audioCueVoice==ndspChannelCount+7&&
+              audioVoiceCount==audioCueVoice+audioCueChannels&&audioChannelLayoutValid(),
               "Preserve shared voices and reserve PSP music and atmosphere voices");
 namespace {
 constexpr unsigned enemyId(EnemyClip clip){return 32+unsigned(clip);}
@@ -422,6 +424,9 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
 // main.cpp:1425,1452,1966,2375-2386: load, scene selection, volumes, then
 // hero/decor/plant/enemy observations once per presented committed game frame.
 void AudioScene::update(const TutorialSession& game,unsigned frame){
+    // test-mode.cfg music_cue (diagnostic builds only): the cue through the FSM path, without its FSM trigger.
+    if(states_&&hkpsp::testMusicCueAsset[0]&&frame==hkpsp::testMusicCueFrame)
+        musicCue({hkpsp::testMusicCueAsset,hkpsp::testMusicCuePath},0,0);
     capture(game,frame);
     surface_=sceneEnvironment(game.sceneName());
     hero(game.simulation.hero,frame,game.forcedFootstep);
@@ -434,12 +439,19 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
     plant_=plant;
     {   // Stream rings only while the room's area plays streams (Deepnest_Spider_Town: none, ~0.5 MB back for its
         // room FSMs on PSP-1000; Crossroads: 8 at once).
-        const auto& profile=hk3ds::sceneAudioProfile(hk3ds::sceneAudioId(game.sceneName()));
+        const auto& profile=hk3ds::sceneAudioProfile(room_.area(game.sceneName()));
         bool streams=false;for(const auto* f:profile.files)streams=streams||f;
-        device_->streamRings(streams?8u:0u);
+        // An FSM music cue (ApplyMusicCue) replaces the area music: as many rings as its channels in a silent area.
+        // An FSM music cue (ApplyMusicCue) replaces the area music: it reuses the rings the area music it stopped hands
+        // back and adds only the rest (bug 28: no 384 KB of new rings mid-room on the PSP-1000).
+        device_->streamRings((streams?8u:0u)+room_.cueStreams());
     }
+    const unsigned skipsBefore=room_.cueSkips();
     room_.update(*device_,game.sceneName(),game.audioEpoch,game.flow.transition?game.flow.transition->scene:nullptr,
                  bodyBounds(game.simulation.hero.position),fightAudio(game.crossroadsBoss));
+    // A music cue skipped for lack of memory (slot prefix or stream rings): the area kept its music.
+    if(states_&&room_.cueSkips()!=skipsBefore&&std::fprintf(states_.get(),"# fsm-music-cue-skipped epoch=%u frame=%u reason=memory\n",
+        game.audioEpoch,frame)<0)throw std::runtime_error("FSM music cue evidence write");
     enemies(game,frame);
     cameraX_=game.flow.camera.x;cameraY_=game.flow.camera.y;
     if(roomScene_!=game.sceneName()){roomScene_=game.sceneName();roomReady_=false;loadRoomClips(game.sceneName());}
@@ -492,6 +504,13 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
 }
 void AudioScene::stop(std::uint32_t owner){events_.voices().stopCustomOwner(fsmOwner(owner));}
 bool AudioScene::playing(std::uint32_t owner){return events_.voices().customPlaying(fsmOwner(owner));}
+bool AudioScene::musicCue(hk3ds::FsmAudioClip cue,float delay,float transition){
+    const bool known=cue.valid()&&room_.fsmMusicCue(cue.asset,cue.pathId,delay,transition);
+    if(states_&&std::fprintf(states_.get(),"# fsm-music-cue epoch=%u asset=%s path=%u delay=%.3f transition=%.3f known=%u\n",
+        epoch_,cue.valid()?cue.asset:"",unsigned(cue.valid()?cue.pathId:0),double(delay),double(transition),unsigned(known))<0)
+        throw std::runtime_error("FSM music cue evidence write");
+    return known;
+}
 // The original mixers and their snapshots all live in resources.assets (tools/psp/export_audio_snapshots.py).
 bool AudioScene::snapshot(hk3ds::FsmAudioClip snapshot,float seconds){
     ++fsmSnapshots_;

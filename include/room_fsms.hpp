@@ -2568,9 +2568,19 @@ private:
             defer(s, e, 0, true);
             return false;
         }
-        // Presentation only (decompiled): SetAudioClip (AudioSource.clip), ApplyMusicCue (AudioManager), GlowResponseEnd
-        // (GlowResponse.FadeEnd).
-        if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "ApplyMusicCue") || !std::strcmp(type, "GlowResponseEnd"))
+        // ApplyMusicCue (decompiled): GameManager.AudioManager.ApplyMusicCue(musicCue, delayTime, transitionTime,
+        // applySnapshot false), then Finish; a null cue only finishes. The cue is a direct {go, asset} or an Object
+        // variable whose table default names it (Music Region Enter / Exit Music Cue), as TransitionToAudioSnapshot.
+        // The platform plays it (tools/psp/export_music_cues.py, psp/src/room_audio.cpp).
+        if (!std::strcmp(type, "ApplyMusicCue")) {
+            const auto cp = p.get("musicCue");
+            const auto ref = cp.get("var").valid() ? f.varDefault(cp) : cp;
+            if (ref.valid() && ref.get("go").valid() && !fsmAudio().musicCue(audioClip(ref), f.num(p.get("delayTime")),
+                                                                          f.num(p.get("transitionTime")))) ++audioMisses_;
+            return true;
+        }
+        // Presentation only (decompiled): SetAudioClip (AudioSource.clip), GlowResponseEnd (GlowResponse.FadeEnd).
+        if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "GlowResponseEnd"))
             return true;
         // PreSpawnCorpse (decompiled): EnemyDeathEffects.PreInstantiate() on the target, then Finish. It instantiates the
         // inactive corpse and journal message and creates the personal startup pools ahead of time; EnemyDeathEffects.

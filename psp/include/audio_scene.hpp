@@ -28,6 +28,7 @@ public:
     void stop(std::uint32_t owner)override;
     bool playing(std::uint32_t owner)override;
     bool snapshot(hk3ds::FsmAudioClip snapshot,float seconds)override;
+    bool musicCue(hk3ds::FsmAudioClip cue,float delay,float transition)override;
     void volumes(unsigned music,unsigned sound,unsigned master){device_->volumes(music,sound,master);}
     void update(const hk3ds::TutorialSession& game,unsigned frame);
     void finish();

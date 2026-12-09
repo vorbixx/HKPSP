@@ -1,6 +1,7 @@
 #include "psp_audio.hpp"
 #include "audio.hpp"
 #include "perf.hpp"
+#include "test_mode.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -8,6 +9,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #ifdef __PSP__
 #include <pspkernel.h>
@@ -195,6 +198,7 @@ public:
     AudioFile(const AudioFile&)=delete;
     AudioFile& operator=(const AudioFile&)=delete;
     bool prepare(const AudioClip& clip){auto* entry=admit(clip);return entry&&open(*entry);}
+    bool admitted(const std::string& path)const{for(const auto& e:files_)if(e.path==path)return true;return false;}
     // Before start: admit a bank whose clips are loaded later, so the I/O worker never sees a new entry.
     bool reserve(const std::string& path){
         for(auto& e:files_)if(e.path==path)return true;
@@ -405,7 +409,7 @@ class Device final:public AudioDevice {
     std::array<AudioStream*,audioClipCount> readers_{};
     std::array<std::unique_ptr<TailStream>,audioVoiceCount> tails_{};
     std::array<AudioTail*,audioVoiceCount> tailReaders_{};
-    std::uint32_t tailVoices_=(1u<<audioVoiceCount)-1;
+    std::uint64_t tailVoices_=(1ull<<audioVoiceCount)-1;
     unsigned roomFirst_=0,roomEnd_=0,roomHead_=audioHeadFrames,clipHead_=audioHeadFrames;
     AudioMixer mixer_{clips_};AudioState state_{};
     std::bitset<audioClipCount> musicClips_;
@@ -423,6 +427,28 @@ class Device final:public AudioDevice {
     std::atomic<bool> quit_{false},logQuit_{false},ioBusy_{false};std::atomic<int> error_{0};
     int mixThread_=-1,ioThread_=-1,logThread_=-1;bool reserved_=false;
     alignas(64) std::int16_t buffers_[2][outputFrames*2]{};
+    // test-mode.cfg pcm_dump (diagnostic runs only): the mixer thread copies each rendered block into this ring, up
+    // to dumpBlocks_ blocks (pcmDumpSeconds, at most pcmDumpMaxSeconds); the log thread writes them to out/mix.pcm,
+    // raw 32 kHz stereo PCM16. A full ring drops the block (counted) instead of stalling the mixer. Normal play: no
+    // ring, no file.
+    static constexpr unsigned dumpRingBlocks=64;  // 1 s, 128 KB
+    std::unique_ptr<std::int16_t[]> dumpRing_;FILE* dump_=nullptr;
+    unsigned dumpBlocks_=0,dumpSeen_=0,dumpDropped_=0;
+    std::atomic<unsigned> dumpHead_{0},dumpTail_{0};
+    void dumpBlock(const std::int16_t* pcm){
+        if(!dumpRing_||dumpSeen_>=dumpBlocks_)return;
+        ++dumpSeen_;
+        const unsigned h=dumpHead_.load(std::memory_order_relaxed);
+        if(h-dumpTail_.load(std::memory_order_acquire)>=dumpRingBlocks){++dumpDropped_;return;}
+        std::memcpy(&dumpRing_[(h%dumpRingBlocks)*outputFrames*2],pcm,outputFrames*4);
+        dumpHead_.store(h+1,std::memory_order_release);
+    }
+    void drainDump(){
+        if(!dump_)return;
+        const unsigned h=dumpHead_.load(std::memory_order_acquire);
+        for(unsigned t=dumpTail_.load(std::memory_order_relaxed);t!=h;dumpTail_.store(++t,std::memory_order_release))
+            if(std::fwrite(&dumpRing_[(t%dumpRingBlocks)*outputFrames*2],4,outputFrames,dump_)!=outputFrames)error_.store(-4);
+    }
     static int mixEntry(SceSize,void* data){return (*static_cast<Device**>(data))->mixLoop();}
     static int ioEntry(SceSize,void* data){return (*static_cast<Device**>(data))->ioLoop();}
     static int logEntry(SceSize,void* data){return (*static_cast<Device**>(data))->logLoop();}
@@ -445,6 +471,7 @@ class Device final:public AudioDevice {
         unsigned l=logged_.load(std::memory_order_relaxed);
         while(l!=t){logPacket(queue_[l%queueSize]);logged_.store(++l,std::memory_order_release);}
         costs_->drain(costLog_);
+        drainDump();
     }
     int ioLoop(){
         while(!quit_.load(std::memory_order_acquire)){
@@ -470,7 +497,7 @@ class Device final:public AudioDevice {
                 ++applied_;++t;tail_.store(t,std::memory_order_release);
             }
             if(!applied_){sceKernelDelayThread(1000);continue;}
-            render(buffers_[buffer],outputFrames);
+            render(buffers_[buffer],outputFrames);dumpBlock(buffers_[buffer]);
             const int result=sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX,buffers_[buffer]);
             if(result<0){error_.store(result);break;}
             buffer^=1;
@@ -550,6 +577,9 @@ public:
         join();
 #endif
         if(wav_)std::fclose(wav_);
+#ifdef __PSP__
+        if(dump_)std::fclose(dump_);
+#endif
         if(voiceLog_)std::fclose(voiceLog_);
         if(costLog_)std::fclose(costLog_);
     }
@@ -558,7 +588,8 @@ public:
         clips_[id].load(path,stream,clipHead_);
         HKPSP_PROFILE(perf::preloadBytes+=clips_[id].frames*clips_[id].channels*2;)
         if((stream||clips_[id].tail())&&!input_.prepare(clips_[id]))throw std::runtime_error("Audio retained open: "+path);
-        if(stream){streams_[id]=std::make_unique<FileStream>(clips_[id],input_);readers_[id]=streams_[id].get();}
+        // Music cue slots stay lazy: their prefix exists only while a cue uses the slot.
+        if(stream){streams_[id]=std::make_unique<FileStream>(clips_[id],input_,id>=audioCueClip);readers_[id]=streams_[id].get();}
     }
     const AudioClip& clip(unsigned id)const override{return clips_.at(id);}
     void clipHead(unsigned head)override{
@@ -605,9 +636,57 @@ public:
         }
         return true;
     }
+    int reloadCueStream(unsigned slot,const std::string& path)override{
+        const unsigned id=audioCueClip+slot;
+        if(!started_||slot>=audioCueChannels||!streams_[id])throw std::runtime_error("Audio cue stream reload");
+        // A voice still on the slot: stop it now; the reopen waits for a later frame, after the stop reached the mixer.
+        bool busy=false;
+        for(unsigned v=0;v<state_.size();++v)if(state_[v].clip==id){stop(v);busy=true;}
+        if(busy)return 0;
+        auto& stream=*streams_[id];
+#ifdef __PSP__
+        for(unsigned waited=0;tail_.load(std::memory_order_acquire)!=head_.load(std::memory_order_relaxed);waited+=500){
+            if(waited>=500000)throw std::runtime_error("Audio cue reload: mixer did not drain");
+            sceKernelDelayThread(500);
+        }
+#endif
+        // The ring goes back through the I/O worker (its last write first); try again next frame until it has.
+        if(stream.holdsRing()){if(!stream.releasing())stream.askRelease();return 0;}
+#ifdef __PSP__
+        for(unsigned waited=0;ioBusy_.load();waited+=500){
+            if(waited>=500000)throw std::runtime_error("Audio cue reload: I/O did not idle");
+            sceKernelDelayThread(500);
+        }
+#endif
+        auto& c=clips_[id];
+        AudioClip next;next.load(path,true,clipHead_);
+        // Only a file admitted before start (the cue bank, an area stream): the I/O worker never allocates an entry.
+        if(!input_.admitted(next.path))throw std::runtime_error("Audio cue clip outside admitted files: "+path);
+        c=std::move(next);
+        if(testCueAllocFail){testCueAllocFail=false;return -1;}  // test-mode.cfg cue_alloc_fail
+        const int bound=stream.rebind();
+        if(!bound)throw std::runtime_error("Audio cue stream prime: "+path);
+        return bound;
+    }
+    void dropCueStreams()override{
+        if(!started_)return;
+        for(unsigned v=0;v<state_.size();++v)if(state_[v].clip>=audioCueClip&&state_[v].clip<audioCueClip+audioCueChannels)stop(v);
+#ifdef __PSP__
+        // The stop packets are queued with the next frame(); the caller waits a few frames, then the mixer is drained.
+        for(unsigned waited=0;tail_.load(std::memory_order_acquire)!=head_.load(std::memory_order_relaxed);waited+=500){
+            if(waited>=500000)throw std::runtime_error("Audio cue drop: mixer did not drain");
+            sceKernelDelayThread(500);
+        }
+#endif
+        for(unsigned c=0;c<audioCueChannels;++c){
+            const unsigned id=audioCueClip+c;bool used=false;
+            for(const auto& s:state_)used=used||s.clip==id;
+            if(!used&&streams_[id])streams_[id]->dropPrefix();
+        }
+    }
     void play(unsigned voice,unsigned id,bool loop,float gain,float pitch,float pan)override{
         if(voice>=state_.size()||id>=clips_.size()||!clips_[id].frames)throw std::runtime_error("Unadmitted audio voice/clip");
-        if(clips_[id].tail()&&!(tailVoices_&(1u<<voice)))throw std::runtime_error("Unreserved audio tail voice");
+        if(clips_[id].tail()&&!(tailVoices_&(1ull<<voice)))throw std::runtime_error("Unreserved audio tail voice");
         if(clips_[id].stream&&(!loop||pitch!=1))throw std::runtime_error("Ambience streams require looping unity pitch");
         state_[voice]={};state_[voice].clip=id;state_[voice].loop=loop;state_[voice].generation=++generation_;position_[voice]=0;
         volumePan(voice,gain,pan,pitch);
@@ -625,7 +704,7 @@ public:
     }
     bool active(unsigned voice)const override{return state_.at(voice).clip!=~0u;}
     void tailVoices(std::uint32_t mask)override{
-        if(started_||mask>>audioVoiceCount)throw std::runtime_error("Audio tail reservation state");
+        if(started_||(std::uint64_t(mask)>>audioVoiceCount))throw std::runtime_error("Audio tail reservation state");
         tailVoices_=mask;
     }
     void start()override{
@@ -641,13 +720,20 @@ public:
         }
 #endif
         if(std::any_of(clips_.begin(),clips_.end(),[](const AudioClip& c){return c.tail();}))
-            for(unsigned i=0;i<audioVoiceCount;++i)if(tailVoices_&(1u<<i)){
+            for(unsigned i=0;i<audioVoiceCount;++i)if(tailVoices_&(1ull<<i)){
                 tails_[i]=std::make_unique<TailStream>(clips_,input_);tailReaders_[i]=tails_[i].get();
             }
         if(diagnostic_){
             costs_=std::make_unique<CostLog>();
             voiceLog_=open("audio-voices.csv");std::fprintf(voiceLog_,"frame,voice,clip,generation,step,left,right,loop\n");
             costLog_=open("audio-cost.csv");std::fprintf(costLog_,"block,frames,mix_us\n");
+#ifdef __PSP__
+            if(pcmDumpSeconds){
+                dumpRing_=std::make_unique<std::int16_t[]>(dumpRingBlocks*outputFrames*2);
+                dumpBlocks_=std::min(pcmDumpSeconds,pcmDumpMaxSeconds)*audioRate/outputFrames;
+                dump_=open("mix.pcm");
+            }
+#endif
         }
         started_=true;
 #ifdef __PSP__
@@ -683,6 +769,8 @@ public:
     }
     void musicClip(unsigned clip)override{musicClips_.set(clip);}
     void streamRings(unsigned n)override{resizeStreamRings(n);}
+    void releaseIdleStreams()override{if(started_)releaseIdleStreamRings();}
+    bool streamRingsMissing()const override{return streamRingsShort;}
     void volumes(unsigned music,unsigned sound,unsigned master)override{
         master=std::min(master,10u);
         musicVolume_=master*std::min(music,10u);soundVolume_=master*std::min(sound,10u);
@@ -738,14 +826,25 @@ public:
         for(const auto& c:clips_){resident+=unsigned(c.pcm.size()*2);if(c.tail())++longClips;}
         for(const auto& t:tails_)if(t)tailBytes+=audioTailPages*audioTailPageFrames*2*2;
         unsigned prefixBytes=0;
-        for(const auto& s:streams_)if(s){ambienceBytes+=s->prefixFrames()*2*2;prefixBytes+=s->prefixFrames()*2*2;}
+        for(const auto& s:streams_)if(s&&s->hasPrefix()){ambienceBytes+=s->prefixFrames()*2*2;prefixBytes+=s->prefixFrames()*2*2;}
         for(const auto& r:streamRingPool)if(r.load())ambienceBytes+=ringFrames*2*2;  // shared ring pool (audio_file_stream.inc)
         FILE* f=open("audio-summary.txt");std::fprintf(f,"rate=%u\nvoices=%u\nsubmitted=%u\napplied=%u\nrendered_samples=%u\nblocks=%u\nmix_us=%llu\nmix_us_per_game_frame=%.3f\npeak=%u\nclipped=%u\nunderruns=%u\nreopens=%u\nqueue_peak=%u\n",
             audioRate,audioVoiceCount,submitted_,applied_,totalSamples_,mixBlocks_,mixUs_,submitted_?double(mixUs_)/submitted_:0.,mixer_.peak,mixer_.clipped,underruns,reopens,queuePeak_);
         std::fprintf(f,"stream_underruns=%u\ntail_underruns=%u\n",streamUnderruns,underruns-streamUnderruns);
+        // Which streams underran (clip id:count), for diagnosing ring hand-offs.
+        std::fprintf(f,"stream_underruns_by_clip=");
+        for(unsigned i=0;i<streams_.size();++i)if(streams_[i]&&streams_[i]->underruns)std::fprintf(f,"%u:%u ",i,streams_[i]->underruns);
+        std::fprintf(f,"\n");
         std::fprintf(f,"resident_pcm_bytes=%u\nlong_clips=%u\ntail_buffer_bytes=%u\nambience_buffer_bytes=%u\n",resident,longClips,tailBytes,ambienceBytes);
         std::fprintf(f,"stream_prefix_bytes=%u\n",prefixBytes);
         std::fprintf(f,"audio_peak_open_files=%u\naudio_opens_after_frame5=%u\n",input_.peakOpenFiles,input_.opensAfterFrame5);
+#ifdef __PSP__
+        if(dump_){
+            const bool closed=!std::fclose(dump_);dump_=nullptr;
+            if(!closed)throw std::runtime_error("Audio PCM dump close");
+            std::fprintf(f,"pcm_dump_frames=%u\npcm_dump_dropped_blocks=%u\n",(dumpSeen_-dumpDropped_)*outputFrames,dumpDropped_);
+        }
+#endif
         std::fclose(f);
     }
 };

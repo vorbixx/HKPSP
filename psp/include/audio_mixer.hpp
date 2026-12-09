@@ -11,8 +11,11 @@ constexpr unsigned audioTensionVoice=24,audioCaveNoisesVoice=25;
 constexpr unsigned audioRainIndoorVoice=26,audioRainOutdoorVoice=27;
 constexpr unsigned audioActionVoice=28;
 constexpr unsigned audioSurfaceWindVoice=29,audioSurfaceGateVoice=30;
-constexpr unsigned audioRate=32000,audioVoiceCount=audioSurfaceGateVoice+1,audioClipCount=256;
-static_assert(audioVoiceCount<32,"AudioDevice tail voice mask capacity");
+// Music cues (room FSM ApplyMusicCue, tools/psp/export_music_cues.py): one voice and one stream slot per MusicCue
+// channel (Main, MainAlt, Action, Sub, Tension, Extra), reopened per cue inside the cue bank (reloadCueStream).
+constexpr unsigned audioCueVoice=audioSurfaceGateVoice+1,audioCueChannels=6,audioCueClip=256;
+constexpr unsigned audioRate=32000,audioVoiceCount=audioCueVoice+audioCueChannels,audioClipCount=audioCueClip+audioCueChannels;
+static_assert(audioVoiceCount<64,"AudioDevice tail voice mask capacity");
 // Keep an immediate 125 ms head; longer cues use the existing per-voice tail
 // cache rather than retaining up to two seconds per clip across room loads.
 // 2026-12-03: was 250 ms / 500 ms; the halved heads give the PSP-1000 page pool the slots

@@ -7,7 +7,9 @@
 // clips 240, 241, 245-250), so streamRings rings are shared. A stream takes a free ring when it (re)starts; a ring whose
 // stream has not been read for idleMicros is handed back by the I/O worker after its last write (releasing_), then
 // taken. The retained prefix (audioHeadFrames) plays while the ring fills, as on every restart before.
-constexpr unsigned streamRings=8,idleMicros=50000;
+// 14 slots: the 8 an area plays at most, plus the 6 channels of a music cue (ApplyMusicCue) over the area's atmosphere;
+// only the rings resizeStreamRings asks for hold memory.
+constexpr unsigned streamRings=14,idleMicros=50000;
 // Rings live on the heap only while the room's area plays streams (resizeStreamRings, main thread): a silent area
 // such as Deepnest_Spider_Town holds none. A null entry has no memory; an owner of retiredRing is being resized.
 std::array<std::atomic<std::int16_t*>,streamRings> streamRingPool{};
@@ -16,7 +18,9 @@ std::array<std::atomic<FileStream*>,streamRings> streamRingOwner{};
 FileStream* const retiredRing=reinterpret_cast<FileStream*>(std::uintptr_t(1));
 class FileStream final:public AudioStream {
     const AudioClip& clip_;AudioFile& file_;unsigned position_=0,remaining_=ringFrames;
-    std::vector<std::int16_t> prefix_;  // clip head (125 or 250 ms by model)
+    // Clip head (125 or 250 ms by model). A lazy stream (music cue slot) holds none until rebind and drops it again
+    // when its cue ends: no idle memory while no cue plays (bug 28).
+    std::unique_ptr<std::int16_t[]> prefix_;
     const unsigned prefixFrames_;
     unsigned prefixRead_,serviced_=0;
     std::atomic<unsigned> stamp_{0};  // micros() of the last read or restart (mixer); read by resizeStreamRings
@@ -56,14 +60,34 @@ public:
     }
     std::atomic<bool> failed{false};unsigned underruns=0,reopens=0;
     unsigned prefixFrames()const{return prefixFrames_;}
-    FileStream(const AudioClip& clip,AudioFile& file):clip_(clip),file_(file),
+    FileStream(const AudioClip& clip,AudioFile& file,bool lazy=false):clip_(clip),file_(file),
         prefixFrames_(std::min(clip.head,clip.frames)),prefixRead_(prefixFrames_){
-        prefix_.resize(std::size_t(prefixFrames_)*2);
+        if(lazy)return;
+        prefix_.reset(new std::int16_t[std::size_t(prefixFrames_)*2]);
         bool ok=false;
         for(unsigned attempt=0;attempt<3&&!ok;++attempt)
-            ok=file_.read(clip_,0,prefix_.data(),prefixFrames_,prefixFrames_,prefix_.data());
+            ok=file_.read(clip_,0,prefix_.get(),prefixFrames_,prefixFrames_,prefix_.get());
         if(!ok)throw std::runtime_error("Audio stream prime");
     }
+    // Main thread, with no voice on the stream, the mixer drained and the ring handed back: the clip object was
+    // reloaded in place on another clip of the same bank (same retained head). Read its prefix; the next restart
+    // requests a fresh fill from frame prefixFrames_.
+    // 1 ready, 0 failed (state or read), -1 no memory for the prefix (never thrown mid-room: bug 28).
+    int rebind(){
+        if(slot_.load(std::memory_order_acquire)>=0||releasing_.load(std::memory_order_acquire)||
+           std::min(clip_.head,clip_.frames)!=prefixFrames_)return 0;
+        if(!prefix_){prefix_.reset(new(std::nothrow) std::int16_t[std::size_t(prefixFrames_)*2]);if(!prefix_)return -1;}
+        bool ok=false;
+        for(unsigned attempt=0;attempt<3&&!ok;++attempt)
+            ok=file_.read(clip_,0,prefix_.get(),prefixFrames_,prefixFrames_,prefix_.get());
+        if(!ok)return 0;
+        prefixRead_=prefixFrames_;pending_=false;failed=false;
+        return 1;
+    }
+    // Main thread, no voice on the stream and the mixer drained: free the prefix (a lazy stream's cue ended).
+    void dropPrefix(){prefix_.reset();prefixRead_=prefixFrames_;}
+    bool hasPrefix()const{return prefix_!=nullptr;}
+    bool holdsRing()const{return slot_.load(std::memory_order_acquire)>=0||releasing_.load(std::memory_order_acquire);}
     void restart()override{
         prefixRead_=0;
         if(prefixFrames_==clip_.frames)return; // Entire short loop is retained.
@@ -119,13 +143,14 @@ public:
             while(copied<frames){
                 if(prefixRead_==prefixFrames_)prefixRead_=0;
                 const unsigned n=std::min(frames-copied,prefixFrames_-prefixRead_);
-                std::memcpy(pcm+copied*2,prefix_.data()+prefixRead_*2,n*4);
+                std::memcpy(pcm+copied*2,prefix_.get()+prefixRead_*2,n*4);
                 prefixRead_+=n;copied+=n;
             }
             return copied;
         }
+        if(!prefix_)return 0;  // a lazy stream that was never bound (no voice should play it)
         unsigned copied=std::min(frames,prefixFrames_-prefixRead_);
-        std::memcpy(pcm,prefix_.data()+prefixRead_*2,copied*4);prefixRead_+=copied;
+        std::memcpy(pcm,prefix_.get()+prefixRead_*2,copied*4);prefixRead_+=copied;
         if(copied==frames)return copied;
         if(pending_)pending_=!take();
         if(pending_||releasing_.load(std::memory_order_acquire)||slot_.load(std::memory_order_relaxed)<0){
@@ -150,9 +175,18 @@ public:
         return copied+n;
     }
 };
+// Main thread: idle holders (no read for idleMicros) hand their rings back on the I/O worker's next pass.
+void releaseIdleStreamRings(){
+    const unsigned now=micros();
+    for(auto& owner:streamRingOwner){
+        auto* h=owner.load(std::memory_order_acquire);
+        if(h&&h!=retiredRing&&h->idle(now))h->askRelease();
+    }
+}
 // Main thread, once per frame: keep `want` rings allocated. Growing allocates free slots; shrinking asks idle holders
 // to hand their rings back (done by the I/O worker on a later pass) and frees only unowned rings, so a stream still
 // playing (music kept across an area change) keeps its ring.
+bool streamRingsShort=false;  // the last resizeStreamRings could not allocate all it was asked for
 void resizeStreamRings(unsigned want){
     unsigned have=0;
     for(const auto& r:streamRingPool)have+=r.load(std::memory_order_acquire)!=nullptr;
@@ -169,7 +203,13 @@ void resizeStreamRings(unsigned want){
         FileStream* none=nullptr;
         if(!streamRingOwner[s].compare_exchange_strong(none,retiredRing,std::memory_order_acq_rel))continue;
         if(allocated){delete[] streamRingPool[s].exchange(nullptr,std::memory_order_acq_rel);--have;}
-        else{streamRingPool[s].store(new std::int16_t[ringFrames*2](),std::memory_order_release);++have;}
+        else{
+            // No throw mid-room (bug 28: PSP-1000 heap): a ring that does not fit is not added; streams wait for one.
+            auto* ring=new(std::nothrow) std::int16_t[ringFrames*2]();
+            if(!ring){streamRingOwner[s].store(nullptr,std::memory_order_release);break;}
+            streamRingPool[s].store(ring,std::memory_order_release);++have;
+        }
         streamRingOwner[s].store(nullptr,std::memory_order_release);
     }
+    streamRingsShort=have<want;
 }

@@ -256,16 +256,24 @@ int main(int argc,char** argv){
             test=true;
             auto* f=std::fopen(config,"rb");
             if(!f)throw std::runtime_error("Cannot open test-mode.cfg");
-            char frameText[32]{},intervalText[32]{},preview[32]{},extra[2]{};
-            const int fields=std::fscanf(f,"frames=%31s capture_interval=%31s %31s %1s",frameText,intervalText,preview,extra);
+            char frameText[32]{},intervalText[32]{},token[80]{};
+            bool ok=std::fscanf(f,"frames=%31s capture_interval=%31s",frameText,intervalText)==2;
+            // Optional tokens, any order: inventory=items|charms, restore=save, music_cue=<asset>:<path>,
+            // pcm_dump=<seconds>.
+            while(ok&&std::fscanf(f,"%79s",token)==1){
+                unsigned path=0,seconds=0;char asset[48]{};
+                if(std::strcmp(token,"inventory=items")==0)hkpsp::inventoryPreview=hkpsp::InventoryPreview::Items;
+                else if(std::strcmp(token,"inventory=charms")==0)hkpsp::inventoryPreview=hkpsp::InventoryPreview::Charms;
+                else if(std::strcmp(token,"restore=save")==0)hkpsp::captureRestoresSave=true;
+                else if(std::strcmp(token,"cue_alloc_fail")==0)hkpsp::testCueAllocFail=true;
+                else if(std::sscanf(token,"music_cue=%47[^:]:%u",asset,&path)==2){
+                    std::memcpy(hkpsp::testMusicCueAsset,asset,sizeof asset);hkpsp::testMusicCuePath=path;
+                }else if(std::sscanf(token,"pcm_dump=%u",&seconds)==1&&seconds>0&&seconds<=hkpsp::pcmDumpMaxSeconds)
+                    hkpsp::pcmDumpSeconds=seconds;
+                else ok=false;
+            }
             std::fclose(f);
-            if(fields==3&&std::strcmp(preview,"inventory=items")==0)
-                hkpsp::inventoryPreview=hkpsp::InventoryPreview::Items;
-            else if(fields==3&&std::strcmp(preview,"inventory=charms")==0)
-                hkpsp::inventoryPreview=hkpsp::InventoryPreview::Charms;
-            else if(fields==3&&std::strcmp(preview,"restore=save")==0)
-                hkpsp::captureRestoresSave=true;
-            else if(fields!=2)throw std::runtime_error("Invalid test-mode.cfg");
+            if(!ok)throw std::runtime_error("Invalid test-mode.cfg");
             frames=count(frameText);every=count(intervalText,true);
         }
         for(int i=1;i<argc;++i){

@@ -34,6 +34,9 @@ public:
     // TransitionToAudioSnapshot: AudioMixerSnapshot.TransitionTo(seconds). snapshot = the snapshot object's
     // {asset, path id}, the same key as clips ({"resources.assets", 3876}); false when it is not in the platform's table.
     virtual bool snapshot(FsmAudioClip snapshot, float seconds) { (void)snapshot; (void)seconds; return false; }
+    // ApplyMusicCue: AudioManager.ApplyMusicCue(cue, delay, transition, applySnapshot false). cue = the MusicCue
+    // object's {asset, path id}; false when the platform's cue table does not have it.
+    virtual bool musicCue(FsmAudioClip cue, float delay, float transition) { (void)cue; (void)delay; (void)transition; return false; }
 };
 
 // The platform installs its implementation once audio is ready; until then (and on hosts without audio)

@@ -21,6 +21,19 @@ public:
     // head: resident frames of each long room clip (audioShortHeadFrames on a PSP-1000).
     virtual void reserveRoomClips(unsigned,unsigned,const std::vector<std::string>&,unsigned){}
     virtual bool reloadRoomClips(const std::vector<std::string>&){return true;}
+    // Music cue stream slot (audioCueClip + slot), loaded before start with a clip of the cue bank: reopen it on
+    // another stream clip of a file admitted before start (the cue bank or an area stream). False (call again next frame) while a voice still plays it; it stops such
+    // voices itself. Devices without cue streams return false.
+    // 1 ready, 0 call again next frame, -1 no memory for the slot (the caller skips the cue; nothing is thrown).
+    virtual int reloadCueStream(unsigned,const std::string&){return 0;}
+    // Free the prefixes of the cue slots no voice plays (a cue ended): stops their voices first. Call it a few frames
+    // after the cue voices were stopped.
+    virtual void dropCueStreams(){}
+    // Ask every stream ring holder that has not been read for a while (a stopped voice's stream) to hand its ring back
+    // now, so streams about to start find free rings instead of waiting on their first read.
+    virtual void releaseIdleStreams(){}
+    // The last streamRings request could not be met (heap): fewer rings than asked for.
+    virtual bool streamRingsMissing()const{return false;}
     // Both commands take source gain/pitch; Device applies clip metadata once.
     virtual void play(unsigned voice,unsigned clip,bool loop,float gain=1,float pitch=1,float pan=0)=0;
     virtual void stop(unsigned voice)=0;

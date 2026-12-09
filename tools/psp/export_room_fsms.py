@@ -49,9 +49,10 @@ def name_assets(value, externals):
     return value
 
 
-# AudioClips and TransitionToAudioSnapshot's AudioMixerSnapshot: assets, never scene objects (Room_Ouiji's shade
-# FSM template named Shade mixer snapshots 3856 / 3868 by FileID 0 only, so the runtime could not resolve them).
-AUDIO_CLIP_KEYS = ('audioClip', 'oneShotClip', 'audioClips', 'snapshot')
+# AudioClips, TransitionToAudioSnapshot's AudioMixerSnapshot and ApplyMusicCue's MusicCue: assets, never scene objects
+# (Room_Ouiji's shade FSM template named Shade mixer snapshots 3856 / 3868 by FileID 0 only, so the runtime could not
+# resolve them; Hive_05 Hive Knight Control names its MusicCue sharedassets389:95 the same way).
+AUDIO_CLIP_KEYS = ('audioClip', 'oneShotClip', 'audioClips', 'snapshot', 'musicCue')
 
 
 def name_template_clips(value, own_asset):

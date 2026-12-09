@@ -74,12 +74,28 @@ float RoomAudio::FsmLayer::gain(unsigned slot) const{
     // -80 dB is Unity's floor: silent.
     return db[slot]<=-79.9f?0.f:std::pow(10.f,db[slot]/20.f);
 }
+// Normal 3855 on the music mixer (audio_snapshots.inc): Master/Main/Sub 0 dB, Main Alt/Action/Tension/Extra -60 dB.
+constexpr float musicNormalDb[7]={0,0,0,-60,-60,-60,-60};
+// MusicChannels (Main, MainAlt, Action, Sub, Tension, Extra) -> music mixer group slot.
+constexpr unsigned cueGroup[audioCueChannels]={1,3,4,2,5,6};
+// The area cues the port plays by hand: their MusicCue objects (sceneAudioProfile comments), so an FSM cue equal to
+// the area's own cue changes nothing (ApplyMusicCue ignores the current cue).
+bool areaCue(hk3ds::SceneAudioId area,const char* asset,std::uint32_t path){
+    using hk3ds::SceneAudioId;
+    if(area==SceneAudioId::Crossroads)return path==86&&!std::strcmp(asset,"sharedassets19.assets");
+    if(area==SceneAudioId::Greenpath||area==SceneAudioId::GreenpathSub)return path==27&&!std::strcmp(asset,"sharedassets36.assets");
+    return false;
+}
 bool RoomAudio::fsmSnapshot(std::uint32_t pathId,float seconds){
     for(const auto& s:mixerSnapshots){
         if(s.id!=pathId)continue;
         const unsigned frames=std::isfinite(seconds)&&seconds>0?unsigned(std::lround(std::min(seconds,600.f)*30)):0u;
         float rel[8]{};
-        if(s.mixer==musicMixer){rel[0]=s.db[0];rel[1]=s.db[1];rel[2]=s.db[2];music_.to(rel,s.curve,frames);}
+        if(s.mixer==musicMixer){
+            rel[0]=s.db[0];rel[1]=s.db[1];rel[2]=s.db[2];music_.to(rel,s.curve,frames);
+            float all[8]{};for(unsigned i=0;i<7;++i)all[i]=s.db[i]-musicNormalDb[i];
+            musicGroups_.to(all,s.curve,frames);
+        }
         else if(s.mixer==atmosMixer){
             for(unsigned i=0;i<5;++i)rel[i]=s.db[i];
             rel[5]=s.db[5]-rainHeaderDb;rel[6]=s.db[6]-rainHeaderDb;rel[7]=s.db[7];
@@ -160,6 +176,7 @@ void RoomAudio::requestMusic(hk3ds::SceneAudioId cue,unsigned delay){
 }
 void RoomAudio::updateMusic(AudioDevice& device){
     using namespace hk3ds;
+    if(fsmCue_>=0||cueStage_)return;  // an FSM cue owns the music sources
     const bool replace=musicPending_&&!musicDelayFrames_;
     const auto oldMask=sceneAudioProfile(activeMusic_).musicMask;
     if(replace){activeMusic_=requestedMusic_;musicPending_=false;}
@@ -168,7 +185,9 @@ void RoomAudio::updateMusic(AudioDevice& device){
     for(unsigned index=0;index<profile.files.size();++index){
         const unsigned voice=windFirstChannel+index;
         if(!(profile.musicMask&(1u<<index))){if(replace&&(oldMask&(1u<<index)))device.stop(voice);continue;}
-        const bool crossroads=activeMusic_==SceneAudioId::Crossroads;
+        // Greenpath plays Main (bass) and Sub (melody) as separate streams too, at the scene snapshot's levels.
+        const bool crossroads=activeMusic_==SceneAudioId::Crossroads||activeMusic_==SceneAudioId::Greenpath||
+                              activeMusic_==SceneAudioId::GreenpathSub;
         const bool dirtmouth=activeMusic_==SceneAudioId::Dirtmouth;
         // FSM layer: Crossroads plays Main (1) and Sub (2) as separate streams, Dirtmouth Main only; other areas mix
         // their stems into one stream, which follows the louder of Main and Sub.
@@ -188,7 +207,142 @@ void RoomAudio::updateMusic(AudioDevice& device){
         }else if(device.active(voice))device.stop(voice);
     }
 }
+float RoomAudio::cueGain(unsigned channel)const{
+    // AudioManager plays every enabled channel at volume 1; the mixer's Master and the channel's group set the level.
+    const float master=musicNormalDb[0]+musicGroups_.db[0],group=musicNormalDb[cueGroup[channel]]+musicGroups_.db[cueGroup[channel]];
+    return master<=-79.9f||group<=-79.9f?0.f:std::pow(10.f,(master+group)/20.f);
+}
+bool RoomAudio::fsmMusicCue(const char* asset,std::uint32_t pathId,float delay,float transition){
+    (void)transition;  // stopping the disabled channels after it: every music source already stopped at the start
+    int index=-1;
+    for(unsigned i=0;i<cues_.size();++i)if(cues_[i].path==pathId&&!std::strcmp(cues_[i].asset,asset))index=int(i);
+    if(index<0)return false;
+    // ApplyMusicCue: the cue already current changes nothing (the FSM cue, or the area's own cue when none plays).
+    const int current=pendingCue_>=0?pendingCue_:fsmCue_;
+    if(current==index||(current<0&&areaCue(area_,asset,pathId)))return true;
+    pendingCue_=index;cueStage_=1;
+    // WaitForSecondsRealtime(delayTime): 30 frames a second.
+    cueDelayFrames_=std::isfinite(delay)&&delay>0?unsigned(std::lround(std::min(delay,60.f)*30)):0u;
+    return true;
+}
+unsigned RoomAudio::cueStreams() const{
+    if(fsmCue_<0)return 0;
+    unsigned n=0;
+    for(const auto s:cues_[unsigned(fsmCue_)].stem)n+=s!=0xffff;
+    return n>cueFreed_?n-cueFreed_:0u;
+}
+void RoomAudio::stopAreaMusic(AudioDevice& device){
+    const auto& profile=hk3ds::sceneAudioProfile(activeMusic_);
+    const auto stop=[&](unsigned voice){if(device.active(voice))++cueFreed_;device.stop(voice);};
+    for(unsigned i=0;i<profile.files.size();++i)if(profile.musicMask&(1u<<i))stop(hk3ds::windFirstChannel+i);
+    for(const auto voice:{audioTensionVoice,audioActionVoice})stop(voice);
+}
+void RoomAudio::skipCue(AudioDevice& device){
+    for(unsigned c=0;c<audioCueChannels;++c)device.stop(audioCueVoice+c);
+    fsmCue_=pendingCue_=-1;cueStage_=0;cueFreed_=0;cueDrop_=3;++cueSkips_;
+}
+void RoomAudio::updateCue(AudioDevice& device){
+    // Three frames after a cue ended, its slots' prefixes go (no idle cue memory).
+    if(cueDrop_&&fsmCue_<0&&!cueStage_&&!--cueDrop_)device.dropCueStreams();
+    if(cueStage_==1){
+        if(cueDelayFrames_){--cueDelayFrames_;return;}
+        // Stop all six music sources (the area's music voices and the previous cue's), then open the new stems.
+        stopAreaMusic(device);
+        for(unsigned c=0;c<audioCueChannels;++c)device.stop(audioCueVoice+c);
+        fsmCue_=pendingCue_;pendingCue_=-1;cueStage_=2;cueReady_.fill(false);
+        // A stopped stream hands its ring back once idle for idleMicros (50 ms, audio_file_stream.inc); 8 frames measured
+        // with no underrun in Crossroads_04 (HKDecline over the area atmosphere).
+        cueSettle_=8u;  // also lets the rings this cue adds be allocated (streamRings runs before the room update)
+    }
+    if(fsmCue_<0)return;
+    const auto& cue=cues_[unsigned(fsmCue_)];
+    if(cueStage_==2){
+        bool all=true;
+        for(unsigned c=0;c<audioCueChannels;++c){
+            if(cue.stem[c]==0xffff||cueReady_[c])continue;
+            const int r=device.reloadCueStream(c,cueStems_[cue.stem[c]]);
+            // No memory for the slot (bug 28): skip the cue, the area keeps the music; never throw mid-room.
+            if(r<0){skipCue(device);return;}
+            cueReady_[c]=r>0;
+            all=all&&cueReady_[c];
+        }
+        if(!all)return;
+        if(cueSettle_){--cueSettle_;device.releaseIdleStreams();return;}
+        // Its rings could not all be allocated: skip it rather than leave the room with silent music.
+        if(device.streamRingsMissing()){skipCue(device);return;}
+        // Every enabled channel starts in the same packet: the stems stay in phase (MusicChannelSync).
+        for(unsigned c=0;c<audioCueChannels;++c)
+            if(cue.stem[c]!=0xffff)device.play(audioCueVoice+c,audioCueClip+c,true,cueGain(c));
+        cueStage_=0;return;
+    }
+    for(unsigned c=0;c<audioCueChannels;++c)
+        if(cue.stem[c]!=0xffff&&device.active(audioCueVoice+c))device.volumePan(audioCueVoice+c,cueGain(c),0);
+}
+const RoomAudio::SceneMusic* RoomAudio::sceneMusic(const char* scene) const{
+    if(scene)for(const auto& m:sceneMusic_)if(!std::strcmp(m.name,scene))return &m;
+    return nullptr;
+}
+hk3ds::SceneAudioId RoomAudio::area(const char* scene) const{
+    using hk3ds::SceneAudioId;
+    const auto id=hk3ds::sceneAudioId(scene);
+    if(id!=SceneAudioId::Silent)return id;
+    // SceneManager musicCue sharedassets36:27 and atmosCue sharedassets128:174: the Greenpath profile's own cues.
+    const auto* own=sceneMusic(scene);
+    if(own&&own->cue>=0&&areaCue(SceneAudioId::Greenpath,cues_[unsigned(own->cue)].asset,cues_[unsigned(own->cue)].path)&&
+       own->atmos==174&&!std::strcmp(own->atmosAsset,"sharedassets128.assets"))return SceneAudioId::Greenpath;
+    return id;
+}
+void RoomAudio::loadCues(Platform& platform,AudioDevice& device){
+    // rooms/music-cues/music-cues.bin: 'HMC1', version 2 or 3, cue count, stem count; per stem a 32s data path; per cue
+    // 48s asset, u32 path id, 6 x (u16 stem, u8 sync, pad), u32 alternative count (0 in every shipped cue); version 3
+    // then u32 scene count and per scene 40s name, u32 cue index (0xffffffff none), u32 music snapshot path id, f32
+    // musicTransitionTime, u32 atmosCue path id, 24s atmosCue asset (tools/psp/export_music_cues.py). No table: FSM cues
+    // are misses, no scene music.
+    const auto table=platform.path("rooms/music-cues/music-cues.bin");
+    FILE* f=std::fopen(table.c_str(),"rb");
+    if(!f)return;
+    unsigned char head[16]{};
+    bool ok=std::fread(head,1,16,f)==16&&!std::memcmp(head,"HMC1",4);
+    unsigned version=0,count=0,stems=0;
+    if(ok){std::memcpy(&version,head+4,4);std::memcpy(&count,head+8,4);std::memcpy(&stems,head+12,4);}
+    ok=ok&&(version==2||version==3)&&count<=64&&stems>0&&stems<=256;
+    for(unsigned i=0;ok&&i<stems;++i){
+        char name[32]{};ok=std::fread(name,1,32,f)==32&&std::memchr(name,0,32);
+        if(ok)cueStems_.push_back(platform.path(name));
+    }
+    for(unsigned i=0;ok&&i<count;++i){
+        Cue c{};unsigned char rec[52+4*audioCueChannels+4]{};
+        ok=std::fread(rec,1,sizeof rec,f)==sizeof rec&&std::memchr(rec,0,48);
+        if(!ok)break;
+        std::memcpy(c.asset,rec,48);std::memcpy(&c.path,rec+48,4);
+        for(unsigned k=0;k<audioCueChannels;++k){std::uint16_t s;std::memcpy(&s,rec+52+4*k,2);c.stem[k]=s;ok=ok&&(s==0xffff||s<stems);}
+        unsigned alts=0;std::memcpy(&alts,rec+52+4*audioCueChannels,4);
+        ok=ok&&alts==0;  // PlayerData alternatives would need the save here; none is shipped
+        cues_.push_back(c);
+    }
+    unsigned scenes=0;
+    if(ok&&version==3)ok=std::fread(&scenes,4,1,f)==1&&scenes<=512;
+    for(unsigned i=0;ok&&i<scenes;++i){
+        unsigned char rec[80]{};SceneMusic m{};
+        ok=std::fread(rec,1,sizeof rec,f)==sizeof rec&&std::memchr(rec,0,40)&&std::memchr(rec+56,0,24);
+        if(!ok)break;
+        std::memcpy(m.name,rec,40);std::uint32_t cue=0;std::memcpy(&cue,rec+40,4);
+        std::memcpy(&m.snapshot,rec+44,4);std::memcpy(&m.transition,rec+48,4);
+        std::memcpy(&m.atmos,rec+52,4);std::memcpy(m.atmosAsset,rec+56,24);
+        ok=(cue==0xffffffffu||cue<cues_.size())&&std::isfinite(m.transition);
+        m.cue=cue==0xffffffffu?-1:int(cue);
+        sceneMusic_.push_back(m);
+    }
+    ok=ok&&std::fgetc(f)==EOF;std::fclose(f);
+    if(!ok)throw std::runtime_error("Music cue table: "+table);
+    // Six stream slots on the bank's first stem (admitting the bank, lazy: no prefix memory until a cue binds them); a
+    // cue reopens them on any admitted file: the bank or an area stream (reloadCueStream).
+    for(unsigned c=0;c<audioCueChannels;++c){
+        device.load(audioCueClip+c,platform.path("rooms/music-cues/f0.pcm"),true);device.musicClip(audioCueClip+c);
+    }
+}
 void RoomAudio::load(Platform& platform,AudioDevice& device){
+    loadCues(platform,device);
     for(const auto& stream:streams){
         device.load(stream.id,platform.path(stream.file),true);
         if(std::strncmp(stream.source,"music-",6)==0)device.musicClip(stream.id);
@@ -197,7 +351,7 @@ void RoomAudio::load(Platform& platform,AudioDevice& device){
 void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,const char* /*destination*/,hk3ds::Rect hero,
                        FightAudio fight){
     using namespace hk3ds;
-    const auto area=sceneAudioId(scene);
+    const auto area=this->area(scene);
     const auto& profile=sceneAudioProfile(area);
     std::array<unsigned,WindCue::ChannelCount> clips{};
     // Reject an unsupported source before issuing any partial scene commands.
@@ -205,9 +359,24 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
     advanceMusicSnapshot();
     if(epoch!=layerEpoch_){
         layerEpoch_=epoch;
-        for(auto* l:{&music_,&atmos_,&actors_})if(!l->fresh)l->reset();
+        for(auto* l:{&music_,&atmos_,&actors_,&musicGroups_})if(!l->fresh)l->reset();
     }
-    for(auto* l:{&music_,&atmos_,&actors_}){l->advance();l->fresh=false;}
+    for(auto* l:{&music_,&atmos_,&actors_,&musicGroups_}){l->advance();l->fresh=false;}
+    if(epoch!=cueEpoch_){
+        // A new scene: its SceneManager applies the scene's own cue, which replaces an FSM cue (and a pending one).
+        // Areas without a hand-made profile take it from the table: the music snapshot (TransitionTo over
+        // musicTransitionTime) and ApplyMusicCue, which keeps a cue already playing (Waterways room to room).
+        const SceneMusic* own=area==SceneAudioId::Silent?sceneMusic(scene):nullptr;
+        if(own&&own->cue>=0){
+            if(own->snapshot)fsmSnapshot(own->snapshot,own->transition);
+            const int current=pendingCue_>=0?pendingCue_:fsmCue_;
+            if(current!=own->cue){pendingCue_=own->cue;cueStage_=1;cueDelayFrames_=0;}
+        }else if(cueEpoch_!=~0u&&(fsmCue_>=0||cueStage_)){
+            for(unsigned c=0;c<audioCueChannels;++c)device.stop(audioCueVoice+c);
+            fsmCue_=pendingCue_=-1;cueStage_=0;cueFreed_=0;cueDrop_=3;requestedMusic_=SceneAudioId::Silent;
+        }
+        cueEpoch_=epoch;
+    }
     const auto room=snapshotRoom(scene);
     const bool entered=area!=area_||room!=snapshotRoom_||epoch!=snapshotEpoch_;
     if(room&&entered){
@@ -233,8 +402,16 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
         }
     }else if(entered){
         if(!sceneAudioKeepsPhase(requestedMusic_,area))requestMusic(area,0);
-        if(area==SceneAudioId::Crossroads){
-            snapshotDelayFrames_=0;musicDb_={};snapshotFrame_=snapshotFrames_=0;
+        if(area==SceneAudioId::Crossroads||area==SceneAudioId::Greenpath||area==SceneAudioId::GreenpathSub){
+            // SceneManager: the scene's music snapshot, TransitionTo(musicTransitionTime) (cue table version 3).
+            // Normal 3855, Sub Area 3865 (melody only), Silent 3896; a scene without a table entry: Normal at once.
+            snapshotDelayFrames_=0;
+            const auto* own=sceneMusic(scene);
+            const std::uint32_t id=own?own->snapshot:0u;
+            const unsigned frames=own?unsigned(std::lround(std::max(0.f,std::min(own->transition,60.f))*30)):0u;
+            if(id==3865u||id==3896u||(id==3855u&&frames))
+                transitionMusicSnapshot(id==3865u?Snapshot::SubArea:id==3896u?Snapshot::Silent:Snapshot::Normal,std::max(frames,1u));
+            else{musicDb_={};snapshotFrame_=snapshotFrames_=0;}
         }
     }
     // The fight owns the music cue while active; Defeated silences it until the
@@ -263,6 +440,7 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
             playing_[i]=clips[i];
         }else if(playing_[i]!=~0u){device.stop(voice);playing_[i]=~0u;}
     }
+    updateCue(device);
     updateMusic(device);
     updateAtmosphere(device,area,epoch,room,fight==FightAudio::Defeated);
     // Cave and Surface enable sources 5/6, both at -60.40684127807617 dB.
