@@ -243,8 +243,16 @@ void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds
         // Texture sheet (blood, splash): the particle's row, frames over its lifetime.
         if(e.flags&hk3ds::EnemyParticles::Sheet){
             const float tx=std::max(1.f,e.f[47]),ty=std::max(1.f,e.f[48]);
-            const float frame=std::min(tx-1,std::floor(p.life>0?p.age/p.life*tx:0.f));
-            pose.sub={frame/tx,float(p.row)/ty,(frame+1)/tx,float(p.row+1)/ty};
+            if(e.f[46]>0){
+                // Whole sheet (tools/psp/export_enemy_particles.py pack): cycles through all tiles over the lifetime.
+                const float unit=p.life>0?p.age/p.life*e.f[46]:0.f,n=tx*ty;
+                const float i=std::min(n-1,std::floor((unit-std::floor(unit))*n));
+                const float col=std::fmod(i,tx),row=std::floor(i/tx);
+                pose.sub={col/tx,row/ty,(col+1)/tx,(row+1)/ty};
+            }else{
+                const float frame=std::min(tx-1,std::floor(p.life>0?p.age/p.life*tx:0.f));
+                pose.sub={frame/tx,float(p.row)/ty,(frame+1)/tx,float(p.row+1)/ty};
+            }
         }
         // Stretched billboard (blood): length size + speed x velocity scale along the velocity. Texture x along the
         // motion is a hypothesis to be checked by eye against the original.

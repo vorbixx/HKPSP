@@ -127,6 +127,26 @@ def pack(owner, system, transform, texture):
               *(v for b in bursts + [(0.0, 0.0)] * (2 - len(bursts)) for v in b)]
     floats += [0.0] * (FLOATS - len(floats))
     assert len(floats) == FLOATS, len(floats)
+    # Texture Sheet Animation over the whole sheet (Crossroads BG_swarm / FG_swarm: 4 x 1 wing frames, 27 cycles per
+    # lifetime). Without it every particle draws all tiles at once (black comb stripes). f[46] = cycles, f[47] / f[48]
+    # tiles; the runtime steps through all tilesX x tilesY frames, row by row. blood_records sets its own sheet mode.
+    uv = system.get('UVModule') or {}
+    if uv.get('enabled') and int(uv.get('animationType', 0)) == 0:
+        fot = uv['frameOverTime']
+        keys = [(float(k['time']), float(k['value'])) for k in (fot.get('maxCurve') or {}).get('m_Curve', [])]
+        linear = int(fot.get('minMaxState', 0)) == 1 and keys == [(0.0, 0.0), (1.0, 1.0)]
+        if int(uv.get('timeMode', 0)) != 0 or int(uv.get('mode', 0)) != 0 or not linear:
+            raise ValueError(f'owner {owner}: texture sheet mode {uv.get("mode")} time {uv.get("timeMode")} curve {keys} not ported')
+        flags |= SHEET
+        floats[46], floats[47], floats[48] = max(1.0, float(uv.get('cycles', 1))), float(uv['tilesX']), float(uv['tilesY'])
+    elif uv.get('enabled'):
+        # Single Row with Random Row (rock / glass / dust variants, 1 x 3..6): each particle keeps one random row and steps
+        # through that row's tilesX frames over its lifetime, as the blood records do (f[46] stays 0). Other row modes
+        # are refused so they cannot be dropped silently.
+        if int(uv.get('rowMode', 1)) != 1 or int(uv.get('mode', 0)) != 0:
+            raise ValueError(f'owner {owner}: texture sheet row mode {uv.get("rowMode")} mode {uv.get("mode")} not ported')
+        flags |= SHEET
+        floats[47], floats[48] = float(uv['tilesX']), float(uv['tilesY'])
     colors = (gradient_samples(system['ColorModule']['gradient']['maxGradient'], _gradient_samples)
               if on('ColorModule') else [(1.0, 1.0, 1.0, 1.0)] * SAMPLES)
     sizes = samples(system['SizeModule']['curve'], _minmax_samples) if on('SizeModule') else [1.0] * SAMPLES
