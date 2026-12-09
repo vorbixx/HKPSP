@@ -97,11 +97,14 @@ def room_fsms(scene_dir, level='', templates_dir=None):
             seen.setdefault(q.name, q)
     def sibling(name):
         return seen.get(name)
+    parents = {}  # GameObject path id -> (its Transform file, the father Transform path id)
     for p in sorted(seen.values(), key=lambda q: q.name):
         try:
             j = json.loads(p.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
+        if isinstance(j, dict) and 'm_Father' in j and 'm_GameObject' in j:
+            parents[int(j['m_GameObject'].get('m_PathID') or 0)] = (p, int(j['m_Father'].get('m_PathID') or 0))
         s = j.get('m_Structure') if isinstance(j, dict) else None
         f = s.get('fsm') if isinstance(s, dict) else None
         if not (isinstance(f, dict) and 'states' in f):
@@ -138,6 +141,32 @@ def room_fsms(scene_dir, level='', templates_dir=None):
         else:
             decoded = name_assets(decoded, externals)
         found.append((go, name, decoded, source))
+    # Objects a running game instantiated ('(Clone)': seven UI Msg Get Item copies in Crossroads_10, Fungus1_04,
+    # Waterways_12, Abyss_12, Room_Colosseum_Gold) are not part of the scene file: the scene dump was taken from a
+    # running game. Their FSMs and their children's leave the table (Crossroads_10: 297 KB, PSP-1000 bad_alloc on entry
+    # after a long session, 2026-12-09).
+    t2go = {}
+    for go_id, (tp, _f) in parents.items():
+        t2go[int(tp.name.rsplit('-', 1)[1][:-5])] = go_id
+    def name_of(go_id):
+        g = sibling(f"{prefix}-{go_id}.json") if prefix else None
+        try:
+            return json.loads(g.read_text(encoding='utf-8')).get('m_Name') or '' if g else ''
+        except (OSError, ValueError):
+            return ''
+    # The scene's own file (levelN), the prefix of most exported objects; shared assets sit beside it.
+    import collections
+    prefix = level or (collections.Counter(n.rsplit('-', 1)[0] for n in seen).most_common(1) or [('', 0)])[0][0]
+    def runtime_clone(go_id):
+        for _ in range(64):
+            if name_of(go_id).endswith('(Clone)'):
+                return True
+            father = parents.get(go_id, (None, 0))[1]
+            go_id = t2go.get(father, 0)
+            if not go_id:
+                return False
+        return False
+    found = [x for x in found if not runtime_clone(x[0])]
     found.sort(key=lambda x: x[0])
     return found, missing
 
