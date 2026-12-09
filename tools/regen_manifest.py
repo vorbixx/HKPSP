@@ -288,6 +288,18 @@ def rules(*, actor_scenes=None, scene_filter=None):
                          'tools/psp/room_spawns.py')
         # FSM-driven enemy bodies: the converter reads the enemy kind tables.
         scene_inputs += ('tools/psp/fsm_enemies.py', 'tools/psp/fsm_body_kinds.py')
+        # Room table tail sections (tools/psp/export_room_objects.tail_sections, 5aa725a03) open the room's level
+        # with UnityPy (export_enemy_particles.environment: Managed typetrees, globalgamemanagers, the level and the
+        # assets its emitters reference). 2026-12-09 clean build: Abyss_03 failed the access audit without these.
+        from room_fsm_scenes import ROOM_FSM_SCENES as _RFS
+        if scene in _RFS:
+            _game = '_private/original/Hollow Knight/hollow_knight_Data/'
+            scene_inputs += (_game + 'Managed', _game + 'globalgamemanagers', _game + 'globalgamemanagers.assets',
+                             _game + _RFS[scene], _game + 'resources.assets', _game + 'resources.assets.resS',
+                             _game + 'resources.resource', _game + 'sharedassets*.assets',
+                             _game + 'sharedassets*.assets.resS', _game + 'sharedassets*.resource',
+                             'tools/psp/export_enemy_particles.py', 'tools/psp/export_room_components.py',
+                             'tools/psp/export_room_sources.py') + unitypy_inputs()
         if scene == 'Crossroads_ShamanTemple':
             scene_inputs += ('_private/fsm-templates',)
         scene_inputs += ( 'tools/breakable_hierarchy.py',
