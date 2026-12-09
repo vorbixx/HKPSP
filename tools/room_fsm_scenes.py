@@ -16,6 +16,9 @@ ROOM_FSM_SCENES = {'Crossroads_ShamanTemple': 'level76', 'Fungus3_02': 'level198
 import json as _json
 from pathlib import Path as _Path
 _AUTO = _Path(__file__).with_name('room_fsm_auto.json')
-if _AUTO.is_file():
-    for _scene, _level in _json.loads(_AUTO.read_text(encoding='utf-8')).items():
-        ROOM_FSM_SCENES.setdefault(_scene, _level)
+# Required: without it a build silently ran room FSMs in 17 rooms instead of 354 (v0.3 and v0.3.1-test archives
+# lacked the file, 2026-12-09).
+if not _AUTO.is_file():
+    raise FileNotFoundError(f'{_AUTO} is missing: the promoted room FSM list is required')
+for _scene, _level in _json.loads(_AUTO.read_text(encoding='utf-8')).items():
+    ROOM_FSM_SCENES.setdefault(_scene, _level)
