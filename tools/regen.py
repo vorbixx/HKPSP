@@ -171,9 +171,13 @@ def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
         if not path.is_file() or path.suffix != '.py':
             continue
         for name in _cached_import_names(root, path):
-            candidate = path.parent / (name.split('.')[0] + '.py')
-            if candidate.is_file():
-                pending.append(candidate.relative_to(root).as_posix())
+            # tools/ and tools/psp/ put each other on sys.path, so an import may resolve in either one
+            # (2026-12-09: export_enemy_particles -> tools/ability_source.py was not tracked).
+            for folder in (path.parent, root / 'tools', root / 'tools/psp'):
+                candidate = folder / (name.split('.')[0] + '.py')
+                if candidate.is_file():
+                    pending.append(candidate.relative_to(root).as_posix())
+                    break
     _save_import_cache()
     for module, data in MODULE_DATA.items():
         if module in found:

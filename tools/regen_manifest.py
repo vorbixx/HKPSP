@@ -296,7 +296,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
             _game = '_private/original/Hollow Knight/hollow_knight_Data/'
             scene_inputs += (_game + 'Managed', _game + 'globalgamemanagers', _game + 'globalgamemanagers.assets',
                              _game + _RFS[scene], _game + 'resources.assets', _game + 'resources.assets.resS',
-                             _game + 'resources.resource', _game + 'sharedassets*.assets',
+                             _game + 'resources.resource', _game + 'Resources/unity_builtin_extra',
+                             _game + 'sharedassets*.assets',
                              _game + 'sharedassets*.assets.resS', _game + 'sharedassets*.resource',
                              'tools/psp/export_enemy_particles.py', 'tools/psp/export_room_components.py',
                              'tools/psp/export_room_sources.py') + unitypy_inputs()
