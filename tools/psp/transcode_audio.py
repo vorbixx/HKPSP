@@ -240,8 +240,8 @@ def convert(source, output, ffmpeg=None):
         else:
             path = output/'source-wav'/f'{name}.wav' if key in movement else root/f'{name}.wav'
         entries.append((f'audio-{key}.pcm', path, 0, 1., 1.))
-    if len(keys) != 125:
-        raise ValueError('PSP audio catalog must contain 125 cues')
+    if len(keys) != 126:
+        raise ValueError('PSP audio catalog must contain 126 cues')
     streams = scene_streams()
     for _, name, original in streams:
         local = local_streams.get(original)
