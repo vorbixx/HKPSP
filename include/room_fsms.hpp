@@ -809,6 +809,10 @@ public:
                 if (position(em.owner, px, py)) { em.x = px; em.y = py; }
                 if (em.playing && !activeInHierarchy(em.owner)) em.playing = false;
             }
+            particles_.terrainCtx = game_;
+            particles_.terrain = [](void* g, float x, float y, float dx, float dy, float len, float& hit) {
+                return static_cast<RoomFsmGame*>(g)->terrainRay(x, y, dx, dy, len, hit);
+            };
             particles_.update(dt);
         }
         // SetMaterialColor everyFrame on the HUD Blanker follows its colour variable while that state runs.
@@ -1589,9 +1593,30 @@ private:
         if (!std::strcmp(type, "EnsurePersonalPoolCreatedInChildren")) return true;
         // Same as above: corpse warm-up only. [no-op port]
         if (!std::strcmp(type, "PreSpawnCorpsesInChildren")) return true;
-        // SpawnBloodTime (SpawnBlood every delay seconds, never finishing) spawns blood particles only [A].
-        if (!std::strcmp(type, "SpawnBloodTime")) return false;
-        if (!std::strcmp(type, "SpawnBlood")) return true;  // one burst of blood particles, drawn only [A]
+        // SpawnBlood (decompiled): GlobalPrefabDefaults.SpawnBlood at spawnPoint + position, one burst of the original
+        // blood splatter (resources.assets 7991): round(spawnMin..spawnMax x amountMultiplier 1.3) particles, start speed
+        // speedMin..speedMax x speedMultiplier 1.2 (GlobalPrefabDefaults resources.assets 26104), over the arc angleMin..
+        // angleMax; colorOverride replaces the start colour. SpawnBloodTime: the same on the first update and then every
+        // delay seconds, never finishing.
+        if (!std::strcmp(type, "SpawnBloodTime")) {
+            const float d = f.num(p.get("delay"));
+            repeats_.push_back({&s, s.fsm.generation(), "SpawnBlood", p, d, d});
+            return false;
+        }
+        if (!std::strcmp(type, "SpawnBlood")) {
+            float x = 0, y = 0, vx = 0, vy = 0, vz = 0;
+            if (const auto at = f.object(p.get("spawnPoint"))) position(at, x, y);
+            f.vec(p.get("position"), vx, vy, vz);
+            const auto c = p.get("colorOverride");
+            float rgba[4] = {1, 1, 1, 1};
+            const bool tint = given(c);
+            if (tint) { const Rgba k = colorOf(f, c, {}); rgba[0] = k.r; rgba[1] = k.g; rgba[2] = k.b; rgba[3] = k.a; }
+            const float a0 = f.num(p.get("angleMin")), a1 = f.num(p.get("angleMax"));
+            particles_.blood(x + vx, y + vy, int(std::lround(float(f.integer(p.get("spawnMin"))) * 1.3f)),
+                             int(std::lround(float(f.integer(p.get("spawnMax"))) * 1.3f)), f.num(p.get("speedMin")) * 1.2f,
+                             f.num(p.get("speedMax")) * 1.2f, a0, a1 - a0, tint ? rgba : nullptr);
+            return true;
+        }
         // RunAway (decompiled DoChase), mode 'U': vx accelerates away from the target in x, clamped to speedMax (turn /
         // run clips drawn only). LookAt2dGameObjectSmooth, mode 'Z': z turns by speed degrees an update toward the
         // target angle - rotationOffset, clamped at it. Both run until the state exits.

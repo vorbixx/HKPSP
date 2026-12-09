@@ -228,7 +228,7 @@ void EnemyParticleArt::load(Platform& platform,std::vector<Texture>& textures,An
 void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds::TutorialSession& g,hk3ds::Vec2 camera){
     if(!art.ready)return;
     const auto& ps=g.roomFsms.enemyParticles();
-    std::array<const hk3ds::Clip*,8> clips{};
+    std::array<const hk3ds::Clip*,16> clips{};
     for(unsigned i=0;i<clips.size();++i){char name[8];std::snprintf(name,sizeof(name),"tex%u",i);clips[i]=art.atlas.bank.find(name);}
     for(const auto& p:ps.particles()){
         if(!p.alive)continue;
@@ -239,6 +239,19 @@ void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds
         ActorPose pose;pose.position={p.x,p.y};pose.scale={size,size};pose.depth=.004f;
         pose.alpha=std::min(1.f,std::max(0.f,c[3]));pose.rotation=p.angle;
         pose.tint={std::min(1.f,std::max(0.f,c[0])),std::min(1.f,std::max(0.f,c[1])),std::min(1.f,std::max(0.f,c[2]))};
+        const auto& e=ps.emitters()[p.emitter];
+        // Texture sheet (blood, splash): the particle's row, frames over its lifetime.
+        if(e.flags&hk3ds::EnemyParticles::Sheet){
+            const float tx=std::max(1.f,e.f[47]),ty=std::max(1.f,e.f[48]);
+            const float frame=std::min(tx-1,std::floor(p.life>0?p.age/p.life*tx:0.f));
+            pose.sub={frame/tx,float(p.row)/ty,(frame+1)/tx,float(p.row+1)/ty};
+        }
+        // Stretched billboard (blood): length size + speed x velocity scale along the velocity. Texture x along the
+        // motion is a hypothesis to be checked by eye against the original.
+        if(e.flags&hk3ds::EnemyParticles::Stretch){
+            const float v=std::sqrt(p.vx*p.vx+p.vy*p.vy);
+            pose.scale={size+v*e.f[49],size};pose.rotation=v>0?std::atan2(p.vy,p.vx):0.f;
+        }
         appendActor(list,art.atlas.bank,player,pose,camera,art.atlas.page);
     }
 }

@@ -203,6 +203,7 @@ void appendHero(DrawList& list,const hk3ds::AnimationBank& bank,
 struct ActorPose {
     hk3ds::Vec2 position{},scale{1,1};
     float depth=.004f,rotation=0,alpha=1,flash=0;
+    std::array<float,4> sub{{0,0,1,1}};  // texture sub-rect (u0, v0, u1, v1 of the sprite): a particle sheet cell
     std::array<float,3> tint{{1,1,1}};
     hk3ds::RoomMaterial material=hk3ds::RoomMaterial::Normal;
     Blend blend=Blend::Room;

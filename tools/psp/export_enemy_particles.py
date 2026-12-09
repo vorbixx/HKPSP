@@ -140,6 +140,71 @@ def pack(owner, system, transform, texture):
     return rec, need
 
 
+# SpawnBlood (GlobalPrefabDefaults resources.assets 26104 .bloodSplatterParticle): the blood splatter 7991 and its
+# collision sub-emitter splash 8309, run by include/enemy_particles.hpp blood() as owners BLOOD and SPLASH.
+# New flags: 2048 arc circle (SpawnBlood's arc), 4096 texture sheet (random row, frames over the lifetime; f[47] tilesX,
+# f[48] tilesY), 8192 stretched billboard (f[49] velocity scale, length scale 1), 16384 killed by the terrain,
+# 32768 collision sub-emitter (f[50] its record index). f[51] > 0: particle size scale (Local scaling mode).
+BLOOD, SPLASH = 0x7ff00010, 0x7ff00011
+ARC, SHEET, STRETCH, KILL, SUB = 2048, 4096, 8192, 16384, 32768
+# Pools: Unity spawns one pooled blood instance per call (up to max x 1.3 each, life 4-5 s) and each has its own splash
+# (max 35); the room keeps one shared pool for each, a full pool skips particles.
+BLOOD_POOL, SPLASH_POOL = 512, 128
+
+
+def blood_records(mats, sizes, first):
+    """([record bytes], live particles): the blood and splash records at indices first and first + 1; mats and sizes get
+    their textures."""
+    from archive_particles import samples
+    from convert_ambient_particles import _range
+    env, src = environment()
+    env.load_file(str(src / 'resources.assets'))
+    f = next(x for x in env.files.values() if getattr(x, 'name', '') == 'resources.assets')
+    gpd = f.objects[26104].read_typetree()
+    # include/room_fsms.hpp SpawnBlood multiplies by these constants.
+    assert abs(gpd['amountMultiplier'] - 1.3) < 1e-6 and abs(gpd['speedMultiplier'] - 1.2) < 1e-6, gpd
+    found = {o: (s, t, r, m) for o, s, t, r, m in emitters('resources.assets', [7991, 8309])}
+    recs = []
+    for src_owner, owner, pool in ((7991, BLOOD, BLOOD_POOL), (8309, SPLASH, SPLASH_POOL)):
+        system, transform, renderer, material = found[src_owner]
+        if material not in mats:
+            mats.append(material); sizes.append(0.0)
+        i = mats.index(material)
+        rec, _need = pack(owner, system, transform, i)
+        head = list(HEAD.unpack_from(rec, 0))
+        fl = list(struct.unpack_from(f'<{FLOATS}f', rec, HEAD.size))
+        scale = abs(float(transform['m_LocalScale']['x']))
+        flags = head[2] & ~(1 | 2 | 8)  # started only by SpawnBlood or a collision, never on room entry
+        fl[24] = fl[25] = 0.0  # the prefab's saved position: SpawnBlood places it
+        uv = system['UVModule']
+        if uv.get('enabled'):
+            assert uv['animationType'] == 1 and uv['rowMode'] == 1, uv  # single row, random row
+            flags |= SHEET; fl[47], fl[48] = float(uv['tilesX']), float(uv['tilesY'])
+        mode = int(system.get('scalingMode', 1))
+        if mode == 2:
+            fl[20] *= scale  # Shape scaling: the transform scales the emission shape only
+        elif mode == 1:
+            fl[51] = scale  # Local scaling: the transform scales the particles
+        if int(renderer.get('m_RenderMode', 0)) == 1:
+            assert abs(float(renderer.get('m_LengthScale', 1)) - 1) < 1e-6, renderer.get('m_LengthScale')
+            flags |= STRETCH; fl[49] = float(renderer['m_VelocityScale'])
+        if int(system['ShapeModule'].get('type', 0)) == 10:
+            flags |= ARC
+        coll = system.get('CollisionModule') or {}
+        if coll.get('enabled'):
+            # 2D world collision with the terrain layer (256); all life is lost on contact.
+            assert coll['type'] == 1 and coll['collidesWith']['m_Bits'] == 256 and \
+                coll['m_EnergyLossOnCollision']['scalar'] == 1, coll
+            flags |= KILL
+        if owner == BLOOD:
+            assert [e.get('type') for e in system['SubModule']['subEmitters']] == [1]  # one Collision sub-emitter
+            flags |= SUB; fl[50] = float(first + 1)
+        head[0], head[2], head[6] = owner, flags, pool
+        recs.append(HEAD.pack(*head) + struct.pack(f'<{FLOATS}f', *fl) + rec[HEAD.size + 4 * FLOATS:])
+        sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)) * max(1.0, fl[51]))
+    return recs, BLOOD_POOL + SPLASH_POOL
+
+
 def textures(mats):
     """RGBA images of each material's _MainTex, in texture index order (appended to the room atlas as sprites, as
     tools/psp/transcode_room.py does for the Archives particles)."""
@@ -163,7 +228,7 @@ def section(level, owners):
     return data, mats, total
 
 
-def section_sizes(level, owners):
+def section_sizes(level, owners, blood=False):
     """section() plus the largest start size each texture is drawn at (the bank's page density)."""
     from archive_particles import samples
     from convert_ambient_particles import _range
@@ -176,6 +241,9 @@ def section_sizes(level, owners):
         rec, need = pack(owner, system, transform, i)
         recs.append(rec); total += need
         sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)))
+    if blood:  # the room's FSMs run SpawnBlood
+        more, live = blood_records(mats, sizes, len(recs))
+        recs += more; total += live
     return b'HRE1' + struct.pack('<I', len(recs)) + b''.join(recs), mats, total, sizes
 
 

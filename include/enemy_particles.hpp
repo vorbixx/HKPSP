@@ -16,7 +16,9 @@ class EnemyParticles {
 public:
     static constexpr unsigned samples = 16, floats = 52;
     enum Flag : unsigned { Looping = 1, PlayOnAwake = 2, World = 4, EmissionOn = 8, ColorLife = 16, SizeLife = 32,
-                           Force = 64, Clamp = 128, RotLife = 256, RotSpeed = 512, VelLife = 1024 };
+                           Force = 64, Clamp = 128, RotLife = 256, RotSpeed = 512, VelLife = 1024,
+                           // SpawnBlood emitters only (tools/psp/export_enemy_particles.py blood_records):
+                           Arc = 2048, Sheet = 4096, Stretch = 8192, Kill = 16384, Sub = 32768 };
     struct Emitter {
         std::uint32_t owner = 0, need = 0; unsigned texture = 0, flags = 0, shape = 0, bursts = 0;
         float duration = 0;
@@ -27,7 +29,11 @@ public:
         bool playing = false, emitting = true; float time = 0, carry = 0, rate = 0;
         float x = 0, y = 0;  // the owner's world position this frame (set by the game)
     };
-    struct Particle { float x, y, vx, vy, age, life, size, angle, spin; std::uint16_t emitter, alive; std::uint8_t r, g, b, a; };
+    struct Particle { float x, y, vx, vy, age, life, size, angle, spin; std::uint16_t emitter, alive; std::uint8_t r, g, b, a, row; };
+    // One call's emission (SpawnBlood, a collision sub-emitter): origin, start speed range, arc in degrees from angle,
+    // and an optional start colour that replaces the emitter's.
+    struct Shot { float x, y, lo, hi, angle, arc; bool tint; std::uint8_t r, g, b, a; };
+    static constexpr std::uint32_t kBlood = 0x7ff00010u;
 
     // HRE1 body (after the tag): u32 count, then records. Returns bytes used, 0 on a malformed section.
     std::size_t load(const std::uint8_t* p, std::size_t n) {
@@ -53,7 +59,7 @@ public:
         reset();
         return 4 + rec * std::size_t(count);
     }
-    void clear() { emitters_.clear(); particles_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
+    void clear() { emitters_.clear(); particles_.clear(); pending_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
     bool empty() const { return emitters_.empty(); }
     // Room entry: playOnAwake emitters start, the rest wait for PlayParticleEmitter.
     void reset() {
@@ -75,6 +81,18 @@ public:
     // ParticleSystem.startSpeed = v: a constant start speed (both ends of the range).
     void emissionSpeed(std::uint32_t owner, float v) { if (Emitter* e = find(owner)) e->f[4] = e->f[5] = v; }
     void place(std::uint32_t owner, float x, float y) { if (Emitter* e = find(owner)) { e->x = x; e->y = y; } }
+    // GlobalPrefabDefaults.SpawnBlood: the blood emitter bursts lo..hi particles now at (x, y), speed lo..hi, over the arc
+    // from angle (degrees); rgba (0..1) replaces the start colour. Nothing in a room without the blood records.
+    void blood(float x, float y, int lo, int hi, float speedLo, float speedHi, float angle, float arc, const float* rgba) {
+        Emitter* e = find(kBlood); if (!e || hi <= 0) return;
+        Shot s{x, y, speedLo, speedHi, angle, arc, rgba != nullptr, 0, 0, 0, 0};
+        if (rgba) { auto b = [](float v) { return std::uint8_t(std::fmin(255.f, std::fmax(0.f, v * 255.f))); }; s.r = b(rgba[0]); s.g = b(rgba[1]); s.b = b(rgba[2]); s.a = b(rgba[3]); }
+        int n = lo + int(unit() * float(hi - lo + 1)); if (n > hi) n = hi;
+        for (int i = 0; i < n; ++i) spawn(*e, &s);
+    }
+    // Terrain ray (Kill emitters): true and the distance when (x, y) + (dx, dy) * length hits terrain. Set by the room.
+    bool (*terrain)(void*, float, float, float, float, float, float&) = nullptr;
+    void* terrainCtx = nullptr;
 
     void update(float dt) {
         if (dt <= 0) return;
@@ -114,7 +132,22 @@ public:
                 const float lim = f[34], s = std::sqrt(p.vx * p.vx + p.vy * p.vy);
                 if (s > lim && s > 0) { const float k = 1 - f[35] * (1 - lim / s); p.vx *= k; p.vy *= k; }
             }
-            p.x += (p.vx + vx) * dt; p.y += (p.vy + vy) * dt;
+            const float mx = (p.vx + vx) * dt, my = (p.vy + vy) * dt;
+            // Collision (blood): a particle reaching the terrain dies there and fires its collision sub-emitter (splash),
+            // which inherits its colour.
+            if ((e.flags & Kill) && terrain && (mx != 0 || my != 0)) {
+                const float len = std::sqrt(mx * mx + my * my); float hit = 0;
+                if (terrain(terrainCtx, p.x, p.y, mx / len, my / len, len, hit) && hit <= len) {
+                    p.alive = 0; --live_;
+                    const unsigned sub = unsigned(e.f[50]);
+                    if ((e.flags & Sub) && sub < emitters_.size()) {
+                        const Emitter& se = emitters_[sub];
+                        pending_.push_back({sub, Shot{p.x + mx / len * hit, p.y + my / len * hit, se.f[4], se.f[5], 0, 0, true, p.r, p.g, p.b, p.a}});
+                    }
+                    continue;
+                }
+            }
+            p.x += mx; p.y += my;
             float spin = p.spin;
             if (e.flags & RotSpeed) {
                 const float s = std::sqrt(p.vx * p.vx + p.vy * p.vy), lo = f[40], hi = f[41];
@@ -123,6 +156,9 @@ public:
             }
             p.angle += spin * dt;
         }
+        // Collision sub-emitters (splash, its first burst), spawned after the walk so this step is not disturbed.
+        for (const auto& q : pending_) { Emitter& se = emitters_[q.emitter]; const int n = int(se.f[43]); for (int i = 0; i < n; ++i) spawn(se, &q.shot); }
+        pending_.clear();
     }
     // Colour and size of a live particle now (over-lifetime curves times the start values).
     void look(const Particle& p, float& size, std::array<float, 4>& rgba) const {
@@ -144,12 +180,14 @@ public:
 private:
     std::vector<Emitter> emitters_;
     std::vector<Particle> particles_;
+    struct Pending { unsigned emitter; Shot shot; };
+    std::vector<Pending> pending_;
     std::size_t free_ = 0, live_ = 0;
     std::uint32_t seed_ = 1;
     float unit() { seed_ = seed_ * 1664525u + 1013904223u; return float(seed_ >> 8) / 16777216.f; }
     float pick(float lo, float hi) { return lo + (hi - lo) * unit(); }
     static float mid(float lo, float hi) { return (lo + hi) * .5f; }
-    void spawn(Emitter& e) {
+    void spawn(Emitter& e, const Shot* shot = nullptr) {
         // First free slot from a rolling cursor; a full pool skips the particle (Unity's maxParticles does the same).
         const std::size_t n = particles_.size();
         for (std::size_t k = 0; k < n; ++k) {
@@ -158,17 +196,28 @@ private:
             free_ = (free_ + k + 1) % n;
             const float* f = e.f.data();
             // Shape: circle / sphere radius f[20], box half extents f[22], f[23]; local offset f[24], f[25].
-            float ox = 0, oy = 0;
-            if (e.shape == 5) { ox = pick(-f[22], f[22]); oy = pick(-f[23], f[23]); }
-            else { const float a = pick(0.f, 6.2831853f), r = f[20] * std::sqrt(unit()); ox = r * std::cos(a); oy = r * std::sin(a); }
-            const float dir = pick(0.f, 6.2831853f), speed = pick(f[4], f[5]);
-            p.x = e.x + f[24] + ox; p.y = e.y + f[25] + oy;
+            float ox = 0, oy = 0, dir = 0;
+            if (shot && (e.flags & Arc)) {
+                // Circle shape with an arc (SpawnBlood): from the centre outwards, at an angle in [angle, angle + arc].
+                dir = (shot->angle + pick(0.f, shot->arc)) * .017453293f;
+                const float r = f[20] * std::sqrt(unit()); ox = r * std::cos(dir); oy = r * std::sin(dir);
+            } else {
+                if (e.shape == 5) { ox = pick(-f[22], f[22]); oy = pick(-f[23], f[23]); }
+                else { const float a = pick(0.f, 6.2831853f), r = f[20] * std::sqrt(unit()); ox = r * std::cos(a); oy = r * std::sin(a); }
+                dir = pick(0.f, 6.2831853f);
+            }
+            const float speed = shot ? pick(shot->lo, shot->hi) : pick(f[4], f[5]);
+            p.x = (shot ? shot->x : e.x + f[24]) + ox; p.y = (shot ? shot->y : e.y + f[25]) + oy;
             p.vx = speed * std::cos(dir); p.vy = speed * std::sin(dir);
             p.age = 0; p.life = pick(f[2], f[3]); p.size = pick(f[6], f[7]); p.angle = pick(f[8], f[9]);
             p.spin = (e.flags & RotLife) ? pick(f[36], f[37]) : 0.f;
             const float t = unit();
             auto ch = [&](int c) { return std::uint8_t(std::fmin(255.f, std::fmax(0.f, (f[12 + c] + (f[16 + c] - f[12 + c]) * t) * 255.f))); };
             p.r = ch(0); p.g = ch(1); p.b = ch(2); p.a = ch(3);
+            if (shot && shot->tint) { p.r = shot->r; p.g = shot->g; p.b = shot->b; p.a = shot->a; }
+            p.row = 0;
+            if (e.flags & Sheet) { const float rows = f[48] > 1 ? f[48] : 1.f; p.row = std::uint8_t(std::fmin(rows - 1, std::floor(unit() * rows))); }
+            if (f[51] > 0) p.size *= f[51];
             p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = 1; ++live_;
             return;
         }

@@ -619,6 +619,10 @@ void appendActor(DrawList& list,const hk3ds::AnimationBank& bank,const hk3ds::An
     const float y=screenHeight*.5f-(pose.position.y-camera.y)*ppu;
     const auto layout=hk3ds::spriteLayout(*s,x,y,ppu,pose.scale.x,pose.scale.y);
     Quad q;uv(q,*s);q.page+=firstPage;
+    if(pose.sub[0]!=0||pose.sub[1]!=0||pose.sub[2]!=1||pose.sub[3]!=1){
+        const float u0=q.u0,v0=q.v0,du=q.u1-q.u0,dv=q.v1-q.v0;
+        q.u0=u0+du*pose.sub[0];q.u1=u0+du*pose.sub[2];q.v0=v0+dv*pose.sub[1];q.v1=v0+dv*pose.sub[3];
+    }
     if(pose.scale.x<0)std::swap(q.u0,q.u1);
     if(pose.scale.y<0)std::swap(q.v0,q.v1);
     const float right=layout.x+std::fabs(layout.scaleX)*s->width,bottom=layout.y+std::fabs(layout.scaleY)*s->height;
