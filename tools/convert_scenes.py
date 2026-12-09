@@ -487,6 +487,11 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
               + ', '.join(list(_audit['stubbed'])[:20])+'; '
               f"unsupported action types {len(_audit['unsupported'])}: "
               + ', '.join(list(_audit['unsupported'])[:20]),flush=True)
+    else:
+        # A room taken off room FSMs (Town 2026-12-09) must not keep tables from an earlier conversion: the game runs
+        # its native objects only when room-fsms.bin is absent.
+        for _n in ('room-fsms.bin','room-objects.bin','room-spawns.bin','room-health.bin','room-fsm-audit.json'):
+            (target/_n).unlink(missing_ok=True)
 
     remasks=observe_scene_remasks(source/'visuals')
     stag=stag_config(source,scene)
