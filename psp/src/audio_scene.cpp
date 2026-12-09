@@ -425,8 +425,10 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
 // hero/decor/plant/enemy observations once per presented committed game frame.
 void AudioScene::update(const TutorialSession& game,unsigned frame){
     // test-mode.cfg music_cue (diagnostic builds only): the cue through the FSM path, without its FSM trigger.
+#ifdef __PSP__  // test_mode.hpp is PSP-only; the host replay build has no test-mode.cfg
     if(states_&&hkpsp::testMusicCueAsset[0]&&frame==hkpsp::testMusicCueFrame)
         musicCue({hkpsp::testMusicCueAsset,hkpsp::testMusicCuePath},0,0);
+#endif
     capture(game,frame);
     surface_=sceneEnvironment(game.sceneName());
     hero(game.simulation.hero,frame,game.forcedFootstep);
