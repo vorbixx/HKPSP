@@ -410,6 +410,7 @@ private:
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
         Box heroBox() override;
+        bool loadLevel(const char* scene,bool additive) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
         float clipFrameSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;

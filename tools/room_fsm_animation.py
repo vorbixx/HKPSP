@@ -91,6 +91,36 @@ def artwork(mapping, source, read):
         profile.append(dict(owner=identity(animator['owner']), authored=row['sprite'], clips=kept,
                             default=kept.index(default) if default else 0xffffffff,
                             play=int(animator['play_automatically']), skipped=skipped))
+    # Sprites the FSMs set by name (Tk2dSpriteSetId, tools/supplement_fsm_sprites.py): one-frame clips '#<name>' of the
+    # object's own collection, which include/room_fsms.hpp plays when the action picks that sprite.
+    for owner_key, names in supplement.get('fsm_sprites', {}).items():
+        row = inventory.get(owner_key)
+        if row is None or not row.get('sprite'):
+            skipped.append((owner_key, 'sprite set: no baked renderer')); continue
+        match = re.fullmatch(r'(.*)-sprite-(\d+)\.json', row['sprite'])
+        require(match is not None, 'Invalid tk2d room sprite: ' + row['sprite'])
+        collection_key, initial_id = match[1] + '.json', int(match[2])
+        definitions = read(collection_key)['m_Structure']['spriteDefinitions']
+        material = definitions[initial_id]['materialId']
+        by_name = {d.get('name'): i for i, d in enumerate(definitions)}
+        clips = []
+        for name in names:
+            sid = by_name.get(name)
+            d = definitions[sid] if sid is not None else None
+            if d is None or d['complexGeometry'] or len(d['positions']) != 4 or len(d['uvs']) != 4 or                     d['materialId'] != material or len(name) > 30:
+                skipped.append((owner_key, 'sprite set: ' + name)); continue
+            definition = copy.deepcopy(d); definition['materialId'] = 0
+            key = match[1] + '-sprite-' + str(sid) + '.json'
+            art[key] = (source / mapping['sprites'][row['sprite']], dict(_tk2d_definition=definition, m_PixelsToUnits=1))
+            clips.append(dict(name='#' + name, fps=1.0, wrap=6, loop_start=0, frames=[key], index=len(clips)))
+        if not clips:
+            continue
+        entry = next((e for e in profile if e['owner'] == identity(owner_key)), None)
+        if entry:
+            entry['clips'] += clips
+        else:
+            profile.append(dict(owner=identity(owner_key), authored=row['sprite'], clips=clips, default=0xffffffff,
+                                play=0, skipped=skipped))
     return profile, art
 
 

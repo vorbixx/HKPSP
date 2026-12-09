@@ -44,6 +44,8 @@ struct TutorialSave
     UumuuProgress uumuuProgress{};
     SceneBoolSave sceneBools{};
     std::uint32_t playTicks=0;
+    // PlayerData.dreamReturnScene: the room the current dream returns to; empty outside a dream (v15, v14 loads empty).
+    char dreamReturnScene[32]{};
     bool load(const char* path);
     bool load(const char* path,SaveStorage& storage);
     // Stateless: reads the file to find the slot to overwrite.

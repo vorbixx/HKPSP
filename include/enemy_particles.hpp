@@ -59,12 +59,12 @@ public:
         reset();
         return 4 + rec * std::size_t(count);
     }
-    void clear() { emitters_.clear(); particles_.clear(); pending_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
+    void clear() { emitters_.clear(); particles_.clear(); pending_.clear(); subs_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
     bool empty() const { return emitters_.empty(); }
     // Room entry: playOnAwake emitters start, the rest wait for PlayParticleEmitter.
     void reset() {
         for (auto& p : particles_) p.alive = 0;
-        free_ = 0; live_ = 0;
+        free_ = 0; live_ = 0; subs_.clear();
         for (auto& e : emitters_) { e.playing = (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0; e.time = e.carry = 0; e.rate = e.f[1]; }
     }
     Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (e.owner == owner) return &e; return nullptr; }
@@ -109,6 +109,15 @@ public:
             }
             e.time += dt;
             if (e.duration > 0 && e.time >= e.duration) { if (e.flags & Looping) e.time -= e.duration; else e.playing = false; }
+        }
+        // Collision sub-emitter instances (the splash): each plays its own duration at its rateOverTime from the hit
+        // point, after the burst it fired on birth. Only Kill / Sub emitters create them (the SpawnBlood records).
+        for (std::size_t i = 0; i < subs_.size();) {
+            auto& s = subs_[i]; Emitter& se = emitters_[s.emitter];
+            s.carry += se.f[1] * dt;
+            while (s.carry >= 1) { s.carry -= 1; spawn(se, &s.shot); }
+            s.time += dt;
+            if (s.time >= se.duration) { s = subs_.back(); subs_.pop_back(); } else ++i;
         }
         constexpr float gravity = -9.81f;
         // Only live particles are stepped; the walk stops once all of them are seen (an idle pool costs nothing).
@@ -157,7 +166,10 @@ public:
             p.angle += spin * dt;
         }
         // Collision sub-emitters (splash, its first burst), spawned after the walk so this step is not disturbed.
-        for (const auto& q : pending_) { Emitter& se = emitters_[q.emitter]; const int n = int(se.f[43]); for (int i = 0; i < n; ++i) spawn(se, &q.shot); }
+        for (const auto& q : pending_) {
+            Emitter& se = emitters_[q.emitter]; const int n = int(se.f[43]); for (int i = 0; i < n; ++i) spawn(se, &q.shot);
+            if (se.f[1] > 0 && se.duration > 0 && subs_.size() < 64) subs_.push_back({q.emitter, q.shot, 0.f, 0.f});
+        }
         pending_.clear();
     }
     // Colour and size of a live particle now (over-lifetime curves times the start values).
@@ -182,6 +194,8 @@ private:
     std::vector<Particle> particles_;
     struct Pending { unsigned emitter; Shot shot; };
     std::vector<Pending> pending_;
+    struct SubInstance { unsigned emitter; Shot shot; float time, carry; };
+    std::vector<SubInstance> subs_;  // live collision sub-emitter instances (rate over their duration)
     std::size_t free_ = 0, live_ = 0;
     std::uint32_t seed_ = 1;
     float unit() { seed_ = seed_ * 1664525u + 1013904223u; return float(seed_ >> 8) / 16777216.f; }

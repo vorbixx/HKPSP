@@ -66,6 +66,9 @@ struct RoomFsmGame {
     // BeginSceneTransition from an FSM on `owner` (Door Control / Change Scene): load `scene` at `gate`.
     virtual void sceneTransition(std::uint32_t /*owner*/, const char* /*scene*/, const char* /*gate*/, float /*entryDelay*/) {}
     virtual const char* sceneName() { return ""; }
+    // LoadLevel: SceneManager.LoadScene(scene) after Application.CanStreamedLevelBeLoaded. false: the level cannot be
+    // loaded (not in the data, or additive, which the port has no second scene for); the FSM then sends failedEvent.
+    virtual bool loadLevel(const char* /*scene*/, bool /*additive*/) { return false; }
     // EventRegister events (SendEventToRegister), e.g. HIDE INTERACT REMINDER.
     virtual void eventRegister(const char* /*event*/) {}
     virtual void heroControl(bool /*enabled*/) {}
@@ -2545,9 +2548,14 @@ private:
             return false;
         }
         // Presentation only (decompiled): SetAudioClip (AudioSource.clip), ApplyMusicCue (AudioManager), GlowResponseEnd
-        // (GlowResponse.FadeEnd), PreSpawnCorpse (EnemyDeathEffects.PreInstantiate).
-        if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "ApplyMusicCue") || !std::strcmp(type, "GlowResponseEnd") ||
-            !std::strcmp(type, "PreSpawnCorpse")) return true;
+        // (GlowResponse.FadeEnd).
+        if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "ApplyMusicCue") || !std::strcmp(type, "GlowResponseEnd"))
+            return true;
+        // PreSpawnCorpse (decompiled): EnemyDeathEffects.PreInstantiate() on the target, then Finish. It instantiates the
+        // inactive corpse and journal message and creates the personal startup pools ahead of time; EnemyDeathEffects.
+        // OnAwake already pre-instantiates the corpse, so death shows the same corpse either way. Only load timing
+        // changes, which the PSP's preloaded room banks do not have. [no-op port]
+        if (!std::strcmp(type, "PreSpawnCorpse")) return true;
         // CameraRepositionToHero (decompiled): CameraController.PositionToHero(false), the camera snaps onto the hero
         // (Dream_Guardian_* Control Start Fade, behind the fade). The game moves its camera (cameraToHero).
         if (!std::strcmp(type, "CameraRepositionToHero")) { game_->cameraToHero(); return true; }
@@ -3344,6 +3352,18 @@ private:
         // tk2d.
         // Tk2dPlayAnimationV2 (Hollow Knight): Play(clip) like Tk2dPlayAnimation, except that with doNotResetCurrentClip
         // the clip already playing keeps running instead of restarting (Fungus3_39 Moss Knight Fat, 2026-12-07).
+        // Tk2dSpriteSetId (decompiled): SetSprite(collection, ORSpriteName) when the name is not empty, else
+        // SetSprite(collection, spriteID) when it differs from the current id; then Finish. A null collection keeps the
+        // sprite's own. The chosen sprite reaches the draw as a one-frame clip "#<name>" ("#<id>" for an id) of the
+        // object's room-fsm-anims entry (tools/room_fsm_animation.py sprite_frames), so the baked draw swaps to it.
+        if (!std::strcmp(type, "Tk2dSpriteSetId")) {
+            if (auto* o = find(obj("gameObject"))) {
+                const char* name = f.text(p.get("ORSpriteName"));
+                std::string key = name && *name ? std::string("#") + name : "#" + std::to_string(f.integer(p.get("spriteID")));
+                if (name && *name ? true : o->clip != key) { o->clip = key; o->clipFrame = 0; ++o->clipPlays; }
+            }
+            return true;
+        }
         if (!std::strcmp(type, "Tk2dPlayAnimation") || !std::strcmp(type, "Tk2dPlayAnimationWithEvents") ||
             !std::strcmp(type, "Tk2dPlayAnimationV2")) {
             const auto go = obj("gameObject"); const char* clip = f.text(p.get("clipName"));
@@ -3766,6 +3786,17 @@ private:
             return true;
         }
         if (!std::strcmp(type, "CreateUIMsgGetItem")) { g.itemMessage(f.owner()); return true; }
+        // LoadLevel (decompiled): failedEvent and Finish when the level cannot be streamed; otherwise LoadScene (Single
+        // or Additive; async waits on the operation and sends loadedEvent when done), then loadedEvent and Finish.
+        // dontDestroyOnLoad keeps the owner's root across the load: the port rebuilds the room, so it is not kept [A].
+        // Its only users, the stag stations' Stag Control (Cinematic_Stag_travel), are disabled for the native ride.
+        if (!std::strcmp(type, "LoadLevel")) {
+            const char* level = f.text(p.get("levelName"));
+            const bool ok = level && *level && g.loadLevel(level, p.get("additive").boolean());
+            const int id = f.eventId(p.get(ok ? "loadedEvent" : "failedEvent"));
+            if (id < 0) return true;
+            defer(s, id, 0, true); return false;
+        }
         // A landing on the ground (collideTag "TileMap" or Terrain layer 8: Knight Cutscene Animator) arrives on
         // the next frame. Other collisions are with enemies the room host does not simulate (Cave Spikes,
         // EnemyDetector): sending them every frame looped those FSMs each frame (PPSSPP temple timing 2026-11-30).
@@ -3908,8 +3939,6 @@ private:
             !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioStop") || !std::strcmp(type, "AudioPlaySimple") ||
             !std::strcmp(type, "SetAudioPitch") ||
             // Colours, text meshes, audio variants, rumble and jitter: drawn or heard, never read back by logic.
-            // Tk2dSpriteSetId (the drawn sprite): decompiled, drawn only.
-            !std::strcmp(type, "Tk2dSpriteSetId") ||
             
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "SetAudioVolume") ||
             !std::strcmp(type, "FadeAudio") ||

@@ -1458,8 +1458,9 @@ void TutorialSession::presentPlants()
 TutorialSave TutorialSession::saved() const
 {
     SimulationScope timing(PerformanceSection::SimSnapshot);
-    if(sceneActive_){auto s=sceneSave_;s.enemyDeaths=enemyLife.snapshot();s.playerData=playerData_;s.cartography=cartographer.progress;s.watcherProgress=watcherProgress;s.uumuuProgress=uumuuProgress;s.geo=geo;s.charms=charmInventory;s.resting=resting.saved;s.collectibles=collectibles.saved();s.conditional=conditionalEvents.saved();s.shadePresent=shadePresent_;s.shadeGeo=shadeGeo_;s.shadeX=shadeSpawn_.x;s.shadeY=shadeSpawn_.y;s.shadeHealth=shadeHealth_;s.flags=(s.flags&~TutorialSave::abilityFlags)|abilityFlags_|bossFlags_|greenpath.savedFlags();if(s.playerData.get("openedCityGate"))s.flags&=~TutorialSave::cityCrestFlag;return s;}
+    if(sceneActive_){auto s=sceneSave_;std::memcpy(s.dreamReturnScene,dreamReturnScene_,32);s.enemyDeaths=enemyLife.snapshot();s.playerData=playerData_;s.cartography=cartographer.progress;s.watcherProgress=watcherProgress;s.uumuuProgress=uumuuProgress;s.geo=geo;s.charms=charmInventory;s.resting=resting.saved;s.collectibles=collectibles.saved();s.conditional=conditionalEvents.saved();s.shadePresent=shadePresent_;s.shadeGeo=shadeGeo_;s.shadeX=shadeSpawn_.x;s.shadeY=shadeSpawn_.y;s.shadeHealth=shadeHealth_;s.flags=(s.flags&~TutorialSave::abilityFlags)|abilityFlags_|bossFlags_|greenpath.savedFlags();if(s.playerData.get("openedCityGate"))s.flags&=~TutorialSave::cityCrestFlag;return s;}
     TutorialSave save{flow.progress.broken,(floorBroken?1u:0u)|(flow.progress.collapsed?2u:0u)|(greatDoor.activated()?4u:0u)|furyChest.flags()|prompts.savedFlags()|credits.savedFlags()|(areaTitle.visitedCrossroads()?AreaTitle::visitedCrossroadsFlag:0u)|secretFlags|bossFlags_,geo,crawlerJournalKills,buzzerJournalKills,shadePresent_?1u:0u,shadeGeo_,shadeSpawn_.x,shadeSpawn_.y,shadeHealth_,conditionalEvents.saved()};
+    std::memcpy(save.dreamReturnScene,dreamReturnScene_,32);
     save.enemyDeaths=enemyLife.snapshot();save.sceneBools=sceneSave_.sceneBools;save.playerData=playerData_;save.cartography=cartographer.progress;save.watcherProgress=watcherProgress;save.uumuuProgress=uumuuProgress;save.charms=charmInventory;save.collectibles=collectibles.saved();save.flags|=abilityFlags_;std::memcpy(save.gate,sceneSave_.gate,32);save.resting=resting.saved;if(save.playerData.get("openedCityGate"))save.flags&=~TutorialSave::cityCrestFlag;return save;
 }
 void TutorialSession::requestRestTransition(const char* scene,const char* entry){
@@ -2221,6 +2222,16 @@ void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
 {
     auto& ui=s->worldQuestDialogue;
     if(!up&&ui.visible()&&ui.phase()!=WorldQuestDialogue::Phase::Closing)ui.close();
+}
+// LoadLevel: a single-scene load of a room the data holds (map-zones.bin) goes through the same transition as
+// GameManager.ChangeToScene, entering at door1 (LoadScene names no gate). Additive loads and rooms the port lacks
+// (Cinematic_Stag_travel) cannot be loaded. A transition already running keeps going; the load is accepted.
+bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
+    if(additive||!scene||!*scene||!s->mapZoneName(scene))return false;
+    if(s->flow.phase==RoomPhase::Transition)return true;
+    s->requestRestTransition(scene,"door1");
+    s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
+    return true;
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
@@ -3498,6 +3509,7 @@ bool TutorialSession::restore(const TutorialSave& save)
     sceneSave_.sceneBools=save.sceneBools;
     if(!enemyLife.bindPersistent(sceneSave_.sceneBools))return false;
     playerData_=save.playerData;
+    std::memcpy(dreamReturnScene_,save.dreamReturnScene,32);dreamReturnScene_[31]=0;
     cartographer.progress=save.cartography;
     resting.saved=save.resting;watcherProgress=save.watcherProgress;uumuuProgress=save.uumuuProgress;
     if(!std::strcmp(save.scene,"Tutorial_01"))rememberTutorialGate(save.gate);
@@ -3843,7 +3855,9 @@ ArrowPromptRequest TutorialSession::gameplayPrompt() const
     if(resting.tollPrompt||(worldQuestDialogue.prompt&&(!std::strcmp(worldQuestDialogue.promptLabel,"Inspect")||!std::strcmp(worldQuestDialogue.promptLabel,"INSPECT"))))return {"INSPECT",at};
     if(resting.talkPrompt)return {"LISTEN",at};
     if(conditionalEvents.listenPrompt||worldQuestDialogue.prompt)return {"LISTEN",at};
-    if(cartographer.prompt)return {"LISTEN",{36.31f,37.9078f},true};
+    // Cornifer's card (Crossroads_33 level64 Cornifer Card npc_control 'Prompt Name' = Inspect) once he has left;
+    // Cornifer himself is Listen (user issue #11: the card still said Listen).
+    if(cartographer.prompt)return {cartographer.card&&!cartographer.present?"INSPECT":"LISTEN",{36.31f,37.9078f},true};
     if(abilityPickup.near)return {abilityPickup.kind==AbilityPickup::Kind::Spirit?"LISTEN":"INSPECT",at};
     return {};
 }

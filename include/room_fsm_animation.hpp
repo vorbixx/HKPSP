@@ -26,6 +26,8 @@ public:
         // Authored draw transform and the object's position/scale it was baked at: SetScale/FlipScale (facing)
         // and SetPosition move the baked draw like Unity moves the live object.
         std::array<float, 6> base{}; float x0 = 0, y0 = 0, applied = 1, appliedY = 1, ax = 0, ay = 0;
+        // Rotation the object had when baked (r0) and last applied (ar): physics debris turns (Colosseum rocks).
+        float r0 = 0, ar = 0;
     };
     void clear() { entries_.clear(); clips_.clear(); frames_.clear(); bound_ = false; }
     bool empty() const { return entries_.empty(); }
@@ -124,11 +126,16 @@ public:
                 const float tsy = std::isfinite(o->scaleY) && o->scaleY != 0 ? o->scaleY : 1.f;
                 const float s = tsx * o->spriteScaleX, sy = tsy * o->spriteScaleY;
                 const float dx = o->x - e.x0, dy = o->y - e.y0;
-                if (s != e.applied || sy != e.appliedY || dx != e.ax || dy != e.ay) {
+                const float dr = std::isfinite(o->angle) ? o->angle - e.r0 : 0.f;
+                if (s != e.applied || sy != e.appliedY || dx != e.ax || dy != e.ay || dr != e.ar) {
                     auto& v = draw.values; const auto& b = e.base;
-                    v[0] = b[0] * s; v[1] = b[1] * s; v[2] = e.x0 + s * (b[2] - e.x0) + dx;
-                    v[3] = b[3] * sy; v[4] = b[4] * sy; v[5] = e.y0 + sy * (b[5] - e.y0) + dy;
-                    e.applied = s; e.appliedY = sy; e.ax = dx; e.ay = dy; moved = true;
+                    // Scale about the baked pivot, then turn by the change of the object's angle about it, then move.
+                    const float l0 = b[0] * s, l1 = b[1] * s, l3 = b[3] * sy, l4 = b[4] * sy;
+                    const float px = s * (b[2] - e.x0), py = sy * (b[5] - e.y0);
+                    const float c = std::cos(dr * .0174532925f), n = std::sin(dr * .0174532925f);
+                    v[0] = c * l0 - n * l3; v[1] = c * l1 - n * l4; v[2] = e.x0 + c * px - n * py + dx;
+                    v[3] = n * l0 + c * l3; v[4] = n * l1 + c * l4; v[5] = e.y0 + n * px + c * py + dy;
+                    e.applied = s; e.appliedY = sy; e.ax = dx; e.ay = dy; e.ar = dr; moved = true;
                 }
             }
             if ((draw.sprite != sprite || moved) && sprite < room_->atlas.sprites.size()) {
@@ -166,6 +173,7 @@ private:
             for (int k = 0; k < 6; ++k) e.base[std::size_t(k)] = v[std::size_t(k)];
             const auto* o = fsms.object(e.owner);
             e.x0 = o ? o->initialX : v[2]; e.y0 = o ? o->initialY : v[5]; e.applied = 1; e.ax = e.ay = 0;
+            e.r0 = o && std::isfinite(o->angle) ? o->angle : 0.f; e.ar = 0;
         }
         bound_ = true;
     }
