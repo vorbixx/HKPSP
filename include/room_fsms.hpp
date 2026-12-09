@@ -94,6 +94,8 @@ struct RoomFsmGame {
     virtual void setPlayerBool(const char* name, bool value) { setPlayerInt(name, value ? 1 : 0); }
     // DialogueBox.StartConversation(key, sheet); the game calls RoomFsms::conversationFinished when the player ends it.
     virtual void conversation(const char* /*sheet*/, const char* /*key*/) {}
+    // The same on the yes/no box (DialogueTextYN): the game calls RoomFsms::conversationAnswer with the choice.
+    virtual void conversationYN(const char* sheet, const char* key) { conversation(sheet, key); }
     virtual void dialogueBox(bool /*up*/) {}
     // TextMeshPro.alignment of the dialogue text (SetTextMeshProAlignment on DialogueText): centred or left lines.
     virtual void dialogueCentred(bool /*centred*/) {}
@@ -844,6 +846,8 @@ public:
     }
     // The conversation the FSM started has ended (DialogueManager CONVO_FINISH).
     void conversationFinished() { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send("CONVO_FINISH"); }
+    // The yes/no box sends YES or NO to its Requester, the FSM that started the conversation (Dialogue Page Control).
+    void conversationAnswer(bool yes) { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send(yes ? "YES" : "NO"); }
     void itemMessageFinished() { broadcast("GET ITEM MSG END"); }
     // Objects the game runs natively (enemies): their FSMs stay off so the two never fight over the same object.
     // FSMs on the object's children stay off too (each Roller's Bouncer followed it every frame).
@@ -3705,7 +3709,12 @@ private:
                 const char* key = args.at(0).get("s").string(); const char* sheet = args.at(1).get("s").string();
                 if (!key) key = f.text(args.at(0));
                 if (!sheet) sheet = f.text(args.at(1));
-                convo_ = &s; g.conversation(sheet ? sheet : "", key ? key : ""); return true;
+                const auto target = p.get("gameObject");
+                const char* var = target.valid() ? target.get("var").string() : nullptr;
+                convo_ = &s;
+                if (var && !std::strcmp(var, "DialogueTextYN")) g.conversationYN(sheet ? sheet : "", key ? key : "");
+                else g.conversation(sheet ? sheet : "", key ? key : "");
+                return true;
             }
             if (g.call(behaviour, method, f, p)) return true;
             if (!std::strcmp(method, "CanTalk") || !std::strcmp(method, "CanInput") || !std::strcmp(method, "CanInspect")) { f.storeInt(p.get("storeResult"), 1); return true; }
@@ -3784,6 +3793,9 @@ private:
         if (!std::strcmp(type, "TransitionToAudioSnapshot")) {
             const auto sp = p.get("snapshot");
             const auto ref = sp.get("var").valid() ? f.varDefault(sp) : sp;
+            // A None snapshot (an unset Door Control Atmos / Music / Enviro Snapshot) only finishes: OnEnter transitions
+            // when snapshot.Value is an AudioMixerSnapshot, else nothing.
+            if (!ref.valid() || !ref.get("go").valid()) return true;
             if (!fsmSnapshot(audioClip(ref), f.num(p.get("transitionTime")))) ++audioMisses_;
             return true;
         }

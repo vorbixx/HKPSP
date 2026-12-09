@@ -114,6 +114,11 @@
   "entry": "GET_WALLJUMP_2",
   "sheet": "Prompts"
  },
+ "Prompts/NO": {
+  "edits": [],
+  "entry": "NO",
+  "sheet": "Prompts"
+ },
  "Prompts/PROMPT_FOCUS_EXPLAINER1A": {
   "edits": [],
   "entry": "PROMPT_FOCUS_EXPLAINER1A",
@@ -187,6 +192,11 @@
    ]
   ],
   "entry": "TOLLBOOTH_STAG",
+  "sheet": "Prompts"
+ },
+ "Prompts/YES": {
+  "edits": [],
+  "entry": "YES",
   "sheet": "Prompts"
  },
  "Shaman/SHAMAN_FIREBALL2": {

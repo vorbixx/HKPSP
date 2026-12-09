@@ -1,5 +1,6 @@
 #include "waterways_pump.hpp"
 #include "tutorial.hpp"
+#include "text_pack.hpp"
 #include "world_stag_unlock.hpp"
 #include "npc_shaman.hpp"
 #include "graphics_profile.hpp"
@@ -2209,6 +2210,13 @@ void TutorialSession::RoomFsmBridge::conversation(const char* sheet,const char* 
     std::snprintf(pending,sizeof(pending),"@%s/%s",sheet,key);std::snprintf(last,sizeof(last),"%s",pending);
     if(!s->worldQuestDialogue.opened())s->worldQuestDialogue.open();
 }
+void TutorialSession::RoomFsmBridge::conversationYN(const char* sheet,const char* key)
+{
+    conversation(sheet,key);yn=true;ynDirection=0;ynRepeat=0;
+    auto& ui=s->worldQuestDialogue;ui.choiceYes=true;ui.choiceVisible=false;
+    std::snprintf(ui.yesLabel,sizeof(ui.yesLabel),"%s",text::resolve("@Prompts/YES"));
+    std::snprintf(ui.noLabel,sizeof(ui.noLabel),"%s",text::resolve("@Prompts/NO"));
+}
 void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
 {
     auto& ui=s->worldQuestDialogue;
@@ -2862,7 +2870,21 @@ void TutorialSession::updateRoomFsms(float seconds)
     }
     if(b.pending[0]&&ui.opened()){ui.read(b.pending);b.pending[0]=0;}
     // The player ends a conversation on its last page: DialogueManager CONVO_FINISH.
-    if(ui.phase()==WorldQuestDialogue::Phase::Reading&&(h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash))&&
+    // A yes/no box: once its page is read the choice shows; left / right pick, confirm answers YES or NO (the
+    // City Crest gate's choice handling).
+    if(b.yn&&ui.phase()==WorldQuestDialogue::Phase::Reading){
+        const unsigned confirm=h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash);
+        if(!ui.pageComplete()){if(confirm)ui.proceed();}
+        else{
+            ui.choiceVisible=true;
+            const int direction=h.input.x<-.5f?-1:h.input.x>.5f?1:0;
+            b.ynRepeat=std::max(0.f,b.ynRepeat-seconds);
+            if(direction&&(direction!=b.ynDirection||b.ynRepeat<=0)){ui.choiceYes=direction<0;b.ynRepeat=direction!=b.ynDirection?.25f:.15f;}
+            b.ynDirection=direction;
+            if(confirm){const bool yes=ui.choiceYes;ui.choiceVisible=false;ui.close();b.yn=false;roomFsms.conversationAnswer(yes);}
+        }
+    }
+    else if(ui.phase()==WorldQuestDialogue::Phase::Reading&&(h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash))&&
        ui.proceed()){ui.close();roomFsms.conversationFinished();}
     if(!b.battleDone&&roomBattleDone()){
         b.battleDone=true;roomBattleWon();

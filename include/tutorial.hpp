@@ -403,6 +403,7 @@ private:
         TutorialSession* s=nullptr;
         float vx=0;
         bool control=true,held=false,upHeld=false,leftHeld=false,rightHeld=false,battleDone=false,item=false;
+        bool yn=false;int ynDirection=0;float ynRepeat=0;  // room FSM yes/no box open (DialogueTextYN)
         // Native Mawlek -> Crossroads_09 Battle Control: START sent, BATTLE END sent.
         bool mawlekStart=false,mawlekEnd=false;
         const char* clip=nullptr;
@@ -434,6 +435,7 @@ private:
         const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void conversation(const char* sheet,const char* key) override;
+        void conversationYN(const char* sheet,const char* key) override;
         void dialogueCentred(bool centred) override {s->dialogueCentred=centred;}
         void dialogueBox(bool up) override;
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
