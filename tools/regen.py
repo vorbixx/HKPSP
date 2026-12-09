@@ -152,6 +152,12 @@ def _save_import_cache():
         pass
 
 
+# Data files a local module reads at import time: a rule importing the module reads them too.
+# 2026-12-09: room_fsm_scenes.py reads room_fsm_auto.json (337 promoted rooms); a clean build failed the
+# access audit on every room FSM scene rule.
+MODULE_DATA = {'tools/room_fsm_scenes.py': ('tools/room_fsm_auto.json',)}
+
+
 def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
     """Include transitive local imports, including imports inside functions."""
     found = set()
@@ -169,6 +175,9 @@ def local_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
             if candidate.is_file():
                 pending.append(candidate.relative_to(root).as_posix())
     _save_import_cache()
+    for module, data in MODULE_DATA.items():
+        if module in found:
+            found.update(data)
     return found
 
 
