@@ -15,12 +15,12 @@ void appendAbility(DrawList& list,const hk3ds::AbilityPickup& pickup,
 // ids to its clips 'tex<i>') and its name, in the Relic Get Msg frame. Loaded on the first message of a room.
 struct ItemIconArt {
     AnimationAtlas atlas;
-    std::vector<std::uint32_t> ids;
+    std::vector<std::uint32_t> ids,charms;  // icon i path id; charm id-1 -> path id (item-icons-charms.idx)
     bool tried=false,ready=false;
-    void clear(){atlas=AnimationAtlas{};ids.clear();tried=ready=false;}
+    void clear(){atlas=AnimationAtlas{};ids.clear();charms.clear();tried=ready=false;}
     void load(Platform&,std::vector<Texture>&,AnimationPages&);
 };
 void appendItemMsg(DrawList&,const hk3ds::RoomFsms&,const ItemIconArt&,const hk3ds::AnimationBank& art,unsigned page,
-                   const HudArt& text);
+                   const HudArt& text,const hk3ds::AnimationBank* inventory=nullptr,unsigned inventoryPage=0);
 void appendAbilityFlash(DrawList&,const hk3ds::AbilityPickup&,const hk3ds::AnimationBank&,unsigned page,hk3ds::Vec2 camera);
 }

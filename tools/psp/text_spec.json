@@ -546,9 +546,94 @@
   "entry": "CHARM_DESC_3",
   "sheet": "UI"
  },
+ "UI/CHARM_NAME_1": {
+  "edits": [],
+  "entry": "CHARM_NAME_1",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_10": {
+  "edits": [],
+  "entry": "CHARM_NAME_10",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_11": {
+  "edits": [],
+  "entry": "CHARM_NAME_11",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_12": {
+  "edits": [],
+  "entry": "CHARM_NAME_12",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_13": {
+  "edits": [],
+  "entry": "CHARM_NAME_13",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_14": {
+  "edits": [],
+  "entry": "CHARM_NAME_14",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_15": {
+  "edits": [],
+  "entry": "CHARM_NAME_15",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_16": {
+  "edits": [],
+  "entry": "CHARM_NAME_16",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_17": {
+  "edits": [],
+  "entry": "CHARM_NAME_17",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_18": {
+  "edits": [],
+  "entry": "CHARM_NAME_18",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_19": {
+  "edits": [],
+  "entry": "CHARM_NAME_19",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_2": {
+  "edits": [],
+  "entry": "CHARM_NAME_2",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_20": {
+  "edits": [],
+  "entry": "CHARM_NAME_20",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_21": {
+  "edits": [],
+  "entry": "CHARM_NAME_21",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_22": {
+  "edits": [],
+  "entry": "CHARM_NAME_22",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_23": {
+  "edits": [],
+  "entry": "CHARM_NAME_23",
+  "sheet": "UI"
+ },
  "UI/CHARM_NAME_23_G": {
   "edits": [],
   "entry": "CHARM_NAME_23_G",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_24": {
+  "edits": [],
+  "entry": "CHARM_NAME_24",
   "sheet": "UI"
  },
  "UI/CHARM_NAME_24_G": {
@@ -556,9 +641,119 @@
   "entry": "CHARM_NAME_24_G",
   "sheet": "UI"
  },
+ "UI/CHARM_NAME_25": {
+  "edits": [],
+  "entry": "CHARM_NAME_25",
+  "sheet": "UI"
+ },
  "UI/CHARM_NAME_25_G": {
   "edits": [],
   "entry": "CHARM_NAME_25_G",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_26": {
+  "edits": [],
+  "entry": "CHARM_NAME_26",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_27": {
+  "edits": [],
+  "entry": "CHARM_NAME_27",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_28": {
+  "edits": [],
+  "entry": "CHARM_NAME_28",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_29": {
+  "edits": [],
+  "entry": "CHARM_NAME_29",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_3": {
+  "edits": [],
+  "entry": "CHARM_NAME_3",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_30": {
+  "edits": [],
+  "entry": "CHARM_NAME_30",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_31": {
+  "edits": [],
+  "entry": "CHARM_NAME_31",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_32": {
+  "edits": [],
+  "entry": "CHARM_NAME_32",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_33": {
+  "edits": [],
+  "entry": "CHARM_NAME_33",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_34": {
+  "edits": [],
+  "entry": "CHARM_NAME_34",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_35": {
+  "edits": [],
+  "entry": "CHARM_NAME_35",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_37": {
+  "edits": [],
+  "entry": "CHARM_NAME_37",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_38": {
+  "edits": [],
+  "entry": "CHARM_NAME_38",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_39": {
+  "edits": [],
+  "entry": "CHARM_NAME_39",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_4": {
+  "edits": [],
+  "entry": "CHARM_NAME_4",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_40": {
+  "edits": [],
+  "entry": "CHARM_NAME_40",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_5": {
+  "edits": [],
+  "entry": "CHARM_NAME_5",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_6": {
+  "edits": [],
+  "entry": "CHARM_NAME_6",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_7": {
+  "edits": [],
+  "entry": "CHARM_NAME_7",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_8": {
+  "edits": [],
+  "entry": "CHARM_NAME_8",
+  "sheet": "UI"
+ },
+ "UI/CHARM_NAME_9": {
+  "edits": [],
+  "entry": "CHARM_NAME_9",
   "sheet": "UI"
  },
  "UI/INV_DESC_NAIL1": {

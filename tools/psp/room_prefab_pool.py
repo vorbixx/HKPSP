@@ -74,7 +74,10 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE):
         if (asset, pid) in twinned or not root.get('PlayMakerFSM') or not root.get('Rigidbody2D'):
             continue
         if asset not in decoded:
-            decoded[asset] = erf.room_fsms(folder, asset, templates)[0]
+            # FileID 0 inside an asset file is that file: name its bare clip / snapshot refs (Room_Ouiji's pooled shade
+            # FSM: Shade mixer snapshots 3856 / 3868), as export_room_fsms does for templates.
+            decoded[asset] = [(g, n, dict(f, states=erf.name_template_clips(f.get('states'), asset)), s)
+                              for g, n, f, s in erf.room_fsms(folder, asset, templates)[0]]
         gos = [_id(n['go']) for n in tree]
         own = [x for x in decoded[asset] if x[0] in gos]
         if not own:

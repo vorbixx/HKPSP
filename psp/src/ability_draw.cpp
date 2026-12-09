@@ -229,9 +229,16 @@ void ItemIconArt::load(Platform& platform,std::vector<Texture>& textures,Animati
     if(!ok){ids.clear();return;}
     atlas=pages.load(platform,textures,"item-icons.bin","item-icons");
     ready=true;
+    if(std::FILE* c=std::fopen(platform.path("item-icons-charms.idx").c_str(),"rb")){
+        char tag[4]{};std::uint32_t k=0;
+        if(std::fread(tag,1,4,c)==4&&!std::memcmp(tag,"HIC1",4)&&std::fread(&k,4,1,c)==1&&k<=64){
+            charms.assign(k,0);if(std::fread(charms.data(),4,k,c)!=k)charms.clear();
+        }
+        std::fclose(c);
+    }
 }
 void appendItemMsg(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt& icons,const hk3ds::AnimationBank& art,
-                   unsigned page,const HudArt& fonts){
+                   unsigned page,const HudArt& fonts,const hk3ds::AnimationBank* inventory,unsigned inventoryPage){
     const auto& m=fsms.itemMsg();
     const float t=float(fsms.itemMsgAge());
     if(!m.serial||t<0||t>=5.25f)return;
@@ -239,7 +246,15 @@ void appendItemMsg(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt&
     const float alpha=t<4.25f?ease(t/.3f):1-ease((t-4.25f)/.2f);
     constexpr Point origin{240-11.91f*abilityPixelsPerUnit,136+6.22f*abilityPixelsPerUnit};
     sprite(list,art,page,"trink_bg",{origin.x+2.82f*abilityPixelsPerUnit,origin.y+.12f*abilityPixelsPerUnit},alpha*.7019608021f);
-    if(icons.ready)for(unsigned i=0;i<icons.ids.size();++i)if(icons.ids[i]==m.icon){
+    // A charm: its original icon from the bank (CharmIconList), else the inventory icon the port has.
+    const std::uint32_t charmIcon=m.charm>0&&unsigned(m.charm)<=icons.charms.size()?icons.charms[unsigned(m.charm)-1]:0;
+    if(m.charm>0&&inventory&&!charmIcon){
+        char clip[16];std::snprintf(clip,sizeof clip,"Charm%d",m.charm);
+        if(inventory->find(clip))
+            sprite(list,*inventory,inventoryPage,clip,{origin.x-.46f*abilityPixelsPerUnit,origin.y+.05f*abilityPixelsPerUnit},alpha,true);
+    }
+    const std::uint32_t want=charmIcon?charmIcon:m.icon;
+    if(icons.ready&&want)for(unsigned i=0;i<icons.ids.size();++i)if(icons.ids[i]==want){
         char clip[16];std::snprintf(clip,sizeof clip,"tex%u",i);
         if(icons.atlas.bank.find(clip))
             sprite(list,icons.atlas.bank,icons.atlas.page,clip,{origin.x-.46f*abilityPixelsPerUnit,origin.y+.05f*abilityPixelsPerUnit},alpha);

@@ -956,7 +956,7 @@ public:
     // The item message a room FSM shows (Shiny Control: CreateObject of the Charm Get Msg prefab, sharedassets6 446,
     // or its tutorial frame 491, then SetSpriteRendererSprite on its Icon and SetTextMeshProText on its Text). The
     // game draws it: icon = resources.assets Sprite path id, text = a language key ("@UI/INV_NAME_...") or text.
-    struct ItemMsg { unsigned serial = 0; std::uint32_t icon = 0; char text[64] = {}; double started = -1; };
+    struct ItemMsg { unsigned serial = 0; std::uint32_t icon = 0; int charm = 0; char text[64] = {}; double started = -1; };
     const ItemMsg& itemMsg() const { return itemMsg_; }
     double itemMsgAge() const { return itemMsg_.started < 0 ? -1 : clock_ - itemMsg_.started; }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
@@ -3555,6 +3555,16 @@ private:
         if (!std::strcmp(type, "ShowPromptMarker")) { prompt_ = f.owner(); return true; }
         if (!std::strcmp(type, "HidePromptMarker")) { if (prompt_ == f.owner()) prompt_ = 0; return true; }
         // Other FSMs' variables.
+        // The charm message (Normal Msg / Tute: SetFsmInt Charm Msg ID on Charm Get Msg): its own FSM shows that charm's
+        // icon (CharmIconList) and CHARM_NAME_<id>; the game draws them from the id.
+        if (!std::strcmp(type, "SetFsmInt") && obj("gameObject") == kItemMsg) {
+            const char* var = f.text(p.get("variableName"));
+            if (var && !std::strcmp(var, "ID")) {
+                itemMsg_.charm = f.integer(p.get("setValue"));
+                std::snprintf(itemMsg_.text, sizeof itemMsg_.text, "@UI/CHARM_NAME_%d", itemMsg_.charm);
+            }
+            return true;
+        }
         if (!std::strcmp(type, "SetFsmBool") || !std::strcmp(type, "SetFsmInt") || !std::strcmp(type, "SetFsmFloat") ||
             !std::strcmp(type, "SetFsmString") || !std::strcmp(type, "SetFsmGameObject")) {
             if (!std::strcmp(type, "SetFsmFloat") && obj("gameObject") == hudBlanker) {

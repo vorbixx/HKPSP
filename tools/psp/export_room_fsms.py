@@ -49,7 +49,9 @@ def name_assets(value, externals):
     return value
 
 
-AUDIO_CLIP_KEYS = ('audioClip', 'oneShotClip', 'audioClips')
+# AudioClips and TransitionToAudioSnapshot's AudioMixerSnapshot: assets, never scene objects (Room_Ouiji's shade
+# FSM template named Shade mixer snapshots 3856 / 3868 by FileID 0 only, so the runtime could not resolve them).
+AUDIO_CLIP_KEYS = ('audioClip', 'oneShotClip', 'audioClips', 'snapshot')
 
 
 def name_template_clips(value, own_asset):
