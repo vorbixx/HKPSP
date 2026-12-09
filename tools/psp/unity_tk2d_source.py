@@ -81,6 +81,8 @@ class UnityExport:
             own = self.client.source / key
             if own.is_file():  # the room export's own file: unchanged, so its anchor hash holds
                 raw = own.read_bytes()
+                # Export writes every fetched file into the output, and extract_room_tk2d reads FSMs from there.
+                write_asset(self.output / key, raw)
             else:
                 f = self.client.assets.file(collection)
                 obj = f.objects.get(int(asset_id))
