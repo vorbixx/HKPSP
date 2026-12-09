@@ -693,13 +693,13 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
             else{h.controlEnabled=false;h.velocity={};h.stopAttack();h.stopJump();}
             break;
         }
-    Rect limits=config_->cameraLimits;unsigned flags=0;
+    Rect limits=config_->cameraLimits;unsigned flags=0;bool locked=false;
     for(std::size_t i=0;i<config_->locks.size();++i)
     {
         const auto& lock=config_->locks[i];
         if(cameraLockEnabled_&&!cameraLockEnabled_(cameraLockContext_,lock.owner))continue;
         if(progress.collapsed&&i==config_->collapseCamera)continue;
-        if(roomOverlap(bounds,lock.trigger)){limits=lock.limits;flags=lock.flags;if(flags&4)break;}
+        if(roomOverlap(bounds,lock.trigger)){limits=lock.limits;flags=lock.flags;locked=true;if(flags&4)break;}
     }
     if(encounterCamera_)limits=encounterLimits_;
     const float target=h.facingRight?config_->lookAhead:-config_->lookAhead;
@@ -708,7 +708,16 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
     // renderCamera applies the control remainder, matching the hero's delay.
     // Raw 50 Hz bodies otherwise make the 60 Hz follow alternately stall/jump.
     const auto pose=simulation.heroRenderPosition(tuning::controlStep);
-    Vec2 desired{std::clamp(pose.x+look_,limits.left,limits.right),std::clamp(pose.y,limits.bottom,limits.top)};
+    // CameraController.LateUpdate: while the hero looks up or down (HeroController LOOK_DELAY, hero.cpp) the Y
+    // target is the hero +/- 6 units. A lock area with preventLookUp/preventLookDown (flags 1/2) keeps it inside
+    // cameraYMax/cameraYMin, or drops the offset when the camera is already past that edge.
+    const float lookOffset=h.lookUp?6.f:h.lookDown?-6.f:0.f;
+    float targetY=pose.y+lookOffset;
+    if(locked&&!encounterCamera_){
+        if(lookOffset>0&&(flags&1)&&targetY>limits.top)targetY=camera.y>limits.top?targetY-lookOffset:limits.top;
+        if(lookOffset<0&&(flags&2)&&targetY<limits.bottom)targetY=camera.y<limits.bottom?targetY-lookOffset:limits.bottom;
+    }
+    Vec2 desired{std::clamp(pose.x+look_,limits.left,limits.right),std::clamp(targetY,limits.bottom,limits.top)};
     // Fitted 3DS viewport follow. Source lock bounds and look-ahead are retained;
     // the original two-stage CameraTarget/SmoothDamp curve is not claimed.
     camera.x=follow(camera.x,desired.x,seconds,config_->dampTime);
