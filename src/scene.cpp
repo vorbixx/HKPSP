@@ -168,11 +168,17 @@ bool loadGateFsms(const char* scenePath,std::vector<std::uint8_t>& bytes){
 bool loadSidecarBytes(const char* scenePath,const char* leaf,std::vector<std::uint8_t>& bytes,std::size_t limit){
     char path[512];if(!sidecarPath(path,sizeof(path),scenePath,leaf))return false;
     auto* f=std::fopen(path,"rb");if(!f)return true;
-    std::uint8_t buffer[4096];bool ok=true;
-    for(std::size_t n;ok&&(n=std::fread(buffer,1,sizeof(buffer),f))>0;){
-        bytes.insert(bytes.end(),buffer,buffer+n);ok=bytes.size()<=limit;
+    // One allocation of the exact size: growing the vector in 4 KiB steps left a trail of freed 4..256 KiB blocks on
+    // every room load, and after a few transitions the PSP-1000 heap had no contiguous block for Town's 255 KB FSM
+    // table although ~660 KB were free (bug 28, run-20261209-222005-498).
+    bool ok=std::fseek(f,0,SEEK_END)==0;const long size=ok?std::ftell(f):-1;
+    ok=ok&&size>=0&&std::size_t(size)<=limit&&std::fseek(f,0,SEEK_SET)==0;
+    if(ok){
+        std::vector<std::uint8_t> exact;exact.reserve(std::size_t(size));exact.resize(std::size_t(size));
+        ok=std::fread(exact.data(),1,exact.size(),f)==exact.size()&&std::fgetc(f)==EOF&&!std::ferror(f);
+        if(ok)bytes=std::move(exact);
     }
-    ok=ok&&!std::ferror(f);std::fclose(f);
+    std::fclose(f);
     return ok;
 }
 bool loadBossRoom(const char* scenePath,SceneBossRoom& room){

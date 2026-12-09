@@ -2723,7 +2723,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
     fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
     if(scene.roomFsms.empty()){roomFsms.clear();return true;}
-    if(!roomFsms.loadBytes(scene.roomFsms,scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
+    // The scene's room-fsms.bin bytes move into the table (the platform frees them after binding anyway; bug 28).
+    if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
     // The temple's own FSMs hand over Vengeful Spirit (orb, cutscene, item board); the native pickup stays off.
     if(abilityPickup.kind==AbilityPickup::Kind::Spirit)abilityPickup.available=false;

@@ -263,6 +263,13 @@ public:
     // Why the last load*() returned false ("" after success): the game names it in its error, so a PSP-1000 heap
     // shortage is told apart from bad data (Fungus1_32 "room fsms" on a console, 2026-12-07).
     const char* loadError() const { return loadError_; }
+    // Takes the room-fsms.bin bytes over instead of copying them (the caller's vector is left empty).
+    bool loadBytes(std::vector<std::uint8_t>&& fsms, const std::vector<std::uint8_t>& objects) {
+        donor_ = &fsms;
+        const bool ok = loadBytes(static_cast<const std::vector<std::uint8_t>&>(fsms), objects);
+        donor_ = nullptr;
+        return ok;
+    }
     bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
         loadError_ = "";
         clear();
@@ -272,7 +279,14 @@ public:
         std::vector<std::uint32_t> owners(n);
         for (unsigned i = 0; i < n; ++i) owners[i] = u32(fsms, 8 + 4 * i);
         try {
-            table_ = std::make_unique<FsmTable>(std::vector<std::uint8_t>(fsms.begin() + 8 + 4 * std::ptrdiff_t(n), fsms.end()));
+            if (donor_ == &fsms) {
+                // Owned load (bug 28): cut the header in place and move the body into the table, so a 255 KB table
+                // needs one heap block, not a second contiguous copy beside the scene's bytes.
+                donor_->erase(donor_->begin(), donor_->begin() + 8 + 4 * std::ptrdiff_t(n));
+                table_ = std::make_unique<FsmTable>(std::move(*donor_));
+            } else {
+                table_ = std::make_unique<FsmTable>(std::vector<std::uint8_t>(fsms.begin() + 8 + 4 * std::ptrdiff_t(n), fsms.end()));
+            }
         } catch (const std::bad_alloc&) { clear(); return fail("out of memory (fsm table)"); }
         catch (const std::exception&) { clear(); return fail("fsm table data"); }
         if (table_->fsmCount() != n) { clear(); return fail("fsm count"); }
@@ -485,6 +499,7 @@ public:
         return true;
     }
     bool fail(const char* why) { loadError_ = why; return false; }
+    std::vector<std::uint8_t>* donor_ = nullptr;
     const char* loadError_ = "";
     void clear() {
         spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
