@@ -14,7 +14,26 @@ public:
     void load(Platform& platform,AudioDevice& device);
     void update(AudioDevice& device,const char* scene,unsigned epoch,const char* destination=nullptr,
                 hk3ds::Rect hero={},FightAudio fight=FightAudio::None);
+    // TransitionToAudioSnapshot (room FSMs): AudioMixerSnapshot.TransitionTo(seconds) for the snapshots in
+    // audio_snapshots.inc (tools/psp/export_audio_snapshots.py); false for any other path id.
+    bool fsmSnapshot(std::uint32_t pathId,float seconds);
+    // Actors mixer (3804) Master as a gain on the shared actor voice pool (Off 3876: -80 dB).
+    float actorsGain() const{return actors_.gain(0);}
 private:
+    // A snapshot as a layer over the hand-made area mix: per slot the snapshot dB minus the area mix's own level
+    // for that group (Normal 3855 for music, the clip-header -60.4 dB for rain), eased over the transition with the
+    // target snapshot's curve. Neutral (0 dB everywhere) until a room FSM transitions; a new room resets layers its
+    // FSMs did not set on entry (SceneManager reapplies the scene's own snapshots there).
+    struct FsmLayer {
+        std::array<float,8> db{},start{},target{};std::array<unsigned char,8> curve{};
+        unsigned frame=0,frames=0;bool fresh=false;
+        void to(const float* target,const unsigned char* curves,unsigned frames);
+        void advance();
+        void reset(){db={};start={};target={};frame=frames=0;}
+        float gain(unsigned slot) const;
+    };
+    FsmLayer music_,atmos_,actors_;
+    unsigned layerEpoch_=~0u;
     enum class Snapshot { Normal, SubArea, Silent };
     void advanceMusicSnapshot();
     void transitionMusicSnapshot(Snapshot snapshot,unsigned frames);

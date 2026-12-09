@@ -1,4 +1,5 @@
 #include "room_audio.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -30,12 +31,64 @@ unsigned snapshotRoom(const char* scene){
     if(!std::strcmp(scene,"Crossroads_08"))return 8;
     return 0;
 }
+struct MixerSnapshot {std::uint32_t id,mixer;float db[8];unsigned char curve[8];};
+constexpr MixerSnapshot mixerSnapshots[]={
+#define AUDIO_SNAPSHOT(id,mixer,d0,d1,d2,d3,d4,d5,d6,d7,c0,c1,c2,c3,c4,c5,c6,c7) {id,mixer,{d0,d1,d2,d3,d4,d5,d6,d7},{c0,c1,c2,c3,c4,c5,c6,c7}},
+#include "audio_snapshots.inc"
+#undef AUDIO_SNAPSHOT
+};
+constexpr std::uint32_t musicMixer=3809,atmosMixer=3805,actorsMixer=3804;
+// The area mix's own level per slot (what the hand-made mix already plays): music Normal 3855 Master/Main/Sub at
+// 0 dB (the other stems are not raised by the port); atmos winds at 0 dB, rain sources at their -60.4 dB headers.
+constexpr float rainHeaderDb=-60.40684127807617f;
+float curveAt(unsigned curve,float t){
+    // UnityCsReference 2017.4 AudioMixerSnapshotTransitionType: Lerp, Smoothstep, Squared, SquareRoot, BrickwallStart,
+    // BrickwallEnd.
+    switch(curve){
+    case 1:return t*t*(3-2*t);
+    case 2:return t*t;
+    case 3:return std::sqrt(t);
+    case 4:return t>0?1.f:0.f;
+    case 5:return t>=1?1.f:0.f;
+    default:return t;
+    }
+}
 bool inTownMusicRegion(hk3ds::Rect hero){
     constexpr float x=130.99813842773438f,y=22.13051986694336f;
     constexpr float halfWidth=70.80499267578125f/2,halfHeight=32.49988555908203f/2;
     return hero.left<x+halfWidth&&hero.right>x-halfWidth&&
            hero.bottom<y+halfHeight&&hero.top>y-halfHeight;
 }
+}
+void RoomAudio::FsmLayer::to(const float* to,const unsigned char* curves,unsigned n){
+    start=db;for(unsigned i=0;i<8;++i){target[i]=to[i];curve[i]=curves[i];}
+    frame=0;frames=n;fresh=true;
+    if(!frames)db=target;
+}
+void RoomAudio::FsmLayer::advance(){
+    if(frame>=frames)return;
+    const float t=float(++frame)/frames;
+    for(unsigned i=0;i<8;++i)db[i]=start[i]+(target[i]-start[i])*curveAt(curve[i],t);
+}
+float RoomAudio::FsmLayer::gain(unsigned slot) const{
+    // -80 dB is Unity's floor: silent.
+    return db[slot]<=-79.9f?0.f:std::pow(10.f,db[slot]/20.f);
+}
+bool RoomAudio::fsmSnapshot(std::uint32_t pathId,float seconds){
+    for(const auto& s:mixerSnapshots){
+        if(s.id!=pathId)continue;
+        const unsigned frames=std::isfinite(seconds)&&seconds>0?unsigned(std::lround(std::min(seconds,600.f)*30)):0u;
+        float rel[8]{};
+        if(s.mixer==musicMixer){rel[0]=s.db[0];rel[1]=s.db[1];rel[2]=s.db[2];music_.to(rel,s.curve,frames);}
+        else if(s.mixer==atmosMixer){
+            for(unsigned i=0;i<5;++i)rel[i]=s.db[i];
+            rel[5]=s.db[5]-rainHeaderDb;rel[6]=s.db[6]-rainHeaderDb;rel[7]=s.db[7];
+            atmos_.to(rel,s.curve,frames);
+        }else if(s.mixer==actorsMixer){rel[0]=s.db[0];actors_.to(rel,s.curve,frames);}
+        // EnviroEffects, Music Effects, Shade and the option mixers have no PSP voices (no reverb/effect buses).
+        return true;
+    }
+    return false;
 }
 void RoomAudio::updateAtmosphere(AudioDevice& device,hk3ds::SceneAudioId area,unsigned epoch,unsigned room,bool caveMuted){
     // Stable original source identities permit both cues to overlap. One
@@ -74,7 +127,8 @@ void RoomAudio::updateAtmosphere(AudioDevice& device,hk3ds::SceneAudioId area,un
             if(device.active(voices[i]))device.stop(voices[i]);
             continue;
         }
-        const float gain=std::pow(10.f,atmosDb_[i]/20.f);
+        // Slots 1-4: Cave Wind, Cave Noises, Surface Wind 1, Surface Wind 2 (clips 240-243), under the FSM layer.
+        const float gain=std::pow(10.f,atmosDb_[i]/20.f)*atmos_.gain(0)*atmos_.gain(1+i);
         if(device.active(voices[i]))device.volumePan(voices[i],gain,0);
         else if(enabled)device.play(voices[i],clips[i],true,gain);
     }
@@ -116,7 +170,11 @@ void RoomAudio::updateMusic(AudioDevice& device){
         if(!(profile.musicMask&(1u<<index))){if(replace&&(oldMask&(1u<<index)))device.stop(voice);continue;}
         const bool crossroads=activeMusic_==SceneAudioId::Crossroads;
         const bool dirtmouth=activeMusic_==SceneAudioId::Dirtmouth;
-        const float gain=crossroads||dirtmouth?std::pow(10.f,musicDb_[crossroads?index-1:0]/20.f):profile.gains[index];
+        // FSM layer: Crossroads plays Main (1) and Sub (2) as separate streams, Dirtmouth Main only; other areas mix
+        // their stems into one stream, which follows the louder of Main and Sub.
+        const float layer=music_.gain(0)*(crossroads&&index==1?music_.gain(1):crossroads&&index==2?music_.gain(2):
+            dirtmouth?music_.gain(1):std::max(music_.gain(1),music_.gain(2)));
+        const float gain=layer*(crossroads||dirtmouth?std::pow(10.f,musicDb_[crossroads?index-1:0]/20.f):profile.gains[index]);
         if(replace||!device.active(voice))device.play(voice,clip(profile.files[index]),true,gain);
         else device.volumePan(voice,gain,0);
     }
@@ -124,7 +182,9 @@ void RoomAudio::updateMusic(AudioDevice& device){
     // Tension loops independently. Both carry fixed -60 dB in the headers.
     for(const auto voice:{audioTensionVoice,audioActionVoice}){
         if(activeMusic_==SceneAudioId::Crossroads){
-            if(replace||!device.active(voice))device.play(voice,voice==audioTensionVoice?247:250,true,1.f);
+            // Their -60 dB stays in the clip headers; only the music Master of an FSM snapshot moves them.
+            if(replace||!device.active(voice))device.play(voice,voice==audioTensionVoice?247:250,true,music_.gain(0));
+            else device.volumePan(voice,music_.gain(0),0);
         }else if(device.active(voice))device.stop(voice);
     }
 }
@@ -143,6 +203,11 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
     // Reject an unsupported source before issuing any partial scene commands.
     for(unsigned i=0;i<clips.size();++i)clips[i]=clip(profile.files[i]);
     advanceMusicSnapshot();
+    if(epoch!=layerEpoch_){
+        layerEpoch_=epoch;
+        for(auto* l:{&music_,&atmos_,&actors_})if(!l->fresh)l->reset();
+    }
+    for(auto* l:{&music_,&atmos_,&actors_}){l->advance();l->fresh=false;}
     const auto room=snapshotRoom(scene);
     const bool entered=area!=area_||room!=snapshotRoom_||epoch!=snapshotEpoch_;
     if(room&&entered){
@@ -190,7 +255,8 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
             continue;
         }
         if(channel.playing){
-            const float gain=channel.gain*profile.gains[i];
+            // Outside Cave / Surface the area atmosphere is one stream: the FSM layer's loudest other area group.
+            const float gain=channel.gain*profile.gains[i]*atmos_.gain(0)*atmos_.gain(7);
             if(playing_[i]!=clips[i]||!device.active(voice))
                 device.play(voice,clips[i],true,gain);
             else device.volumePan(voice,gain,0);
@@ -207,8 +273,9 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
     for(unsigned i=0;i<2;++i){
         const unsigned voice=audioRainIndoorVoice+i;
         if(rain){
-            if(!device.active(voice))device.play(voice,248+i,true,1.f);
-            else device.volumePan(voice,1.f,0);
+            const float gain=atmos_.gain(0)*atmos_.gain(5+i);
+            if(!device.active(voice))device.play(voice,248+i,true,gain);
+            else device.volumePan(voice,gain,0);
         }else if(device.active(voice))device.stop(voice);
     }
 }

@@ -31,6 +31,9 @@ public:
     virtual void setVolume(std::uint32_t owner, float volume) { (void)owner; (void)volume; }
     // FadeAudio: volume of the owner's source moves linearly to target over seconds.
     virtual void fade(std::uint32_t owner, float target, float seconds) { (void)owner; (void)target; (void)seconds; }
+    // TransitionToAudioSnapshot: AudioMixerSnapshot.TransitionTo(seconds). snapshot = the snapshot object's
+    // {asset, path id}, the same key as clips ({"resources.assets", 3876}); false when it is not in the platform's table.
+    virtual bool snapshot(FsmAudioClip snapshot, float seconds) { (void)snapshot; (void)seconds; return false; }
 };
 
 // The platform installs its implementation once audio is ready; until then (and on hosts without audio)
@@ -41,6 +44,27 @@ inline FsmAudio& fsmAudio() {
     FsmAudio* installed = fsmAudioSlot();
     return installed ? *installed : silent;
 }
-inline void setFsmAudio(FsmAudio* audio) { fsmAudioSlot() = audio; }
+// Snapshot transitions made before the platform installs its audio (the first room's FSMs run while the game loads,
+// before the PSP AudioScene exists: Crossroads_01's Music Control Start was lost) are kept, last 8, and applied at
+// once on install: the mixer state they set is already due.
+struct FsmPendingSnapshot { FsmAudioClip snapshot; };
+inline unsigned& fsmPendingSnapshotCount() { static unsigned n = 0; return n; }
+inline FsmPendingSnapshot* fsmPendingSnapshotQueue() { static FsmPendingSnapshot q[8]; return q; }
+// TransitionToAudioSnapshot from the FSM runtime: the installed platform, or the queue above (true: accepted).
+inline bool fsmSnapshot(FsmAudioClip snapshot, float seconds) {
+    if (FsmAudio* a = fsmAudioSlot()) return a->snapshot(snapshot, seconds);
+    if (!snapshot.valid()) return false;
+    auto* q = fsmPendingSnapshotQueue(); auto& n = fsmPendingSnapshotCount();
+    if (n == 8) { for (unsigned i = 1; i < 8; ++i) q[i - 1] = q[i]; --n; }
+    q[n++] = {snapshot};
+    return true;
+}
+inline void setFsmAudio(FsmAudio* audio) {
+    fsmAudioSlot() = audio;
+    if (!audio) return;
+    auto* q = fsmPendingSnapshotQueue(); auto& n = fsmPendingSnapshotCount();
+    for (unsigned i = 0; i < n; ++i) audio->snapshot(q[i].snapshot, 0);
+    n = 0;
+}
 
 }  // namespace hk3ds

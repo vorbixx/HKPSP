@@ -27,6 +27,7 @@ public:
               float x,float y,bool positional)override;
     void stop(std::uint32_t owner)override;
     bool playing(std::uint32_t owner)override;
+    bool snapshot(hk3ds::FsmAudioClip snapshot,float seconds)override;
     void volumes(unsigned music,unsigned sound,unsigned master){device_->volumes(music,sound,master);}
     void update(const hk3ds::TutorialSession& game,unsigned frame);
     void finish();
@@ -73,7 +74,7 @@ private:
     struct RoomClip {std::string asset;std::uint32_t pathId=0;};
     Platform* platform_=nullptr;
     std::vector<RoomClip> roomClips_;std::vector<std::string> roomPaths_;
-    std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0;
+    std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0,fsmPlays_=0,fsmSnapshots_=0;
     unsigned surface_=0; // SceneManager.environmentType of the current scene (footstep clip).
     float cameraX_=0,cameraY_=0; // Last presented camera: FSM sounds start during the next simulation step.
     void loadRoomClips(const char* scene);

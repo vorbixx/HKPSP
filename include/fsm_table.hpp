@@ -252,6 +252,15 @@ public:
     Var* variableById(int id) { return var(id); }
     const Var* variable(const char* name) const { return name ? var(t_.find(name)) : nullptr; }
     void setObjectVar(const char* name, std::uint32_t object) { if (auto* v = var(t_.find(name))) v->i = std::int32_t(object); }
+    // The table default of a {"var": name} operand's variable. Object variables naming an asset ({"go", "asset"}: an
+    // AudioMixerSnapshot, a clip) hold no room object, so the runtime variable stays 0; hosts read the asset here.
+    FsmTable::Value varDefault(FsmTable::Value operand) const {
+        if (operand.tag() != 7) return {};
+        const int id = operand.get("var").stringId();
+        const auto v = t_.value(f_.vars);
+        for (unsigned k = 0; k < v.size(); ++k) if (v.keyId(k) == id) return v.item(k).get("value");
+        return {};
+    }
 
     // Operands: a literal or {"var": name}. Hosts use these to read action params.
     const Var* ref(FsmTable::Value v) const { return v.tag() == 7 ? var(v.get("var").stringId()) : nullptr; }

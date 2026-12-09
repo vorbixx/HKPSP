@@ -969,7 +969,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(dreamArrival||!std::strcmp(gate.entry,"door_dreamReturn"))game.flow.fadeIn();
             sceneEnemyArt.load(platform,textures,animationPages,game.sceneEnemies);
             enemyParticleArt.load(platform,textures,animationPages,game,gate.scene);
-            itemIconArt.clear();
+            // Item icons (the room FSM item message): loaded with the room, not mid-frame; only rooms with a shiny.
+            itemIconArt.clear();if(game.roomFsms.hasFsmNamed("Shiny Control"))itemIconArt.load(platform,textures,animationPages);
             // main.cpp:1926-1934: the boss bank (False Knight, Gruz Mother) is bound once its encounter is entered.
             bossArt.load(platform,textures,animationPages,game,gate.scene);
             uumuuArt.load(platform,textures,animationPages,game.uumuu);
@@ -1184,6 +1185,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             std::fprintf(csv,"%u,%s,%d,%d,%d,%s\n",unsigned(o.owner),o.name,int(game.roomFsms.shownInHierarchy(o)),
                          int(o.solid()),int(o.destroyed),st?st:"");
         }
+        // The room FSM item message (Charm Get Msg): serial, icon path id, text key.
+        std::fprintf(csv,"itemmsg,%u,%u,%s%c",game.roomFsms.itemMsg().serial,unsigned(game.roomFsms.itemMsg().icon),game.roomFsms.itemMsg().text,10);
+        // Position and collider bottom of each table object (objpos rows: where moved bodies, items and regions ended).
+        for(const auto& o:game.roomFsms.objects())if(o.collider)
+            std::fprintf(csv,"objpos,%u,%.2f,%.2f,%.2f%c",unsigned(o.owner),double(o.x),double(o.y),double(o.box.bottom),10);
         // Geo in flight and picked up this visit (Geo Rock checks: the FSM's FlingObjectsFromGlobalPool reached GeoBank).
         std::fprintf(csv,"coins,%u,%u%c",game.coins.activeCount(),game.coins.pickups,10);
         // The Knight's own FSMs (knight-fsms.bin) and whether the hero runs its charms from them.
@@ -1695,7 +1701,6 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             throw std::runtime_error("Cached/uncached HUD mismatch at frame "+std::to_string(frame));
 #endif
         HKPSP_GPU_PASS(list,Hud,appendAbility(list,game.abilityPickup,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
-        if(game.roomFsms.itemMsg().serial&&!itemIconArt.tried)itemIconArt.load(platform,textures,animationPages);
         HKPSP_GPU_PASS(list,Hud,appendItemMsg(list,game.roomFsms,itemIconArt,abilityArt,abilityPage,hudArt));
         if(map.view()==MapView::Closed)
             HKPSP_GPU_PASS(list,Hud,appendText(list,textCanvas,*actorArt,game,camera));

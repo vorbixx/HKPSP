@@ -1828,10 +1828,12 @@ private:
                 if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")));
                 return true;
             }
-            // The item message (Charm Get Msg, or the charm tutorial frame holding one): drawn by the game.
-            if (!std::strcmp(asset, "sharedassets6.assets") && (path == 446 || path == 491)) {
+            // The item message (Charm Get Msg, or the charm tutorial frame holding one; Relic Get Msg, resources.assets
+            // 4251, for trinkets, keys and the Tram Pass): drawn by the game.
+            if ((!std::strcmp(asset, "sharedassets6.assets") && (path == 446 || path == 491)) ||
+                (!std::strcmp(asset, "resources.assets") && path == 4251)) {
                 itemMsg_ = ItemMsg{}; itemMsg_.serial = ++itemMsgSerial_; itemMsg_.started = clock_;
-                f.storeObject(p.get("storeObject"), path == 446 ? kItemMsg : kItemTute);
+                f.storeObject(p.get("storeObject"), path == 491 ? kItemTute : kItemMsg);
                 return true;
             }
             // A native enemy prefab without a scene twin (an arena's Mosquito Summon): the game creates it, also when
@@ -3766,6 +3768,15 @@ private:
         // A clip is the table's {go, asset} reference; a bare {go} (not yet named by the exporter) plays nothing.
         // AudioPlay / AudioPlaySimple without a oneShotClip and AudioPlayInState play the AudioSource's own clip,
         // which the tables do not carry: silent [A]. Delays of AudioPlayerOneShot(Single) are not waited for [A].
+        // TransitionToAudioSnapshot (decompiled): snapshot.TransitionTo(transitionTime) and Finish. The snapshot is a
+        // direct {go, asset} or an Object variable (Door Control's Music / Atmos / Enviro Snapshot, Snapshot On Death)
+        // whose table default names it.
+        if (!std::strcmp(type, "TransitionToAudioSnapshot")) {
+            const auto sp = p.get("snapshot");
+            const auto ref = sp.get("var").valid() ? f.varDefault(sp) : sp;
+            if (!fsmSnapshot(audioClip(ref), f.num(p.get("transitionTime")))) ++audioMisses_;
+            return true;
+        }
         // AudioPlayInState (decompiled): the target's AudioSource Play when it is not playing, volume = volume unless
         // None; OnExit Stop (swept in update()); it never finishes. The source's clip, loop and volume come from HRS1.
         if (!std::strcmp(type, "AudioPlayInState")) {
@@ -3838,7 +3849,7 @@ private:
             !std::strcmp(type, "Tk2dSpriteSetId") ||
             
             !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "SetAudioVolume") ||
-            !std::strcmp(type, "FadeAudio") || !std::strcmp(type, "TransitionToAudioSnapshot") ||
+            !std::strcmp(type, "FadeAudio") ||
             !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "EaseColor") ||
             // FadeGroupDown/Up (FadeGroup renderers): no FSM state (decompiled).
             !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") ||
@@ -4007,18 +4018,44 @@ private:
     std::vector<Comp> comps_;
     // Rigidbody2D fall of level objects with a body (HRG1): gravity, terrain contact, friction and ObjectBounce.
     struct Fall { std::uint32_t owner = 0; float gravity = 1, bounce = 0, threshold = 1; std::uint8_t type = 0, flags = 0;
-                  bool awake = false, touching = false; int steps = 0; float lastX = 0, lastY = 0, dirX = 0, dirY = 0, speed = 0, rest = 0; };
+                  bool awake = false, touching = false; int steps = 0; float lastX = 0, lastY = 0, dirX = 0, dirY = 0, speed = 0, rest = 0;
+                  unsigned firstKid = 0, kids = 0; };  // descendants in fallKids_ (resetFalls)
     std::vector<Fall> falls_;
+    std::vector<std::uint32_t> fallKids_;
     Fall* fallOf(std::uint32_t owner) {
         auto it = std::lower_bound(falls_.begin(), falls_.end(), owner, [](const Fall& b, std::uint32_t o) { return b.owner < o; });
         return it != falls_.end() && it->owner == owner ? &*it : nullptr;
     }
-    // Room entry: bodies rest (asleep) with their serialized gravityScale.
+    // Room entry: bodies take their serialized gravityScale. A dynamic Rigidbody2D starts awake (Unity's default
+    // sleeping mode StartAwake), so a body authored above the ground falls and settles before it sleeps (Deepnest_26b's
+    // Shiny Item sits 3 units above the floor and lands where the hero reaches its Inspect Region); a body already
+    // resting sleeps after .5 s.
     void resetFalls() {
+        fallKids_.clear();
         for (auto& b : falls_) {
-            b.awake = b.touching = false; b.steps = 0; b.speed = b.rest = 0;
-            if (Object* o = find(b.owner)) o->gravity = b.gravity;
+            b.firstKid = unsigned(fallKids_.size());
+            if (b.type == 0) for (const auto& c : objects_) if (c.parent && childOf(c.owner, b.owner)) fallKids_.push_back(c.owner);
+            b.kids = unsigned(fallKids_.size()) - b.firstKid;
+            b.touching = false; b.steps = 0; b.speed = b.rest = 0;
+            Object* o = find(b.owner);
+            if (o) o->gravity = b.gravity;
+            b.awake = b.type == 0 && o && b.gravity != 0;
+            if (b.awake) { b.lastX = o->x; b.lastY = o->y; }
         }
+    }
+    // A level object the room runtime moved by (dx, dy): its collider bounds (world space for scene objects) and every
+    // descendant (Transform children: an item's Inspect Region and Prompt Marker) move with it.
+    void carry(Object& o, const Fall& b, float dx, float dy) {
+        if (dx == 0 && dy == 0) return;
+        const auto shift = [&](Object& x, bool self) {
+            if (!self) { x.x += dx; x.y += dy; }
+            x.initialX += dx; x.initialY += dy;
+            if (x.box.right > x.box.left) { x.box.left += dx; x.box.right += dx; x.box.bottom += dy; x.box.top += dy; }
+            x.changed = true;
+        };
+        shift(o, true);
+        for (unsigned i = 0; i < b.kids; ++i) if (Object* c = find(fallKids_[b.firstKid + i])) shift(*c, false);
+        ++revision_;
     }
     // One physics step for every awake dynamic level body the room runtime moves itself (not the game's actors, not
     // driven or pooled objects): v.y += gravity * gravityScale * h; the move is swept along x, then y, against the
@@ -4065,8 +4102,10 @@ private:
                     contact = true;
                 } else if (axis) o->y += d; else o->x += d;
             };
+            const float x0 = o->x, y0 = o->y;
             sweep(0, mx); sweep(1, my);
             o->changed = true; ++revision_;
+            if (!(o->flags & 128)) carry(*o, b, o->x - x0, o->y - y0);
             if (contact) {
                 if ((b.flags & 1) && !b.touching && b.speed > b.threshold) {
                     const float dl = std::sqrt(b.dirX * b.dirX + b.dirY * b.dirY);

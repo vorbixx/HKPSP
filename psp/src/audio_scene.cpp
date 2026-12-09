@@ -93,7 +93,6 @@ AudioScene::AudioScene(Platform& platform,bool diagnostic):device_(makeAudio(pla
     }
     platform_=&platform;
     device_->start();
-    hk3ds::setFsmAudio(this);
     if(diagnostic){
         gameplay_.reset(std::fopen((platform.audioOutput()+"/audio-gameplay.csv").c_str(),"w"));
         states_.reset(std::fopen((platform.audioOutput()+"/audio-states.log").c_str(),"w"));
@@ -106,6 +105,8 @@ AudioScene::AudioScene(Platform& platform,bool diagnostic):device_(makeAudio(pla
             throw std::runtime_error("Audio evidence buffering");
         std::fprintf(gameplay_.get(),"frame,actor,audioGround,audioJumping,audioDash,heroControl,hp,audioAttack,audioSlash,decorBreaks,audioDecorPitch,audioPlantSerial,audioPlantPitch,audioEpoch\n");
     }
+    // Installed last: snapshots the first room's FSMs queued while loading replay here, into the evidence log too.
+    hk3ds::setFsmAudio(this);
 }
 void AudioScene::capture(const TutorialSession& t,unsigned frame){
     if(!gameplay_)return;
@@ -126,7 +127,8 @@ void AudioScene::capture(const TutorialSession& t,unsigned frame){
 void AudioScene::finish(){
     device_->finish();
     if(states_){
-        if(std::fprintf(states_.get(),"# audio-state-v1 rows=%u dropped=0\n",stateRows_)<0||
+        if(std::fprintf(states_.get(),"# fsm-audio plays=%u snapshots=%u misses=%u\n",fsmPlays_,fsmSnapshots_,fsmMisses_)<0||
+           std::fprintf(states_.get(),"# audio-state-v1 rows=%u dropped=0\n",stateRows_)<0||
            std::fflush(states_.get())||std::fflush(gameplay_.get()))throw std::runtime_error("Audio evidence incomplete");
         states_.reset();gameplay_.reset();
     }
@@ -386,6 +388,8 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     }
     t.grass.dispatchAudio(pool,grass_,t.flow.camera);t.contactEffects.dispatchAudio(pool,contacts_,t.flow.camera);
     t.nailInteractions.dispatchAudio(pool,tinks_,t.flow.camera);
+    // The shared pool is the original Actors mixer (3804): an FSM snapshot's Master (Off 3876) scales it.
+    const float actors=room_.actorsGain();
     for(unsigned i=0;i<generations_.size();++i){const auto& logical=pool.voices()[i];const auto voice=audioVoiceChannel(i);
         if(!logical.active){if(generations_[i])device_->stop(voice);generations_[i]=0;continue;}
         // Custom sources are FSM room clips (sourceId = slot + 1, AudioScene::play).
@@ -394,7 +398,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
             generations_[i]=0;continue;}
         if(generations_[i]!=logical.generation){
             device_->play(voice,logical.sourceId?fsmFirst+logical.sourceId-1:enemyId(logical.clip),
-                          logical.loop,logical.gain,logical.pitch,logical.pan);
+                          logical.loop,logical.gain*actors,logical.pitch,logical.pan);
             generations_[i]=logical.generation;
             const auto owner=logical.owner;
             if(states_&&owner>=uumuuOwner&&owner<uumuuOwner+UumuuAudioEvents::capacity&&
@@ -412,7 +416,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
                     frame,t.audioEpoch,unsigned(logical.clip),unsigned(owner),unsigned(logical.loop),double(logical.gain))<0)
                 throw std::runtime_error("World audio evidence write");
         }
-        else device_->volumePan(voice,logical.gain,logical.pan,logical.pitch);
+        else device_->volumePan(voice,logical.gain*actors,logical.pan,logical.pitch);
     }
 }
 // main.cpp:1425,1452,1966,2375-2386: load, scene selection, volumes, then
@@ -466,6 +470,7 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
     // voice. Positional sources pan with
     // the enemies' approximation (src/audio.cpp sourceSpatialMix: equal power, horizontal direction cosine,
     // camera depth 38.1); the gain keeps the action volume because the sources' rolloff is not exported.
+    ++fsmPlays_;
     if(!roomReady_||!clip.valid()){++fsmMisses_;return false;}
     for(unsigned i=0;i<roomClips_.size();++i){
         if(roomClips_[i].pathId!=clip.pathId||roomClips_[i].asset!=clip.asset)continue;
@@ -487,4 +492,14 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
 }
 void AudioScene::stop(std::uint32_t owner){events_.voices().stopCustomOwner(fsmOwner(owner));}
 bool AudioScene::playing(std::uint32_t owner){return events_.voices().customPlaying(fsmOwner(owner));}
+// The original mixers and their snapshots all live in resources.assets (tools/psp/export_audio_snapshots.py).
+bool AudioScene::snapshot(hk3ds::FsmAudioClip snapshot,float seconds){
+    ++fsmSnapshots_;
+    const bool known=snapshot.valid()&&!std::strcmp(snapshot.asset,"resources.assets")&&room_.fsmSnapshot(snapshot.pathId,seconds);
+    if(states_&&std::fprintf(states_.get(),"# fsm-snapshot epoch=%u path=%u seconds=%.3f known=%u\n",
+        epoch_,unsigned(snapshot.valid()?snapshot.pathId:0),double(seconds),unsigned(known))<0)
+        throw std::runtime_error("FSM snapshot evidence write");
+    if(!known)++fsmMisses_;
+    return known;
+}
 }
