@@ -929,6 +929,12 @@ public:
         for (const auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return s->fsm.state();
         return nullptr;
     }
+    // Entries of a state of the owner's FSM (fsmName null: its first FSM, as state()): FsmInstance::entries.
+    unsigned entries(std::uint32_t owner, const char* fsmName, const char* stateName) const {
+        for (const auto& s : slots_)
+            if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.entries(stateName);
+        return 0;
+    }
     // Runs one FSM of `owner` from its start state until it first waits, on a fresh copy of the object, then holds it:
     // the entry states of a prefab the game itself spawns and moves (the Knight's Fireball: Fireball Control / Set
     // Damage sets damages_enemy damageDealt and the scale from equippedCharm_19). False when there is no such FSM.

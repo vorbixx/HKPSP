@@ -238,6 +238,15 @@ public:
     // Bumped on every state entry: hosts drop listeners an older state registered.
     unsigned generation() const { return gen_; }
     unsigned stateIndex() const { return cur_; }
+    // How many times the named state was entered since the FSM was created (every entry, also one that leaves the
+    // state again in the same step: actions, then FINISHED). Native bridges compare it with the count they last saw,
+    // instead of reading state() after the step, which never shows such a state. 0 for an unknown name.
+    unsigned entries(const char* stateName) const {
+        if (!stateName) return 0;
+        for (unsigned s = 0; s < f_.states && s < entries_.size(); ++s)
+            if (!std::strcmp(t_.string(t_.state(f_.firstState + s).name), stateName)) return entries_[s];
+        return 0;
+    }
 
     // Variables by name (tests, hosts).
     bool boolVar(const char* name) const { const auto* v = var(t_.find(name)); return v && v->i != 0; }
@@ -383,6 +392,8 @@ private:
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
         prev_ = int(cur_); depth_ = depth;
         cur_ = s; waits_.clear(); repeat_.clear(); pending_ = 0; next_ = -1;
+        if (entries_.size() < f_.states) entries_.resize(f_.states, 0u);
+        if (s < entries_.size()) ++entries_[s];
         const unsigned gen = ++gen_;
         const auto& st = t_.state(f_.firstState + s);
         for (unsigned i = 0; i < st.acts; ++i) {
@@ -773,6 +784,7 @@ private:
     std::uint32_t owner_ = 0, rng_ = 0x2545f491u;
     std::vector<std::pair<float, int>> waits_;
     std::vector<unsigned> repeat_;
+    std::vector<unsigned> entries_;  // per state: entries counted in enter()
     std::vector<Var> vars_;
     std::vector<std::string> extra_;
 };

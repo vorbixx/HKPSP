@@ -518,7 +518,7 @@ private:
     void knightSpellPhase();
     // HeroController MP drain for Knight / Spell Control (StartMPDrain / StopMPDrain, decompiled): dormant until
     // Spell Control is in the Knight run list (docs/tasks/spell-control-fsm.md).
-    bool knightDrain_=false,knightSpellFsm_=false;char knightSpellState_[40]{};float knightDrainTime_=0,knightDrainTimer_=0;int knightDrained_=0;std::uint32_t knightOwner_=0;
+    bool knightDrain_=false,knightSpellFsm_=false;char knightSpellState_[40]{};unsigned knightFocusSeen_=0,knightThornSeen_=0;float knightDrainTime_=0,knightDrainTimer_=0;int knightDrained_=0;std::uint32_t knightOwner_=0;
     std::vector<unsigned> roomFsmHidden_;
     std::vector<std::uint8_t> roomFsmHiddenBits_;
     // Owners with a room FSM: their own FSM decides visibility, so the compiled scene activation (initial-state
@@ -560,7 +560,9 @@ private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;};
+    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
+        // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
+        unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;};
     const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
     const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
     const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}

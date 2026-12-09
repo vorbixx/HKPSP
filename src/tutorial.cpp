@@ -2049,7 +2049,9 @@ void TutorialSession::knightSpellPhase()
                "Set HP Amount","Set HP Amount 2","Set Full","Set Full 2"}))phase=FocusPhase::Healing;
     else if(in({"Focus Get Finish","Focus Get Finish 2"}))phase=FocusPhase::Finishing;
     else if(in({"Focus Cancel","Focus Cancel 2","Focus Cancel D"}))phase=FocusPhase::Cancelling;
-    if(phase==FocusPhase::Starting&&std::strncmp(knightSpellState_,st,sizeof(knightSpellState_)-1))++h.focusStartSerial;
+    // Each entry of Focus Start / Focus Start D counts, also one left within the step (FsmInstance::entries).
+    const unsigned starts=knightFsms.entries(knightOwner_,"Spell Control","Focus Start")+knightFsms.entries(knightOwner_,"Spell Control","Focus Start D");
+    h.focusStartSerial+=starts-knightFocusSeen_;knightFocusSeen_=starts;
     h.focus=phase;std::snprintf(knightSpellState_,sizeof(knightSpellState_),"%s",st);
 }
 void TutorialSession::knightSpellDamage()
@@ -2150,7 +2152,9 @@ void TutorialSession::updateKnightFsms(float seconds)
     if(knightThorns_){
         const char* st=knightFsms.stateOf(charmEffects,"Thorn Counter");
         const bool active=st&&!std::strcmp(st,"Counter");
-        if(active&&!h.thornsHitActive)++h.thornsSerial;
+        // A Counter entry is a thorns hit even if the FSM left Counter within the step (FsmInstance::entries).
+        const unsigned counters=knightFsms.entries(charmEffects,"Thorn Counter","Counter");
+        h.thornsSerial+=counters-knightThornSeen_;knightThornSeen_=counters;
         h.thornsHitActive=active;knightThornFrames+=active;
         // Counter End: RegainControl, AffectedByGravity(true), Thorn Hit off; then Idle.
         if(!st||!std::strcmp(st,"Idle")){h.thornsCounterTime=-1;h.thornsHitActive=false;h.gravityEnabled=true;knightThorns_=false;}
@@ -2625,7 +2629,8 @@ void TutorialSession::syncFsmEnemiesOut()
         }else if(e.flyer){
             const char* st=roomFsms.state(e.owner);if(!st)st="";
             if(std::strncmp(st,e.state,sizeof(e.state))){std::snprintf(e.state,sizeof(e.state),"%s",st);++e.turns;}
-            sceneEnemies.flyerStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,!std::strcmp(st,"Spit"),std::strcmp(st,"Sleep")!=0&&std::strcmp(st,"Init")!=0);
+            const unsigned spits=roomFsms.entries(e.owner,nullptr,"Spit");const bool spitPassed=spits!=e.spitSeen;e.spitSeen=spits;
+            sceneEnemies.flyerStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,spitPassed||!std::strcmp(st,"Spit"),std::strcmp(st,"Sleep")!=0&&std::strcmp(st,"Init")!=0);
         }else if(e.body){
             if(auto* fb=sceneEnemies.fsmBody(e.owner);fb&&!fb->gone){
                 if(o->active)e.awake=true;
@@ -2664,8 +2669,9 @@ void TutorialSession::syncFsmEnemiesOut()
             // Entering Fire / Fire Dribble fires the native shots (the FSM's SpawnObjectFromGlobalPool + FireAtTarget,
             // FlingObjectsFromGlobalPool).
             const char* st=roomFsms.state(e.owner);if(!st)st="";
-            const bool entered=std::strncmp(st,e.state,sizeof(e.state));
-            const bool fire=entered&&!std::strcmp(st,"Fire"),dribble=entered&&!std::strcmp(st,"Fire Dribble");
+            // Entries, not the state after the step: Fire / Fire Dribble may finish within the step (FsmInstance::entries).
+            const unsigned fires=roomFsms.entries(e.owner,nullptr,"Fire"),dribbles=roomFsms.entries(e.owner,nullptr,"Fire Dribble");
+            const bool fire=fires!=e.fireSeen,dribble=dribbles!=e.dribbleSeen;e.fireSeen=fires;e.dribbleSeen=dribbles;
             std::snprintf(e.state,sizeof(e.state),"%s",st);
             if((o->scaleX<0)!=(e.turns&1u))++e.turns;
             sceneEnemies.spitterStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,fire,dribble);
@@ -2673,7 +2679,10 @@ void TutorialSession::syncFsmEnemiesOut()
             // Entering Fire shoots: Rollering picks the roller, Chooser the x speed, Shot Y Speed the y, Facing Right
             // the Shot Origin side (Right / Left states).
             const char* st=roomFsms.state(e.owner,"Blocker Control");if(!st)st="";
-            const bool fire=std::strncmp(st,e.state,sizeof(e.state))&&!std::strcmp(st,"Fire");
+            // Fire runs its actions and FINISHes to Roller Assign in the same step: the state read after the step is
+            // never Fire (2026-12-09 card: the Baldur spat nothing), so the entry count tells.
+            const unsigned fires=roomFsms.entries(e.owner,"Blocker Control","Fire");
+            const bool fire=fires!=e.fireSeen;e.fireSeen=fires;
             std::snprintf(e.state,sizeof(e.state),"%s",st);
             if(auto* eb=sceneEnemies.elderFsm(e.owner)){
                 float vx=0,vy=20,rollering=0,right=1;
