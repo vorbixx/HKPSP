@@ -377,7 +377,10 @@ private:
         float walkTime=0,pauseTime=0,turnCooldown=0,lastDt=0;
         std::uint32_t rng=1;unsigned walkerEvents=0;
         Vec2 camera{},heroPos{};
-        const World* world=nullptr;
+        // The terrain of the last step, copied: FSM actions (Walker Go / StartMoving) run walkerUpdate outside step,
+        // after a per-frame World argument is gone (2026-12-09 Waterways_01 crash: rayContours read a dead World).
+        // A World is a few pointers into the room's terrain and counts; copying it allocates nothing.
+        World world{};bool hasWorld=false;
         float rand01(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
         float range(float a,float b){return a+(b-a)*rand01();}
         void walkerInit(const char* stem);void walkerUpdate(float dt);void walkerPlay(const char* name);

@@ -1128,7 +1128,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     PresentationPosition::Step history(presentation,position);
     // Rigidbody2D gravity (Physics2D -30 x gravity scale), for the kinds that walk (Zombie Miner).
     if(config.gravity!=0)velocity.y-=30.f*config.gravity*dt;
-    world=&terrain;heroPos=hero.position;
+    world=terrain;hasWorld=true;heroPos=hero.position;
     if(walker)walkerUpdate(dt);
     else if(walking){
         const bool right=scale.x>0;
@@ -1171,7 +1171,7 @@ void SceneEnemies::FsmBody::walkerPlay(const char* name){
 // Sweep(collider, cardinal, 3).Check(offset, distance, terrain): three rays from the collider's side (skin 0.1 inside,
 // spread over the side), true when one hits terrain within distance.
 bool SceneEnemies::FsmBody::sweep(int dir,Vec2 off,float dist)const{
-    if(!world||dist<=0)return false;
+    if(!hasWorld||dist<=0)return false;  // no step yet: no terrain known
     const float dx=dir==0?1.f:dir==2?-1.f:0.f,dy=dir==1?1.f:dir==3?-1.f:0.f;
     const float cx=(local.left+local.right)*.5f,cy=(local.bottom+local.top)*.5f;
     const float ex=(local.right-local.left)*.5f,ey=(local.top-local.bottom)*.5f;
@@ -1179,7 +1179,7 @@ bool SceneEnemies::FsmBody::sweep(int dir,Vec2 off,float dist)const{
         const float k=float(i)-1.f;
         const Vec2 o{off.x+cx+ex*dx+ex*std::fabs(dy)*k-dx*.1f,off.y+cy+ey*dy+ey*std::fabs(dx)*k-dy*.1f};
         float h=0;
-        if(rayTerrain(o,Vec2{dx,dy},dist+.1f,*world,h)&&h-.1f<dist)return true;
+        if(rayTerrain(o,Vec2{dx,dy},dist+.1f,world,h)&&h-.1f<dist)return true;
     }
     return false;
 }
@@ -1199,7 +1199,7 @@ void SceneEnemies::FsmBody::walkerUpdate(float dt){
         break;
     case WalkerState::Walking:{
         const float ex=(local.right-local.left)*.5f;
-        if(turnCooldown<=0&&world){
+        if(turnCooldown<=0&&hasWorld){
             if(sweep(facing>0?0:2,position,ex+.5f)){beginTurning(-facing);break;}
             if(!w.preventTurningToFaceHero&&(heroPos.x>position.x)!=(facing>0)&&w.sight&&seesHero){beginTurning(-facing);break;}
             if(!w.ignoreHoles&&!sweep(3,Vec2{position.x+(ex+.5f+w.edgeXAdjuster)*float(facing),position.y},.25f)){beginTurning(-facing);break;}
