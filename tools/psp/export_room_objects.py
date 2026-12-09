@@ -546,6 +546,39 @@ def pack(objs, emitters=b''):
     return bytes(data)
 
 
+def uses_spawn_blood(rf):
+    """True when a room FSM (export_room_fsms.room_fsms rows) runs SpawnBlood or SpawnBloodTime."""
+    return any(str(a.get('type', '')).startswith('SpawnBlood') for _g, _n, fsm, _s in rf
+               for st in fsm.get('states', ()) for a in st.get('actions') or () if isinstance(a, dict))
+
+
+def tail_sections(level, objs, rf, work):
+    """(bytes after the object records, particle bank {file: bytes}) of a room-FSM room's room-objects.bin, read from
+    the original level: HRE1 particle emitters below FSM objects (plus the blood splatter when its FSMs run SpawnBlood,
+    tools/psp/export_enemy_particles.py), then HRC1 / HRG1 / HRR1 / HRA1 (tools/psp/export_room_components.py), then HRT1 / HRS1.
+    Pooled prefab copies (ids from room_prefab_pool.BASE) are not in the level file and are left out. The builder
+    (tools/convert_scenes.py) and tools/psp/regen_room_tables.py both write it, so both give the same table."""
+    import room_prefab_pool as rpp
+    import export_enemy_particles as eep
+    import export_room_components as erc
+    emitters, bank = b'', {}
+    candidates = [o for o in particle_candidates(objs) if o < rpp.BASE]
+    blood = uses_spawn_blood(rf)
+    if candidates or blood:
+        section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood)
+        if mats:
+            emitters = section
+            bank = eep.bank_files(mats, sizes, work)
+    level_owners = [o['owner'] for o in objs if o['owner'] < rpp.BASE]
+    comps = (erc.section(level, level_owners) + erc.fall_section(level, level_owners) +
+             erc.recoil_section(level, level_owners) + erc.anim_section(level, level_owners))
+    # HRT1 / HRS1 (tools/psp/export_room_sources.py): track triggers and AudioSource clips, after the other sections as
+    # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
+    import export_room_sources as ers
+    sources = b''.join(ers.sections(level, level_owners))
+    return emitters + comps + sources, bank
+
+
 def particle_candidates(objs):
     """Table objects below an object that runs an FSM (flags 2): enemy particle emitters are its children."""
     parent = {o['owner']: o['parent'] for o in objs}

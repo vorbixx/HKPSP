@@ -463,7 +463,12 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _twins=_rs.table(source/'visuals',_objs)
         _tw={(_a,_p) for _a,_p,_ in _twins}
         _objs=list(_objs)+_prows
-        (target/'room-objects.bin').write_bytes(_ero.pack(_objs))
+        # Tail sections and the particle bank beside the tables (tools/psp/export_room_objects.py tail_sections, the same
+        # as tools/psp/regen_room_tables.py): particle emitters incl. SpawnBlood, components, falls, recoils, anims.
+        import export_enemy_particles as _eep
+        _tail,_bank=_ero.tail_sections(ROOM_FSM_SCENES[scene],_objs,_rf,target/'.enemy-particles-work')
+        (target/'room-objects.bin').write_bytes(_ero.pack(_objs,_tail))
+        _eep.write_bank(target,_bank)
         # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
         import export_room_health as _erh
         _hp=_erh.health(source,{_o['owner'] for _o in _objs})

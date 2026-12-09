@@ -9,6 +9,7 @@ from pathlib import Path
 # Recovered exports include camera, border and blur-plane dependencies together.
 # The legacy eastern directory predates those exports and must not shadow them.
 SOURCE = Path('_private/research/crossroads-scenes')
+_ROOT = Path(__file__).resolve().parents[1]
 B2_CANDIDATES = {
     'RestingGrounds_07': 242,
     'RestingGrounds_08': 243,
@@ -116,7 +117,14 @@ def scene_source(scene):
         'Town': 'town-room',
     }
     if scene in obstacle_rooms:
-        return Path('_private/minimum-obstacles') / obstacle_rooms[scene]
+        staged = Path('_private/minimum-obstacles') / obstacle_rooms[scene]
+        # A gate copy the route export has not staged in this checkout (a developer checkout that never ran the
+        # Steam route export) falls back to the filled copy below, not to the shared export: 2026-12-09 Fungus1_31
+        # regenerated from the shared export lost 46 of its 107 objects.
+        filled = Path('_private/minimum-obstacles') / filled_name(scene)
+        if not (_ROOT / staged).is_dir() and (_ROOT / filled / "terrain").is_dir():
+            return filled
+        return staged
     # Any other room with a filled private copy (tools/fill_all_rooms.py: child Transforms the shared export misses,
     # such as the Moss Walker's Edge / Wall / Ground Range) is converted from that copy.
     filled = Path('_private/minimum-obstacles') / filled_name(scene)

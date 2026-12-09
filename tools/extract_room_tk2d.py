@@ -17,9 +17,10 @@ from room_tk2d_artwork import fsm_gates, runtime_owned
 from scene_levers import controllers
 
 
-def extract(client, source, *, only_owners=None, fsm_actors=()):
+def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
     """fsm_actors: GameObject keys of enemies the room's own FSMs run (Fungus2_04 Shroom Turrets): their hierarchy is
-    exported like any tk2d mesh instead of being rejected as runtime-owned, so the room FSM runtime can draw them."""
+    exported like any tk2d mesh instead of being rejected as runtime-owned, so the room FSM runtime can draw them.
+    out: write the supplement there instead of <source>/tk2d (a comparison run)."""
     source = source.resolve()
     if not any(source.is_relative_to(root.resolve()) for root in
                (ROOT / '_private/research', ROOT / '_private/minimum-obstacles',
@@ -33,10 +34,11 @@ def extract(client, source, *, only_owners=None, fsm_actors=()):
     rows = [r for r in mapping.get('mesh_renderer_audit', [])
             if 'tk2dSprite' in r['components'] and
             (only_owners is None or r['go'] in only_owners)]
-    output = source / 'tk2d'
-    output.mkdir(exist_ok=True)
+    output = Path(out) if out else source / 'tk2d'
+    output.mkdir(parents=True, exist_ok=True)
     previous = json.loads((output / 'manifest.json').read_bytes()) if only_owners and (output / 'manifest.json').is_file() else None
-    export = Export(client, output)
+    # AssetRipper's server, or tools/psp/unity_tk2d_source.py reading the original assets with UnityPy (--unitypy).
+    export = client.export(output) if hasattr(client, 'export') else Export(client, output)
     entries, sprites, owners, rejected = [], {}, {}, []
 
     def save(name, data):
@@ -173,6 +175,12 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, action='append', required=True)
     p.add_argument('--port', type=int, default=58291)
+    p.add_argument('--unitypy', action='store_true', help='read the original assets with UnityPy, no AssetRipper server')
+    p.add_argument('--out', type=Path, help='with one --source: write the supplement here instead of <source>/tk2d')
     a = p.parse_args()
+    if a.unitypy:
+        import sys
+        sys.path.insert(0, str(ROOT / 'tools/psp'))
+        from unity_tk2d_source import UnityClient
     for source in a.source:
-        extract(Client(a.port), source)
+        extract(UnityClient(source) if a.unitypy else Client(a.port), source, out=a.out)
