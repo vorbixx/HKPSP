@@ -11,9 +11,10 @@ the game data yourself from your own Steam copy of Hollow Knight.
 
 ## What works
 
-- Native 480×272 rendering at a fixed 30 FPS on PSP-2000/3000. The PSP-1000
-  has less memory and streams its textures, so its frame rate is lower; see
-  [Performance](#performance).
+- Native 480×272 rendering with a 30 FPS target. With the CPU overclocked the
+  game stays at 30 FPS almost all the time; at the normal CPU speed it drops to
+  20 FPS in busier scenes. The PSP-1000 has less memory and streams its
+  textures; see [Performance](#performance).
 - Movement, jumping, nail combat, spells, damage, Soul and healing.
 - Room loading, transitions, collision, cameras, doors, switches, lifts,
   breakable floors, walls and ceilings.
@@ -23,7 +24,8 @@ the game data yourself from your own Steam copy of Hollow Knight.
 - PSP-1000 memory mode with streamed CLUT8 texture pages.
 
 Checked in PPSSPP in normal and PSP-1000 modes. Some rooms and objects may
-still look or behave differently from the original.
+still look or behave differently from the original; see
+[KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the current list.
 
 ## Performance
 
@@ -36,6 +38,11 @@ PSP-1000, playing the same run on both versions:
 | Overclocked CPU | 85% of the time at 30 FPS | 99% of the time at 30 FPS |
 
 The rest of the time the game drops to 20 FPS.
+
+## Known issues
+
+The list of known problems in the latest release and in the current `main`
+is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). It is updated with every change.
 
 ## Install from a release
 
