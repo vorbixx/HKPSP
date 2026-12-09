@@ -16,8 +16,11 @@ void appendAbility(DrawList& list,const hk3ds::AbilityPickup& pickup,
 struct ItemIconArt {
     AnimationAtlas atlas;
     std::vector<std::uint32_t> ids,charms;  // icon i path id; charm id-1 -> path id (item-icons-charms.idx)
+    std::vector<float> sizes;  // icon i world width, height (item-icons-sizes.bin); the bank quads are unit squares
+    float width(unsigned i) const {return 2*i+1<sizes.size()?sizes[2*i]:1.f;}
+    float height(unsigned i) const {return 2*i+1<sizes.size()?sizes[2*i+1]:1.f;}
     bool tried=false,ready=false;
-    void clear(){atlas=AnimationAtlas{};ids.clear();charms.clear();tried=ready=false;}
+    void clear(){atlas=AnimationAtlas{};ids.clear();charms.clear();sizes.clear();tried=ready=false;}
     void load(Platform&,std::vector<Texture>&,AnimationPages&);
 };
 void appendItemMsg(DrawList&,const hk3ds::RoomFsms&,const ItemIconArt&,const hk3ds::AnimationBank& art,unsigned page,

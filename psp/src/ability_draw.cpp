@@ -38,13 +38,13 @@ float stopAlpha(float t){
     t-=.5f;return (8*t-8)*t*t+1;
 }
 void sprite(DrawList& list,const hk3ds::AnimationBank& art,unsigned page,const char* name,
-            Point at,float alpha,bool nativeIcon=false){
+            Point at,float alpha,bool nativeIcon=false,float scaleX=1,float scaleY=1){
     if(alpha<=0)return;
     const auto* clip=art.require(name);
     if(!clip)throw std::runtime_error("Missing original ability panel sprite");
     const auto& s=art.sprites.at(art.frames.at(clip->first));
     const auto r=nativeIcon?hk3ds::SpriteLayout{at.x-s.width*.5f,at.y-s.height*.5f,1,1}:
-        hk3ds::spriteLayout(s,at.x,at.y,abilityPixelsPerUnit,1,1);
+        hk3ds::spriteLayout(s,at.x,at.y,abilityPixelsPerUnit,scaleX,scaleY);
     // Shared repacked pages (HPT2) need the sprite's own CLUT: without it the black board backdrop used CLUT 0 of
     // another owner and drew white (user PSP photos 2026-11-22, Vengeful Spirit and Mothwing Cloak).
     Quad q;q.page=page+s.page;q.clut=s.clut;q.u0=float(s.x);q.v0=float(s.y);
@@ -229,6 +229,13 @@ void ItemIconArt::load(Platform& platform,std::vector<Texture>& textures,Animati
     if(!ok){ids.clear();return;}
     atlas=pages.load(platform,textures,"item-icons.bin","item-icons");
     ready=true;
+    if(std::FILE* z=std::fopen(platform.path("item-icons-sizes.bin").c_str(),"rb")){
+        char tag[4]{};std::uint32_t k=0;
+        if(std::fread(tag,1,4,z)==4&&!std::memcmp(tag,"HIS1",4)&&std::fread(&k,4,1,z)==1&&k==ids.size()){
+            sizes.assign(2*k,1.f);if(std::fread(sizes.data(),4,2*k,z)!=2*k)sizes.clear();
+        }
+        std::fclose(z);
+    }
     if(std::FILE* c=std::fopen(platform.path("item-icons-charms.idx").c_str(),"rb")){
         char tag[4]{};std::uint32_t k=0;
         if(std::fread(tag,1,4,c)==4&&!std::memcmp(tag,"HIC1",4)&&std::fread(&k,4,1,c)==1&&k<=64){
@@ -237,10 +244,60 @@ void ItemIconArt::load(Platform& platform,std::vector<Texture>& textures,Animati
         std::fclose(c);
     }
 }
+namespace {
+// One resources.assets Sprite of the item icon bank at a HUD point (world units about the screen centre).
+void bankSprite(DrawList& list,const ItemIconArt& icons,std::uint32_t path,float x,float y,float alpha,float sx=1,float sy=1){
+    if(!icons.ready||alpha<=0)return;
+    for(unsigned i=0;i<icons.ids.size();++i)if(icons.ids[i]==path){
+        char clip[16];std::snprintf(clip,sizeof clip,"tex%u",i);
+        if(icons.atlas.bank.find(clip))sprite(list,icons.atlas.bank,icons.atlas.page,clip,
+            {240+x*abilityPixelsPerUnit,136-y*abilityPixelsPerUnit},alpha,false,sx*icons.width(i),sy*icons.height(i));
+        return;
+    }
+}
+// A top-aligned TextMeshPro line block (Charm Tute Msg Title / Subtitle / Text): centred, from the rect's top edge.
+void topText(DrawList& list,const HudArt& fonts,unsigned font,const char* key,float top,float alpha){
+    const char* words=hk3ds::text::resolve(key);
+    if(!words||!*words||alpha<=0)return;
+    text(list,fonts,font,words,136-top*abilityPixelsPerUnit+fonts.fonts.fonts.at(font).ascent,alpha);
+}
+// Charm Tutorial Msg (sharedassets6 491). Charm Tute Msg sets it at (0, 2.77) on the HUD camera and sends UP to every
+// color_fader child (linear, Up Time 1 s); after Wait 5 s Stop shows; Shiny Control's CLOSE turns Stop off and sends
+// DOWN (1 s from the current colour), then it is destroyed. Children (local units): backboard (0,-.53) x(7.14,6.83),
+// Image Charms_prompt (0,-4.51) x1.5, Warning_Fleur0008 (0,2.06), Stop fullstop (.05,-9.19) x1.5, Title / Subtitle /
+// Text rects 4.02 high at y 1.55 / -2.29 / -9.59 (top aligned), Charm Get Msg (-2.44,.88) with its Icon (-.46,-.05)
+// and name rect (3.64,-.03) 6.12 wide, left aligned; its pop_up_backboard is inactive.
+void appendCharmTute(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt& icons,const HudArt& fonts){
+    const auto& m=fsms.itemMsg();
+    const float t=float(fsms.itemMsgAge()),closed=float(fsms.itemMsgClosedAge());
+    const float up=std::min(1.f,closed>=0?t-closed:t);
+    const float alpha=closed>=0?up*std::max(0.f,1-closed):up;
+    if(alpha<=0)return;
+    constexpr float Y=2.77f;  // Charm Tute Msg Init SetPosition y
+    bankSprite(list,icons,3417,0,Y-.53f,alpha,7.143654823f,6.829529762f);
+    bankSprite(list,icons,2935,0,Y-4.51f,alpha,1.5f,1.5f);
+    bankSprite(list,icons,2086,0,Y+2.06f,alpha);
+    if(t>=5&&closed<0)bankSprite(list,icons,1479,.05f,Y-9.19f,1,1.5f,1.5f);
+    const float half=4.020882606f*.5f;
+    topText(list,fonts,3,"@Prompts/CHARM_TUTE_TITLE",Y+1.55f+half,alpha);
+    topText(list,fonts,0,"@Prompts/CHARM_TUTE_SUB",Y-2.29f+half,alpha);
+    topText(list,fonts,0,"@Prompts/CHARM_REMINDER",Y-9.59f+half,alpha);
+    const float mx=-2.44f,my=Y+.88f;
+    const std::uint32_t charmIcon=m.charm>0&&unsigned(m.charm)<=icons.charms.size()?icons.charms[unsigned(m.charm)-1]:0;
+    bankSprite(list,icons,charmIcon?charmIcon:m.icon,mx-.46f,my-.05f,alpha);
+    const char* name=hk3ds::text::resolve(m.text);
+    if(name&&*name){
+        const auto n=std::strlen(name);const float left=240+(mx+3.64f-6.121504784f*.5f)*abilityPixelsPerUnit;
+        const auto& f=fonts.fonts.fonts.at(0);
+        line(list,fonts,0,name,n,left+width(fonts,0,name,n)*.5f,136-(my-.03f)*abilityPixelsPerUnit+(f.ascent-f.descent)*.5f,alpha);
+    }
+}
+}
 void appendItemMsg(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt& icons,const hk3ds::AnimationBank& art,
                    unsigned page,const HudArt& fonts,const hk3ds::AnimationBank* inventory,unsigned inventoryPage){
     const auto& m=fsms.itemMsg();
     const float t=float(fsms.itemMsgAge());
+    if(m.serial&&m.tute&&t>=0){appendCharmTute(list,fsms,icons,fonts);return;}
     if(!m.serial||t<0||t>=5.25f)return;
     // Same frame and timing as the Relic Get Msg (appendAbility): .3 s up, .2 s down, recycled at 5.25 s.
     const float alpha=t<4.25f?ease(t/.3f):1-ease((t-4.25f)/.2f);
@@ -257,7 +314,8 @@ void appendItemMsg(DrawList& list,const hk3ds::RoomFsms& fsms,const ItemIconArt&
     if(icons.ready&&want)for(unsigned i=0;i<icons.ids.size();++i)if(icons.ids[i]==want){
         char clip[16];std::snprintf(clip,sizeof clip,"tex%u",i);
         if(icons.atlas.bank.find(clip))
-            sprite(list,icons.atlas.bank,icons.atlas.page,clip,{origin.x-.46f*abilityPixelsPerUnit,origin.y+.05f*abilityPixelsPerUnit},alpha);
+            sprite(list,icons.atlas.bank,icons.atlas.page,clip,{origin.x-.46f*abilityPixelsPerUnit,origin.y+.05f*abilityPixelsPerUnit},alpha,
+                   false,icons.width(i),icons.height(i));
         break;
     }
     const char* name=hk3ds::text::resolve(m.text);

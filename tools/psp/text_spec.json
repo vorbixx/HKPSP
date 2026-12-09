@@ -68,6 +68,21 @@
   "entry": "HORNET_GREENPATH",
   "sheet": "Hornet"
  },
+ "Prompts/CHARM_REMINDER": {
+  "edits": [],
+  "entry": "CHARM_REMINDER",
+  "sheet": "Prompts"
+ },
+ "Prompts/CHARM_TUTE_SUB": {
+  "edits": [],
+  "entry": "CHARM_TUTE_SUB",
+  "sheet": "Prompts"
+ },
+ "Prompts/CHARM_TUTE_TITLE": {
+  "edits": [],
+  "entry": "CHARM_TUTE_TITLE",
+  "sheet": "Prompts"
+ },
  "Prompts/GET_DASH_2": {
   "edits": [],
   "entry": "GET_DASH_2",

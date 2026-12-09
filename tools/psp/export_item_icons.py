@@ -6,6 +6,8 @@ icons go into one global bank, read straight from the original assets:
   item-icons.bin           PSA1 table (sprite i = icon i, unit quad, clip 'tex<i>')
   item-icons-page-N.hpt    its pages
   item-icons.idx           'HII1', u32 n, then n x u32 resources.assets path id (icon i)
+  item-icons-sizes.bin     'HIS1', u32 n, then n x (f32 width, f32 height): Sprite i in world units (rect / ppu);
+                           the bank draws every icon as a unit quad, the game scales it to this size
   item-icons-charms.idx    'HIC1', u32 n, then n x u32 Sprite path id of charm 1..n (CharmIconList.spriteList,
                            resources.assets 21351): the charm the item message shows (Charm Msg ID)
 Usage:
@@ -41,7 +43,8 @@ def sprites(ids):
         t = o.read_typetree()
         ppu = float(t.get('m_PixelsToUnits', 100.0)) or 100.0
         im = s.image.convert('RGBA')
-        out.append((pid, im, max(im.width, im.height) / ppu))
+        r = t['m_Rect']
+        out.append((pid, im, max(im.width, im.height) / ppu, float(r['width']) / ppu, float(r['height']) / ppu))
     return out
 
 
@@ -61,12 +64,14 @@ def build(ids, out):
     items = sprites(sorted(ids))
     work = out / '.item-icons-work'
     shutil.rmtree(work, ignore_errors=True)
-    info = eep.bank([im for _, im, _ in items], [w for _, _, w in items], work, STEM)
+    info = eep.bank([it[1] for it in items], [it[2] for it in items], work, STEM)
     (out / (STEM + '.bin')).write_bytes((work / (STEM + '.psp.bin')).read_bytes())
     for page in sorted(work.glob('page-*.hpt')):
         (out / (STEM + '-' + page.name)).write_bytes(page.read_bytes())
     shutil.rmtree(work, ignore_errors=True)
-    (out / (STEM + '.idx')).write_bytes(b'HII1' + struct.pack(f'<I{len(items)}I', len(items), *[p for p, _, _ in items]))
+    (out / (STEM + '.idx')).write_bytes(b'HII1' + struct.pack(f'<I{len(items)}I', len(items), *[it[0] for it in items]))
+    (out / (STEM + '-sizes.bin')).write_bytes(b'HIS1' + struct.pack(f'<I{2 * len(items)}f', len(items),
+                                                                    *[v for it in items for v in it[3:5]]))
     return info, items
 
 

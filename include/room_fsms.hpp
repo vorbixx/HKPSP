@@ -513,12 +513,17 @@ public:
             if (!contact(o.owner)) contacts_.push_back({o.owner, {}, {}});
         }
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
+        itemMsg_.tute = false; itemMsg_.started = -1;  // a message of the room left behind is gone with it
         for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
     }
     void update(float dt) {
         if (!game_) return;
         clock_ += dt;
+        // Charm Tute Msg Down waits 1 s, then Regain Control? (Input false) goes to Destroy.
+        if (itemMsg_.tute && itemMsg_.closed >= 0 && clock_ - itemMsg_.closed >= 1) {
+            itemMsg_.tute = false; itemMsg_.started = -1; broadcast("SHOP REGION ACTIVE");
+        }
         pressed_ = game_->pressed();
         { unsigned h = 0; const bool known = game_->heldButtons(h); released_ = known ? (held_ & ~h) : 0u; held_ = h; }
         auto& listening = inputScratch_; listening.clear(); listening.swap(inputs_);
@@ -960,9 +965,12 @@ public:
     // The item message a room FSM shows (Shiny Control: CreateObject of the Charm Get Msg prefab, sharedassets6 446,
     // or its tutorial frame 491, then SetSpriteRendererSprite on its Icon and SetTextMeshProText on its Text). The
     // game draws it: icon = resources.assets Sprite path id, text = a language key ("@UI/INV_NAME_...") or text.
-    struct ItemMsg { unsigned serial = 0; std::uint32_t icon = 0; int charm = 0; char text[64] = {}; double started = -1; };
+    struct ItemMsg { unsigned serial = 0; std::uint32_t icon = 0; int charm = 0; char text[64] = {}; double started = -1;
+                     bool tute = false; double closed = -1; };  // tute: in the Charm Tutorial Msg frame (491)
     const ItemMsg& itemMsg() const { return itemMsg_; }
     double itemMsgAge() const { return itemMsg_.started < 0 ? -1 : clock_ - itemMsg_.started; }
+    // Seconds since Shiny Control sent CLOSE to the tutorial frame (Charm Tute Msg Down), -1 while it is up.
+    double itemMsgClosedAge() const { return itemMsg_.closed < 0 ? -1 : clock_ - itemMsg_.closed; }
     // A game-moved body (Object::external) touched its top (0), right (1), bottom (2) or left (3): the side events of
     // its running CheckCollisionSide actions (Bouncer Control BONK UP / RIGHT / DOWN / LEFT).
     void setExternal(std::uint32_t owner) { if (auto* o = find(owner)) o->external = true; }
@@ -1399,6 +1407,12 @@ private:
             const int target = int(t.get("target").number(-1));
             const auto go = f.object(t.get("go"));
             if (go == dialogueManager) { g.dialogueBox(!std::strcmp(e, "BOX UP")); return true; }
+            // The tutorial frame: CLOSE takes Charm Tute Msg from Stop to Down (Stop off, DOWN to every fader, 1 s, then
+            // Destroy); its other events go to its own faders, which the game draws.
+            if (go == kItemTute) {
+                if (!std::strcmp(e, "CLOSE") && itemMsg_.tute && itemMsg_.closed < 0) itemMsg_.closed = clock_;
+                return true;
+            }
             if (go == cameraParent) { g.cameraParentEvent(e); return true; }
             if (go == hudBlanker) { g.hudBlankerEvent(e); return true; }
             if (go == hudBlankerWhite) { g.hudBlankerWhiteEvent(e); return true; }
@@ -1838,6 +1852,8 @@ private:
                 (!std::strcmp(asset, "resources.assets") && path == 4251)) {
                 itemMsg_ = ItemMsg{}; itemMsg_.serial = ++itemMsgSerial_; itemMsg_.started = clock_;
                 f.storeObject(p.get("storeObject"), path == 491 ? kItemTute : kItemMsg);
+                // Charm Tute Msg Init broadcasts CHARM MSG and SHOP REGION INACTIVE (Destroy: SHOP REGION ACTIVE).
+                if (path == 491) { itemMsg_.tute = true; broadcast("CHARM MSG"); broadcast("SHOP REGION INACTIVE"); }
                 return true;
             }
             // A native enemy prefab without a scene twin (an arena's Mosquito Summon): the game creates it, also when
