@@ -59,12 +59,15 @@ $steps = [ordered]@{
     menus    = @('tools/psp/transcode_menus.py')
     # Includes movement, room music and room atmosphere extraction before conversion.
     audio    = @('tools/psp/transcode_audio.py')
+    # map-zones.bin (2026-12-09): SceneManager.mapZone of every converted room, for shadeMapZone (game_loop.cpp).
+    mapzones = @('tools/psp/export_map_zones.py', '--data', (Join-Path $repo '_private/converted/hero/romfs'), '--out', (Join-Path $repo '_private/converted/hero/romfs/map-zones.bin'))
 }
 # 2026-11-19 (recurring): merges changed converters and their output stayed old until someone
 # remembered the group. Every run stamps its group (tools/psp/regen_stamp.py); `-Only stale`
 # regenerates exactly the groups whose converter code changed since their stamp, `-ListStale` lists them.
 # routerooms is packaging-only and slow, so it is never picked as stale.
-$stampable = @($steps.Keys | Where-Object { $_ -ne 'routerooms' })
+# mapzones reads every converted room and takes under a second: it always runs, never stamped.
+$stampable = @($steps.Keys | Where-Object { $_ -ne 'routerooms' -and $_ -ne 'mapzones' })
 $stampTool = Join-Path $repo 'tools/psp/regen_stamp.py'
 if ($ListStale -or 'stale' -in $Only) {
     $stale = @(& $python -I $stampTool stale @($stampable | ForEach-Object { "$_=$($steps[$_][0])" }))
@@ -73,6 +76,8 @@ if ($ListStale -or 'stale' -in $Only) {
     $Only = @(@($Only | Where-Object { $_ -ne 'stale' }) + $stale | Select-Object -Unique)
     # The text pack also follows the tracked text_spec.json and converter fragments; it takes a second.
     if ('text' -notin $Only) { $Only += 'text' }
+    # map-zones.bin follows the converted rooms, not its converter code: always rebuilt (under a second).
+    if ('mapzones' -notin $Only) { $Only += 'mapzones' }
     if (-not $Only.Count) { 'no stale groups'; exit 0 }
     # 2026-11-19: the seed run regenerated every owner but skipped ship-repack, so Tutorial_01 shipped
     # unpacked (30 pages, 214 evictions in 600 combat frames on the PSP-3000). The shipping repack must
