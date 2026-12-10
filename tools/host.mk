@@ -9,7 +9,7 @@ CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -Iinclude
 CORE := hero focus physics animation combat enemy terrain contour_physics contact_solver breakable contact_effects room room_entities room_visual room_dynamics room_ambient sector_cache tutorial great_door audio wind_audio save geo geo_visual fury_chest health_cocoon health_cocoon_fx health_scuttler plant grass grass_scene ambient_particles hud tutorial_prompts lore_tablets shade stalactite_visual conditional_events
 PROBES := contact_probe edge_probe corner_probe speed_probe physics_probe recoil_probe encounter_probe timing_probe tutorial_probe decor_effect_probe decor_motion_probe geo_capture_probe hero_effect_probe conditional_particle_probe map_deepnest_route
 PROBES += cast_save_fixture scene_save_fixture uumuu_fight_probe
-PROBES += monomon_room_probe
+PROBES += monomon_room_probe room_load_probe
 PROBES += map_coverage_probe
 UNITS := contact_effects_tests hero_tests combat_tests enemy_tests terrain_tests breakable_tests timing_tests room_visual_tests room_dynamics_tests sector_cache_tests ccd_tests room_tests room_entities_tests great_door_tests geo_tests geo_visual_tests fury_chest_tests health_cocoon_tests health_scuttler_tests save_tests audio_tests tutorial_tests tutorial_room_tests plant_tests grass_tests grass_scene_tests lighting_tests console_wire_tests hud_tests conditional_events_tests greenpath_route_tests
 CORE += ui

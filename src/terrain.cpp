@@ -360,7 +360,14 @@ bool TerrainBank::load(const char* path)
                 }
             }
             valid=valid&&std::fgetc(file)==EOF;std::fclose(file);if(!valid)return false;
-        }else return false;
+        }else{
+            // No lever art: in a room-FSM scene the gate's own FSM plays its clips and frees its collider
+            // (Crossroads_06 Pillar Control, tools/convert_room_visuals.py drops the lever art table), so the lever
+            // gives way and its shape stays plain terrain. Failing here stopped every entry into Crossroads_06
+            // once the room had its FSM clips (user 2026-12-11, leaving the Shaman temple).
+            for(const auto& lever:next.levers)next.shapes[lever.shape].flags&=~TerrainShape::leverGate;
+            next.levers.clear();
+        }
     }
     {
         const std::string geometry(path);const auto slash=geometry.find_last_of("/\\");
