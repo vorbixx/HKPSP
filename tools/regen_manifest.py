@@ -301,7 +301,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
                              _game + 'sharedassets*.assets.resS', _game + 'sharedassets*.resource',
                              'tools/psp/export_enemy_particles.py', 'tools/psp/export_room_components.py',
                              'tools/psp/export_room_sources.py') + unitypy_inputs()
-        if scene == 'Crossroads_ShamanTemple':
+            # FSM templates and asset externals (tools/psp/export_fsm_templates_unitypy.py) for every FSM room:
+            # player builds have them since 2026-12-10, and the access audit stopped every room without this.
             scene_inputs += ('_private/fsm-templates',)
         scene_inputs += ( 'tools/breakable_hierarchy.py',
                          'tools/room_breakable_effects.py', 'tools/room_breakable_fling.py',
