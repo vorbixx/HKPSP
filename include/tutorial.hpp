@@ -493,6 +493,7 @@ private:
         bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
         int tagCount(const char* tag) override;
         void heroMessage(const char* function,float value) override;
+        float clipSeconds(std::uint32_t object,const char* clip) override;
     };
     KnightFsmBridge knightFsmBridge_;
     struct GlobalFsmBridge final : RoomFsmGame {

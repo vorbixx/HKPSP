@@ -87,7 +87,7 @@ bool emittingRoom=false,directRoom=false,pendingRoom=false;
 // since the previous flip (the same 30 fps pacing as beforeFlip). Only one frame is ever pending.
 #define HKPSP_ASYNC_FLIP 1
 volatile unsigned asyncPendingToken=0,asyncFlipVcount=0;
-volatile std::uintptr_t asyncPendingAddr=0;
+volatile std::uintptr_t asyncPendingAddr=0,asyncRequestedAddr=0;
 #endif
 bool roomEmission(){
 #ifdef HKPSP_GPU_ATTRIB
@@ -858,7 +858,7 @@ public:
         sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuDisplay(GU_TRUE);
         lastFlipVcount=static_cast<unsigned>(sceDisplayGetVcount());
 #ifdef HKPSP_ASYNC_FLIP
-        asyncFlipVcount=lastFlipVcount;asyncPendingToken=0;
+        asyncFlipVcount=lastFlipVcount;asyncPendingToken=0;asyncRequestedAddr=0;
         asyncInstalled=true;
 #endif
     }
@@ -878,10 +878,20 @@ public:
             sceGuSync(0,0);
             while(static_cast<int>(static_cast<unsigned>(sceDisplayGetVcount())+1-(asyncFlipVcount+2))<0)sceDisplayWaitVblankStart();
             const unsigned now=static_cast<unsigned>(sceDisplayGetVcount());
-            sceDisplaySetFrameBuf(reinterpret_cast<void*>(asyncPendingAddr),stride,PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
+            asyncRequestedAddr=asyncPendingAddr;
+            sceDisplaySetFrameBuf(reinterpret_cast<void*>(asyncRequestedAddr),stride,PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
             asyncFlipVcount=now+1;asyncPendingToken=0;
         }
-        if(untilShown)while(static_cast<int>(static_cast<unsigned>(sceDisplayGetVcount())-asyncFlipVcount)<0)sceDisplayWaitVblankStart();
+        if(untilShown&&asyncRequestedAddr){
+            // NEXTFRAME is only a request: on hardware the latch can occur one vblank later than the vcount
+            // above predicts. Do not write the old display buffer until the display driver reports that the
+            // requested address is actually being scanned out; otherwise its black clear/partial GE frame tears.
+            void* shown=nullptr;int shownStride=0,shownFormat=0;
+            while(sceDisplayGetFrameBuf(&shown,&shownStride,&shownFormat,PSP_DISPLAY_SETBUF_IMMEDIATE)<0||
+                  reinterpret_cast<std::uintptr_t>(shown)!=asyncRequestedAddr)
+                sceDisplayWaitVblankStart();
+            asyncFlipVcount=static_cast<unsigned>(sceDisplayGetVcount());asyncRequestedAddr=0;
+        }
 #endif
     }
     void writeFrameSummary(){
@@ -1839,8 +1849,10 @@ public:
 #ifdef HKPSP_ASYNC_FLIP
             // Keep the vblank handler's pacing in step with a synchronous flip.
             asyncFlipVcount=static_cast<unsigned>(sceDisplayGetVcount())+1;
-            sceDisplaySetFrameBuf(static_cast<unsigned char*>(sceGeEdramGetAddr())+reinterpret_cast<std::uintptr_t>(drawOffset),
-                                  stride,PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
+            asyncRequestedAddr=reinterpret_cast<std::uintptr_t>(sceGeEdramGetAddr())+
+                               reinterpret_cast<std::uintptr_t>(drawOffset);
+            sceDisplaySetFrameBuf(reinterpret_cast<void*>(asyncRequestedAddr),stride,
+                                  PSP_DISPLAY_PIXEL_FORMAT_8888,PSP_DISPLAY_SETBUF_NEXTFRAME);
             drawOffset=reinterpret_cast<void*>(drawOffset?0u:bufferBytes);
 #else
             drawOffset=sceGuSwapBuffers();

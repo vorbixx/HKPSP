@@ -2013,6 +2013,14 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     if(!std::strcmp(method,"AddHealth")){h.vitals.heal(int(arg()));return true;}
     return false;
 }
+// Spell Control waits on Knight clips (Fireball Antic, Fireball1 Cast, Focus End ...): their real length from the hero
+// bank. The RoomFsmGame default of .5 s held every cast five times the .1 s antic (user 2026-12-10: "spell has a big delay").
+float TutorialSession::KnightFsmBridge::clipSeconds(std::uint32_t,const char* clip)
+{
+    if(!std::strcmp(clip,"Fireball Antic"))return tuning::spiritAntic;  // 3 frames at 30 fps; not in the hero bank
+    if(s->heroBank_)if(const Clip* c=s->heroBank_->find(clip);c&&c->fps>0&&c->count)return float(c->count)/c->fps;
+    return .5f;
+}
 bool TutorialSession::KnightFsmBridge::spawnPrefab(int prefab,std::uint32_t)
 {
     // Knight Dung Trail (Dung / Control Equipped, SpawnObjectFromGlobalPoolOverTime at "Particle 1": Dung local (0, -.55)).
