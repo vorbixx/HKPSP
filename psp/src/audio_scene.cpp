@@ -166,7 +166,8 @@ void AudioScene::play(unsigned clip,unsigned frame,float pitch){
     const unsigned id=clip==4?runFootstepClip(surface_):clip;
     device_->play(voice,id,false,centeredAudioGain(device_->clip(id).channels),pitch);
 }
-void AudioScene::hero(const Hero& h,unsigned frame,unsigned forced){
+void AudioScene::hero(const Hero& h,unsigned frame,unsigned forced,unsigned epoch){
+    const bool nailEvent=nail_.observe(epoch,h.nail.serial);
     if(observed_){
         const bool running=h.actor==Actor::Running&&!h.dashing&&h.controlEnabled;
         // HeroController.Update: outside its own running branch the hero plays FOOTSTEPS_RUN while ForceFootstepSound is
@@ -178,7 +179,7 @@ void AudioScene::hero(const Hero& h,unsigned frame,unsigned forced){
         if(h.jumping&&!jumping_)play(0,frame);
         if(landed)play(h.actor==Actor::HardLanding?2:1,frame);
         if(h.vitals.health<health_&&h.actor!=Actor::Dead)play(3,frame);
-        if(h.nail.serial!=nail_)play(h.nail.wall?9:h.nail.direction==Strike::Up?7:h.nail.direction==Strike::Down?8:h.nail.alternate?6:5,frame);
+        if(nailEvent)play(h.nail.wall?9:h.nail.direction==Strike::Up?7:h.nail.direction==Strike::Down?8:h.nail.alternate?6:5,frame);
         if((running||forcedRun)&&!footstepPlaying(frame))play(4,frame);
         if(forcedWalk){
             // StopSound(FOOTSTEPS_RUN), then PlaySound(FOOTSTEPS_WALK): HeroAudioController starts it when neither the walk
@@ -192,7 +193,7 @@ void AudioScene::hero(const Hero& h,unsigned frame,unsigned forced){
             }
         }
     }
-    ground_=h.contacts.ground;jumping_=h.jumping;health_=h.vitals.health;nail_=h.nail.serial;observed_=true;
+    ground_=h.contacts.ground;jumping_=h.jumping;health_=h.vitals.health;observed_=true;
 }
 void AudioScene::worldObjects(const TutorialSession& t){
     auto& pool=events_.voices();
@@ -361,7 +362,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
         if(h.shadeDashing&&!shadeDash_)
             pool.playAtPitch(h.charms.sharpShadow?EnemyClip::HeroSharpShadow:EnemyClip::HeroShadeDash,224,1);
         shadeDash_=h.shadeDashing;}
-    if(spirit_!=t.simulation.hero.spellSerial){spirit_=t.simulation.hero.spellSerial;pool.playAtPitch(EnemyClip::SpiritCast,205,1);}
+    if(spirit_.observe(t.audioEpoch,t.simulation.hero.spellSerial))pool.playAtPitch(EnemyClip::SpiritCast,205,1);
     if(abilityFlash_!=t.abilityPickup.flashSerial){
         abilityFlash_=t.abilityPickup.flashSerial;pool.playAtPitch(EnemyClip::ShinyPickup,206,1);
     }
@@ -431,7 +432,7 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
 #endif
     capture(game,frame);
     surface_=sceneEnvironment(game.sceneName());
-    hero(game.simulation.hero,frame,game.forcedFootstep);
+    hero(game.simulation.hero,frame,game.forcedFootstep,game.audioEpoch);
     const auto decor=game.decorEffects.decorSoundSerial(),plant=game.decorEffects.plantSoundSerial();
     if(decor>decor_)play(10,frame,game.decorEffects.soundPitch());
     if(!decor&&decor_)device_->stop(10);

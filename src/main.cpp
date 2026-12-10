@@ -2398,7 +2398,7 @@ static int runGameSession(int argc,char** argv)
             hk3ds::audioEvidence.sampleScene(diagnosticFrame+1,tutorial);
         }
         hk3ds::runtimePhase(hk3ds::RuntimePhase::Audio);
-        if(!menu.active()) {hk3ds::FrameProfile::Scope timing(profile,hk3ds::FrameProfile::Audio);audio.update(current.hero);
+        if(!menu.active()) {hk3ds::FrameProfile::Scope timing(profile,hk3ds::FrameProfile::Audio);audio.update(current.hero,tutorialReady?tutorial.audioEpoch:0);
          if(tutorialReady){audio.updateDecor(tutorial.decorEffects.decorSoundSerial(),tutorial.decorEffects.soundPitch());
             audio.updatePlant(tutorial.decorEffects.plantSoundSerial(),tutorial.decorEffects.plantSoundPitch());
             const auto arenaSound=crossroadsEnemyArena.audio(tutorial.flow.camera);

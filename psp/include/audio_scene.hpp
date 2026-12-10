@@ -67,7 +67,8 @@ private:
     std::array<std::uint32_t,hk3ds::SceneEnemies::movementCapacity> movement_{};
     std::array<std::uint32_t,hk3ds::SceneEnemies::movementCapacity> movementPlays_{};
     bool observed_=false,ground_=false,jumping_=false;
-    unsigned nail_=0,decor_=0,plant_=0,epoch_=0,spirit_=0,abilityFlash_=0;
+    unsigned decor_=0,plant_=0,epoch_=0,abilityFlash_=0;
+    hk3ds::RoomAudioSerial nail_,spirit_;
     // HeroController movement sounds: edges of the hero state, wall-slide clip timer.
     std::uint32_t moveEpoch_=0;bool slide_=false,slidePlaying_=false,wallLock_=false,doubleJump_=false,shadeDash_=false;float slideTimer_=0;
     int health_=5;
@@ -81,7 +82,7 @@ private:
     void loadRoomClips(const char* scene);
     bool footstepPlaying(unsigned frame)const;
     // forced: HeroController.ForceFootstepSound (0 None, 1 Walk, 2 Run) from the room FSMs.
-    void hero(const hk3ds::Hero& hero,unsigned frame,unsigned forced=0);
+    void hero(const hk3ds::Hero& hero,unsigned frame,unsigned forced,unsigned epoch);
     void play(unsigned clip,unsigned frame,float pitch=1);
     void worldObjects(const hk3ds::TutorialSession& game);
     void enemies(const hk3ds::TutorialSession& game,unsigned frame);

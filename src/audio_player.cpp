@@ -397,9 +397,8 @@ void AudioPlayer::updateEnemies(const TutorialSession& t,const ActorAudioState* 
     pool.updateLoopMix(39,shadeLoopMix(t.shade.position.x-t.flow.camera.x,t.shade.position.y-t.flow.camera.y));
     enemyEvents_.observeHeroDeath(t.death.active(),t.audioEpoch);
     enemyEvents_.observeHeroDash(t.simulation.hero.dashing,t.audioEpoch);
-    if(spiritSerial_!=t.simulation.hero.spellSerial){
-        spiritSerial_=t.simulation.hero.spellSerial;pool.playAtPitch(EnemyClip::SpiritCast,205,1);
-    }
+    if(spiritSerial_.observe(t.audioEpoch,t.simulation.hero.spellSerial))
+        pool.playAtPitch(EnemyClip::SpiritCast,205,1);
     const auto& stag=t.resting;
     if(stagBell_!=stag.bellSerial){stagBell_=stag.bellSerial;pool.playAtPitch(EnemyClip::StagBell,207,1);}
     if(stagArrival_!=stag.arrivalSerial||stagDepart_!=stag.departSerial){stagArrival_=stag.arrivalSerial;stagDepart_=stag.departSerial;pool.playAtPitch(EnemyClip::StagArrive,208,1);}
@@ -591,10 +590,11 @@ void AudioPlayer::play(unsigned i,float volume,float pitch)
     ndspChnWaveBufAdd(channel,&s.buffer);++played;
     audioEvidence.configure(channel,i,s.frames,s.rate*pitch*s.pitch,gain,false,true);
 }
-void AudioPlayer::update(const Hero& h)
+void AudioPlayer::update(const Hero& h,unsigned roomEpoch)
 {
     if(!initialized_)return;
     sourceTime_=double(osGetTime())/1000;
+    const bool nailEvent=serial_.observe(roomEpoch,h.nail.serial);
     if(observed_)
     {
         const bool running=h.actor==Actor::Running&&!h.dashing&&h.controlEnabled;
@@ -607,7 +607,7 @@ void AudioPlayer::update(const Hero& h)
         if(h.jumping&&!jumping_)play(0);
         if(landed)play(h.actor==Actor::HardLanding?2:1);
         if(h.vitals.health<health_&&h.actor!=Actor::Dead)play(3);
-        if(h.nail.serial!=serial_)
+        if(nailEvent)
         {
             const unsigned slash=h.nail.wall?9:h.nail.direction==Strike::Up?7:h.nail.direction==Strike::Down?8:h.nail.alternate?6:5;
             play(slash);
@@ -616,7 +616,7 @@ void AudioPlayer::update(const Hero& h)
         // Update stops footsteps whenever not running, before the next landing.
         if(running&&!footstepSlot_.playing(sourceTime_))play(4);
     }
-    ground_=h.contacts.ground;jumping_=h.jumping;health_=h.vitals.health;serial_=h.nail.serial;observed_=true;
+    ground_=h.contacts.ground;jumping_=h.jumping;health_=h.vitals.health;observed_=true;
 }
 void AudioPlayer::release()
 {
@@ -627,13 +627,13 @@ void AudioPlayer::release()
     if(initialized_)for(unsigned i=0;i<enemyVoices_.size();++i)ndspChnReset(audioVoiceChannel(i));
     for(auto& s:enemySounds_){if(s.data)linearFree(s.data);s={};}
     uumuuAudioLoaded_=false;uumuuAudioSerial_=0;
-    enemyVoices_={};enemyEvents_.reset();grassSoundSerial_={};contactSoundSerial_={};enemiesReady_=false;enemyEpoch_=0;
+    enemyVoices_={};enemyEvents_.reset();grassSoundSerial_={};contactSoundSerial_={};enemiesReady_=false;enemyEpoch_=0;spiritSerial_.reset();
     if(initialized_)for(unsigned i=0;i<sounds_.size();++i)ndspChnReset(i);
     for(auto& s:sounds_){if(s.data)linearFree(s.data);s={};}
     for(auto& sound:roomBreakSounds_){if(sound.data)linearFree(sound.data);sound={};}
     roomBreakFiles_={};roomBreakSerial_=0;roomBreakEpoch_=~0u;
     if(initialized_)ndspExit();
-    initialized_=observed_=false;
+    initialized_=observed_=false;serial_.reset();
     slashSlots_.reset();
     footstepSlot_.reset();
     decorSerial_=0;

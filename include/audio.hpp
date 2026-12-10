@@ -19,6 +19,22 @@ class HollowShade;
 class RoomAmbient;
 class InitialFallPresentation;
 class ConditionalEvents;
+// One-shot counters are local to a room. Rebuilding the room resets them, so
+// the first value in a new audio epoch is a baseline rather than another cue.
+class RoomAudioSerial
+{
+public:
+    bool observe(unsigned epoch,std::uint32_t serial)
+    {
+        if(!observed_||epoch_!=epoch){observed_=true;epoch_=epoch;serial_=serial;return false;}
+        const bool changed=serial_!=serial;serial_=serial;return changed;
+    }
+    void reset(){*this={};}
+private:
+    bool observed_=false;
+    unsigned epoch_=0;
+    std::uint32_t serial_=0;
+};
 struct PcmSound
 {
     unsigned rate=0,channels=0;

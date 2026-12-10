@@ -18,7 +18,7 @@ public:
     bool load(const char* directory);
     bool loadEnemies(const char* directory);
     void updateEnemies(const TutorialSession& tutorial,const ActorAudioState* arena=nullptr);
-    void update(const Hero& hero);
+    void update(const Hero& hero,unsigned roomEpoch);
     void volumes(unsigned music,unsigned sound);
     void pause(bool paused);
     void updateDecor(unsigned serial,float pitch);
@@ -45,7 +45,7 @@ private:
     struct Voice { ndspWaveBuf buffer{};std::uint32_t generation=0;float pitch=0,gain=-1,pan=0;bool heard=false; };
     std::array<Voice,AudioVoices::VoiceCount> enemyVoices_{};
     EnemyAudioEvents enemyEvents_;
-    std::uint32_t spiritSerial_=0;
+    RoomAudioSerial spiritSerial_;
     unsigned stagBell_=0,stagArrival_=0,stagDepart_=0,stagVoice_=0;
     unsigned abilityFlash_=0;
     bool abilityPanel_=false;
@@ -77,7 +77,7 @@ private:
     unsigned enemyCInjury_=0,enemyCKill_=0;
     bool enemiesReady_=false;
     bool initialized_=false,observed_=false,ground_=false,jumping_=false;
-    unsigned serial_=0;int health_=5;
+    RoomAudioSerial serial_;int health_=5;
     unsigned decorSerial_=0;
     std::array<Sound,AudioVoices::VoiceCount> roomBreakSounds_{};
     std::array<std::array<char,80>,AudioVoices::VoiceCount> roomBreakFiles_{};
