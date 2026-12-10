@@ -60,6 +60,10 @@ public:
     ~PageResidency();
     // Drop room bindings after all borrowed Pages die. Keep storage across gameplay rooms.
     void reset(bool retainPool);
+    // After reset(true): give up to releaseBytes of the retained pool's tail back to the heap,
+    // in place, so the next room loads with headroom. initialize regrows it where the heap allows.
+    void trimPool(unsigned releaseBytes);
+    unsigned retainedPoolBytes()const{return poolCapacity;}
     // The backend lends an uncached, 16-byte-aligned region disjoint from all
     // display/composition targets. T4 pages are fixed; one T8 slot follows them.
     void initialize(const std::vector<Texture>& textures,unsigned slotLimit=~0u,
@@ -88,6 +92,8 @@ inline constexpr unsigned pagePoolBudget=31*(512*512+3072);
 // of heap loading the temple with 1.25 MB; the retained pool does not shrink at a room change. Back to 1.5 MB: the
 // 27th King's Pass slot measured no frame-rate change (2793 vs 2795-2890 of 3303 at 30 fps, PSP-1000 333 MHz).
 inline constexpr unsigned pagePoolHeapReserve=1536u*1024u;
+// Pool bytes a failed room-load request takes back at least (one 512x512 T8 slot).
+inline constexpr unsigned pagePoolTrimStep=512u*512u+3072u;
 // Borrowed page lookup for mixed CPU/world streams; ~0u denotes no bank page.
 struct PageSequence {
     const void* context;

@@ -83,7 +83,13 @@ void recordFailure(std::size_t requested){
     const int sfd=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
     if(sfd>=0){sceIoWrite(sfd,stack,used);sceIoClose(sfd);}
 }
-void allocationHandler(){recordFailure(pendingSize);throw std::bad_alloc();}
+bool (*lowMemoryRelease)(std::size_t)=nullptr;
+void allocationHandler(){
+    // A game-thread request may first take back storage its owner can spare (the idle page pool
+    // during a room load); allocate() then retries. Only a request nothing can satisfy is fatal.
+    if(lowMemoryRelease&&sceKernelGetThreadId()==ownerThread&&lowMemoryRelease(pendingSize))return;
+    recordFailure(pendingSize);throw std::bad_alloc();
+}
 
 std::string joinPath(const char* dir,const char* name){return std::string(dir)+"/"+name;}
 
@@ -114,6 +120,7 @@ std::size_t probeTotal(){
 std::size_t heapUsed(){return static_cast<std::size_t>(mallinfo().uordblks);}
 }
 std::size_t largestFreeBlock(){return probeHeap();}
+void setLowMemoryRelease(bool (*release)(std::size_t)){lowMemoryRelease=release;}
 std::size_t heapUsedBytes(){return heapUsed();}
 namespace {
 
@@ -220,6 +227,7 @@ public:
         texturePaths.resize(retainedPages);
         phase=Category::RoomBanks;
     }
+    void roomBanksReleased()override{platform.roomBanksReleased();}
     void beginFrame()override{phase=Category::Other;platform.beginFrame();}
     void preloadRoomPages(const std::vector<Texture>& textures,const char* scene,bool startup)override{
         platform.preloadRoomPages(textures,scene,startup);
@@ -284,6 +292,21 @@ void* allocateAligned(std::size_t bytes,Category category){
     catch(...){phase=previous;throw;}
 }
 void releaseAligned(void* pointer)noexcept{release(pointer);}
+void* shrinkAligned(void* pointer,std::size_t bytes)noexcept{
+    if(!pointer)return pointer;
+    auto* h=static_cast<Header*>(pointer)-1;
+    const auto prefix=std::size_t(static_cast<unsigned char*>(pointer)-static_cast<unsigned char*>(h->base));
+    // newlib realloc shrinks a chunk where it is and frees the tail, so the
+    // block keeps its address and the tail becomes free heap at once.
+    void* base=std::realloc(h->base,prefix+std::max<std::size_t>(bytes,1));
+    if(!base)return pointer;
+    auto* result=static_cast<unsigned char*>(base)+prefix;
+    h=reinterpret_cast<Header*>(result)-1;h->base=base;
+    const std::size_t charged=malloc_usable_size(base);
+    if(h->category!=untracked){Lock lock;live[h->category]-=h->charged;add(h->category,charged);}
+    h->charged=charged;
+    return result;
+}
 void install(const char* out,bool){
     std::snprintf(outputDirectory,sizeof outputDirectory,"%s",out);
     // Fatal I/O diagnostics need categories in ordinary play too. This keeps

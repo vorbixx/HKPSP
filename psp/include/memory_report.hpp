@@ -26,10 +26,14 @@ Platform& unwrap(Platform& platform);
 const char* texturePath(unsigned page);
 void* allocateAligned(std::size_t bytes,Category category=Category::Textures);
 void releaseAligned(void* pointer) noexcept;
+// Shrink an allocateAligned block to bytes, keeping its contents and alignment; returns its (usually same) address.
+void* shrinkAligned(void* pointer,std::size_t bytes) noexcept;
 void sample();
 void writeReport(const char* out);
 // Largest block malloc can give now (binary search in 64 KiB steps, malloc/free only, no new_handler).
 std::size_t largestFreeBlock();
+// Game thread only: called when operator new finds no block; true = memory was released, retry.
+void setLowMemoryRelease(bool (*release)(std::size_t requested));
 // Bytes the heap has handed out (mallinfo uordblks).
 std::size_t heapUsedBytes();
 }

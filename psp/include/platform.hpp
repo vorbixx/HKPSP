@@ -49,6 +49,8 @@ public:
     virtual void beginSceneLoad(const char* /*scene*/){}
     // Called after the preceding frame has completed and before replacing banks.
     virtual void releaseRoomAssets(unsigned /*retainedPages*/){}
+    // Called once the previous room's banks and art are freed, before the next room loads.
+    virtual void roomBanksReleased(){}
     virtual void preloadRoomPages(const std::vector<Texture>&,const char*,bool){}
     virtual void releaseTexture(unsigned /*page*/){}
     virtual double seconds() const=0;

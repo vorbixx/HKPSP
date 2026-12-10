@@ -210,6 +210,13 @@ void PageResidency::reset(bool retainPool){
     state.reset();
     if(!retainPool){pool.reset();poolCapacity=0;}
 }
+void PageResidency::trimPool(unsigned releaseBytes){
+    if(!pool||!releaseBytes)return;
+    if(releaseBytes>=poolCapacity){pool.reset();poolCapacity=0;return;}
+    const unsigned keep=(poolCapacity-releaseBytes)&~15u;
+    pool.reset(static_cast<unsigned char*>(memory_report::shrinkAligned(pool.release(),keep)));
+    poolCapacity=keep;
+}
 void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slotLimit,void* vram,unsigned vramBytes,unsigned heapBytes){
     if(state)return;
     state=std::make_unique<State>();
@@ -239,8 +246,17 @@ void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slo
         const unsigned required=state->heapCount*state->slotBytes;
         if(required>poolCapacity){
             pool.reset();poolCapacity=0;
-            pool=aligned(required,memory_report::Category::Textures);
-            poolCapacity=required;
+            if(heapBytes!=~0u&&state->heapCount>1){
+                // usable assumed the freed pool joins the largest free block; a pool trimmed at the
+                // room change may not, so size the new pool from the block that is really free now.
+                const std::size_t largest=memory_report::largestFreeBlock();
+                const unsigned fit=largest>pagePoolHeapReserve?unsigned((largest-pagePoolHeapReserve)/state->slotBytes):0u;
+                state->heapCount=std::max(1u,std::min(state->heapCount,fit));
+                state->count=state->heapCount+unsigned(vram!=nullptr);
+            }
+            const unsigned size=state->heapCount*state->slotBytes;
+            pool=aligned(size,memory_report::Category::Textures);
+            poolCapacity=size;
         }
     }
 }

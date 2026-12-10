@@ -840,6 +840,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         dynamics={};plants={};grass={};
         worldActorArt.clear();worldActorsAdmitted=false;townLiftAssets={};jijiDoorData={};switchAssets={};waterwaysData={};waterwaysArt={};
         stagArt={};game.resting.bindStag(nullptr);
+        platform.roomBanksReleased();
         std::optional<hk3ds::AnimationBank> worldActorRemap;
         const auto sceneLight=returning?std::string{}:platform.path(prefix+"scene-lighting.bin");
         const int previousDarkness=lighting.sceneDarkness;

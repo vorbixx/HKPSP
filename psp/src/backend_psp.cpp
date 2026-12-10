@@ -1013,7 +1013,22 @@ public:
         }
         for(auto& key:linearKeys)if(key.page==id)key={};
     }
+    // Between the previous room's release and the next room's first frame the retained page pool
+    // holds no page. 2026-12-10 PSP-1000 console: Crossroads_06 -> Crossroads_ShamanTemple ran out of
+    // heap loading the temple with the 28-slot pool kept; a fixed trim at every room change cost
+    // Crossroads_06 its pool (604 page loads, 20 fps), so only a failed request takes pool bytes.
+    static inline Psp* loadingRoom=nullptr;
+    static bool releasePoolForLoad(std::size_t requested){
+        if(!loadingRoom||!loadingRoom->residency.retainedPoolBytes())return false;
+        const std::size_t step=std::max<std::size_t>(requested+64*1024,pagePoolTrimStep);
+        loadingRoom->residency.trimPool(unsigned(std::min<std::size_t>(step,~0u)));
+        return true;
+    }
+    void roomBanksReleased()override{
+        loadingRoom=this;memory_report::setLowMemoryRelease(&releasePoolForLoad);
+    }
     void initializeResidency(const std::vector<Texture>& textures){
+        loadingRoom=nullptr;memory_report::setLowMemoryRelease(nullptr);
         const unsigned vramSize=sceGeEdramGetSize();
         if(vramSize<3*bufferBytes)throw std::runtime_error("Composition targets exceed VRAM");
         auto* pageVram=static_cast<unsigned char*>(sceGeEdramGetAddr())+3*bufferBytes;
