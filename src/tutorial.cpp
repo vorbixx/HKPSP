@@ -1875,6 +1875,14 @@ int TutorialSession::KnightFsmBridge::playerInt(const char* name)
     if(!std::strcmp(name,"equippedCharm_22"))return h.charms.glowingWomb;
     if(!std::strcmp(name,"equippedCharm_19"))return h.charms.shamanStone;
     if(!std::strcmp(name,"MPCharge"))return h.vitals.soul;
+    // Spell Control reads these (user 2026-12-10: Vengeful Spirit never cast, focus healed one mask per press).
+    // At 0, Has Fireball? cancels every cast and Focus Heal took health >= maxHealth as full after one mask.
+    if(!std::strcmp(name,"fireballLevel"))
+        return s->hasAbility(AbilityReward::ShadeSoul)?2:s->hasAbility(AbilityReward::VengefulSpirit)?1:0;
+    if(!std::strcmp(name,"maxHealth"))return h.vitals.maxHealth;
+    if(!std::strcmp(name,"focusMP_amount"))return tuning::focusCost;
+    if(!std::strcmp(name,"equippedCharm_7"))return h.charms.quickFocus;
+    if(!std::strcmp(name,"equippedCharm_34"))return h.charms.deepFocus;
     return 0;  // equippedCharm_27 (Joni's Blessing) is not in the port
 }
 void TutorialSession::KnightFsmBridge::setPlayerInt(const char* name,int value)
