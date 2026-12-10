@@ -339,7 +339,9 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
     return target
 
 
-OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin'))
+# music-cues.bin (psp/src/room_audio.cpp loadCues): without the table there is no scene music and FSM cues miss.
+# The player build does not export it yet (tools/psp/export_music_cues.py needs dev-only room lists), 2026-12-10.
+OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'music-cues.bin'))
 
 
 def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=()):
