@@ -29,7 +29,11 @@ def environment():
     import UnityPy
     from watcher_unity import AlignedGenerator
     from managed_dlls import load_managed
-    src = A.SOURCE / '_private/original/Hollow Knight/hollow_knight_Data'
+    # The checkout's own game copy first: player builds have no source root beside the checkout, and reading
+    # from it failed every enemy particle, tk2d and prefab export there (2026-12-10).
+    src = ROOT / '_private/original/Hollow Knight/hollow_knight_Data'
+    if not (src / 'Managed').is_dir():
+        src = A.SOURCE / '_private/original/Hollow Knight/hollow_knight_Data'
     env = UnityPy.Environment(path=str(src))
     g = AlignedGenerator('6000.0.61f1')
     load_managed(g, str(src / 'Managed'))

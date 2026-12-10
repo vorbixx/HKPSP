@@ -246,8 +246,12 @@ JOBS = (
       for scene, level, copy in ROOM_COPIES),
     # Supplements the room FSMs need, in the order the room FSM tools require: sprites and spawn prefabs,
     # then actor art, then the clips the FSMs play.
+    # tk2d meshes of the FSM-owned objects (Snail Shamans, Colosseum cages): the animator supplements read them.
+    unitypy('room-tk2d', 'tools/psp/export_room_supplements.py', 'tk2d'),
     *(isolated(f'{script}-{scene}' + ('-clips' if '--clips-only' in extra else ''), f'tools/{script}.py', f'{scene}:{level}', *extra)
       for script, scene, level, extra in ROOM_SUPPLEMENTS),
+    # Prefabs the room FSMs spawn (spits, shots, spawned enemies), every listed room, after the AssetRipper ones.
+    unitypy('room-prefabs', 'tools/psp/export_room_supplements.py', 'prefabs'),
 )
 
 
