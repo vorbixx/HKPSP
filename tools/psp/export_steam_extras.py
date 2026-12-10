@@ -244,6 +244,10 @@ JOBS = (
     *(unitypy(f'room-copy-{scene}', 'tools/fill_room_export.py', scene, level, copy,
               *(('--into-existing',) if copy.endswith('-gate-room') else ()))
       for scene, level, copy in ROOM_COPIES),
+    # Every other room-FSM room whose shared export misses child Transforms (2026-12-10: the player v0.3.2 package
+    # lacked them in 228 rooms, so FSM points such as Run Check / Wall Check and the enemies' particle emitters were
+    # missing; the developer data had them from this same tool).
+    unitypy('room-copies-all', 'tools/fill_all_rooms.py'),
     # Supplements the room FSMs need, in the order the room FSM tools require: sprites and spawn prefabs,
     # then actor art, then the clips the FSMs play.
     # tk2d meshes of the FSM-owned objects (Snail Shamans, Colosseum cages): the animator supplements read them.

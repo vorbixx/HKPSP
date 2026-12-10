@@ -39,6 +39,27 @@ def missing_children(terrain, level):
     return sorted(out)
 
 
+_ENV = {}
+
+
+def _level_file(level):
+    """The original level file, from one UnityPy environment per process: tools/fill_all_rooms.py fills every
+    room-FSM room in one run, and a fresh environment per room cost its load each time."""
+    if 'env' not in _ENV:
+        import UnityPy
+        from watcher_unity import AlignedGenerator
+        from managed_dlls import load_managed
+        src = ROOT / '_private/original/Hollow Knight/hollow_knight_Data'
+        env = UnityPy.Environment(path=str(src)); g = AlignedGenerator('6000.0.61f1')
+        load_managed(g, str(src / 'Managed')); env.typetree_generator = g
+        _ENV.update(env=env, src=src)
+    env, src = _ENV['env'], _ENV['src']
+    f = next((x for x in env.files.values() if getattr(x, 'name', '') == level), None)
+    if f is None:
+        env.load_file(str(src / level)); f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
+    return f
+
+
 def main(argv):
     # --into-existing: fill an already staged copy in place (a gate room the route export recovered art into);
     # replacing it would drop that art.
@@ -68,13 +89,7 @@ def main(argv):
     packages = ROOT / '_private/tools/boss-python'
     if packages.is_dir():
         sys.path.insert(0, str(packages))
-    import UnityPy
-    from watcher_unity import AlignedGenerator
-    from managed_dlls import load_managed
-    src = ROOT / '_private/original/Hollow Knight/hollow_knight_Data'
-    env = UnityPy.Environment(path=str(src)); g = AlignedGenerator('6000.0.61f1')
-    load_managed(g, str(src / 'Managed')); env.typetree_generator = g
-    env.load_file(str(src / level)); f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
+    f = _level_file(level)
     added = []
     while todo:
         pid = todo.pop()

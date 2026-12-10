@@ -2006,6 +2006,13 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     const auto arg=[&]{const auto a=params.get("parameters").at(0);return a.get("var").valid()?fsm.num(a):float(a.get("f").number());};
     if(!std::strcmp(method,"CanFocus")){fsm.store(params.get("storeResult"),h.canFocus()?1.f:0.f);return true;}
     if(!std::strcmp(method,"CanCast")){fsm.store(params.get("storeResult"),h.canCast()?1.f:0.f);return true;}
+    // GetState(name): HeroControllerStates field. Spell Control reads wallSliding (Wallside?: a cast from a wall flips the
+    // sprite so the spell leaves away from the wall) and onGround (On Ground?: Desolate Dive, not in the port).
+    if(!std::strcmp(method,"GetState")){
+        const char* name=params.get("parameters").at(0).get("s").string();if(!name)name="";
+        const bool v=!std::strcmp(name,"wallSliding")?h.wallSliding:!std::strcmp(name,"onGround")?h.contacts.ground:false;
+        fsm.store(params.get("storeResult"),v?1.f:0.f);return true;
+    }
     // StartMPDrain(time): drain 1 MP every time seconds; StopMPDrain stops it.
     if(!std::strcmp(method,"StartMPDrain")){s->knightDrain_=true;s->knightDrainTimer_=0;s->knightDrained_=0;s->knightDrainTime_=arg();return true;}
     if(!std::strcmp(method,"StopMPDrain")){s->knightDrain_=false;return true;}
@@ -2043,6 +2050,9 @@ void TutorialSession::KnightFsmBridge::heroMessage(const char* function,float va
     // HeroController.RelinquishControl / RegainControl (Spell Control focus and casts).
     if(!std::strcmp(function,"RelinquishControl")){auto& h=s->simulation.hero;h.controlEnabled=false;h.velocity.x=0;}
     if(!std::strcmp(function,"RegainControl"))s->simulation.hero.controlEnabled=true;
+    // HeroController.FlipSprite (Spell Control Wallside?): the hero turns away from the wall it slides on. The slide ends
+    // with the cast, as Hero::startCast ends it on the native path; otherwise leaving the wall would flip the hero back.
+    if(!std::strcmp(function,"FlipSprite")){auto& h=s->simulation.hero;h.facingRight=!h.facingRight;h.wallSliding=false;}
     // HeroController.SetMPCharge: MPCharge = amount.
     if(!std::strcmp(function,"SetMPCharge"))s->simulation.hero.vitals.soul=std::max(0,int(value));
 }
