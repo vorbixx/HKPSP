@@ -207,6 +207,8 @@ JOBS = (
     unitypy('lantern-glow', 'tools/export_lantern_glow.py'),
     unitypy('hornet-protector', 'tools/export_hornet_source.py'),
     unitypy('battle-enemies', 'tools/export_battle_enemies.py'),
+    # FSM templates the room FSMs run (conversations, inspect, benches, Geo Rocks): read by scene conversion.
+    unitypy('fsm-templates', 'tools/psp/export_fsm_templates_unitypy.py'),
     unitypy('shaman-pillar-feedback', 'tools/psp/export_shaman_pillar.py'),
     unitypy('sly-shop-icons', 'tools/psp/export_sly_shop_icons.py'),
     # English sheets (the text pack) and Russian sheets and fonts (font fallback).
