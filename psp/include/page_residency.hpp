@@ -64,6 +64,10 @@ public:
     // in place, so the next room loads with headroom. initialize regrows it where the heap allows.
     void trimPool(unsigned releaseBytes);
     unsigned retainedPoolBytes()const{return poolCapacity;}
+    // In a room: give the heap the pool's last slots (at least releaseBytes, never below
+    // pagePoolMinimumSlots heap slots), evicting the pages they hold. The GE must be idle.
+    // Returns the bytes released (0: nothing to give).
+    unsigned shrinkSlots(std::vector<Page>& pages,unsigned releaseBytes);
     // The backend lends an uncached, 16-byte-aligned region disjoint from all
     // display/composition targets. T4 pages are fixed; one T8 slot follows them.
     void initialize(const std::vector<Texture>& textures,unsigned slotLimit=~0u,
@@ -94,6 +98,7 @@ inline constexpr unsigned pagePoolBudget=31*(512*512+3072);
 inline constexpr unsigned pagePoolHeapReserve=1536u*1024u;
 // Pool bytes a failed room-load request takes back at least (one 512x512 T8 slot).
 inline constexpr unsigned pagePoolTrimStep=512u*512u+3072u;
+inline constexpr unsigned pagePoolMinimumSlots=8;
 // Borrowed page lookup for mixed CPU/world streams; ~0u denotes no bank page.
 struct PageSequence {
     const void* context;

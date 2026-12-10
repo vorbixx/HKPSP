@@ -202,6 +202,7 @@ struct PageResidency::State {
     unsigned char* vram=nullptr;
     unsigned slotBytes=0,count=0,heapCount=0,fontBytes=0,fontPages=0,vramBytes=0,vramFree=0;
     unsigned frame=~0u,pass=0;
+    bool loading=false;  // load() holds a slot pointer: shrinkSlots must not move or free slots then
     std::optional<PageFile> file;
 };
 PageResidency::PageResidency()=default;
@@ -216,6 +217,22 @@ void PageResidency::trimPool(unsigned releaseBytes){
     const unsigned keep=(poolCapacity-releaseBytes)&~15u;
     pool.reset(static_cast<unsigned char*>(memory_report::shrinkAligned(pool.release(),keep)));
     poolCapacity=keep;
+}
+unsigned PageResidency::shrinkSlots(std::vector<Page>& pages,unsigned releaseBytes){
+    if(!state||state->loading||!pool||!state->slotBytes||state->heapCount<=pagePoolMinimumSlots||!releaseBytes)return 0;
+    const unsigned drop=std::min(state->heapCount-pagePoolMinimumSlots,
+                                 (releaseBytes+state->slotBytes-1)/state->slotBytes);
+    const unsigned keep=state->heapCount-drop;
+    const unsigned char* cut=pool.get()+keep*state->slotBytes;
+    const unsigned char* end=pool.get()+state->heapCount*state->slotBytes;
+    const auto inTail=[&](const Page& p){return p.indices&&p.indices.get()>=cut&&p.indices.get()<end;};
+    // Pages the open display list samples (required since the frame's GE sync) must stay.
+    for(const auto& p:pages)if(inTail(p)&&p.required)return 0;
+    for(auto& p:pages)if(inTail(p))p.evict();
+    state->heapCount=keep;state->count-=drop;
+    pool.reset(static_cast<unsigned char*>(memory_report::shrinkAligned(pool.release(),keep*state->slotBytes)));
+    poolCapacity=keep*state->slotBytes;
+    return drop*state->slotBytes;
 }
 void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slotLimit,void* vram,unsigned vramBytes,unsigned heapBytes){
     if(state)return;
@@ -287,6 +304,7 @@ void PageResidency::describePages(std::vector<Page>& pages,const std::vector<Tex
 void PageResidency::load(Page& page,const Texture& texture,unsigned id,const std::vector<Page>& pages){
     if(!state||(!fixed(page)&&page.bytes()>state->slotBytes))
         throw std::runtime_error("Texture exceeds initialized page slot");
+    struct Loading{bool& flag;explicit Loading(bool& f):flag(f){flag=true;}~Loading(){flag=false;}} loading(state->loading);
     const char* path=memory_report::texturePath(id);
     if(!state->file||!state->file->matches(path)){
         state->file.reset();state->file.emplace(path);

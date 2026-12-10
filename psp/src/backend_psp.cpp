@@ -1018,17 +1018,30 @@ public:
     // heap loading the temple with the 28-slot pool kept; a fixed trim at every room change cost
     // Crossroads_06 its pool (604 page loads, 20 fps), so only a failed request takes pool bytes.
     static inline Psp* loadingRoom=nullptr;
+    static inline Psp* activeRoom=nullptr;
     static bool releasePoolForLoad(std::size_t requested){
-        if(!loadingRoom||!loadingRoom->residency.retainedPoolBytes())return false;
         const std::size_t step=std::max<std::size_t>(requested+64*1024,pagePoolTrimStep);
-        loadingRoom->residency.trimPool(unsigned(std::min<std::size_t>(step,~0u)));
+        if(loadingRoom){
+            if(!loadingRoom->residency.retainedPoolBytes())return false;
+            loadingRoom->residency.trimPool(unsigned(std::min<std::size_t>(step,~0u)));
+            return true;
+        }
+        // 2026-12-10 PSP-1000: the full Ancestral Mound tables left ~100 KiB of heap, and taking
+        // Vengeful Spirit failed a 104 KiB request in the room. Give the request page slots
+        // instead: only slots no page of the open display list samples (the GE synced at the
+        // frame start; waiting on the open list would never return), evicted pages reload when drawn.
+        if(!activeRoom)return false;
+        const unsigned released=activeRoom->residency.shrinkSlots(activeRoom->pages,unsigned(std::min<std::size_t>(requested+64*1024,~0u)));
+        if(!released)return false;
+        for(auto& key:activeRoom->linearKeys)
+            if(key.page<activeRoom->pages.size()&&!activeRoom->pages[key.page].indices)key={};
         return true;
     }
     void roomBanksReleased()override{
-        loadingRoom=this;memory_report::setLowMemoryRelease(&releasePoolForLoad);
+        activeRoom=nullptr;loadingRoom=this;memory_report::setLowMemoryRelease(&releasePoolForLoad);
     }
     void initializeResidency(const std::vector<Texture>& textures){
-        loadingRoom=nullptr;memory_report::setLowMemoryRelease(nullptr);
+        loadingRoom=nullptr;activeRoom=this;memory_report::setLowMemoryRelease(&releasePoolForLoad);
         const unsigned vramSize=sceGeEdramGetSize();
         if(vramSize<3*bufferBytes)throw std::runtime_error("Composition targets exceed VRAM");
         auto* pageVram=static_cast<unsigned char*>(sceGeEdramGetAddr())+3*bufferBytes;
