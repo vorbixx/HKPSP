@@ -36,7 +36,9 @@ def main(argv):
         rejected = {r['renderer'] for r in manifest.get('rejected', [])}
         owners.update(r['go'] for r in mapping.get('mesh_renderer_audit', []) if r['renderer'] in rejected)
         if not owners:
-            raise SystemExit(f'{scene}: no rejected tk2d rows to export')
+            # tools/psp/export_room_supplements.py tk2d already exported these actors (player builds): nothing left.
+            print(f'{scene}: no rejected tk2d rows to export', flush=True)
+            return
         print(f'{scene}: exporting {len(owners)} rejected tk2d rows under {sorted(actors)}', flush=True)
         extract(client, v, only_owners=owners, fsm_actors=actors)
 
@@ -45,7 +47,7 @@ def main(argv):
     after = json.loads((v / 'tk2d/manifest.json').read_text(encoding='utf-8'))
     got = [r['go'] for r in after['inventory'] if r['go'] in owners]
     print(f'exported {len(got)} of {len(owners)}; still rejected {len(after.get("rejected", []))}')
-    return 0 if got else 1
+    return 0 if got or not owners else 1
 
 
 if __name__ == '__main__':
