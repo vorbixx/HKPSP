@@ -505,9 +505,10 @@ bool SceneBank::load(const char* path) {
     if(!loadBossRoom(path,next.bossRoom))return false;
     if(!loadBattle(path,next.battle))return false;
     if(!loadGateFsms(path,next.gateFsms))return false;
-    // room-objects.bin: 512 KiB (Room_Colosseum_Gold, 3,893 objects, is 295,876 B); PSP-1000 memory is checked per room.
+    // room-objects.bin: 768 KiB (Room_Colosseum_Gold with every FSM child filled in is 528,192 B, v0.3.2 player
+    // build); PSP-1000 memory is checked per room.
     if(!loadSidecarBytes(path,"room-fsms.bin",next.roomFsms,1u<<20)||
-       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,512u<<10)||
+       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,768u<<10)||
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,16u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
