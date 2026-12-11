@@ -244,6 +244,11 @@ def rules(*, actor_scenes=None, scene_filter=None):
         stage = CONVERTED + 'scene-terrain/' + scene
         terrain_rule = 'terrain-scene-' + scene
         scene_inputs = (scene_source(scene).as_posix(),)
+        # Rooms converted from a filled private copy (tools/fill_all_rooms.py) whose converters also name the shared
+        # export directly (switch art, Shaman pillar, Waterways_05 boss staging): declare it as well. Found by the
+        # v0.3.2 player build's access audit; listed, not added for every copy, so other rooms keep their rules.
+        if scene in ('Crossroads_03', 'Crossroads_06', 'Fungus2_21'):
+            scene_inputs += (RESEARCH + 'crossroads-scenes/' + scene,)
         if scene == 'Fungus1_04':
             scene_inputs += (RESEARCH+'hornet-protector/scene.json', 'tools/hornet_room.py')
             # The additive scene's resident visual export references the copied
@@ -263,7 +268,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
                              '_private/original/Hollow Knight/hollow_knight_Data/sharedassets7.resource',
                              '_private/original/Hollow Knight/hollow_knight_Data/resources.resource')
         if scene == 'Waterways_05':
-            scene_inputs += ((scene_source(scene).parent / 'Waterways_05_boss').as_posix(),)
+            scene_inputs += (RESEARCH + 'crossroads-scenes/Waterways_05_boss',)
         graph.append(Rule(terrain_rule,
                           (command('convert_room_terrain', '--source', scene_source(scene).as_posix() + '/terrain',
                                    '--output', stage + '/terrain', '--romfs', stage + '/romfs'),),

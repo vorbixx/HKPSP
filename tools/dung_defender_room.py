@@ -1,6 +1,7 @@
 """Compile the Waterways arena from the original room/additive exports."""
 import json
 import struct
+from pathlib import Path
 from convert_terrain import paths, transform_point
 
 
@@ -40,7 +41,11 @@ def compile_room(source, target, inventory, read, report):
         gates.append(dict(collider=int(row['collider'].split('-')[-1].split('.')[0]),
                           bounds=bounds(row), owners=sorted(int(o.split('-')[-1].split('.')[0]) for o in owners)))
     # level355 Transform27 is a root, not an offset under Battle Scene.
+    # The boss room sits beside the shared export; a filled private copy of Waterways_05 (tools/fill_all_rooms.py)
+    # lives elsewhere, so fall back to the shared export's sibling.
     boss_source = source.parent / 'Waterways_05_boss/terrain'
+    if not boss_source.is_dir():
+        boss_source = Path(__file__).resolve().parents[1] / '_private/research/crossroads-scenes/Waterways_05_boss/terrain'
     transform = json.loads((boss_source / 'level355-27.json').read_text())
     p, s = transform['m_LocalPosition'], transform['m_LocalScale']
     position = [p['m_X'], p['m_Y']]
