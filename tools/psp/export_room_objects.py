@@ -41,6 +41,7 @@ those only. Predicates that come from other FSMs' tests (the temple's gate Shama
 """
 import argparse
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -70,6 +71,43 @@ def read_json(scene, key):
             break
     _JSON[(str(scene), key)] = value
     return value
+
+
+_PREFIXES = {}
+
+
+def path_prefixes(folder):
+    """{path id: file prefix} of the first '<prefix>-<id>.json' per id in folder, in glob order. One listing per folder:
+    transform_chain globbed the folder once per component (2026-12-11 profile: 55k globs, 13 of 60 s of Crossroads_07)."""
+    key = str(folder)
+    if key not in _PREFIXES:
+        out = {}
+        for q in sorted(Path(folder).glob('*-*.json')):
+            m = re.fullmatch(r'(.+?)-(-?\d+)\.json', q.name)
+            if m:
+                out.setdefault(int(m[2]), m[1])
+        _PREFIXES[key] = out
+    return _PREFIXES[key]
+
+
+_SCANS = {}
+
+
+def scan(folder):
+    """One read of every export file in folder, kept per process: objects() runs twice per scene conversion and both
+    it and breakable_remnants read every file (2026-12-12 profile: ~56k file reads, about a third of Crossroads_07).
+    {'teleplane': names of GameObjects tagged Teleplane, 'remnants': sorted paths that list remnantParts}."""
+    key = str(folder)
+    if key not in _SCANS:
+        tele, rem = [], []
+        for q in sorted(Path(folder).glob('*-*.json')):
+            text = q.read_text(encoding='utf-8', errors='replace')
+            if '"m_Tag": 20045' in text and '"m_Name"' in text:
+                tele.append(q.name)
+            if '"remnantParts"' in text:
+                rem.append(q)
+        _SCANS[key] = dict(teleplane=tele, remnants=rem)
+    return _SCANS[key]
 
 
 def fsm_owners(path):
@@ -151,10 +189,8 @@ def objects(scene, owners_with_fsm):
     # Bit 16: the GameObject's tag is Teleplane (m_Tag 20045), the one tag enemy FSMs look objects up by
     # (GetRandomObject withTag: Baby Centipede and other burrowers' dig points, 11 rooms).
     for part in ('visuals', 'terrain'):
-        for q in (scene / part).glob('*-*.json'):
-            text = q.read_text(encoding='utf-8', errors='replace')
-            if '"m_Tag": 20045' in text and '"m_Name"' in text:
-                marks[ident(q.name)] = marks.get(ident(q.name), 0) | 16
+        for name in scan(scene / part)['teleplane']:
+            marks[ident(name)] = marks.get(ident(name), 0) | 16
     for item in ter['inventory']:
         r = row(item['go'], item.get('chain'), item.get('owners'))
         if not r['collider']:
@@ -395,11 +431,10 @@ def breakable_remnants(scene, level):
     native breakable but counted shown by the room table."""
     out = set()
     for sub in ('terrain', 'visuals'):
-        for f in sorted((Path(scene) / sub).glob(f'level{level}-*.json')):
-            text = f.read_text(encoding='utf-8', errors='replace')
-            if '"remnantParts"' not in text:
+        for f in scan(Path(scene) / sub)['remnants']:
+            if not f.name.startswith(f'level{level}-'):
                 continue
-            d = json.loads(text)
+            d = json.loads(f.read_text(encoding='utf-8', errors='replace'))
             s = d.get('m_Structure') or {}
             parts = [ident(f"level{level}-{x.get('m_PathID')}.json") for x in s.get('remnantParts') or [] if x.get('m_PathID')]
             if not parts:
@@ -492,9 +527,9 @@ def transform_chain(scene, go):
         pid = int(c.get('m_PathID') or 0) if isinstance(c, dict) else 0
         prefix = None
         for k in ('visuals', 'terrain'):
-            hits = list((scene / k).glob(f'*-{pid}.json')) if pid else []
-            if hits:
-                prefix = hits[0].name.rsplit('-', 1)[0]; break
+            prefix = path_prefixes(scene / k).get(pid) if pid else None
+            if prefix:
+                break
         if prefix:
             t = read_json(scene, f'{prefix}-{pid}.json') or {}
             if 'm_LocalPosition' in t and 'm_Father' in t:

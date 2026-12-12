@@ -218,7 +218,7 @@ def walk_entries(target: Path):
 # runs (the same premise as PLAYER_BUILD). 2026-11-30 Colab-like run: terrain-scene rules spent
 # 5,061 s preparing (hashing ~4-7k source files per room) against 3,513 s converting; a listing is
 # 30-100x cheaper (Crossroads_39: 0.02 s vs 2.24 s). Developer builds keep content digests.
-LISTED_SOURCES = '_private/research/'
+LISTED_SOURCES = ('_private/research/', '_private/minimum-obstacles/')
 
 
 def expand(root: Path, pattern: str) -> list[Path]:
