@@ -166,6 +166,7 @@ def main(argv=None):
             out = (args.out / scene) if args.out else vis / 'prefabs'
             out.mkdir(parents=True, exist_ok=True)
             manifest = {}
+            prefab_owners = set()
             pending = sorted(refs)
             while pending:
                 asset, pid = pending.pop()
@@ -176,6 +177,11 @@ def main(argv=None):
                 entry = manifest[key] = export(assets, asset, pid, out)
                 owners = [int(Path(node['go']).stem.rsplit('-', 1)[1]) for node in entry['tree']]
                 pending.extend(sorted(set(hit_prefab_refs(assets, asset, owners))))
+                new_owners = {(asset, owner) for owner in owners} - prefab_owners
+                prefab_owners.update(new_owners)
+                if new_owners and any('PlayMakerFSM' in node['components'] for node in entry['tree']):
+                    nested, _ = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                    pending.extend(spawn_refs(row for row in nested if (asset, row[0]) in new_owners))
             stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
             print(f'{scene}: {len(manifest)} prefabs in {time.time() - t0:.1f} s', flush=True)

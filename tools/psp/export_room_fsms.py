@@ -88,7 +88,7 @@ class MissingFsmTemplate(ValueError):
         self.owner = owner
 
 
-def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None):
+def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None):
     """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
     Also returns templated FSMs whose template is missing."""
     externals, templates = load_templates(templates_dir, level)
@@ -102,7 +102,8 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     seen = {}
     for d in folders:
         for q in d.glob('*-*.json'):
-            seen.setdefault(q.name, q)
+            if prefab_asset is None or q.name.rsplit('-', 1)[0] == prefab_asset:
+                seen.setdefault(q.name, q)
     def sibling(name):
         return seen.get(name)
     parents = {}  # GameObject path id -> (its Transform file, the father Transform path id)

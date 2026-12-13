@@ -2679,7 +2679,7 @@ void TutorialSession::bindFsmEnemies()
 void TutorialSession::syncPoolEffects()
 {
     for(const auto& v:roomFsms.poolVisuals()){
-        const auto* o=roomFsms.object(v.owner);if(!o||!v.bank[0])continue;
+        const auto* o=roomFsms.object(v.owner);if(!o)continue;
         // Live while active; drawn while its renderer is on too (SetSpriteRenderer / SetMeshRenderer; Falling Barrel Break).
         const bool active=o->active&&!o->destroyed;
         // SetRotation y 180 (Shockwave Spurt L y rotate) mirrors the sprite in x; x 180 mirrors it in y.
@@ -2687,7 +2687,13 @@ void TutorialSession::syncPoolEffects()
         const float sx=o->scaleX*v.spriteScaleX*flip(o->angleY),sy=o->scaleY*v.spriteScaleY*flip(o->angleX);
         const auto bounds=RoomFsms::colliderBounds(*o);
         const Rect box{bounds.left,bounds.bottom,bounds.right,bounds.top};
-        const bool hurts=(v.flags&8)&&o->colliderOn;
+        const bool hurts=active&&(v.flags&8)&&o->colliderOn;
+        if(!v.bank[0]){
+            if(hurts&&overlaps(box,bodyBounds(simulation.hero.position)))
+                flow.damageHero(simulation.hero,simulation,o->damageHero>=0?o->damageHero:v.damage,v.hazard,
+                                o->x<simulation.hero.position.x?1:-1,v.hazard==3&&simulation.hero.abilities.acidArmour);
+            continue;
+        }
         const int damage=hurts&&v.hazard==1?(o->damageHero>=0?o->damageHero:v.damage):0;
         // DebrisParticle: the sprite and colour (white / black) its OnEnable chose.
         if(sceneEnemies.poolEffect(v.owner,active,o->visible,v.serial,{o->x,o->y},sx,sy,o->angle*.017453293f,box,damage,

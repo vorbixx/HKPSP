@@ -140,6 +140,9 @@ def visual(folder, asset, components):
         # No renderer of its own: a particle prefab (Dust Hit Plume R) that recycles when its system has finished;
         # its emitters are HRE1 records of the copy (export_room_objects.pooled_candidates).
         stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
+    elif components.get('DamageHero') and components.get('PlayMakerFSM') and _collider(folder, components):
+        stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
+        enabled = False
     else:
         return None
     recycle = _component(folder, components, 'RecycleAfter2dtkAnimation')
@@ -373,6 +376,36 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     twinned = {(a, p) for a, p, _ in twins}
     decoded = {}
     fsms, rows, spawns = [], [], []
+    nested_spawned = set()
+    direct = set()
+    from component_fields import TIMED_ROOM_SPAWNS
+    spawn_actions = set(SPAWN_ACTIONS) | set(TIMED_ROOM_SPAWNS)
+    for _owner, _name, fsm, _source in room:
+        for _state, action in _actions(fsm):
+            if action['type'] not in spawn_actions:
+                continue
+            target = (action.get('params') or {}).get('gameObject') or {}
+            if isinstance(target, dict) and isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
+                direct.add((target['asset'], target['go']))
+    pending = list(direct)
+    manifest_refs = {(key.rsplit(':', 1)[0], int(key.rsplit(':', 1)[1])) for key in manifest}
+    while pending:
+        ref = pending.pop()
+        if ref in nested_spawned or ref not in manifest_refs:
+            continue
+        nested_spawned.add(ref)
+        asset, pid = ref
+        if asset not in decoded:
+            decoded[asset] = [(g, n, dict(f, states=erf.name_template_clips(f.get('states'), asset)), src)
+                              for g, n, f, src in erf.room_fsms(folder, asset, templates, prefab_asset=asset)[0]]
+        for _owner, _name, fsm, _source in decoded[asset]:
+            for _state, action in _actions(fsm):
+                if action['type'] not in spawn_actions:
+                    continue
+                target = (action.get('params') or {}).get('gameObject') or {}
+                child = (target.get('asset'), target.get('go')) if isinstance(target, dict) else (None, None)
+                if isinstance(child[0], str) and isinstance(child[1], int):
+                    pending.append(child)
     nxt = base
     for ref, entry in sorted(manifest.items()):
         asset, pid = ref.rsplit(':', 1)
@@ -422,7 +455,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         # An FSM prefab drawn from a bank that a room FSM spawns runs its own FSM on the copy (False Knight Stun Effect:
         # random rotation, AverageShake, GameManager.FreezeMoment, RecycleSelf). Without a copy the spawn did nothing.
         emitter_fsm = (asset, pid) == ('sharedassets409.assets', 66)
-        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm)) and spawns_prefab(room, asset, pid)
+        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm)) and (spawns_prefab(room, asset, pid) or (asset, pid) in nested_spawned)
         if (asset, pid) in twinned or not (effect or (root.get('PlayMakerFSM') and (
                 root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned))):
             continue
