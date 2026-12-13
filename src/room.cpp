@@ -459,6 +459,61 @@ void RoomFlow::groundDoorArrival(Hero& hero,const World& world)
     // HeroController.EnterScene uses FindGroundPoint for GatePosition.door.
     if(entryGate_&&(entryGate_->flags&RoomGate::Door))groundArrival(hero,world);
 }
+bool RoomFlow::beginSideArrival(Simulation& simulation,const World& world,float delayBeforeEnter)
+{
+    if(!entryGate_||!entryGate_->authoredPosition||(entryGate_->flags&RoomGate::Door))return false;
+    const bool left=!std::strncmp(entryGate_->name,"left",4);
+    if(!left&&std::strncmp(entryGate_->name,"right",5))return false;
+    auto& hero=simulation.hero;
+    const float direction=left?1.f:-1.f;
+    hero.position={entryGate_->position.x+entryGate_->offset.x+direction,entryGate_->position.y};
+    groundHero(hero,world);
+    hero.position.x-=2.f*direction;
+    snapCameraToHero(hero);
+    hero.inputEnabled=hero.controlEnabled=hero.gravityEnabled=false;
+    hero.transitionInvincible=true;
+    hero.velocity={};hero.airDashUsed=false;hero.doubleJumpUsed=false;
+    hero.contacts.ground=true;hero.facingRight=left;hero.actor=Actor::Idle;
+    phase=RoomPhase::SideArrival;sideArrivalStage_=SideArrivalStage::BeforeFade;
+    doorArrivalTime_=0;doorEntryPause_=delayBeforeEnter;holdArrivalBlanker_=true;
+    return true;
+}
+void RoomFlow::updateSideArrival(float scaled,Hero& hero)
+{
+    if(!std::isfinite(scaled)||scaled<=0)return;
+    doorArrivalTime_+=scaled;
+    const auto next=[&](SideArrivalStage stage){sideArrivalStage_=stage;doorArrivalTime_=0;};
+    switch(sideArrivalStage_){
+    case SideArrivalStage::BeforeFade:
+        if(doorArrivalTime_>=.165f){
+            if(!(entryGate_->flags&RoomGate::CustomFade))fadeIn();
+            next(doorEntryPause_>0?SideArrivalStage::EntryPause:
+                 entryGate_->delay>0?SideArrivalStage::GateDelay:SideArrivalStage::BeforeWalk);
+        }
+        break;
+    case SideArrivalStage::EntryPause:
+        if(doorArrivalTime_>=doorEntryPause_)
+            next(entryGate_->delay>0?SideArrivalStage::GateDelay:SideArrivalStage::BeforeWalk);
+        break;
+    case SideArrivalStage::GateDelay:
+        if(doorArrivalTime_>=entryGate_->delay)next(SideArrivalStage::BeforeWalk);
+        break;
+    case SideArrivalStage::BeforeWalk:
+        if(doorArrivalTime_>=.2f){
+            hero.velocity.x=hero.facingRight?tuning::run:-tuning::run;
+            next(SideArrivalStage::Walk);
+        }
+        break;
+    case SideArrivalStage::Walk:
+        if(doorArrivalTime_>=.33f+1.f/tuning::run){
+            hero.inputEnabled=hero.controlEnabled=hero.gravityEnabled=true;
+            hero.transitionInvincible=false;
+            hazardMarker=hero.position;hazardRight=hero.facingRight;
+            phase=RoomPhase::Playing;finishedEnteringScene();
+        }
+        break;
+    }
+}
 bool RoomFlow::beginDoorArrival(Simulation& simulation,const AnimationBank& bank,float delayBeforeEnter)
 {
     if(!entryGate_||!(entryGate_->flags&RoomGate::Door))return false;
@@ -555,6 +610,7 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
     // EaseColor of the FSM door's FADE OUT: the first update consumes its zero delay, as advanceTransition does.
     if(fsmFade_>=0){if(fsmFadeDelay_)fsmFadeDelay_=false;else fsmFadeTime_+=scaled;}
     updateDoorStartup(scaled,simulation);
+    if(phase==RoomPhase::SideArrival){updateSideArrival(scaled,h);return;}
     if(phase==RoomPhase::DoorArrival&&heroBank){updateDoorArrival(scaled,simulation,*heroBank);return;}
     for(unsigned i=0;i<doorCancels_.size();++i){
         auto& cancel=doorCancels_[i];

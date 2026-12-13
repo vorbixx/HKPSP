@@ -137,7 +137,7 @@ public:
     float breakFloorWait=0;
     std::vector<unsigned> breakFloorOwners;
 };
-enum class RoomPhase { Entering, Playing, Dead, Waking, Transition, InitialLand, InitialFlock, InitialGetUp, HazardDeath, HazardWake, DoorArrival };
+enum class RoomPhase { Entering, Playing, Dead, Waking, Transition, InitialLand, InitialFlock, InitialGetUp, HazardDeath, HazardWake, DoorArrival, SideArrival };
 struct RoomProgress
 {
     std::uint32_t broken=0, deaths=0, retries=0, hits=0, kills=0, hazardRespawns=0;
@@ -157,6 +157,7 @@ public:
     void enteredThrough(const char* gate,const HazardCheckpoint* previous=nullptr);
     void startHazardCheckpoint(const Hero& hero) {hazardMarker=hero.position;hazardRight=hero.facingRight;}
     void groundDoorArrival(Hero& hero,const World& world);
+    bool beginSideArrival(Simulation& simulation,const World& world,float delayBeforeEnter=0);
     bool beginDoorArrival(Simulation& simulation,const AnimationBank& bank,float delayBeforeEnter=0);
     void groundHero(Hero& hero,const World& world) const;
     void groundArrival(Hero& hero,const World& world);
@@ -232,6 +233,9 @@ private:
     DoorArrivalStage doorArrivalStage_=DoorArrivalStage::EndOfFrame;
     float doorArrivalTime_=0,doorEntryPause_=0,departureEntryPause_=0;
     void updateDoorArrival(float scaledSeconds,Simulation& simulation,const AnimationBank& bank);
+    enum class SideArrivalStage { BeforeFade, EntryPause, GateDelay, BeforeWalk, Walk };
+    SideArrivalStage sideArrivalStage_=SideArrivalStage::BeforeFade;
+    void updateSideArrival(float scaledSeconds,Hero& hero);
     const RoomGate* prompt_=nullptr;
     enum class DoorCancelPhase { None, NextFrame, Idle };
     struct DoorCancel {

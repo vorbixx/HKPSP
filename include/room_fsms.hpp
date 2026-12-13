@@ -2,7 +2,7 @@
 // Room FSMs (general room approach, docs/psp/best-port-plan.md section 3): every PlayMaker FSM of a room runs on the
 // shared HFT1 runtime (fsm_table.hpp) against the room object table. Files written by tools/convert_scenes.py:
 //   room-fsms.bin    'HRF1', u32 n, u32 owner[n], then the HFT1 table (FSM i belongs to GameObject owner[i])
-//   room-objects.bin 'HRO2', u32 n, then n records (tools/psp/export_room_objects.py)
+//   room-objects.bin 'HRO2'/'HRO3', u32 n, then n records (tools/psp/export_room_objects.py)
 // Objects, triggers, prompts, FSM-to-FSM events and FSM variables are handled here for every room; the game supplies
 // the hero, input, PlayerData, dialogue and the item message through RoomFsmGame. Action types this host does not
 // know are listed by unsupported() at run time and by the build audit (tools/psp/export_room_fsms.py).
@@ -327,8 +327,11 @@ public:
         catch (const std::exception&) { clear(); return fail("fsm table data"); }
         if (table_->fsmCount() != n) { clear(); return fail("fsm count"); }
         if (!objects.empty()) {
-            constexpr std::size_t record = 76;
-            if (objects.size() < 8 || std::memcmp(objects.data(), "HRO2", 4)) { clear(); return fail("objects header"); }
+            if (objects.size() < 8 || (std::memcmp(objects.data(), "HRO2", 4) && std::memcmp(objects.data(), "HRO3", 4))) {
+                clear(); return fail("objects header");
+            }
+            const bool withScale = !std::memcmp(objects.data(), "HRO3", 4);
+            const std::size_t record = withScale ? 84 : 76;
             const unsigned m = u32(objects, 4);
             const std::size_t end = 8 + record * std::size_t(m);
             if (objects.size() < end) { clear(); return fail("objects size"); }
@@ -766,13 +769,16 @@ public:
                 auto& x = initial_[i];
                 x.owner = u32(objects, o); x.parent = u32(objects, o + 4);
                 x.renderer = u32(objects, o + 8); x.collider = u32(objects, o + 12);
-                float f[6]; std::memcpy(f, objects.data() + o + 16, sizeof f);
+                float f[8]; std::memcpy(f, objects.data() + o + 16, withScale ? sizeof f : sizeof(float) * 6);
                 x.x = f[0]; x.y = f[1]; x.initialX = f[0]; x.initialY = f[1]; x.box = {f[2], f[3], f[4], f[5]};
-                x.flags = objects[o + 40];
-                std::memcpy(x.name, objects.data() + o + 44, 31); x.name[31] = 0;
-                x.angle = float(unsigned(objects[o + 41]) | unsigned(objects[o + 42]) << 8) / 100.f;
-                x.waveAccelStart = (x.flags & 64) ? float(objects[o + 43]) / 10.f : 0.f;
-                x.mark = std::uint8_t(objects[o + 75] & 127);
+                x.scaleX = withScale ? f[6] : 1.f; x.scaleY = withScale ? f[7] : 1.f;
+                if (!std::isfinite(x.scaleX) || !std::isfinite(x.scaleY) || x.scaleX == 0.f || x.scaleY == 0.f) { clear(); return fail("objects scale"); }
+                const std::size_t tail = withScale ? 48 : 40;
+                x.flags = objects[o + tail];
+                std::memcpy(x.name, objects.data() + o + tail + 4, 31); x.name[31] = 0;
+                x.angle = float(unsigned(objects[o + tail + 1]) | unsigned(objects[o + tail + 2]) << 8) / 100.f;
+                x.waveAccelStart = (x.flags & 64) ? float(objects[o + tail + 3]) / 10.f : 0.f;
+                x.mark = std::uint8_t(objects[o + record - 1] & 127);
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
             std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });

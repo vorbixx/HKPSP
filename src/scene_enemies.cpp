@@ -185,13 +185,15 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     // at the gate (user 2026-12-01).
     const bool roomOwnsGateFsms=roomFsmTableBound||!scene.roomFsms.empty();
     if(!roomOwnsGateFsms&&!scene.gateFsms.empty()&&!gateFsms_.loadBytes(scene.gateFsms))return (failLine=__LINE__,false);
-    // Solid colliders of room-FSM objects (HRO2 records, tools/psp/export_room_objects.py): the room FSM runtime
+    // Solid colliders of room-FSM objects (HRO2/HRO3 records, tools/psp/export_room_objects.py): the room FSM runtime
     // switches them in the terrain; the battle lock must not override them.
     roomFsmColliders_.clear();
-    if(roomOwnsGateFsms&&scene.roomObjects.size()>=8&&!std::memcmp(scene.roomObjects.data(),"HRO2",4)){
+    if(roomOwnsGateFsms&&scene.roomObjects.size()>=8&&
+       (!std::memcmp(scene.roomObjects.data(),"HRO2",4)||!std::memcmp(scene.roomObjects.data(),"HRO3",4))){
+        const std::size_t record=!std::memcmp(scene.roomObjects.data(),"HRO3",4)?84:76;
         std::uint32_t n=0;std::memcpy(&n,scene.roomObjects.data()+4,4);
-        for(std::uint32_t i=0;i<n&&8+76*std::size_t(i+1)<=scene.roomObjects.size();++i){
-            const auto* r=scene.roomObjects.data()+8+76*std::size_t(i);std::uint32_t collider=0;std::memcpy(&collider,r+12,4);
+        for(std::uint32_t i=0;i<n&&8+record*std::size_t(i+1)<=scene.roomObjects.size();++i){
+            const auto* r=scene.roomObjects.data()+8+record*std::size_t(i);std::uint32_t collider=0;std::memcpy(&collider,r+12,4);
             const bool nativeArenaGate=!std::strcmp(scene_,"Waterways_05")&&
                 std::any_of(bossRoom_.gates.begin(),bossRoom_.gates.end(),
                             [collider](const auto& gate){return gate.collider==collider;});

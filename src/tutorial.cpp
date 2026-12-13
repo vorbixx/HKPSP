@@ -4231,7 +4231,8 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     simulation.hero.vitals.maxSoul=shadePresent_?66:99;resting.applyCharms(simulation.hero);charmInventory.apply(simulation.hero);bindSceneShade();
     applyAbilities();
     simulation.hero.inputEnabled=simulation.hero.controlEnabled=simulation.hero.gravityEnabled=true;
-    if(!flow.beginDoorArrival(simulation,*heroBank_,entryPause)){
+    if(!flow.beginDoorArrival(simulation,*heroBank_,entryPause)&&
+       (superDashDirection||!flow.beginSideArrival(simulation,terrain.world(),entryPause))){
         flow.fadeIn();flow.finishedEnteringScene();
     }
     areaTitle.heroInPosition();roomFsmBridge_.positioned=true;

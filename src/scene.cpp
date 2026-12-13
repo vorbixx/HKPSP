@@ -515,11 +515,12 @@ bool SceneBank::load(const char* path) {
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
     auto& objects=next.roomObjects;
-    if(objects.size()>=8&&!std::memcmp(objects.data(),"HRO2",4)){
+    if(objects.size()>=8&&(!std::memcmp(objects.data(),"HRO2",4)||!std::memcmp(objects.data(),"HRO3",4))){
+        const std::size_t record=!std::memcmp(objects.data(),"HRO3",4)?84:76;
         std::uint32_t count=0;
         std::memcpy(&count,objects.data()+4,4);
-        if(count>(objects.size()-8)/76)return false;
-        const auto offset=8+76*std::size_t(count);
+        if(count>(objects.size()-8)/record)return false;
+        const auto offset=8+record*std::size_t(count);
         if(objects.size()-offset>=4&&(!std::memcmp(objects.data()+offset,"HGL2",4)||
                                      !std::memcmp(objects.data()+offset,"HGL3",4)||
                                      !std::memcmp(objects.data()+offset,"HGL4",4))){

@@ -1,4 +1,4 @@
-"""Room object table (HRO2): the GameObjects a room's FSMs can reach.
+"""Room object table (HRO3): the GameObjects a room's FSMs can reach.
 
 Only FSM owners, their ancestors and everything below them are written (Shaman temple: 100 of 3001 objects):
 FSM actions address objects through the owner, FindChild and variables set from those, and the PSP-1000 has no
@@ -9,7 +9,7 @@ FSMs act on (SetMeshRenderer, SetCollider, ActivateGameObject, Tk2dPlayAnimation
 hand-picked objects, the builder writes all of them, keyed by the GameObject path id that room-fsms.bin (HRF1) uses.
 
 Layout, little endian:
-  'HRO2', u32 n, then n records of
+  'HRO3', u32 n, then n records of
   u32 owner, u32 parent owner (0: root), u32 renderer id (0: none), u32 collider id (0: none),
   f32 x, f32 y, f32 collider left, bottom, right, top (world bounds; zero without a collider),
   u8 flags, u8 pad[3], char name[32]
@@ -41,6 +41,7 @@ those only. Predicates that come from other FSMs' tests (the temple's gate Shama
 """
 import argparse
 import json
+import math
 import re
 import struct
 import sys
@@ -477,10 +478,16 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         g = read_json(scene, f"level{lvl}-{r['owner']}.json") or {}
         name = g.get('m_Name', '')
         x = y = angle = 0.0
+        scale_x = scale_y = 1.0
         chain = r['chain'] or transform_chain(scene, g)
         if chain and not parents_only:
             ts = [read_json(scene, k) for k in chain]
             if all(ts):
+                local_scale = ts[0].get('m_LocalScale') or {}
+                scale_x = float(local_scale.get('m_X', 1.0))
+                scale_y = float(local_scale.get('m_Y', 1.0))
+                if not math.isfinite(scale_x) or not math.isfinite(scale_y):
+                    raise ValueError(f'{r["owner"]}: non-finite local scale')
                 try:
                     x, y = transform_point([0, 0], ts)
                     angle = world_z_angle(ts)
@@ -517,7 +524,8 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             x, y = centipede_marker_positions[r['owner']]
         bounds = collider_bounds(scene, r.get('shape'), chain)
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
-                        x=float(x), y=float(y), angle=float(angle), bounds=bounds, flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
+                        x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
+                        flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only:
         out = reachable(out, set(owners_with_fsm) | gameplay_roots)
@@ -879,12 +887,12 @@ def scene_level(vis):
 
 
 def pack(objs, emitters=b'', *, gameplay=b''):
-    data = bytearray(b'HRO2' + struct.pack('<I', len(objs)))
+    data = bytearray(b'HRO3' + struct.pack('<I', len(objs)))
     for o in objs:
-        # The world Z angle sits in the flags byte's padding (u16, 1/100 degree), so the record stays 76 bytes.
         angle = int(round(o.get('angle', 0.0) * 100)) % 36000
-        data += struct.pack('<4I6fBHB32s', o['owner'], o['parent'], o['renderer'], o['collider'], o['x'], o['y'],
-                            *o.get('bounds', [0.0] * 4), o['flags'], angle, o.get('wave', 0),
+        data += struct.pack('<4I8fBHB32s', o['owner'], o['parent'], o['renderer'], o['collider'], o['x'], o['y'],
+                            *o.get('bounds', [0.0] * 4), o.get('scale_x', 1.0), o.get('scale_y', 1.0),
+                            o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
     data += gameplay
     bodies = [o for o in objs if o.get('body')]

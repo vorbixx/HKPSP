@@ -272,9 +272,10 @@ def gate_gameplay_records(gates):
 def bank_gate_records(blob):
     if not blob:
         return b''
-    if len(blob) < 8 or blob[:4] != b'HRO2':
+    if len(blob) < 8 or blob[:4] not in (b'HRO2', b'HRO3'):
         raise ValueError('Invalid object bank')
-    offset = 8 + 76 * struct.unpack_from('<I', blob, 4)[0]
+    record = 76 if blob[:4] == b'HRO2' else 84
+    offset = 8 + record * struct.unpack_from('<I', blob, 4)[0]
     if offset > len(blob):
         raise ValueError('Truncated object bank')
     tag = blob[offset:offset+4]

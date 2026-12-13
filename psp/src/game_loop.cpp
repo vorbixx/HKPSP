@@ -1618,7 +1618,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 if(surveyEntryTicks==maxEntryTicks||game.flow.transition)
                     throw std::runtime_error("Room survey entry did not clear: "+std::string(game.sceneName()));
                 if(!frame)game.advance(step,neutral);
-                else if(game.flow.phase==hk3ds::RoomPhase::DoorArrival&&!game.monomon.locked())
+                else if((game.flow.phase==hk3ds::RoomPhase::DoorArrival||game.flow.phase==hk3ds::RoomPhase::SideArrival)&&
+                        !game.monomon.locked())
                     game.flow.update(step,game.simulation,terrain.world(),&terrain,step,false,&hero);
                 else game.flow.advanceArrivalFade(step);
                 if(maskCinematic){

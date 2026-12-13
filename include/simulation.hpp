@@ -180,6 +180,7 @@ public:
             for(std::size_t i=0;i<roomActors.stalactiteCount;++i)roomActors.stalactites[i].update(scaled,hero,world);
             }
             {PerformanceScope timing(PerformanceSection::SimHero);animator.update(hero, bank, static_cast<float>(scaled), combat ? combat->bank() : nullptr);}
+            syncDamageFreeze();
             clock.afterUpdate(static_cast<float>(seconds));
             if(roomActors.heroSimulated){PerformanceScope timing(PerformanceSection::SimHero);hero.resumeCoroutines(static_cast<float>(scaled));}
             if(damageFreeze_&&!clock.active(damageFreeze_)){hero.freezePhase=0;damageFreeze_=0;}
