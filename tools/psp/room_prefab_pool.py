@@ -455,7 +455,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         # An FSM prefab drawn from a bank that a room FSM spawns runs its own FSM on the copy (False Knight Stun Effect:
         # random rotation, AverageShake, GameManager.FreezeMoment, RecycleSelf). Without a copy the spawn did nothing.
         emitter_fsm = (asset, pid) == ('sharedassets409.assets', 66)
-        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm)) and (spawns_prefab(room, asset, pid) or (asset, pid) in nested_spawned)
+        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm or spawns_prefab(room, asset, pid))) and (spawns_prefab(room, asset, pid) or (asset, pid) in nested_spawned)
         if (asset, pid) in twinned or not (effect or (root.get('PlayMakerFSM') and (
                 root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned))):
             continue

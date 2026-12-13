@@ -5163,6 +5163,7 @@ private:
                 if (target == gameManager) {
                     using Message = RoomFsmGame::ManagerMessage;
                     if (!std::strcmp(fn, "StoryRecord_visited")) return true;
+                    if (!std::strcmp(fn, "CountCharms")) return true;
                     if (!std::strcmp(fn, "AddToDreamPlantList")) { g.managerMessage(Message::AddDreamPlant); return true; }
                     if (!std::strcmp(fn, "SaveGame")) { g.managerMessage(Message::Save); return true; }
                     if (!std::strcmp(fn, "ResetSemiPersistentItems")) { g.managerMessage(Message::ResetSemiPersistent); return true; }
@@ -5192,6 +5193,8 @@ private:
             const auto call = p.get("functionCall");
             const char* fn = call.valid() ? call.get("function").string() : nullptr;
             if (fn && !std::strcmp(fn, "FreezeMoment") && g.freezeMoment(int(f.num(call.get("value"))))) return true;
+            if (fn && (!std::strcmp(fn, "ColorReturnNeutral") || !std::strcmp(fn, "SetWindy") ||
+                       !std::strcmp(fn, "SetNotWindy") || !std::strcmp(fn, "TriggerStartVideo"))) return true;
             if (fn && std::find(unsupported_.begin(), unsupported_.end(), fn) == unsupported_.end()) unsupported_.push_back(fn);
             return true;
         }
