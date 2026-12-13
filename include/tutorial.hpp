@@ -174,8 +174,9 @@ public:
         greenpath.setLifecycle(&enemyLife,sceneName(),scene.enemies);
         if(!bindRoomFsms(scene)){
             std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
+        placeAuthoredRespawn();
         if(!sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
-                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0,!roomFsms.empty())){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
+                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0,!roomFsms.empty(),&roomFsms)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
         startRoomFsms();
         if(dualEnemyOwners)return fail("dual enemy ownership");
         if(!uumuu.enter(root,sceneName(),*nails_,random_,uumuuProgress))return fail("uumuu");
@@ -297,6 +298,7 @@ public:
     bool loadMapZones(std::vector<std::uint8_t> bytes);
     // GlobalEnums.MapZone name of a room's zone ("CROSSROADS"); nullptr when the room is not in the table.
     const char* mapZoneName(const char* scene) const;
+    int mapZoneId(const char* scene) const;
     const char* lastRoomConversation() const {return roomFsmBridge_.last;}
     // Diagnostic fixture uses the ordinary transition loader, without grants.
     bool testWorldQuestRoom() {
@@ -400,6 +402,7 @@ private:
     std::array<EnemySourceDepth,RoomEntityBank::maxBuzzers> buzzerSourceDepth_{};
     bool bindSceneBreakables(const char* root);
     static void roomBreakableHit(void*,const RoomBreakableConfig&,unsigned,const NailHit&);
+    static void roomBreakableLanding(void*,unsigned,Vec2);
     bool reloadWorldTransport();
     bool worldQuestCallbackAllowed() const;
     bool commitWorldQuest(WorldQuestEvent,bool beginTalk);
@@ -416,11 +419,24 @@ private:
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
         Box heroBox() override;
+        Box heroTriggerBox() override;
+        void stepTouchShakes(float seconds) override;
+        void setHeroWalkZone(bool inside) override;
+        void setHeroConveyorZone(bool inside, float speed) override;
+        void setHeroConveyorBelt(bool onBelt) override;
+        void setHeroVerticalConveyor(float speed) override;
+        bool heroTouchesTerrain(std::uint32_t collider) override;
+        bool heroOnTerrain(std::uint32_t collider) override;
+        bool heroHitsLift(std::uint32_t collider) override;
+        std::uint32_t nailOverlapSerial(const Box& box) override;
+        int bindSlopeCollider(std::uint32_t collider) override;
+        void moveSlopeCollider(unsigned fixture,float delta) override;
         bool cameraCenter(float& x,float& y) override;
         void ignoreOwnColliders(std::uint32_t owner,bool on) override;
         bool freezeMoment(int type) override;
         bool loadLevel(const char* scene,bool additive) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
+        float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
         float clipFrameSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         // Walker on an enemy run on its FSM (Zombie Swipe: StopWalker / StartWalker / SetWalkerFacing).
@@ -443,6 +459,7 @@ private:
         bool heldButtons(unsigned& buttons) override;
         float axis(const char* name) override;
         int playerInt(const char* name) override;
+        int sceneDarkness() const override { return s->lightingConfig_ ? s->lightingConfig_->sceneDarkness : 0; }
         const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void conversation(const char* sheet,const char* key) override;
@@ -460,6 +477,7 @@ private:
         void setPlayerFloat(const char* name,float value) override;
         void cameraFade(std::uint32_t owner,bool out) override;
         void cameraParentEvent(const char* event) override;
+        void enemyDeathFreeze() override;
         void cameraToHero() override;
         void hudBlankerEvent(const char* event) override;
         void hudBlankerFloat(const char* variable,float value) override;
@@ -481,6 +499,7 @@ private:
         int* sharedEnemyHp(std::uint32_t owner) override;
         void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
         void heroMessage(const char* function,float value) override;
+        void managerMessage(ManagerMessage message) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
     };
     // GeoRock hitsLeft per scene object for this session (SceneData); a broken rock is also a saved scene bool.
@@ -642,6 +661,7 @@ private:
     RoomGate restTransition_{};
     void bindSceneShade();
     void placeBenchRespawn();
+    void placeAuthoredRespawn();
     void updateResting(const Input&);
     void requestRestTransition(const char* scene,const char* entry);
     const LightingConfig* lightingConfig_=nullptr;

@@ -185,7 +185,13 @@ void BreakableDecor::receive(void* context,const NailHit& hit,HitOutcome)
 namespace {
 bool validRoomDebris(const RoomDebrisConfig& config)
 {
-    if(config.flags>7||config.owners.empty()||config.owners.size()>512)return false;
+    if(config.flags>63||config.owners.empty()||config.owners.size()>512)return false;
+    if(bool(config.flags&32)!=bool(config.landingOwner)||((config.flags&32)&&!(config.flags&16)))return false;
+    if((config.flags&16)&&(!(config.flags&1)||!config.hull[0]||
+       !std::isfinite(config.landing[0])||!std::isfinite(config.landing[1])||
+       config.landing[0]<0||config.landing[1]>360||config.landing[0]>config.landing[1]))return false;
+    for(float value:config.depth)if(!std::isfinite(value)||std::abs(value)>1e6f)return false;
+    if(config.depth[1]<0)return false;
     for(float v:config.physics)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
     for(float v:config.hull)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
     for(float v:config.finish)if(!std::isfinite(v)||v<0||v>1e6f)return false;
@@ -237,7 +243,9 @@ bool RoomBreakableBank::load(const char* path)
     auto* file=std::fopen(path,"rb");if(!file)return (breakableFailLine=__LINE__,false);
     RoomBreakableBank next;char magic[4]{};unsigned count=0,totalTriangles=0,totalBodies=0,totalOwners=0,totalChoices=0;
     const bool headerRead=std::fread(magic,1,4,file)==4;
-    const bool audio=headerRead&&std::memcmp(magic,"HKB8",4)==0;
+    const bool effectLinks=headerRead&&std::memcmp(magic,"HKBA",4)==0;
+    const bool activation=effectLinks||(headerRead&&std::memcmp(magic,"HKB9",4)==0);
+    const bool audio=activation||(headerRead&&std::memcmp(magic,"HKB8",4)==0);
     const bool effectDepth=audio||(headerRead&&std::memcmp(magic,"HKB7",4)==0);
     const bool edges=effectDepth||(headerRead&&std::memcmp(magic,"HKB6",4)==0);
     const bool bodies=edges||(headerRead&&std::memcmp(magic,"HKB5",4)==0);
@@ -258,8 +266,11 @@ bool RoomBreakableBank::load(const char* path)
         if(!pieces)for(unsigned i=0;i<4;++i)item.vertices[i]={values[i*2],values[i*2+1]};
         item.origin={values[pose],values[pose+1]};item.depth=values[pose+2];item.effect={values[pose+3],values[pose+4]};item.angle=values[pose+5];
         if(bodies){
-            if(header[9]>512||(totalBodies+=header[9])>512||header[10]>1){ok=false;break;}
-            item.impulse=header[10];std::copy(values+6,values+22,item.launch.begin());
+            if(header[9]>512||(totalBodies+=header[9])>512||header[10]>(edges?4u:audio?2u:1u)){ok=false;break;}
+            item.impulse=header[10]==1;item.pole=header[10]==2;
+            item.infectedBurst=header[10]>=3;
+            if((header[10]==3&&(header[7]||header[8]!=1||header[11]))||(item.infectedBurst&&header[9])){ok=false;break;}
+            std::copy(values+6,values+22,item.launch.begin());
             if(!validRoomLaunch(item.launch)){ok=false;break;}
         }
         if(pieces){
@@ -292,6 +303,20 @@ bool RoomBreakableBank::load(const char* path)
         auto read=[&](std::vector<unsigned>& ids,unsigned n){ids.resize(n);return std::fread(ids.data(),4,n,file)==n;};
         ok=read(item.whole,header[3])&&read(item.remnants,header[4])&&read(item.colliders,header[5]);
         if(!ok||item.whole.empty()){ok=false;break;}
+        if(header[10]==4){
+            unsigned origins=0;
+            ok=std::fread(&origins,4,1,file)==1&&origins>0&&origins<=32&&
+                std::fread(&item.spatterCount,4,1,file)==1&&item.spatterCount<=256&&
+                std::fread(item.spatterRange.data(),4,4,file)==4;
+            for(float value:item.spatterRange)ok=ok&&std::isfinite(value)&&std::abs(value)<=1000;
+            if(!ok||item.spatterRange[0]<0||item.spatterRange[0]>item.spatterRange[1]||
+                item.spatterRange[2]>item.spatterRange[3]){ok=false;break;}
+            item.spatterOrigins.resize(origins);
+            for(auto& origin:item.spatterOrigins)
+                ok=ok&&std::fread(&origin.x,4,1,file)==1&&std::fread(&origin.y,4,1,file)==1&&
+                    std::isfinite(origin.x)&&std::isfinite(origin.y)&&std::abs(origin.x)<=100000&&std::abs(origin.y)<=100000;
+            if(!ok)break;
+        }
         item.rigidDebris.resize(header[9]);
         for(auto& body:item.rigidDebris){
             unsigned row[2]{};
@@ -299,7 +324,10 @@ bool RoomBreakableBank::load(const char* path)
             if(!ok)break;
             body.flags=row[0];
             ok=std::fread(body.physics.data(),4,16,file)==16&&std::fread(body.hull.data(),4,17,file)==17&&
-                std::fread(body.finish.data(),4,2,file)==2&&read(body.owners,row[1]);
+                std::fread(body.finish.data(),4,2,file)==2&&
+                (!(body.flags&8)||std::fread(body.depth.data(),4,2,file)==2)&&
+                (!(body.flags&16)||(item.pole&&std::fread(body.landing.data(),4,2,file)==2))&&
+                (!(body.flags&32)||(audio&&std::fread(&body.landingOwner,4,1,file)==1))&&read(body.owners,row[1]);
             if(!ok||!validRoomDebris(body)){ok=false;break;}
         }
         if(audio){
@@ -318,6 +346,16 @@ bool RoomBreakableBank::load(const char* path)
             }
             if(!ok||!validRoomAudio(item)){ok=false;break;}
         }
+        if(activation){
+            unsigned roots=0;
+            ok=ok&&std::fread(&roots,4,1,file)==1&&roots<=512&&(totalOwners+=roots)<=2048&&read(item.disable,roots);
+        }
+        if(effectLinks){
+            unsigned roots=0;
+            ok=ok&&std::fread(&item.animator,4,1,file)==1&&std::fread(&roots,4,1,file)==1&&
+                roots<=512&&(totalOwners+=roots)<=2048&&read(item.activate,roots)&&
+                (item.infectedBurst||(!item.animator&&!roots));
+        }
         for(const auto& previous:next.items)if(&previous==&item)break;else if(previous.owner==item.owner)ok=false;
         if(!ok)break;
     }
@@ -326,7 +364,7 @@ bool RoomBreakableBank::load(const char* path)
     return ok;
 }
 bool RoomBreakables::bind(const RoomBreakableBank& bank,TerrainBank& terrain,CombatObject* objects,
-                         unsigned capacity,void* context,Effect effect)
+                         unsigned capacity,void* context,Effect effect,LandingEffect landingEffect)
 {
     if(bank.items.size()>capacity||(!objects&&!bank.items.empty()))return (breakableFailLine=__LINE__,false);
     unsigned triangles=0,bodies=0,owners=0,audioChoices=0;
@@ -355,6 +393,7 @@ bool RoomBreakables::bind(const RoomBreakableBank& bank,TerrainBank& terrain,Com
         terrain.setEnabled(id,true);
     // Copy first: restart can pass our own bank. Resize before storing callbacks.
     auto next=bank;clear();bank_=std::move(next);terrain_=&terrain;context_=context;effect_=effect;
+    landingEffect_=landingEffect;
     actors_.resize(bank_.items.size());visibility_.clear();bodies_.reserve(bodies);debrisOwners_.reserve(owners);random_=1;
     for(unsigned i=0;i<actors_.size();++i){
         auto& actor=actors_[i];const auto& config=bank_.items[i];auto& object=objects[i];
@@ -379,6 +418,7 @@ bool RoomBreakables::bind(const RoomBreakableBank& bank,TerrainBank& terrain,Com
             }
         }
         object.receiver=&actor;object.onHit=receive;object.receivesAreaHits=true;
+        if(config.infectedBurst)burstActors_.push_back(i);
         for(auto owner:config.whole)visibility_.push_back({owner,i,false});
         for(auto owner:config.remnants)visibility_.push_back({owner,i,true});
         for(const auto& piece:config.rigidDebris){
@@ -393,20 +433,43 @@ bool RoomBreakables::bind(const RoomBreakableBank& bank,TerrainBank& terrain,Com
 }
 void RoomBreakables::receive(void* context,const NailHit& hit,HitOutcome)
 {
-    auto& actor=*static_cast<Actor*>(context);auto& room=*actor.room;
-    const auto& config=room.bank_.items[actor.index];
+    auto& actor=*static_cast<Actor*>(context);
+    const auto& config=actor.room->bank_.items[actor.index];
+    if(config.infectedBurst&&hit.type!=AttackType::Nail&&hit.type!=AttackType::Spell)return;
     // BreakableObject uses mass-dependent impulses and accepts Nail/Spell only.
     if(config.impulse&&hit.type==AttackType::Generic)return;
+    if(config.pole&&hit.type!=AttackType::Spell&&
+       (hit.type!=AttackType::Nail||(hit.direction!=Strike::Left&&hit.direction!=Strike::Right)))return;
+    activate(actor,hit);
+}
+void RoomBreakables::superDashContact(Rect heroBox,bool facingRight)
+{
+    for(unsigned index:burstActors_){
+        auto& actor=actors_[index];
+        if(!actor.object->colliderEnabled||!overlaps(heroBox,actor.object->bounds))continue;
+        const auto& config=bank_.items[index];
+        if(std::any_of(config.circles.begin(),config.circles.end(),[&](const auto& circle){return circleOverlapsBox(circle,heroBox);})||
+           std::any_of(config.triangles.begin(),config.triangles.end(),[&](const auto& points){return polygonOverlapsBox(points.data(),points.size(),heroBox);})||
+           std::any_of(config.segments.begin(),config.segments.end(),[&](const auto& points){return polygonOverlapsBox(points.data(),points.size(),heroBox);}))
+            activate(actor,{facingRight?Strike::Right:Strike::Left,0});
+    }
+}
+void RoomBreakables::activate(Actor& actor,const NailHit& hit)
+{
+    auto& room=*actor.room;
+    const auto& config=room.bank_.items[actor.index];
     if(!actor.state.breakNow())return;
     actor.object->colliderEnabled=false;
     for(auto& shape:room.terrain_->shapes)
         if(std::find(config.colliders.begin(),config.colliders.end(),shape.id)!=config.colliders.end())shape.enabled=false;
-    const unsigned direction=hit.direction==Strike::Right?0:hit.direction==Strike::Up?1:hit.direction==Strike::Left?2:3;
+    const unsigned direction=(config.pole&&hit.type==AttackType::Spell)||hit.direction==Strike::Right?0:
+        hit.direction==Strike::Up?1:hit.direction==Strike::Left?2:3;
     const unsigned offset=4*direction;
     for(auto& body:room.bodies_)if(body.actor==actor.index){
         const auto& physics=body.config->physics;body.active=true;
+        body.depthOffset=body.config->depth[0];
         const float angle=room.random(config.launch[offset],config.launch[offset+1])*.01745329252f;
-        const float impact=std::isfinite(hit.multiplier)?std::max(0.f,hit.multiplier):1;
+        const float impact=!config.pole&&std::isfinite(hit.multiplier)?std::max(0.f,hit.multiplier):1;
         const float speed=room.random(config.launch[offset+2],config.launch[offset+3])*impact/(config.impulse?physics[8]:1);
         if(body.config->flags&1)body.velocity={std::cos(angle)*speed,std::sin(angle)*speed};
         body.rotation=(direction==0?config.angle:direction==2?-config.angle:0)*.01745329252f;
@@ -457,9 +520,28 @@ void RoomBreakables::fixedUpdate(float seconds,const World& world)
         const auto& config=*body.config;const auto& physics=config.physics;
         const float previous=body.age;body.age+=seconds;
         if(config.flags&1){
-            if(previous+1e-6f<2*physics[15]&&body.age+1e-6f>=2*physics[15])body.spin+=body.velocity.x*physics[5]*physics[15]/physics[9];
-            if(config.hull[0])decorBody::step(body.position,body.velocity,body.rotation,body.spin,body.sleep,body.floor,
-                seconds,physics,config.hull,-60.f*physics[10],world,[&](float lo,float hi){return random(lo,hi);});
+            const bool debrisPiece=(config.flags&8)!=0;
+            const float spinTime=2*physics[15];
+            if(debrisPiece?previous==0:(previous+1e-6f<spinTime&&body.age+1e-6f>=spinTime)){
+                body.spin+=body.velocity.x*physics[5]*(debrisPiece?seconds:physics[15])/physics[9];
+                if(config.depth[1]>0)body.depthOffset+=random(-config.depth[1],config.depth[1]);
+            }
+            if(config.hull[0]){
+                decorBody::Entry entry;
+                decorBody::step(body.position,body.velocity,body.rotation,body.spin,body.sleep,body.floor,
+                    seconds,physics,config.hull,-60.f*physics[10],world,[&](float lo,float hi){return random(lo,hi);},
+                    config.flags&16?&entry:nullptr);
+                if(entry.contact.hit&&!(entry.contact.flags&TerrainShape::terrainQueryExcluded)&&
+                   entry.contact.point.y<=entry.centerY){
+                    float angle=std::fmod(entry.angle*57.295779513f,360.f);
+                    if(angle<0)angle+=360;
+                    if(angle>=config.landing[0]&&angle<=config.landing[1]){
+                        body.position=entry.origin;body.rotation=entry.angle;
+                        body.velocity={};body.spin=0;body.sleep=.5f;
+                        if(landingEffect_&&config.landingOwner)landingEffect_(context_,config.landingOwner,entry.contact.point);
+                    }
+                }
+            }
             else{
                 body.velocity.y-=60.f*physics[10]*seconds;
                 body.velocity.x/=1+physics[7]*seconds;body.velocity.y/=1+physics[7]*seconds;
@@ -491,7 +573,7 @@ void RoomBreakables::visualUpdate(float seconds,Vec2 camera,float aspect)
             // approximation: collider radius bounds the source root renderer;
             // ten scaled port Updates stand in for ten invisible Unity Updates.
             const float radius=config.physics[14]*body.shrink;
-            const float halfHeight=120*(38.1f+config.physics[2])/roomFocalLength(240*aspect,240);
+            const float halfHeight=120*(38.1f+config.physics[2]+body.depthOffset)/roomFocalLength(240*aspect,240);
             const bool visible=halfHeight>0&&
                 std::abs(body.position.x-camera.x)<=halfHeight*aspect+radius&&
                 std::abs(body.position.y-camera.y)<=halfHeight+radius;
@@ -512,6 +594,7 @@ void RoomBreakables::transform(RoomDraw& draw,PresentationTime time)const
     const float a=v[0],b=v[1],x=v[2]-physics[0],d=v[3],e=v[4],y=v[5]-physics[1];
     v[0]=c*a-s*d;v[1]=c*b-s*e;v[2]=position.x+c*x-s*y;
     v[3]=s*a+c*d;v[4]=s*b+c*e;v[5]=position.y+s*x+c*y;v[13]*=body.shrink;v[14]*=body.shrink;
+    v[6]+=body.depthOffset;
 }
 bool RoomBreakables::testBreak(unsigned owner,const NailHit& hit)
 {
@@ -905,7 +988,7 @@ void DecorEffects::emit(const World& world,unsigned index,Vec2 origin,float angl
             const float radius=v[5]>0?r/v[5]:0;
             const float x=std::cos(theta)*radius,y=std::sin(theta)*radius;
             const unsigned b=basis*4;
-            p.position={v[0]+x*e.bases[b]+y*e.bases[b+2],v[1]+x*e.bases[b+1]+y*e.bases[b+3]};
+            p.position={v[0]+offset.x+x*e.bases[b]+y*e.bases[b+2],v[1]+offset.y+x*e.bases[b+1]+y*e.bases[b+3]};
             const unsigned k=basis*6;const auto& m=e.axes;
             const float dx=std::cos(theta)*m[k]+std::sin(theta)*m[k+3];
             const float dy=std::cos(theta)*m[k+1]+std::sin(theta)*m[k+4];
@@ -988,11 +1071,11 @@ bool DecorEffects::loadRoomEffects(const char* path,unsigned sprites)
     auto* file=std::fopen(path,"rb");if(!file)return false;
     char magic[4]{};unsigned header[2]{};
     const auto format=[&](const char* version){return !std::memcmp(magic,version,4);};
-    bool ok=std::fread(magic,1,4,file)==4&&(format("RBF2")||format("RBF3")||format("RBF4")||format("RBF5")||format("RBF6"))&&
+    bool ok=std::fread(magic,1,4,file)==4&&(format("RBF2")||format("RBF3")||format("RBF4")||format("RBF5")||format("RBF6")||format("RBF7"))&&
         std::fread(header,4,2,file)==2&&header[0]<=roomEmitterCapacity&&header[1]<=127&&
         roomEmitterBase_+header[0]<=emitters_.size();
     if(!ok){std::fclose(file);return false;}
-    const bool materials=format("RBF6"),spells=materials||format("RBF5"),flings=spells||format("RBF4");
+    const bool clips=format("RBF7"),materials=clips||format("RBF6"),spells=materials||format("RBF5"),flings=spells||format("RBF4");
     std::vector<RoomFling> fling(header[0]);
     std::vector<RoomForce> forces(header[0]);
     std::vector<DecorEmitter> next(header[0]);std::vector<unsigned> shapes(header[0]);
@@ -1016,6 +1099,7 @@ bool DecorEffects::loadRoomEffects(const char* path,unsigned sprites)
         for(float value:burst.v)ok=ok&&std::isfinite(value)&&value>=0&&value<=1e6f;
         const bool spatter=flings&&(row[3]&255u)==13;
         const bool spell=spells&&(row[3]&255u)==14;
+        const bool clip=clips&&((row[3]&255u)==15||(row[3]&255u)==16);
         ok=ok&&(spatter?(burst.minimum<=row[2]&&row[2]<=256&&burst.v[2]>0&&burst.v[2]<=240&&
             burst.v[3]>0&&burst.v[4]>=burst.v[3]&&row[1]==7):burst.minimum==0);
         e.sprite=row[0];e.tiles=row[1];e.count=row[2];shapes[i]=row[3]&255u;visual[i]=(row[3]&256u)!=0;
@@ -1023,8 +1107,10 @@ bool DecorEffects::loadRoomEffects(const char* path,unsigned sprites)
         e.material=RoomMaterial(material);
         ok=ok&&e.tiles>0&&e.sprite<sprites&&e.tiles<=sprites-e.sprite&&e.count<=sourceBound-bound&&
             (materials?(material==0||material==1||material==4):!(row[3]&~511u))&&
-            (shapes[i]==5||shapes[i]==10||shapes[i]==12||spatter||spell)&&
-            (!spell||(e.tiles==1&&e.count==1&&visual[i]&&e.rate==0&&e.v[7]<=60&&e.v[9]<=e.v[10]));
+            (shapes[i]==5||shapes[i]==10||shapes[i]==12||spatter||spell||clip)&&
+            (!spell||(e.tiles==1&&e.count==1&&visual[i]&&e.rate==0&&e.v[7]<=60&&e.v[9]<=e.v[10]))&&
+            (!clip||(e.tiles<=64&&e.count==1&&visual[i]&&e.rate==0&&e.v[50]>0&&e.v[50]<=240&&
+                     e.v[7]<=60&&e.v[9]<=e.v[10]&&std::abs(e.v[7]*e.v[50]-float(e.tiles))<.001f));
         for(float v:e.v)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
         for(float v:e.cone)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
         for(float v:e.bases)ok=ok&&std::isfinite(v)&&std::abs(v)<=1e6f;
@@ -1081,8 +1167,38 @@ bool DecorEffects::loadRoomEffects(const char* path,unsigned sprites)
     roomEmissions_.resize(header[0]);roomDraws_.reserve(bound);roomEffectsBound_=true;
     return true;
 }
+void DecorEffects::roomLanding(unsigned owner,Vec2 point)
+{
+    if(!roomEffectsBound_)return;
+    const auto profile=std::find_if(roomProfiles_.begin(),roomProfiles_.end(),[&](const auto& profile){return profile.owner==owner;});
+    if(profile==roomProfiles_.end())return;
+    for(unsigned id:profile->emitters){
+        if(ownerShapes_[id]!=15){scheduleRoomEmission(id,point,0);continue;}
+        spawnRoomClip(id,point,0,1);
+    }
+}
+void DecorEffects::spawnRoomClip(unsigned id,Vec2 point,float depth,float scaleX)
+{
+    if(count_>=capacity)return;
+    const auto& clip=emitters_[id];auto& particle=particles_[count_++];particle={};
+    particle.flash=5;particle.emitter=id;particle.sprite=clip.sprite;particle.life=clip.v[7];
+    particle.position=point;particle.z=depth;particle.scaleX=scaleX;particle.freshFlash=true;
+    if(ownerShapes_[id]==16)particle.rotation=random(clip.v[9],clip.v[10]);
+    particle.history.reset(point);visualActive_=true;
+}
+void DecorEffects::scheduleRoomEmission(unsigned id,Vec2 offset,unsigned basis)
+{
+    const auto& emitter=emitters_[id];
+    if(!emitter.count||emitter.rate<=0||emitter.v[6]<=0)return;
+    auto free=std::find_if(roomEmissions_.begin(),roomEmissions_.end(),[](const auto& emission){return !emission.seed;});
+    if(free==roomEmissions_.end())return;
+    *free={};free->emitter=id;free->owned=true;free->basis=basis;
+    free->origin={offset.x+emitter.v[0],offset.y+emitter.v[1]};free->z=emitter.v[2];
+    free->seed=seed_?seed_:1;random(0,1);++activeEmissions_;
+}
 bool DecorEffects::roomHit(const RoomBreakableConfig& config,unsigned slot,const NailHit& hit,Vec2 source,const World& world)
 {
+    if(config.infectedBurst)return false;
     if(!ready_||!profileCount_||slot>=127||roomBroken_[slot])return false;
     // Legacy packages without a room bank retain the Tutorial debris approximation.
     roomBroken_[slot]=true;
@@ -1093,6 +1209,11 @@ bool DecorEffects::roomHit(const RoomBreakableConfig& config,unsigned slot,const
         profile.emitters.fill(emitterCount_);
         const auto schedule=[&](unsigned id){
             const auto& e=emitters_[id];
+            if(ownerShapes_[id]==16){
+                if(config.pole)spawnRoomClip(id,config.origin,config.depth,
+                    hit.type==AttackType::Nail&&hit.direction==Strike::Left?-1.f:1.f);
+                return;
+            }
             if(ownerShapes_[id]==13){
                 const auto& burst=roomFlings_[id-roomEmitterBase_];
                 const unsigned amount=std::min(e.count,burst.minimum+unsigned(random(0,float(e.count-burst.minimum+1))));
@@ -1104,13 +1225,7 @@ bool DecorEffects::roomHit(const RoomBreakableConfig& config,unsigned slot,const
                 }
                 return;
             }
-            if(!e.count||e.rate<=0||e.v[6]<=0)return;
-            auto free=std::find_if(roomEmissions_.begin(),roomEmissions_.end(),[](const auto& e){return !e.seed;});
-            if(free==roomEmissions_.end())return;
-            *free={};free->emitter=id;free->origin={e.v[0],e.v[1]};free->z=e.v[2];
-            free->seed=seed_?seed_:1;random(0,1);free->owned=true;
-            free->basis=hit.direction==Strike::Left?1:hit.direction==Strike::Right?2:0;
-            ++activeEmissions_;
+            scheduleRoomEmission(id,{},hit.direction==Strike::Left?1:hit.direction==Strike::Right?2:0);
         };
         if(room!=roomProfiles_.end()){
             if(hit.type==AttackType::Spell)for(unsigned id:room->spells){
@@ -1462,7 +1577,9 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
             // Stalactite start/fall/land/break dust is thinned the same way (King's Pass frames 2500-2600).
             if((ownerShapes_[emission.emitter]==5||ownerShapes_[emission.emitter]==10||stalactiteDust)&&(birth&1))continue;
             const unsigned first=count_;
-            emit(world,emission.emitter,emission.origin,emission.angle,emission.floor,emission.owned,1,emission.basis);
+            const Vec2 offset=emission.owned&&emission.emitter>=roomEmitterBase_&&roomEffectsBound_?
+                Vec2{emission.origin.x-e.v[0],emission.origin.y-e.v[1]}:Vec2{};
+            emit(world,emission.emitter,emission.origin,emission.angle,emission.floor,emission.owned,1,emission.basis,offset);
             if(count_>first){auto& p=particles_[first];p.age=before-float(birth+1)/rate;p.z=emission.z+(emission.owned?e.shapeOrigins[emission.basis*3+2]:0);
                 if(emission.box){
                     const float x=random(-.5f,.5f),y=random(-.5f,.5f),z=random(-.5f,.5f);
@@ -1679,7 +1796,11 @@ void DecorEffects::buildDraw(unsigned i,unsigned layers,BuiltDraw& out) const
     const auto& p=particles_[i];const auto pose=p.renderPosition(PresentationTime{1});
     if(!(layers&(p.flash?4u:visualParticle(p)?2u:1u))){out.target=0;return;}
     auto& draw=out.draw;draw=RoomDraw{};float size=p.size,alpha=1;std::array<float,4> color{1,1,1,1};
-    if(p.flash==5){draw.sprite=p.sprite;color={emitters_[p.emitter].v[46],emitters_[p.emitter].v[47],emitters_[p.emitter].v[48],emitters_[p.emitter].v[49]};}
+    if(p.flash==5){
+        const auto& emitter=emitters_[p.emitter];
+        draw.sprite=ownerShapes_[p.emitter]>=15?emitter.sprite+std::min(emitter.tiles-1,unsigned(p.age*emitter.v[50])):p.sprite;
+        color={emitter.v[46],emitter.v[47],emitter.v[48],emitter.v[49]};
+    }
     else if(p.flash){const auto& f=p.flash==4?initialLines_:p.flash==3?stalactiteThunk_:flashes_[p.flash-1];draw.sprite=f.sprite+std::min(f.count-1,unsigned(p.age*f.fps));}
     else{
         const auto& e=emitters_[p.emitter];const auto& v=e.v;

@@ -10,6 +10,7 @@ Layout, little endian: 'HFA1', u32 objects, then per object
   per clip: char name[32], f32 fps, u32 wrap mode (tk2d WrapMode), u32 loop start, u32 frames, u32 sprite[frames]
 """
 import copy
+import math
 import re
 import struct
 
@@ -21,15 +22,49 @@ SUPPORTED_WRAP = {0, 1, 2, 3, 6}
 
 
 def artwork(mapping, source, read):
-    if mapping.get('scene') not in ROOM_FSM_SCENES:
-        return [], {}
     import json
+    promoted = mapping.get('scene') in ROOM_FSM_SCENES
     inventory = {row['go']: row for row in mapping['inventory']}
     profile, art, skipped = [], {}, []
+    terrain_map = source.parent / 'terrain/terrain-map.json'
+    if terrain_map.is_file():
+        from psp.export_room_objects import lift_platform_links
+        links = lift_platform_links(json.loads(terrain_map.read_bytes()),
+                                    lambda key: read(key) if (source / key).is_file() else
+                                    json.loads((terrain_map.parent / key).read_bytes()) if
+                                    (terrain_map.parent / key).is_file() else None)
+        parts = {owner for pair in links.values() for owner in pair}
+        for key, row in inventory.items():
+            if identity(key) in parts and row.get('sprite'):
+                profile.append(dict(owner=identity(key), authored=row['sprite'], default=0xffffffff, play=0, clips=[]))
+    by_renderer = {row['renderer']: row for row in mapping['inventory']} if mapping.get('touch_shakes') else {}
+    tk2d_touches = {}
+    def touch_link(touch):
+        link = dict(trigger=identity(touch['trigger']))
+        if 'audio' in touch:
+            link['audio'] = touch['audio']
+        if 'emitter' in touch:
+            require(0 < touch['emit'] <= 1024, 'Invalid TouchShake burst count')
+            link.update(emitter=identity(touch['emitter']), emit=touch['emit'])
+        return link
+    for touch in mapping.get('touch_shakes', ()):
+        if 'tk2d_owner' in touch:
+            tk2d_touches[touch['tk2d_owner']] = touch_link(touch)
+            continue
+        row = by_renderer.get(touch['renderer'])
+        if not row or not row.get('sprite'):
+            skipped.append((touch['trigger'], 'TouchShake renderer missing')); continue
+        keys = touch['frames']
+        require(0 < touch['fps'] <= 240 and 0 < len(keys) <= 64, 'Invalid TouchShake clip')
+        for key in keys:
+            art[key] = (source / mapping['sprites'][key], read(key))
+        profile.append(dict(owner=identity(row['go']), authored=row['sprite'], default=0, play=0,
+                            **touch_link(touch),
+                            clips=[dict(name='TouchShake', fps=touch['fps'], wrap=2, loop_start=0, frames=keys)]))
     # Mecanim sprite Animators (tools/supplement_sprite_animators.py): the Shiny Item serializes a 1x1 empty sprite
     # and shows only its animated glint, so its draw starts on the clip's first frame and plays it by default.
     animators = source / 'sprite-animators.json'
-    for entry in json.loads(animators.read_bytes()) if animators.is_file() else []:
+    for entry in json.loads(animators.read_bytes()) if promoted and animators.is_file() else []:
         row = next((r for r in mapping['inventory'] if r['renderer'] == entry['renderer']), None)
         keys = [f['sprite'] for f in entry['frames']]
         if row is None or not keys or any(k not in mapping['sprites'] for k in keys) or len(keys) > 64:
@@ -43,10 +78,18 @@ def artwork(mapping, source, read):
     if not path.is_file():
         return profile, art
     supplement = json.loads(path.read_bytes())
-    for animator in supplement.get('fsm_animators', []):
+    animators = {a['owner']: a for a in supplement.get('lifecycle_animators', ())}
+    if promoted:
+        for animator in supplement.get('fsm_animators', ()):
+            existing = animators.get(animator['owner'], {})
+            if animator.get('clips') and existing.get('clips'):
+                animator = dict(animator, clips=sorted(set(existing['clips']) | set(animator['clips'])))
+            if animator.get('clips') or animator['owner'] not in animators:
+                animators[animator['owner']] = animator
+    for animator in animators.values():
         # Animators no room FSM plays a clip on (Crossroads_06's 55 decor animators) are not FSM objects: their art is
         # baked or animated natively, and some are split into several draws the table cannot swap.
-        if 'clips' in animator and not animator['clips']:
+        if 'clips' in animator and not animator['clips'] and not animator.get('lifecycle'):
             skipped.append((animator['owner'], 'no FSM clip')); continue
         row = inventory.get(animator['owner'])
         if row is None or not row.get('sprite'):
@@ -88,12 +131,15 @@ def artwork(mapping, source, read):
         if not kept:
             skipped.append((animator['owner'], 'no supported clip')); continue
         default = clips[animator['default_clip']] if 0 <= animator['default_clip'] < len(clips) else None
-        profile.append(dict(owner=identity(animator['owner']), authored=row['sprite'], clips=kept,
-                            default=kept.index(default) if default else 0xffffffff,
-                            play=int(animator['play_automatically']), skipped=skipped))
+        entry = dict(owner=identity(animator['owner']), authored=row['sprite'], clips=kept,
+                     default=kept.index(default) if default else 0xffffffff,
+                     play=int(animator['play_automatically']), skipped=skipped)
+        if default and animator['owner'] in tk2d_touches:
+            entry.update(tk2d_touches[animator['owner']], tk2d=True)
+        profile.append(entry)
     # Sprites the FSMs set by name (Tk2dSpriteSetId, tools/supplement_fsm_sprites.py): one-frame clips '#<name>' of the
     # object's own collection, which include/room_fsms.hpp plays when the action picks that sprite.
-    for owner_key, names in supplement.get('fsm_sprites', {}).items():
+    for owner_key, names in (supplement.get('fsm_sprites', {}) if promoted else {}).items():
         row = inventory.get(owner_key)
         if row is None or not row.get('sprite'):
             skipped.append((owner_key, 'sprite set: no baked renderer')); continue
@@ -139,4 +185,27 @@ def bind(profile, by_sprite, draws):
             name = clip['name'].encode('utf-8')[:31]
             data += struct.pack('<32sfIII', name, clip['fps'], clip['wrap'], clip['loop_start'], len(clip['frames']))
             data += struct.pack(f"<{len(clip['frames'])}I", *(sprite(k) for k in clip['frames']))
+    touches = [(e['owner'], e['trigger'], int(e.get('tk2d', False)), e.get('emitter', 0), e.get('emit', 0))
+               for e in profile if 'trigger' in e]
+    if touches:
+        particles = any(link[3] for link in touches)
+        version = 3 if particles else 2 if any(link[2] for link in touches) else 1
+        data += struct.pack('<4sI', f'HTS{version}'.encode('ascii'), len(touches))
+        for link in touches:
+            fields = 5 if particles else version + 1
+            data += struct.pack(f'<{fields}I', *link[:fields])
+        audio_entries = [entry for entry in profile if 'trigger' in entry and 'audio' in entry]
+        if audio_entries:
+            data += struct.pack('<4sI', b'HTA1', len(audio_entries))
+            for entry in audio_entries:
+                cue = entry['audio']
+                low, high = cue['pitch']
+                require(0 < len(cue['choices']) <= 32 and 0 < low <= high <= 3
+                        and 0 <= cue['gain'] <= 1, 'Invalid TouchShake audio cue')
+                data += struct.pack('<3I3f', entry['owner'], len(cue['choices']), cue['positional'], cue['gain'], low, high)
+                for asset, path_id, weight in cue['choices']:
+                    name = asset.encode('ascii')
+                    require(len(name) < 40 and bool(name) == bool(path_id) and 0 < weight <= 10
+                            and math.isfinite(weight), 'Invalid TouchShake audio choice')
+                    data += struct.pack('<40sIf', name, path_id, weight)
     return bytes(data)

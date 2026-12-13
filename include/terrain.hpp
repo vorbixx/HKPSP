@@ -86,6 +86,7 @@ public:
     World world() const;
     bool setEnabled(unsigned id,bool enabled);
     void fixedMotion(float seconds,Hero&,const NailBank* nails=nullptr);
+    void shroomContacts(Hero&);
     void fixedLeverMotion(float seconds,const Hero&,const NailBank* nails=nullptr);
     void bindMotionVisuals(RoomVisualBank&);
     void presentMotion(RoomVisualBank&,PresentationTime);
@@ -106,6 +107,10 @@ public:
     std::vector<Vec2> vertices;
     std::uint32_t vertexRevision=0;  // bumped when shapes move with their room FSM object
 private:
+    struct ShroomContact { unsigned id, shape, shroom; };
+    std::vector<ShroomContact> shroomContacts_;
+    std::array<unsigned,16> previousShroomContacts_{};
+    unsigned shroomRandom_=1;
     SceneBoolSave* motionSave_=nullptr;
     SavedPlayerData* motionPlayerData_=nullptr;
     bool leverChanged_=false;

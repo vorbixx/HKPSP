@@ -15,6 +15,8 @@ struct TerrainShape
     static constexpr std::uint32_t heroExcluded=256, kinematic=512;
     static constexpr std::uint32_t breakableWall=1024;
     static constexpr std::uint32_t leverGate=2048;
+    static constexpr std::uint32_t steepSlope=4096, slopeLeft=8192, slopeRight=16384;
+    static constexpr std::uint32_t knownFlags=32767;
     static constexpr std::uint32_t nailQueryExcluded=64;
     static constexpr std::uint32_t terrainQueryExcluded=128;
     std::uint32_t id=0, kind=0, flags=0, first=0, count=0;
@@ -62,6 +64,8 @@ struct World
     const TerrainShape* shapes=nullptr; std::size_t shapeCount=0;
     const Vec2* vertices=nullptr;
     bool queriesHitTriggers=true, queriesStartInside=false;
+    // Bumped whenever shape vertices move at run time (room FSM bodies), so copies of the vertices refresh.
+    std::uint32_t vertexRevision=0;
     bool heroContacts=false; // IgnoreHeroCollision affects body contact, not terrain rays.
     ContactSettings contact{};
 };

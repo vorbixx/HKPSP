@@ -4,7 +4,7 @@ import copy
 import struct
 from types import SimpleNamespace
 from room_breakable_fling import fling_emitter
-from room_breakable_spells import spell_emitter
+from room_breakable_spells import pole_clip, spell_emitter
 
 from PIL import Image
 
@@ -156,6 +156,9 @@ def compile_effects(mapping, source, read, tiles, ambient):
     deferred, unsupported = [], {}
     for reference in mapping.get('breakable_references', []):
         key = reference['component']
+        landing = reference['field'] == 'effects'
+        if landing and not read(key).get('m_Enabled', True):
+            continue
         if key not in by_component:
             by_component[key], unconditional[key] = {}, []
             choices[key] = particle_choices(read(key)['m_Structure'])
@@ -168,13 +171,22 @@ def compile_effects(mapping, source, read, tiles, ambient):
             else:
                 deferred.append(reference)
             continue
-        if reference['field'] not in ('debrisParts', 'flingDebris', 'containingParticles'):
+        if reference['field'] not in ('debrisParts', 'flingDebris', 'containingParticles', 'effects', 'slashEffectPrefab'):
             continue
         target = unconditional[key]
+        if landing or reference['field'] == 'slashEffectPrefab':
+            effect = pole_clip(reference, objects, read, ref, image, texture)
+            if effect:
+                target.append(len(emitters))
+                emitters.append(effect)
+                continue
+            if not landing:
+                deferred.append(reference)
+                continue
         if reference['field'] == 'containingParticles':
             index = int(reference['path'].split('/')[1])
             target = choices[key][index]['emitters']
-        if not reference.get('scene_instance', True) or reference.get('mode', 'activate') != 'activate':
+        if not landing and (not reference.get('scene_instance', True) or reference.get('mode', 'activate') != 'activate'):
             fling = (fling_emitter(reference, objects, read, ref, image, texture, ambient)
                      if reference['field'] == 'containingParticles' else None)
             if fling:
@@ -184,16 +196,27 @@ def compile_effects(mapping, source, read, tiles, ambient):
                 deferred.append(reference)
             continue
         root = reference['root']
-        component = read(key)
-        data = component['m_Structure']
-        owner = ref(key, component['m_GameObject'])
-        go = read(owner)
-        transform_key = next(ref(owner, c['m_Component']) for c in go['m_Components']
-                             if 'm_LocalPosition' in read(ref(owner, c['m_Component'])))
-        # Break rotates debrisParts; containingParticles only become active.
-        angle = 0 if reference['field'] == 'containingParticles' else data.get('angleOffset', 0)
-        if read(transform_key)['m_LocalScale']['m_X'] < 0:
-            angle = -angle
+        angle = 0
+        if not landing:
+            component = read(key)
+            owner = ref(key, component['m_GameObject'])
+            go = read(owner)
+            transform_key = next(ref(owner, c['m_Component']) for c in go['m_Components']
+                                 if 'm_LocalPosition' in read(ref(owner, c['m_Component'])))
+            if reference['field'] != 'containingParticles':
+                angle = component['m_Structure'].get('angleOffset', 0)
+            if read(transform_key)['m_LocalScale']['m_X'] < 0:
+                angle = -angle
+        def instance_transform(owner, transforms):
+            if not landing:
+                return transforms
+            root_index = objects[owner]['owners'].index(root)
+            transforms = copy.deepcopy(transforms[:root_index+1])
+            transforms[-1]['m_LocalPosition'] = dict(m_X=0, m_Y=0, m_Z=0)
+            transforms[-1]['m_LocalRotation'] = dict(m_X=0, m_Y=0, m_Z=0, m_W=1)
+            return transforms
+        owner_source.instance_transform = instance_transform
+        admitted = False
         for row in objects.values():
             if root not in row['owners'] or 'ParticleSystem' not in row['components']:
                 continue
@@ -207,9 +230,9 @@ def compile_effects(mapping, source, read, tiles, ambient):
                 saved = len(images), len(emitters), dict(identities)
                 try:
                     emitter(row['go'], ambient=ambient, owned_angle=angle,
-                            dust='dust' in read(row['go'])['m_Name'].lower())
+                            dust=landing or 'dust' in read(row['go'])['m_Name'].lower())
                     shape_pose(emitters[-1], read(row['components']['ParticleSystem'][0])['m_ShapeModule'],
-                               chain(row['components']['Transform'][0]), angle)
+                               instance_transform(row['go'], chain(row['components']['Transform'][0])), angle)
                 except ValueError as error:
                     # An emitter feature the native pool cannot reproduce yet
                     # (loops, bursts, local forces, hierarchy scaling) stays
@@ -225,9 +248,13 @@ def compile_effects(mapping, source, read, tiles, ambient):
                 by_component[key][row['go']] = len(emitters) - 1
                 emitters[-1]['component'] = key
             identifier = by_component[key][row['go']]
+            admitted = True
             if identifier not in target:
                 target.append(identifier)
         if reference['field'] == 'containingParticles' and not target:
+            deferred.append(reference)
+        if landing and not admitted and not any(entry['path'] == reference['path'] and
+                                                entry['component'] == key for entry in deferred):
             deferred.append(reference)
     if len(emitters) > 256:
         raise ValueError('Room breakable particles exceed 256 emitters')
@@ -245,7 +272,8 @@ def compile_effects(mapping, source, read, tiles, ambient):
                              emitters=unconditional[key], choices=choices[key], spells=spells[key]))
     if len(profiles) > 127:
         raise ValueError('Room breakable particle profiles exceed 127 owners')
-    binary = bytearray(struct.pack('<4s2I', b'RBF6', len(emitters), len(profiles)))
+    version = b'RBF7' if any(effect['shape'] in (15, 16) for effect in emitters) else b'RBF6'
+    binary = bytearray(struct.pack('<4s2I', version, len(emitters), len(profiles)))
     for e in emitters:
         binary += pack_emitter(e, first)
         binary += struct.pack('<I5f', *e.get('fling', [0] * 6))

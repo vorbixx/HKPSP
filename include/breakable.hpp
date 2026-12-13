@@ -99,6 +99,9 @@ struct RoomDebrisConfig
     std::array<float,16> physics{}; // origin xyz, initial angle range, torque factor, body properties
     std::array<float,17> hull{};
     std::array<float,2> finish{};
+    std::array<float,2> depth{};
+    std::array<float,2> landing{};
+    unsigned landingOwner=0;
     std::vector<unsigned> owners;
 };
 inline unsigned roomBreakAudioHash(const char* name) {
@@ -130,7 +133,12 @@ struct RoomBreakableConfig
     Vec2 origin{},effect{};
     float depth=0,angle=0,effectZ=0;
     std::vector<unsigned> whole,remnants,colliders;
-    bool impulse=false;
+    std::vector<unsigned> disable,activate;
+    unsigned animator=0;
+    bool impulse=false,pole=false,infectedBurst=false;
+    std::vector<Vec2> spatterOrigins;
+    unsigned spatterCount=15;
+    std::array<float,4> spatterRange{{10,20,40,140}};
     std::array<float,16> launch{{30,70,10,17,70,110,15,25.5f,120,160,10,17,160,380,10,17}};
     std::vector<RoomDebrisConfig> rigidDebris;
     bool audioAuthored=false;
@@ -147,8 +155,9 @@ class RoomBreakables
     friend struct SimulationStateHash;
 public:
     using Effect=void(*)(void*,const RoomBreakableConfig&,unsigned,const NailHit&);
-    bool bind(const RoomBreakableBank&,TerrainBank&,CombatObject*,unsigned,void*,Effect);
-    void clear(){actors_.clear();bank_.items.clear();visibility_.clear();bodies_.clear();debrisOwners_.clear();terrain_=nullptr;soundSerial_=0;audioSeed_=1;soundEvents_={};}
+    using LandingEffect=void(*)(void*,unsigned,Vec2);
+    bool bind(const RoomBreakableBank&,TerrainBank&,CombatObject*,unsigned,void*,Effect,LandingEffect=nullptr);
+    void clear(){actors_.clear();burstActors_.clear();bank_.items.clear();visibility_.clear();bodies_.clear();debrisOwners_.clear();terrain_=nullptr;soundSerial_=0;audioSeed_=1;soundEvents_={};}
     float alpha(unsigned owner)const;
     template<class Emit> void visitAlphaOwners(Emit emit)const{
         for(const auto& item:visibility_)emit(item.owner);
@@ -159,6 +168,7 @@ public:
     void visualUpdate(float seconds,Vec2 camera,float aspect);
     void transform(RoomDraw&,PresentationTime)const;
     bool testBreak(unsigned owner,const NailHit&);
+    void superDashContact(Rect heroBox,bool facingRight);
     unsigned brokenCount()const;
     unsigned count()const{return unsigned(bank_.items.size());}
     const RoomBreakableBank& bank()const{return bank_;}
@@ -169,6 +179,7 @@ public:
 private:
     struct Actor {BreakableState state;RoomBreakables* room=nullptr;CombatObject* object=nullptr;unsigned index=0,audioSeedBefore=1;};
     static void receive(void*,const NailHit&,HitOutcome);
+    static void activate(Actor&,const NailHit&);
     RoomBreakableBank bank_;
     // At most two cues per owner, with 127 admitted owners; no contact-time allocation.
     std::array<RoomBreakSoundEvent,254> soundEvents_{};
@@ -176,6 +187,7 @@ private:
     struct Visibility {unsigned owner=0,index=0;bool remnant=false;};
     std::vector<Visibility> visibility_;
     std::vector<Actor> actors_;
+    std::vector<unsigned> burstActors_;
     struct Body {
         const RoomDebrisConfig* config=nullptr;
         unsigned actor=0;
@@ -184,6 +196,7 @@ private:
         Vec2 rotationPose{};
         float rotation=0,spin=0,sleep=0,floor=0,quiet=0,shrink=1,age=0;
         unsigned invisibleFrames=0;
+        float depthOffset=0;
         bool active=false,shrinking=false;
     };
     struct DebrisOwner {unsigned owner=0,body=0;};
@@ -194,6 +207,7 @@ private:
     TerrainBank* terrain_=nullptr;
     void* context_=nullptr;
     Effect effect_=nullptr;
+    LandingEffect landingEffect_=nullptr;
 };
 
 struct DecorEmitter
@@ -250,6 +264,7 @@ public:
     bool hit(unsigned owner,const NailHit&,Vec2 source,const World& world = {},bool plant=false,
              const std::array<float,2>* debrisZ=nullptr);
     bool roomHit(const RoomBreakableConfig&,unsigned slot,const NailHit&,Vec2 source,const World&);
+    void roomLanding(unsigned owner,Vec2 point);
     // Visual-only Geo Rock FSM effects; does not claim a decor owner or emit audio/shake.
     void geoRockHit(Vec2 origin,float depth,Strike direction,bool broken);
     void healthCocoonBreak(Vec2 origin,Strike direction);
@@ -397,6 +412,8 @@ private:
     std::array<DustEmission,36> ownerEmissions_{};
     std::array<DustEmission,32> doorEmissions_{};
     std::vector<DustEmission> roomEmissions_;
+    void scheduleRoomEmission(unsigned id,Vec2 offset,unsigned basis);
+    void spawnRoomClip(unsigned id,Vec2 point,float depth,float scaleX);
     unsigned activeEmissions_=0;
     // One bounded allocation at construction; large effect pools must not grow
     // TutorialSession's stack footprint. No allocation occurs during emission.

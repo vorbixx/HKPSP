@@ -641,6 +641,7 @@ bool TutorialSession::restart(bool retry)
         // Otherwise an authored marker inside a floor starts below its top.
         flow.groundDoorArrival(simulation.hero,terrain_->world());
         placeBenchRespawn();
+        flow.startHazardCheckpoint(simulation.hero);
         sceneWalls.enter(simulation.hero.position.x);
         sceneEnemies.restoreWatcherProgress(watcherProgress);
         sceneEnemies.restoreBrokenVesselProgress(BrokenVesselProgress::read(playerData_));
@@ -650,7 +651,7 @@ bool TutorialSession::restart(bool retry)
         if(!greenpath.restartScene(sceneSave_.flags)||!checkGreenpathOwnership())return false;
         if(!uumuu.enter(sceneAssetRoot_,sceneName(),*nails_,random_,uumuuProgress))return false;
         if(!monomon.enter(sceneAssetRoot_,sceneName(),*nails_,playerData_))return false;
-        if(!roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit)||
+        if(!roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding)||
            !combat.bind(objects.data(),1+roomBreakables.count(),nails_))return false;
         decorEffects.reset();
         if(crossroadsBoss.active())crossroadsBoss.bindArt(bossBank_);
@@ -1073,6 +1074,9 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
                     boxBounds(s.simulation.hero.position,s.rules_->heroHurtbox));};
             actors.spellGeometry=[](void* context,Rect swept){static_cast<TutorialSession*>(context)->sceneWalls.spell(swept);};
             actors.afterPhysics=[](void* context){auto& s=*static_cast<TutorialSession*>(context);
+                if(!s.testHeroPinned_)s.terrain_->shroomContacts(s.simulation.hero);
+                if(!s.testHeroPinned_&&s.simulation.hero.superDash.flying())
+                    s.roomBreakables.superDashContact(boxBounds(s.simulation.hero.position,s.rules_->heroHurtbox),s.simulation.hero.facingRight);
                 s.roomBreakables.fixedUpdate(float(tuning::physicsStep),s.terrain_->world());
                 if(!s.testHeroPinned_)s.rules_->supportWater(s.simulation.hero,&s.activation_);
                 s.townLift.afterPhysics(s.simulation.hero);
@@ -1525,7 +1529,7 @@ void TutorialSession::bindSceneShade(){
     shade.clear();objects[0]={};objects[0].colliderEnabled=false;
     if(shadePresent_&&shadeConfig_&&!std::strcmp(resting.saved.shadeScene,sceneName()))
         shade.bind(*shadeConfig_,shadeBank_,objects[0],shadeSpawn_,int(shadeHealth_)*simulation.hero.nailDamage,random_);
-    roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit);
+    roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding);
     combat.bind(objects.data(),1+roomBreakables.count(),nails_);
 }
 bool TutorialSession::bindSceneBreakables(const char* root)
@@ -1535,7 +1539,7 @@ bool TutorialSession::bindSceneBreakables(const char* root)
     // Older packages predate HKB2. New room regeneration always writes a bank,
     // including an empty one; a present but corrupt bank must fail admission.
     if(auto* file=std::fopen(path,"rb")){std::fclose(file);if(!bank.load(path))return false;}
-    if(!roomBreakables.bind(bank,*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit))return false;
+    if(!roomBreakables.bind(bank,*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding))return false;
     decorEffects.clearRoomEffects();
     std::snprintf(path,sizeof(path),"%s/scenes/%s/room-breakable-fx.bin",root,sceneName());
     if(decorEffects.ready())if(auto* effects=std::fopen(path,"rb")){
@@ -1553,7 +1557,20 @@ bool TutorialSession::bindSceneBreakables(const char* root)
 void TutorialSession::roomBreakableHit(void* context,const RoomBreakableConfig& config,unsigned slot,const NailHit& hit)
 {
     auto& session=*static_cast<TutorialSession*>(context);
+    for (auto owner : config.disable) session.roomFsms.setActive(owner, false);
+    if(config.infectedBurst){
+        for(auto owner:config.activate)session.roomFsms.setActive(owner,true);
+        if(config.animator)session.roomFsms.setAnimatorEnabled(config.animator,false);
+        auto spatter=[&](Vec2 origin){session.roomFsms.infectedBreakBlood(origin.x,origin.y,config.spatterCount,config.spatterRange);};
+        if(config.spatterOrigins.empty())spatter(config.origin);
+        else for(auto origin:config.spatterOrigins)spatter(origin);
+        return;
+    }
     session.decorEffects.roomHit(config,slot,hit,session.simulation.hero.position,session.terrain_->world());
+}
+void TutorialSession::roomBreakableLanding(void* context,unsigned owner,Vec2 point)
+{
+    static_cast<TutorialSession*>(context)->decorEffects.roomLanding(owner,point);
 }
 void TutorialSession::updateResting(const Input& command){
     // FSM1077 owns the Crossroads bell until its toll completes. Do not let
@@ -1811,6 +1828,15 @@ void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float valu
         else v.soul+=amount;
     }
 }
+void TutorialSession::RoomFsmBridge::setHeroWalkZone(bool inside)
+{
+    s->simulation.hero.walkZone=inside;
+}
+void TutorialSession::RoomFsmBridge::setHeroConveyorZone(bool inside,float speed)
+{
+    s->simulation.hero.inConveyorZone=inside;
+    s->simulation.hero.conveyorSpeed=speed;
+}
 bool TutorialSession::RoomFsmBridge::cameraCenter(float& x,float& y)
 {
     x=s->flow.camera.x;y=s->flow.camera.y;return true;
@@ -1818,6 +1844,75 @@ bool TutorialSession::RoomFsmBridge::cameraCenter(float& x,float& y)
 RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroBox()
 {
     const auto r=bodyBounds(s->simulation.hero.position);return {r.left,r.bottom,r.right,r.top};
+}
+RoomFsmGame::Box TutorialSession::RoomFsmBridge::heroTriggerBox()
+{
+    if(!s->rules_)return heroBox();
+    const auto bounds=boxBounds(s->simulation.hero.position,s->rules_->heroHurtbox);
+    return {bounds.left,bounds.bottom,bounds.right,bounds.top};
+}
+void TutorialSession::RoomFsmBridge::setHeroConveyorBelt(bool onBelt)
+{
+    s->simulation.hero.onConveyorBelt=onBelt;
+}
+void TutorialSession::RoomFsmBridge::stepTouchShakes(float seconds)
+{
+    s->roomFsmAnimation.stepTouchShakes(seconds,s->roomFsms);
+}
+bool TutorialSession::RoomFsmBridge::heroTouchesTerrain(std::uint32_t collider)
+{
+    if(!collider)return false;
+    const auto& contacts=s->simulation.hero.contacts;
+    for(std::size_t contact=0;contact<contacts.count;++contact)
+        if(contacts.surfaces[contact].id==collider)return true;
+    return false;
+}
+bool TutorialSession::RoomFsmBridge::heroOnTerrain(std::uint32_t collider)
+{
+    const auto& contacts=s->simulation.hero.contacts;
+    for(std::size_t contact=0;contact<contacts.count;++contact)
+        if(contacts.surfaces[contact].id==collider&&contacts.surfaces[contact].normal.y>.5f)return true;
+    return false;
+}
+bool TutorialSession::RoomFsmBridge::heroHitsLift(std::uint32_t collider)
+{
+    const auto& contacts=s->simulation.hero.contacts;
+    for(std::size_t contact=0;contact<contacts.count;++contact)
+        if(contacts.surfaces[contact].id==collider&&contacts.surfaces[contact].normal.y>-.1f)return true;
+    return false;
+}
+std::uint32_t TutorialSession::RoomFsmBridge::nailOverlapSerial(const Box& box)
+{
+    const auto& hero=s->simulation.hero;
+    return s->nails_&&hero.nail.hitbox&&nailOverlaps(hero,s->nails_->shapes[nailVariant(hero.nail)],
+        Rect{box.left,box.bottom,box.right,box.top}) ? hero.nail.serial : 0;
+}
+void TutorialSession::RoomFsmBridge::setHeroVerticalConveyor(float speed)
+{
+    s->simulation.hero.verticalConveyorSpeed=speed;
+}
+int TutorialSession::RoomFsmBridge::bindSlopeCollider(std::uint32_t collider)
+{
+    if(!s->terrain_)return -1;
+    const auto& shapes=s->terrain_->shapes;
+    const auto shape=std::find_if(shapes.begin(),shapes.end(),[collider](const TerrainShape& entry){return entry.id==collider;});
+    return shape==shapes.end()?-1:int(shape-shapes.begin());
+}
+void TutorialSession::RoomFsmBridge::moveSlopeCollider(unsigned fixture,float delta)
+{
+    auto& terrain=*s->terrain_;
+    auto& shape=terrain.shapes[fixture];
+    shape.bounds.bottom+=delta;shape.bounds.top+=delta;
+    for(unsigned vertex=shape.first;vertex<shape.first+shape.count;++vertex)terrain.vertices[vertex].y+=delta;
+    auto& hero=s->simulation.hero;
+    for(std::size_t contact=0;contact<hero.contacts.count;++contact)
+        if(hero.contacts.surfaces[contact].id==shape.id&&hero.contacts.surfaces[contact].normal.y>.5f){
+            hero.platformDisplacement+=delta;
+            break;
+        }
+}
+float TutorialSession::RoomFsmBridge::clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame){
+    return s->roomFsmAnimation.completionSeconds(object,clip,frame);
 }
 // Clip lengths of baked FSM animations (room-fsm-anims.bin); 0.5 s for clips the table does not have.
 float TutorialSession::RoomFsmBridge::clipSeconds(std::uint32_t object,const char* name){
@@ -2043,6 +2138,7 @@ void TutorialSession::sendCameraParent(const char* event)
     if(cameraParent_)globalFsms.sendToFsm(cameraParent_,"CameraShake",event);
 }
 void TutorialSession::RoomFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::RoomFsmBridge::enemyDeathFreeze(){s->simulation.clock.enemyKill();}
 void TutorialSession::RoomFsmBridge::cameraToHero(){s->flow.snapCameraToHero(s->simulation.hero);}
 void TutorialSession::RoomFsmBridge::hudBlankerEvent(const char* event)
 {
@@ -2104,6 +2200,25 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
     if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"IsGameplayScene")){fsm.store(params.get("storeResult"),1.f);return true;}
     if(std::strcmp(behaviour,"HeroController"))return false;
+    if(!std::strcmp(method,"SetBenchRespawn")){
+        const auto args=params.get("parameters");
+        const auto text=[&](unsigned index){
+            const auto arg=args.at(index);
+            const char* value=arg.get("s").string();
+            return value&&*value?value:fsm.text(arg);
+        };
+        const char* marker=text(0);const char* scene=text(1);
+        const auto type=args.at(2);
+        if(!marker||!*marker||!scene||std::strcmp(scene,s->sceneName())||
+           (type.get("i").valid()?fsm.integer(type.get("i")):fsm.integer(type))!=0)return false;
+        Vec2 point{};bool facingRight=false;
+        if(!s->roomFsms.respawnMarker(marker,point.x,point.y,facingRight))return false;
+        auto& saved=s->resting.saved;
+        if(!std::strcmp(saved.benchScene,scene)&&saved.benchX==point.x&&saved.benchY==point.y)return true;
+        std::snprintf(saved.benchScene,sizeof(saved.benchScene),"%s",scene);
+        saved.benchX=point.x;saved.benchY=point.y;++s->saveRevision;
+        return true;
+    }
     // HeroController methods Spell Control calls (decompiled 2026-12-05).
     auto& h=s->simulation.hero;
     const auto arg=[&]{const auto a=params.get("parameters").at(0);return a.get("var").valid()?fsm.num(a):float(a.get("f").number());};
@@ -2305,6 +2420,65 @@ bool TutorialSession::loadMapZones(std::vector<std::uint8_t> bytes)
     if(bytes.size()!=8+36*std::size_t(n))return false;
     mapZones_=std::move(bytes);return true;
 }
+void TutorialSession::RoomFsmBridge::managerMessage(ManagerMessage message)
+{
+    switch(message){
+    case ManagerMessage::Save: ++s->saveRevision; break;
+    case ManagerMessage::ResetSemiPersistent:
+        s->enemyLife.resetSemiPersistent();
+        ++s->saveRevision;
+        break;
+    case ManagerMessage::AddDreamPlant: {
+        const auto key=SceneBoolSave::key(s->sceneName(),"scenesEncounteredDreamPlant");
+        auto& ledger=s->sceneSave_.sceneBools;
+        if(!ledger.get(key)&&ledger.set(key))++s->saveRevision;
+        break;
+    }
+    case ManagerMessage::SetRespawnZone: {
+        const int zone=s->mapZoneId(s->sceneName());
+        if(zone>=0)s->setPlayerData("mapZone",zone);
+        break;
+    }
+    case ManagerMessage::TimePasses: {
+        auto next=s->playerData_;
+        bool valid=next.set("bankerTheftCheck",1);
+        const auto set=[&](const char* field,int value=1){valid=next.set(field,value)&&valid;};
+        const auto get=[&](const char* field){return next.get(field)!=0;};
+        if(get("defeatedDungDefender")&&!get("dungDefenderEncounterReady"))set("dungDefenderEncounterReady");
+        if(get("nailsmithCliff")&&!get("nailsmithKilled"))set("nailsmithSpared");
+        if(get("hasDashSlash")&&get("nailsmithSpared"))set("nailsmithSheo");
+        const char* zone=s->mapZoneName(s->sceneName());
+        if(zone&&std::strcmp(zone,"TOWN")){
+            if(get("brettaRescued")){
+                set("brettaPosition",s->random_.range(0.f,1.f)>=.5f?0:1);
+                if(get("brettaSeenBench"))set("brettaSeenBenchDiary");
+                if(get("brettaSeenBed"))set("brettaSeenBedDiary");
+            }
+            if(get("legEaterLeft")&&get("defeatedNightmareGrimm")&&get("divineFinalConvo"))set("divineInTown",0);
+        }
+        if(get("zoteSpokenCity"))set("zoteLeftCity");
+        if(get("finalGrubRewardCollected"))set("fatGrubKing");
+        if(get("dungDefenderAwoken"))set("dungDefenderLeft");
+        if(get("scaredFlukeHermitEncountered"))set("scaredFlukeHermitReturned");
+        if(get("xunFlowerGiven"))set("extraFlowerAppear");
+        if(get("nailsmithKilled")&&get("godseekerSpokenAwake"))set("nailsmithCorpseAppeared");
+        if(valid)s->commitPlayerData(next);
+        break;
+    }
+    }
+}
+int TutorialSession::mapZoneId(const char* scene) const
+{
+    if(!scene||mapZones_.size()<8)return -1;
+    std::uint32_t count=0;std::memcpy(&count,mapZones_.data()+4,4);
+    for(std::uint32_t i=0;i<count;++i){
+        const char* row=reinterpret_cast<const char*>(mapZones_.data()+8+36*std::size_t(i));
+        if(std::strncmp(row,scene,32))continue;
+        std::uint32_t zone=0;std::memcpy(&zone,row+32,4);
+        return zone<=0x7fffffffu?int(zone):-1;
+    }
+    return -1;
+}
 const char* TutorialSession::mapZoneName(const char* scene) const
 {
     // GlobalEnums.MapZone (decompiled from the original assembly), in enum order.
@@ -2315,15 +2489,8 @@ const char* TutorialSession::mapZoneName(const char* scene) const
         "ACID_LAKE","NOEYES_TEMPLE","MONOMON_ARCHIVE","MANTIS_VILLAGE","RUINED_TRAMWAY","DISTANT_VILLAGE","ABYSS_DEEP",
         "ISMAS_GROVE","WYRMSKIN","LURIENS_TOWER","LOVE_TOWER","GLADE","BLUE_LAKE","PEAK","JONI_GRAVE","OVERGROWN_MOUND",
         "CRYSTAL_MOUND","BEASTS_DEN","GODS_GLORY","GODSEEKER_WASTE"};
-    if(!scene||mapZones_.size()<8)return nullptr;
-    std::uint32_t n=0;std::memcpy(&n,mapZones_.data()+4,4);
-    for(std::uint32_t i=0;i<n;++i){
-        const char* row=reinterpret_cast<const char*>(mapZones_.data()+8+36*std::size_t(i));
-        if(std::strncmp(row,scene,32))continue;
-        std::uint32_t z=0;std::memcpy(&z,row+32,4);
-        return z<sizeof(names)/sizeof(names[0])?names[z]:nullptr;
-    }
-    return nullptr;
+    const int zone=mapZoneId(scene);
+    return zone>=0&&std::size_t(zone)<sizeof(names)/sizeof(names[0])?names[zone]:nullptr;
 }
 // PlayerData.shadeScene: the room of the hero's shade, "None" without one (Jiji's Has Shade? / Shade Present?).
 // shadeMapZone: the GlobalEnums.MapZone name of that room's zone (map-zones.bin; Jiji's Check Location, Shade
@@ -2466,8 +2633,12 @@ void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t)
 {
     auto& p=s->abilityPickup;
-    if(p.kind!=AbilityPickup::Kind::Spirit){s->roomFsms.itemMessageFinished();return;}
-    s->collectAbility(AbilityReward::VengefulSpirit);
+    const bool orb=spellOrbScene(s->sceneName());
+    if(p.kind!=AbilityPickup::Kind::Spirit&&!orb){s->roomFsms.itemMessageFinished();return;}
+    if(!s->collectAbility(AbilityReward::VengefulSpirit)){
+        s->roomFsms.itemMessageFinished();
+        return;
+    }
     p.collected=true;p.phase=AbilityPickup::Phase::Item;p.age=0;item=true;
 }
 Crawler* TutorialSession::fsmCrawler(const FsmEnemy& e)
@@ -3026,12 +3197,31 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
     if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
+    simulation.hero.walkZone=false;
+    simulation.hero.inConveyorZone=false;
+    simulation.hero.onConveyorBelt=false;
+    simulation.hero.verticalConveyorSpeed=0;
+    simulation.hero.conveyorSpeed=0;
     roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;
     roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
     fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
     if(terrain_)for(auto& lift:terrain_->lifts)lift.fsmChains.clear();
-    if(scene.roomFsms.empty()){roomFsms.clear();return true;}
+    if(scene.roomFsms.empty()){
+        if(scene.roomObjects.empty()){roomFsms.clear();return true;}
+        std::vector<std::uint8_t> emptyFsms(40);
+        std::memcpy(emptyFsms.data(),"HRF1",4);
+        std::memcpy(emptyFsms.data()+8,"HFT1",4);
+        emptyFsms[12]=1;
+        if(!roomFsms.loadBytes(std::move(emptyFsms),scene.roomObjects)){
+            roomFsmLoadError_=roomFsms.loadError();return false;
+        }
+        roomFsmStartActivation_=activation_;
+        roomFsms.start(roomFsmBridge_);
+        roomFsms.update(0);
+        applyRoomFsmObjects();
+        return true;
+    }
     // The scene's room-fsms.bin bytes move into the table (the platform frees them after binding anyway; bug 28).
     if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
@@ -3281,10 +3471,9 @@ void TutorialSession::applyRoomFsmObjects()
             terrain_->setEnabled(colliders[index],solid);
         }
     }
-    for(const auto& o:roomFsms.objects())
+    for(const auto& o:roomFsms.objects()){
         // A trigger collider is not ground; one an FSM made solid (Quake Floor) is, and the reverse.
-    {
-        if(o.changed&&o.collider&&!((o.flags&32)&&o.trigger))terrain_->setEnabled(o.collider,o.solid()&&!o.trigger);
+        if(o.changed&&o.collider&&!((o.flags&32)&&o.trigger))terrain_->setEnabled(o.collider,roomFsms.solidInHierarchy(o)&&!o.trigger);
         // Further solid colliders of the object (HRX1) live and die with the GameObject.
         if(o.changed){
             const auto& x=roomFsms.extraColliders();
@@ -3487,6 +3676,11 @@ void TutorialSession::updateWorldQuest(float seconds)
         }
     };
     // Rooms with their own FSMs (room-fsms.bin) run conversations from those FSMs.
+    if(roomFsms.empty()&&(roomFsms.hasLifecycle()||roomFsmAnimation.hasTouchShakes())){
+        roomFsmBridge_.positioned=flow.phase==RoomPhase::Playing;
+        roomFsms.update(seconds);
+        applyRoomFsmObjects();
+    }
     const bool fullRoomFsms=!roomFsms.empty()&&!enemyOnlyFsms_;
     if(!roomFsms.empty()&&enemyOnlyFsms_)stepEnemyOnlyFsms(seconds);
     if(!fullRoomFsms&&stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")){
@@ -3809,7 +4003,8 @@ void TutorialSession::updateAbilityPickup(float dt,const Input& input)
     if(abilityPickup.kind==AbilityPickup::Kind::Memorial||abilityPickup.kind==AbilityPickup::Kind::DreamNail){
         updateDreamNail(dt,input);return;
     }
-    if(!roomFsms.empty()&&abilityPickup.kind==AbilityPickup::Kind::Spirit){
+    if(!roomFsms.empty()&&(abilityPickup.kind==AbilityPickup::Kind::Spirit||
+                           (roomFsmBridge_.item&&spellOrbScene(sceneName())))){
         // Item board opened by the room FSM: Msg Control listens to Jump, Attack and Cast after 5.75 s.
         auto& p=abilityPickup;
         if(roomFsmBridge_.item){
@@ -3932,6 +4127,35 @@ void TutorialSession::placeBenchRespawn()
     flow.groundArrival(hero,terrain_->world());
     hero.vitals.health=hero.vitals.maxHealth;hero.vitals.blueHealth=charmBlueHealth(hero.charms);hero.shellHits=4;hero.vitals.soul=hero.vitals.reserve=0;
 }
+void TutorialSession::placeAuthoredRespawn()
+{
+    if(std::strcmp(sceneSave_.gate,"bench")||std::strcmp(sceneName(),resting.saved.benchScene))return;
+    const Vec2 saved{resting.saved.benchX,resting.saved.benchY};
+    const auto samePoint=[&](Vec2 point){return point.x==saved.x&&point.y==saved.y;};
+    const char* name=nullptr;
+    if(!std::strcmp(sceneName(),shamanquest::scene)&&samePoint(shamanquest::checkpoint))name=shamanquest::marker;
+    else if(const auto* source=traversalReward(sceneName());source&&source->checkpoint&&samePoint(source->checkpoint->position))
+        name="Death Respawn Marker";
+    else if(!std::strcmp(sceneName(),"Fungus2_21")&&playerData_.get("cityGateClosed"))
+        name="Death Respawn Marker";
+    if(!name){
+        for(const auto& rest:rules_->restPoints)if(rest.kind==0&&samePoint(rest.position))return;
+        if(const auto* marker=roomFsms.respawnMarkerAt(saved.x,saved.y))name=marker->name;
+    }
+    if(!name)return;
+    TraversalCheckpoint checkpoint{};
+    if(!roomFsms.respawnMarker(name,checkpoint.position.x,checkpoint.position.y,checkpoint.facingRight))return;
+    if(!samePoint(checkpoint.position))return;
+    auto& hero=simulation.hero;
+    hero.position=checkpoint.position;
+    hero.facingRight=checkpoint.facingRight;
+    flow.groundArrival(hero,terrain_->world());
+    hero.presentation.reset(hero.position);
+    if(std::strcmp(sceneName(),shamanquest::scene)){
+        flow.hazardMarker=hero.position;
+        flow.hazardRight=hero.facingRight;
+    }
+}
 void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,const char* scene,const char* gate)
 {
     // Entering a dream from a waking room: that room is where the dream returns (PlayerData.dreamReturnScene).
@@ -3966,11 +4190,12 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     terrain.bindMotionSave(sceneSave_.sceneBools,&playerData_);
     archiveShortcut.bind(sceneSave_.scene,terrain,playerData_.get(SavedPlayerData::key(archive_shortcut_data::playerData))!=0);
     applySceneActivation();
+    const RoomFlow::HazardCheckpoint previousHazard{flow.hazardMarker,flow.hazardRight};
     flow={};
     flow.setCameraLockFilter(&sceneWalls,[](const void* context,unsigned owner){
         return !static_cast<const SceneWalls*>(context)->hidesLock(owner);});
-    flow.begin(rules,simulation,terrain.world(),false,areaTitle.visitedCrossroads(),true);flow.setActivation(&activation_);flow.phase=RoomPhase::Playing;flow.enteredThrough(gate);
-    flow.groundArrival(simulation.hero,terrain.world());
+    flow.begin(rules,simulation,terrain.world(),false,areaTitle.visitedCrossroads(),true);flow.setActivation(&activation_);flow.phase=RoomPhase::Playing;flow.enteredThrough(gate,&previousHazard);
+    flow.groundDoorArrival(simulation.hero,terrain.world());
     // RoomFlow creates a new hero; its reset serial is not another damage hit.
     lightDamageSerial_=simulation.hero.lightDamageSerial;
     entryState.apply(simulation.hero);

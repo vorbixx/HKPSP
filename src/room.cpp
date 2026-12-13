@@ -441,10 +441,18 @@ void RoomFlow::updateDoorStartup(float scaled,Simulation& simulation)
         }
     }
 }
-void RoomFlow::enteredThrough(const char* name)
+void RoomFlow::enteredThrough(const char* name,const HazardCheckpoint* previous)
 {
     entryGate_=nullptr;
     if(config_)for(const auto& gate:config_->gates)if(!std::strcmp(gate.name,name)){entryGate_=&gate;break;}
+    if(!entryGate_||!previous)return;
+    if(entryGate_->hazardFlags&RoomGate::HasHazardMarker){
+        hazardMarker=entryGate_->hazardMarker;
+        hazardRight=(entryGate_->hazardFlags&RoomGate::HazardFaceRight)!=0;
+    }else if(entryGate_->hazardFlags&RoomGate::KeepHazardMarker){
+        hazardMarker=previous->point;
+        hazardRight=previous->right;
+    }
 }
 void RoomFlow::groundDoorArrival(Hero& hero,const World& world)
 {
@@ -570,7 +578,10 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
         if(hazardYield_){hazardYield_=false;return;}
         timer_+=scaled;
         if(timer_<config_->hazardFadeWait)return;
-        h.position=hazardMarker;groundHero(h,world);h.facingRight=hazardRight;
+        float distance=0;
+        const Vec2 hit=rayTerrain(hazardMarker,{0,-1},config_->groundProbe,world,distance)
+            ?Vec2{hazardMarker.x,hazardMarker.y-distance}:Vec2{};
+        h.position={hit.x,hit.y-bodyBounds({}).bottom+0.01f};h.facingRight=hazardRight;
         h.actor=Actor::Idle;h.velocity={};h.contacts={};h.gravityEnabled=false;
         h.invulnerableTime=config_->hazardInvulnerability;h.invulnerableDelay=0;h.invulnerabilityStarted=true;
         phase=RoomPhase::HazardWake;timer_=0;++progress.hazardRespawns;return;

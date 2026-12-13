@@ -59,7 +59,8 @@ def python_refs(root):
         for name, line in sorted(set(imported(tree))):
             if name in known or name == '__future__':
                 continue
-            if any((d / (name + '.py')).is_file() or (d / name / '__init__.py').is_file()
+            # A plain directory is a namespace package (tools/psp has no __init__.py).
+            if any((d / (name + '.py')).is_file() or (d / name).is_dir()
                    for d in (path.parent, *local_dirs)):
                 continue
             if importlib.util.find_spec(name) is not None:

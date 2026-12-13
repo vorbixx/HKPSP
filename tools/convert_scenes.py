@@ -302,6 +302,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     visual_source=source/'visuals'
     visual_map=json.loads((visual_source/'room-visuals-map.json').read_text())
     activation=ActivationCompiler([root,visual_source],[m,visual_map])
+    gate_assets={}
     cache={}
     def read(k):
         if k not in cache:cache[k]=json.loads((root/k).read_text())
@@ -351,6 +352,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                                          damage=damage['damageDealt'],type=3,owners=row['owners']))
         if 'TransitionPoint' in local:
             data=read(local['TransitionPoint'][0])['m_Structure']
+            from psp.export_room_components import gate_hazard_marker
+            hazard_marker=gate_hazard_marker(local['TransitionPoint'][0].rsplit('-',1)[0],data,gate_assets)
             # Door Control overwrites TransitionPoint, including stale nonempty values.
             for key in local.get('PlayMakerFSM',[]):
                 component=read(key)
@@ -374,6 +377,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
             gates.append(dict(name=go['m_Name'],scene=data['targetScene'],entry=data['entryPoint'],trigger=rect,
                               offset=[data['entryOffset']['x'],data['entryOffset']['y']],delay=data['entryDelay'],active=active,
                               is_door=data.get('isADoor',False),owners=row['owners'],activation_condition=conditional,
+                              hazard_marker=hazard_marker,non_hazard=bool(data.get('nonHazardGate')),
                               **door_properties(data,local,read,chain)))
         for i,group in enumerate(row['components']):
             owner=row['owners'][i]
@@ -397,6 +401,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                 if reward is not None:spawn['reward']=reward
             spawns.append(spawn)
     gates=list({g['name']:g for g in gates}.values())
+    from psp.export_room_components import entry_event_records, gate_gameplay_records, gameplay_section
+    gate_gameplay = gate_gameplay_records(gates)
     if len(gates)>32 or any(type(g['is_door']) is not bool for g in gates):
         raise ValueError('Unsupported gate count or door flag')
     (target/'gate-inputs.bin').write_bytes(struct.pack('<4sI',b'HKG1',len(gates))+
@@ -454,6 +460,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     # General room approach (docs/psp/best-port-plan.md section 3): rooms in ROOM_FSM_SCENES export every FSM
     # (templates included) and the room object table, and the build log reports each action type the PSP FSM
     # runtime does not run yet, so an unported object shows up at build time instead of silently missing.
+    from export_room_objects import has_infected_burst
+    burst_blood=has_infected_burst(visual_map)
     if scene in ROOM_FSM_SCENES:
         import export_room_fsms as _erf, export_room_objects as _ero
         _templates=ROOT/'_private/fsm-templates'
@@ -480,8 +488,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _rt=_Table()
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
+        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True)
+        _entry=entry_event_records(_objs,_rf,_rt)
         (target/'room-fsms.bin').write_bytes(b'HRF1'+struct.pack(f'<I{len(_ro)}I',len(_ro),*_ro)+_rt.pack())
-        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE])
         _twins=_rs.table(source/'visuals',_objs)
         _tw={(_a,_p) for _a,_p,_ in _twins}
         _objs=list(_objs)+_prows
@@ -490,8 +499,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         import export_enemy_particles as _eep
         import additive_levels as _al  # tools/psp: additive levels joined into the tables (Crossroads_10 level48)
         _tail,_bank=_ero.tail_sections(ROOM_FSM_SCENES[scene],_objs,_rf,target/'.enemy-particles-work',
-                                       [(_l,_b,_al.end(_f,_b)) for _l,_f,_b in _al.levels(source/'visuals')])
-        (target/'room-objects.bin').write_bytes(_ero.pack(_objs,_tail))
+                                       [(_l,_b,_al.end(_f,_b)) for _l,_f,_b in _al.levels(source/'visuals')],
+                                       burst_blood=burst_blood)
+        (target/'room-objects.bin').write_bytes(_ero.pack(_objs,_tail,gameplay=gameplay_section(_objs,gate_gameplay,_entry,_rf)))
         _eep.write_bank(target,_bank)
         # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
         import export_room_health as _erh
@@ -514,8 +524,31 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     else:
         # A room taken off room FSMs (Town 2026-12-09) must not keep tables from an earlier conversion: the game runs
         # its native objects only when room-fsms.bin is absent.
-        for _n in ('room-fsms.bin','room-objects.bin','room-spawns.bin','room-health.bin','room-fsm-audit.json'):
+        for _n in ('room-fsms.bin','room-spawns.bin','room-health.bin','room-fsm-audit.json'):
             (target/_n).unlink(missing_ok=True)
+        from export_room_components import gameplay_objects
+        emitters=b''
+        touch_bursts = {}
+        from scene_levers import identity
+        for touch in visual_map.get('touch_shakes', ()):
+            if touch.get('emitter'):
+                emitter = identity(touch['emitter'])
+                touch_bursts[emitter] = touch_bursts.get(emitter, 0) + touch['emit']
+        import export_enemy_particles as _eep
+        from export_room_objects import scene_level
+        level='level'+scene_level(visual_map)
+        deaths=_eep.death_prefabs(level)
+        hits=_eep.hit_prefabs(level)
+        particle_bank={}
+        if burst_blood or touch_bursts or deaths or hits:
+            emitters,materials,_,sizes=_eep.section_sizes(level,touch_bursts,blood=burst_blood,
+                                                        manual=touch_bursts,deaths=deaths,hits=hits)
+            if materials:
+                particle_bank=_eep.bank_files(materials,sizes,target/'.enemy-particles-work')
+        _eep.write_bank(target,particle_bank)
+        _gameplay = gameplay_objects(source, gate_gameplay, scan_respawns=True, emitters=emitters)
+        if _gameplay:(target/'room-objects.bin').write_bytes(_gameplay)
+        else:(target/'room-objects.bin').unlink(missing_ok=True)
 
     remasks=observe_scene_remasks(source/'visuals')
     stag=stag_config(source,scene)
@@ -566,7 +599,7 @@ def install_terrain(source, output, target, stage=None):
         shutil.copyfile(stage/'romfs'/name, target/name)
 
 
-def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=None,output_root=None,terrain_stage=None,source_root=None, frozen_catalog=False,obstacle_sources=None):
+def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=None,output_root=None,terrain_stage=None,source_root=None, frozen_catalog=False,obstacle_sources=None,component_artwork=None):
     if texture_scale is not None:
         if texture_scale != 1:
             raise ValueError('Only texture_scale=1 is supported')
@@ -593,7 +626,7 @@ def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=N
             compiler=metadata(source,output,staging,scene,supported_scenes,frozen_catalog=True,obstacle_sources=obstacle_sources)
         else:
             compiler=metadata(source,output,staging,scene,supported_scenes,obstacle_sources=obstacle_sources)
-        convert_art(source,output,staging,full_scale=full_scale,actor_romfs=romfs)
+        convert_art(source,output,staging,full_scale=full_scale,actor_romfs=romfs,component_artwork=component_artwork)
         if scene == 'Fungus2_15':
             from convert_ambient_particles import compile_fungus_config
             (staging/'ambient-particles.bin').write_bytes(
@@ -623,7 +656,7 @@ def _rename_retry(source,target,attempts=8):
             time.sleep(min(8.0, 0.5 * 2 ** attempt))
 
 
-def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
+def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,component_artwork=None):
     # This is the New package. Old-profile conversion remains a separate pass.
     # Keep source pixels; compact partitions may omit transparent atlas space.
     budget=_cpp_constants(ROOT/'include/render_memory.hpp')['roomTextureBudget']
@@ -667,6 +700,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
                 texture_scale=1,preserve_source_dimensions=True,
                 compact_tiles=compact,texture_jobs=texture_jobs,
                 additive_sources=additive_sources,
+                component_artwork=component_artwork,
                 **({'compact_tile_limit': tile_limit} if fungal else {}))
         try:
             resident(output/'art',output/'resident',target,budget,tex3ds,required_texture_scale=1,

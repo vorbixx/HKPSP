@@ -165,6 +165,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             decoded['variables'] = name_assets(decoded.get('variables'), externals)
         else:
             decoded = name_assets(decoded, externals)
+        decoded['component_id'] = int(p.stem.split('-', 1)[1])
         found.append((go, name, decoded, source))
         controllers[p.name] = (go, decoded['fsm'])
     for path, owner, reference, component in triggers:

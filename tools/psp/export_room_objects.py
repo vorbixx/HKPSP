@@ -156,7 +156,7 @@ def deactivated_by_component(scene, *maps):
     return out
 
 
-def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
+def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False, scan_respawns=False):
     """Object rows of a room export; maps=(visuals map, terrain map) reads an additive level's flat export instead
     (tools/psp/additive_levels.py), whose ids the caller moves."""
     scene = Path(scene)
@@ -172,6 +172,36 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
         joined = []
         vis, ter = maps
     rows = {}
+    centipede_marker_positions = {}
+
+    def centipede_marker(ref, level_number):
+        path_id = ref.get('m_PathID', 0)
+        if not path_id:
+            return 0
+        level = f'level{level_number}'
+        if ref.get('m_FileID'):
+            raise ValueError(f'{level}: nonlocal centipede marker {path_id}')
+        key = f'{level}-{path_id}.json'
+        transform = read_json(scene, key)
+        if transform and transform.get('m_GameObject'):
+            owner = transform['m_GameObject']['m_PathID']
+            chain = transform_chain(scene, read_json(scene, f'{level}-{owner}.json') or {})
+            if chain and all(read_json(scene, item) is not None for item in chain):
+                centipede_marker_positions[owner] = transform_point([0, 0], [read_json(scene, item) for item in chain])
+                return owner
+        from export_enemy_particles import room_level, tree
+        from export_room_prefabs import _ar
+        env, _ = room_level(level)
+        asset = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+        marker = _ar(tree(asset.objects[path_id]))
+        owner = marker['m_GameObject']['m_PathID']
+        chain = [marker]
+        while chain[-1]['m_Father']['m_PathID']:
+            if len(chain) >= 64 or chain[-1]['m_Father']['m_FileID']:
+                raise ValueError(f'{level}: invalid centipede marker hierarchy {path_id}')
+            chain.append(_ar(tree(asset.objects[chain[-1]['m_Father']['m_PathID']])))
+        centipede_marker_positions[owner] = transform_point([0, 0], chain)
+        return owner
 
     def row(go, chain, owners):
         r = rows.setdefault(ident(go), dict(owner=ident(go), chain=None, owners=None, renderer=0, collider=0,
@@ -232,11 +262,186 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
                 r.setdefault('extra', []).append(ident(item['collider']))
     for go in owners_with_fsm:
         rows.setdefault(go, dict(owner=go, chain=None, owners=None, renderer=0, collider=0, flags=0))['flags'] |= 2
+    gameplay_owners = {}
+    entry_events = {}
+    kill_events = {}
+    dream_detectors = {}
+    dream_platforms = {}
+    drop_platforms = {}
+    lift_platforms = {}
+    flip_platforms = {}
+    centipedes = {}
+    centipede_sections = set()
+    bridge_levers = {}
+
+    def bridge_link(ref):
+        if not ref or ref.get('m_FileID') or not ref.get('m_PathID'):
+            raise ValueError(f'level{lvl}: invalid bridge component link {ref}')
+        return read_json(scene, f"level{lvl}-{ref['m_PathID']}.json") or {}
+
+    def bridge_owner(ref):
+        return bridge_link(ref)['m_GameObject']['m_PathID']
+    rubble_owners = set()
+    gameplay_targets = set()
+    infected_roots = set()
+    lvl = scene_level(vis)
+    if not parents_only:
+        lift_platforms = lift_platform_links(ter, lambda key: read_json(scene, key))
+        gameplay_targets.update(lift_platforms)
+        for part1, part2 in lift_platforms.values():
+            gameplay_targets.update((part1, part2))
+        from breakable_hierarchy import scene_objects
+        from export_room_components import LIFECYCLE_SCRIPTS, collect_lifecycle, animator_owner
+        for item in (*vis['inventory'], *scene_objects(vis)):
+            for kind in ('InfectedBurstLarge', 'BreakableInfectedVine'):
+                for ref in item['components'].get(kind, ()):
+                    component = read_json(scene, ref) or {}
+                    data = component.get('m_Structure', {})
+                    if not component.get('m_Enabled', True):
+                        continue
+                    effects = data.get('effects') or []
+                    links = ([effects] if effects else []) if kind == 'InfectedBurstLarge' else [*effects, *data.get('blobs', [])]
+                    for link in links:
+                        if link.get('m_FileID') or not link.get('m_PathID'):
+                            continue
+                        key = f"level{lvl}-{link['m_PathID']}.json"
+                        chain = transform_chain(scene, read_json(scene, key) or {})
+                        if chain:
+                            infected_roots.add(ident(key))
+                            row(key, chain, chain_owners(scene, chain, lvl))
+        for mapping in (vis, ter):
+            groups = list(mapping.get('owner_components', {}).values())
+            groups.extend(item.get('components') for item in mapping['inventory'])
+            groups.extend(item.get('components') for item in mapping.get('mesh_renderer_audit', ()))
+            for group in groups:
+                for components in group if isinstance(group, list) else (group,):
+                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever'):
+                        for ref in (components or {}).get(kind, ()):
+                            component = read_json(scene, ref) or {}
+                            owner = int((component.get('m_GameObject') or {}).get('m_PathID') or 0)
+                            if owner and component.get('m_Enabled', 1):
+                                if kind == 'RespawnMarker':
+                                    marker = read_json(scene, f'level{lvl}-{owner}.json') or {}
+                                    if marker.get('m_Tag') != 20005:
+                                        continue
+                                    data = component.get('m_Structure', component)
+                                    if data.get('respawnFacingRight'):
+                                        marks[owner] = marks.get(owner, 0) | 64
+                                if kind == 'PushableRubble':
+                                    rubble_owners.add(owner)
+                                elif kind == 'SendFSMEventOnEntry':
+                                    data = component.get('m_Structure', component)
+                                    target = data.get('fsm') or {}
+                                    if not target.get('m_FileID') and target.get('m_PathID') and data.get('fsmEvent'):
+                                        entry_events.setdefault(owner, {})[ref] = (target['m_PathID'], data['fsmEvent'])
+                                elif kind == 'DreamPlatform':
+                                    dream_platforms[owner] = dream_platform_refs(
+                                        component, lambda pid: read_json(scene, f'level{lvl}-{pid}.json'))
+                                elif kind == 'DropPlatform':
+                                    link = drop_platform_refs(component, lambda pid: read_json(scene, f'level{lvl}-{pid}.json'))
+                                    if link:
+                                        drop_platforms[owner] = link
+                                elif kind == 'FlipPlatform':
+                                    animator = animator_owner(component, lambda pid: read_json(scene, f'level{lvl}-{pid}.json'))
+                                    if animator and rows.get(owner, {}).get('collider'):
+                                        data = component.get('m_Structure', component)
+                                        links = (data.get(field) or {} for field in ('strikeEffect', 'topSpikes', 'bottomSpikes'))
+                                        flip_platforms[owner] = (animator, *(0 if ref.get('m_FileID') else ref.get('m_PathID', 0) for ref in links))
+                                elif kind == 'BigCentipede':
+                                    data = component['m_Structure']
+                                    centipedes[owner] = (*(centipede_marker(data.get(field) or {}, lvl)
+                                                           for field in ('entry', 'exit')),
+                                                         data['moveSpeed'], data['burrowTime'])
+                                elif kind == 'BigCentipedeSection':
+                                    centipede_sections.add(owner)
+                                elif kind == 'BridgeLever':
+                                    data = component['m_Structure']
+                                    sections = []
+                                    for ref in data['sections']:
+                                        section = bridge_link(ref)
+                                        links = section['m_Structure']
+                                        sections.append((section['m_GameObject']['m_PathID'],
+                                                         *(bridge_owner(links[field]) for field in
+                                                           ('sectionAnim', 'fenceAnim', 'fenceRenderer'))))
+                                    bridge_levers[owner] = (bridge_owner(data['bridgeCollider']),
+                                                             data['playerDataBool'], sections)
+                                elif kind == 'DreamPlant':
+                                    data = component.get('m_Structure', component)
+                                    pointer = data.get('heroDetector') or {}
+                                    if not pointer.get('m_FileID') and pointer.get('m_PathID'):
+                                        detector = read_json(scene, f"level{lvl}-{pointer['m_PathID']}.json") or {}
+                                        target = (detector.get('m_GameObject') or {}).get('m_PathID')
+                                        if target and detector.get('m_Enabled', 1):
+                                            dream_detectors[owner] = target
+                                elif kind == 'EnemyKillEventListener':
+                                    pointer = component.get('m_Structure', component).get('killEvent') or {}
+                                    pid = pointer.get('m_PathID')
+                                    if pid and not pointer.get('m_FileID'):
+                                        register = read_json(scene, f'level{lvl}-{pid}.json') or {}
+                                        data = register.get('m_Structure', register)
+                                        event = data.get('subscribedEvent', '')
+                                        register_owner = (register.get('m_GameObject') or {}).get('m_PathID', 0)
+                                        target = data.get('targetFsm') or {}
+                                        if event.strip() and register_owner and not target.get('m_FileID'):
+                                            kill_events.setdefault(owner, {})[pid] = (register_owner, target.get('m_PathID', 0), event)
+                                else:
+                                    collect_lifecycle(gameplay_owners, owner, kind, component,
+                                                      lambda pid: read_json(scene, f'level{lvl}-{pid}.json'))
+        for owner, (_, animator, targets, *_) in gameplay_owners.items():
+            gameplay_targets.update(targets)
+            if animator:
+                gameplay_targets.add(animator)
+        gameplay_targets.update(dream_detectors.values())
+        gameplay_targets.update(dream_detectors)
+        gameplay_targets.update(dream_platforms)
+        for animator, outer, inner, _ in dream_platforms.values():
+            gameplay_targets.update(link for link in (animator, outer, inner) if link)
+        gameplay_targets.update(drop_platforms)
+        gameplay_targets.update(flip_platforms)
+        gameplay_targets.update(centipedes)
+        gameplay_targets.update(centipede_sections)
+        gameplay_targets.update(bridge_levers)
+        for collider, _, sections in bridge_levers.values():
+            gameplay_targets.add(collider)
+            gameplay_targets.update(owner for links in sections for owner in links)
+        for entry, exit_, *_ in centipedes.values():
+            gameplay_targets.update(target for target in (entry, exit_) if target)
+        for links in flip_platforms.values():
+            gameplay_targets.update(link for link in links if link)
+        for animator, collider, strike, *_ in drop_platforms.values():
+            gameplay_targets.update(link for link in (animator, collider, strike) if link)
+        for owner in gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners:
+            rows.setdefault(owner, dict(owner=owner, chain=None, owners=None, renderer=0, collider=0, flags=0))
     # Every GameObject below an FSM owner gets a row, renderer or collider or not: FSMs find them by name (FindChild)
     # and use them as points. Fungus1_01's Moss Walker casts its turn rays from its bare Edge / Wall / Ground Range
     # children; without rows FindChild found nothing and the walker turned on the spot (2026-12-06).
-    lvl = scene_level(vis)
-    todo = list(owners_with_fsm)
+    touch_roots = set()
+    touch_emitters = {}
+    if not parents_only:
+        for touch in vis.get('touch_shakes', ()):
+            if touch.get('emitter'):
+                emitter = touch['emitter']
+                emitter_chain = transform_chain(scene, read_json(scene, emitter) or {})
+                rows.setdefault(ident(emitter), row(emitter, emitter_chain, chain_owners(scene, emitter_chain, lvl)))
+                emitter_id = ident(emitter)
+                touch_emitters[emitter_id] = touch_emitters.get(emitter_id, 0) + touch['emit']
+            key = touch['trigger']
+            trigger = read_json(scene, key) or {}
+            chain = transform_chain(scene, trigger)
+            record = row(key, chain, chain_owners(scene, chain, lvl))
+            for part in trigger.get('m_Components', ()):
+                col = part['m_Component']
+                col_key = f"level{lvl}-{col['m_PathID']}.json"
+                shape = read_json(scene, col_key) or {}
+                if col['m_FileID'] or not shape.get('m_Enabled') or not shape.get('m_IsTrigger') or 'm_Size' not in shape:
+                    continue
+                record['collider'] = ident(col_key)
+                record['flags'] |= 16 | 32
+                record['shape'] = (shape, 'BoxCollider2D', chain)
+                touch_roots.add(record['owner'])
+                break
+    gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots
+    todo = list(owners_with_fsm) + sorted(gameplay_roots)
     seen = set(todo)
     while todo:
         go = todo.pop()
@@ -255,8 +460,12 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
     # activeSelf. Without one the Shaman temple's White Flash under the inactive 'VS Summon Fx' was dropped from
     # the table, so nothing hid its baked glow and the temple looked fogged (user 2026-12-01).
     for r in list(rows.values()):
-        for i, key in enumerate((r['owners'] or [])[1:], 1):
-            rows.setdefault(ident(key), dict(owner=ident(key), chain=None, owners=r['owners'][i:], renderer=0,
+        owners = r['owners'] or []
+        if not owners and gameplay_roots and r['owner'] in seen:
+            data = read_json(scene, f"level{lvl}-{r['owner']}.json") or {}
+            owners = chain_owners(scene, transform_chain(scene, data), lvl)
+        for i, key in enumerate(owners[1:], 1):
+            rows.setdefault(ident(key), dict(owner=ident(key), chain=None, owners=owners[i:], renderer=0,
                                              collider=0, flags=0))
     remnants = set() if parents_only else breakable_remnants(scene, lvl)
     switched = set() if parents_only else deactivated_by_component(scene, vis, ter)
@@ -304,19 +513,77 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
             continue
         if r['owner'] in remnants:
             active = False
+        if r['owner'] in centipede_marker_positions:
+            x, y = centipede_marker_positions[r['owner']]
         bounds = collider_bounds(scene, r.get('shape'), chain)
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), angle=float(angle), bounds=bounds, flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
-    out = reachable(out, set(owners_with_fsm)) if owners_with_fsm else out
+    if owners_with_fsm or gameplay_only:
+        out = reachable(out, set(owners_with_fsm) | gameplay_roots)
     if parents_only:
         return out + joined
     mark_probes(out)
+    detectors = {row['owner'] for row in out if row['flags'] & 48 == 48}
     # After the probes: a probe is a renderer the scene hides, whatever its own enabled flag.
     off = {o for o, r in rows.items() if r.get('renderer_off')}
+    parents = {row['owner']: row['parent'] for row in out}
+    segments = {owner: [] for owner in centipedes}
+    for section in sorted(centipede_sections):
+        parent = parents.get(section)
+        for _ in range(64):
+            if not parent:
+                break
+            if parent in segments:
+                segments[parent].append(section)
+                break
+            parent = parents.get(parent)
     for o in out:
+        if o['owner'] in centipedes:
+            o['centipede'] = (*centipedes[o['owner']], segments[o['owner']])
+        if o['owner'] in bridge_levers:
+            o['bridge_lever'] = bridge_levers[o['owner']]
+        if o['owner'] in gameplay_owners:
+            o['gameplay'] = gameplay_owners[o['owner']]
+        if o['owner'] in rubble_owners:
+            o['rubble'] = True
+        if o['owner'] in touch_roots:
+            o['touch_shake'] = True
+        if o['owner'] in touch_emitters:
+            o['touch_emitter'] = touch_emitters[o['owner']]
+        if o['owner'] in infected_roots:
+            o['infected_root'] = True
+        if o['owner'] in entry_events:
+            o['entry_events'] = list(entry_events[o['owner']].values())
+        if dream_detectors.get(o['owner']) in detectors:
+            o['dream_detector'] = dream_detectors[o['owner']]
+        if o['owner'] in dream_platforms:
+            animator, outer, inner, flags = dream_platforms[o['owner']]
+            o['dream_platform'] = (animator, outer if outer in detectors else 0,
+                                   inner if inner in detectors else 0, flags)
+        if o['owner'] in drop_platforms:
+            o['drop_platform'] = drop_platforms[o['owner']]
+        if o['owner'] in lift_platforms:
+            o['lift_platform'] = lift_platforms[o['owner']]
+        if o['owner'] in flip_platforms:
+            o['flip_platform'] = flip_platforms[o['owner']]
+        if o['owner'] in kill_events:
+            o['kill_events'] = list(kill_events[o['owner']].values())
         if o['owner'] in off:
             o['flags'] &= ~4
+    if scan_respawns:
+        from export_room_components import authored_noninventory_objects
+        by_owner = {row['owner']: row for row in out}
+        for marker in authored_noninventory_objects('level' + lvl):
+            row = by_owner.get(marker['owner'])
+            if row is None:
+                out.append(marker)
+                continue
+            flags, animator, targets, *speeds = row.get('gameplay', (0, 0, ()))
+            row['gameplay'] = (flags | marker['gameplay'][0], animator, targets, *speeds)
+            if marker['gameplay'][0] & 128:
+                row.update(x=marker['x'], y=marker['y'],
+                           component_off=(row['component_off'] & ~64) | marker['component_off'])
     for o in out:
         layer = int((read_json(scene, f"level{scene_level(vis)}-{o['owner']}.json") or {}).get('m_Layer', 0) or 0)
         if layer:
@@ -611,7 +878,7 @@ def scene_level(vis):
     return next((k for k in vis['source_sha256'] if k.startswith('level')), key).split('-')[0][5:]
 
 
-def pack(objs, emitters=b''):
+def pack(objs, emitters=b'', *, gameplay=b''):
     data = bytearray(b'HRO2' + struct.pack('<I', len(objs)))
     for o in objs:
         # The world Z angle sits in the flags byte's padding (u16, 1/100 degree), so the record stays 76 bytes.
@@ -619,6 +886,7 @@ def pack(objs, emitters=b''):
         data += struct.pack('<4I6fBHB32s', o['owner'], o['parent'], o['renderer'], o['collider'], o['x'], o['y'],
                             *o.get('bounds', [0.0] * 4), o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
+    data += gameplay
     bodies = [o for o in objs if o.get('body')]
     if bodies:
         data += b'HRB2' + struct.pack('<I', len(bodies))
@@ -644,14 +912,162 @@ def pack(objs, emitters=b''):
         for owner, c in extras:
             data += struct.pack('<II', owner, c)
     # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
+    dream_links = [(row['owner'], row['dream_detector']) for row in objs if row.get('dream_detector')]
+    if dream_links:
+        data += b'HDP1' + struct.pack('<I', len(dream_links))
+        for link in dream_links:
+            data += struct.pack('<II', *link)
+    platforms = [(row['owner'], *row['dream_platform']) for row in objs if row.get('dream_platform')]
+    if platforms:
+        data += b'HDM1' + struct.pack('<I', len(platforms))
+        for platform in platforms:
+            data += struct.pack('<IIIII', *platform)
+    drops = [(row['owner'], *row['drop_platform']) for row in objs if row.get('drop_platform')]
+    if drops:
+        data += b'HDF1' + struct.pack('<I', len(drops))
+        for owner, animator, collider, strike, path, *clips in drops:
+            data += struct.pack('<IIIII32s32s32s', owner, animator, collider, strike, path,
+                                *(clip.encode('utf-8') for clip in clips))
+    lifts = [(row['owner'], *row['lift_platform']) for row in objs if row.get('lift_platform')]
+    if lifts:
+        data += b'HLF1' + struct.pack('<I', len(lifts))
+        for lift in lifts:
+            data += struct.pack('<III', *lift)
+    flips = [(row['owner'], *row['flip_platform']) for row in objs if row.get('flip_platform')]
+    if flips:
+        data += b'HFL1' + struct.pack('<I', len(flips))
+        for flip in flips:
+            data += struct.pack('<5I', *flip)
+    centipedes = [(row['owner'], *row['centipede']) for row in objs if 'centipede' in row]
+    if centipedes:
+        data += struct.pack('<4sI', b'HBC1', len(centipedes))
+        for owner, entry, exit_, speed, wait, sections in centipedes:
+            data += struct.pack('<IIIffI', owner, entry, exit_, speed, wait, len(sections))
+            data += struct.pack(f'<{len(sections)}I', *sections)
+    bridges = [(row['owner'], *row['bridge_lever']) for row in objs if 'bridge_lever' in row]
+    if bridges:
+        data += struct.pack('<4sI', b'HBR1', len(bridges))
+        for owner, collider, saved, sections in bridges:
+            name = saved.encode('utf-8')
+            if not name or len(name) > 31:
+                raise ValueError(f'invalid bridge persistence key: {saved}')
+            data += struct.pack('<III32s', owner, collider, len(sections), name)
+            for links in sections:
+                data += struct.pack('<4I', *links)
     data += emitters
     return bytes(data)
+
+
+def lift_platform_links(terrain, read_component):
+    links = {}
+    for row in terrain['inventory']:
+        for components in row.get('components', ()):
+            for key in (components or {}).get('LiftPlatform', ()):
+                component = read_component(key) or {}
+                if not component.get('m_Enabled', 1):
+                    continue
+                data = component.get('m_Structure', {})
+                pointers = (component.get('m_GameObject'), data.get('part1'), data.get('part2'))
+                if all(ptr and not ptr.get('m_FileID') and ptr.get('m_PathID') for ptr in pointers):
+                    owner, first, second = (ptr['m_PathID'] for ptr in pointers)
+                    if ident(row['go']) == owner:
+                        links[owner] = first, second
+    return links
+
+
+def drop_platform_refs(component, read_component):
+    data = component.get('m_Structure', component)
+
+    def local(pointer):
+        return int(pointer.get('m_PathID', 0)) if pointer and not pointer.get('m_FileID') else 0
+
+    def target_owner(path):
+        return local((read_component(path) or {}).get('m_GameObject')) if path else 0
+
+    animator = target_owner(local(data.get('spriteAnimator')))
+    path = local(data.get('collider'))
+    collider = target_owner(path)
+    clips = tuple(data.get(field, '') for field in ('idleAnim', 'dropAnim', 'raiseAnim'))
+    if not animator or not collider or not all(0 < len(clip.encode('utf-8')) < 32 and '\0' not in clip for clip in clips):
+        return None
+    return animator, collider, local(data.get('strikeEffect')), path, *clips
+
+
+def dream_platform_refs(component, read_component):
+    data = component.get('m_Structure', component)
+
+    def resolve(field):
+        pointer = data.get(field) or {}
+        if pointer.get('m_FileID') or not pointer.get('m_PathID'):
+            return 0, False
+        target = read_component(pointer['m_PathID']) or {}
+        owner = target.get('m_GameObject') or {}
+        if owner.get('m_FileID') or not target.get('m_Enabled', 1):
+            return 0, False
+        return owner.get('m_PathID', 0), bool(target.get('m_Structure', target).get('waitForHeroInPosition'))
+
+    animator, _ = resolve('animator')
+    outer, outer_wait = resolve('outerCollider')
+    inner, inner_wait = resolve('innerCollider')
+    flags = int(bool(data.get('showOnEnable'))) | (int(outer_wait) << 1) | (int(inner_wait) << 2)
+    return animator, outer, inner, flags
+
+
+def dream_animators(objs):
+    return {row['dream_platform'][0] for row in objs if row.get('dream_platform') and row['dream_platform'][0]}
 
 
 def uses_spawn_blood(rf):
     """True when a room FSM (export_room_fsms.room_fsms rows) runs SpawnBlood or SpawnBloodTime."""
     return any(str(a.get('type', '')).startswith('SpawnBlood') for _g, _n, fsm, _s in rf
                for st in fsm.get('states', ()) for a in st.get('actions') or () if isinstance(a, dict))
+
+
+def has_infected_burst(manifest):
+    return any(kind in row.get('components', {}) for row in manifest['inventory']
+               for kind in ('InfectedBurstLarge', 'BreakableInfectedVine'))
+
+
+def shop_stock_section(level, objs, fsms):
+    if not any(action.get('params', {}).get('functionCall', {}).get('function') == 'BuildFromMasterList'
+               for _, _, fsm, _ in fsms for state in fsm['states']
+               for action in state.get('actions') or () if isinstance(action, dict)):
+        return b''
+    import export_enemy_particles as eep
+    env, _ = eep.room_level(level)
+    scene = next(asset for asset in env.files.values() if getattr(asset, 'name', '') == level)
+    def components(owner):
+        obj = scene.objects.get(owner)
+        if not obj or obj.type.name != 'GameObject':
+            return
+        for entry in eep.tree(obj)['m_Component']:
+            reader = scene.objects.get(entry['component']['m_PathID'])
+            if reader:
+                yield reader
+
+    def stock_component(owner):
+        for reader in components(owner):
+            if reader.type.name == 'MonoBehaviour':
+                script = reader.parse_monobehaviour_head().m_Script
+                if script.m_PathID and script.deref_parse_as_object().m_ClassName == 'ShopMenuStock':
+                    return reader
+
+    records = []
+    for owner in sorted({row['owner'] for row in objs}):
+        if not stock_component(owner):
+            continue
+        for transform in components(owner):
+            if transform.type.name not in ('Transform', 'RectTransform'):
+                continue
+            father = eep.tree(transform)['m_Father']
+            parent = scene.objects.get(father['m_PathID']) if not father['m_FileID'] else None
+            master = stock_component(eep.tree(parent)['m_GameObject']['m_PathID']) if parent else None
+            if master:
+                stock = eep.tree(master)['stock']
+                records.append(struct.pack('<II', owner, len(stock)) + b''.join(
+                    struct.pack('<IQ', item['m_FileID'], item['m_PathID']) for item in stock))
+            break
+    return b'HSM2' + struct.pack('<I', len(records)) + b''.join(records) if records else b''
 
 
 def pooled_candidates(objs):
@@ -675,7 +1091,7 @@ def _pooled_records(records, pooled):
     return sorted(out, key=lambda r: r[0])
 
 
-def tail_sections(level, objs, rf, work, joined=()):
+def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     """(bytes after the object records, particle bank {file: bytes}) of a room-FSM room's room-objects.bin, read from
     the original level: HRE1 particle emitters below FSM objects (plus the blood splatter when its FSMs run SpawnBlood,
     tools/psp/export_enemy_particles.py), then HRC1 / HRG1 / HRR1 / HRA1 (tools/psp/export_room_components.py), then HRT1 / HRS1.
@@ -689,8 +1105,10 @@ def tail_sections(level, objs, rf, work, joined=()):
     import export_room_components as erc
     import export_room_health as erh
     if joined:
-        return _joined_tail(level, objs, rf, work, joined)
+        return _joined_tail(level, objs, rf, work, joined, burst_blood)
     emitters, bank = b'', {}
+    deaths = eep.death_prefabs(level)
+    hits = eep.hit_prefabs(level)
     every = particle_candidates(objs)
     candidates = [o for o in every if o < rpp.BASE]
     pooled = pooled_candidates(objs)
@@ -698,9 +1116,10 @@ def tail_sections(level, objs, rf, work, joined=()):
     infected = erh.infected_effects(level, [(owner, owner) for owner in level_owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
-    blood = uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
-    if candidates or blood or pooled:
-        section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood, pooled=pooled)
+    blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
+    if candidates or blood or pooled or deaths or hits:
+        section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood, pooled=pooled,
+                                                       manual=touch_bursts(objs), deaths=deaths, hits=hits)
         if mats:
             emitters = section
             bank = eep.bank_files(mats, sizes, work)
@@ -708,16 +1127,22 @@ def tail_sections(level, objs, rf, work, joined=()):
     def packed(tag, struct_, records):
         recs = list(records(level, level_owners)) + _pooled_records(records, pooled)
         return tag + struct.pack('<I', len(recs)) + b''.join(struct_.pack(*r) for r in recs) if recs else b''
-    comps = (packed(b'HRC1', erc.RECORD, erc.records) + packed(b'HRG1', erc.FALL, erc.fall_records) +
-             packed(b'HRR1', erc.RECOIL, erc.recoil_records) + erc.anim_section(level, level_owners))
+    comps = (packed(b'HRC1', erc.RECORD, erc.records) +
+             packed(b'HRG1', erc.FALL, lambda asset, owners: erc.fall_records(asset, owners, erc.rubble_owners(objs))) +
+             packed(b'HRR1', erc.RECOIL, erc.recoil_records) + erc.anim_section(level, level_owners, dream_animators(objs)) +
+             erc.dream_audio_section(level, objs))
     # HRT1 / HRS1 (tools/psp/export_room_sources.py): track triggers and AudioSource clips, after the other sections as
     # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
     import export_room_sources as ers
     sources = b''.join(ers.sections(level, level_owners))
-    return emitters + comps + sources + erh.pack_infected_effects(infected), bank
+    return emitters + comps + sources + erh.pack_infected_effects(infected) + shop_stock_section(level, objs, rf), bank
 
 
-def _joined_tail(level, objs, rf, work, joined):
+def touch_bursts(objs):
+    return {row['owner']: row['touch_emitter'] for row in objs if row.get('touch_emitter')}
+
+
+def _joined_tail(level, objs, rf, work, joined, burst_blood):
     """tail_sections() for a room with additive levels: each section holds the primary level's records, then each
     additive level's, read from that level with its own ids and moved by its base."""
     import room_prefab_pool as rpp
@@ -739,7 +1164,7 @@ def _joined_tail(level, objs, rf, work, joined):
         infected += erh.infected_effects(lvl, [(owner, owner + base) for owner in owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
-    blood = uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
+    blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
     if cand or blood or pooled or any(o for _l, o, _b in cmore):
         section, mats, _live, sizes = eep.section_sizes(level, cand, blood=blood, joined=cmore, pooled=pooled)
         if mats:
@@ -785,11 +1210,14 @@ def particle_candidates(objs):
     """Table objects below an object that runs an FSM (flags 2): enemy particle emitters are its children."""
     parent = {o['owner']: o['parent'] for o in objs}
     fsm = {o['owner'] for o in objs if o['flags'] & 2}
+    cleanup = {o['owner'] for o in objs if o.get('gameplay', (0,))[0] & 48}
     out = []
     for o in objs:
+        if o['owner'] in cleanup or o.get('touch_emitter'):
+            out.append(o['owner']); continue
         p, seen = o['parent'], set()
         while p and p not in seen:
-            if p in fsm:
+            if p in fsm or p in cleanup:
                 out.append(o['owner']); break
             seen.add(p); p = parent.get(p, 0)
     return out
@@ -809,7 +1237,7 @@ def main(argv=None):
     import export_enemy_particles as eep
     if candidates and not args.no_particles:
         vis = json.loads((args.scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
-        section, mats, live, sizes = eep.section_sizes('level' + scene_level(vis), candidates)
+        section, mats, live, sizes = eep.section_sizes('level' + scene_level(vis), candidates, manual=touch_bursts(objs))
         if mats:
             emitters = section
             bank = eep.bank_files(mats, sizes, args.out.parent / '.enemy-particles-work')
@@ -823,8 +1251,10 @@ def main(argv=None):
     vis_map = json.loads((args.scene / "visuals/room-visuals-map.json").read_text(encoding="utf-8"))
     lvl_name = "level" + scene_level(vis_map)
     owners = [o["owner"] for o in objs]
-    comps = erc.section(lvl_name, owners) + erc.fall_section(lvl_name, owners) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners)
-    blob = pack(objs, emitters + comps)
+    comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
+    comps += erc.dream_audio_section(lvl_name, objs)
+    gate_records = erc.bank_gate_records(args.out.read_bytes()) if args.out.is_file() else b''
+    blob = pack(objs, emitters + comps, gameplay=erc.gameplay_section(objs, gate_records))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
     if args.json:

@@ -15,6 +15,10 @@ def components(rows, owner):
 
 def launch(data, kind):
     """Right, up, left, down, in degrees and world units/second (or impulse)."""
+    if kind == 'BreakablePoleSimple':
+        low, high, speed = data.get('angleMin', 40), data.get('angleMax', 60), data.get('speed', 17)
+        right = [low, high, speed, speed]
+        return right + right + [180-high, 180-low, speed, speed] + right
     if kind == 'BreakableObject':
         return [value for direction in ('right', 'up', 'left', 'down')
                 for field, default in (('minFlingAngle', 5), ('maxFlingAngle', 5),
@@ -28,7 +32,9 @@ def launch(data, kind):
 def compile_debris(data, kind, inventory, read, resolve, project):
     pieces, unresolved = [], []
     seen = set()
-    for ref in data.get('debrisParts' if kind == 'Breakable' else 'flingDebris', []):
+    refs = ([data['top']] if data.get('top', {}).get('m_PathID') else []) if kind == 'BreakablePoleSimple' else (
+            data.get('debrisParts' if kind == 'Breakable' else 'flingDebris', []))
+    for ref in refs:
         root = resolve(None, ref)
         if root is None:
             continue  # Null entries are skipped by the source activation loop.
@@ -116,6 +122,17 @@ def compile_debris(data, kind, inventory, read, resolve, project):
                 base, x, y = (project(p, parent) for p in ((0,0,0),(1,0,0),(0,1,0)))
                 sign = -1 if (x[0]-base[0])*(y[1]-base[1])-(x[1]-base[1])*(y[0]-base[0]) < 0 else 1
                 rotation = sorted((-sign*angle, sign*(2*math.pi-angle)))
+        debris = next((read(key)['m_Structure'] for key in parts.get('DebrisPiece', ())
+                       if read(key).get('m_Enabled', True)), None)
+        if debris is not None:
+            spin -= debris['spinFactor']
+            if debris['randomStartRotation']:
+                q = chain[0]['m_LocalRotation']
+                angle = math.atan2(2*(q['m_W']*q['m_Z']+q['m_X']*q['m_Y']),
+                                   1-2*(q['m_Y']**2+q['m_Z']**2))
+                base, x, y = (project(point, chain[1:]) for point in ((0,0,0),(1,0,0),(0,1,0)))
+                sign = -1 if (x[0]-base[0])*(y[1]-base[1])-(x[1]-base[1])*(y[0]-base[0]) < 0 else 1
+                rotation = sorted((-sign*angle, sign*(2*math.pi-angle)))
         physics = [*origin, *rotation, spin, body.get('m_AngularDamping', .05),
                    body.get('m_LinearDamping', 0), mass, inertia,
                    body.get('m_GravityScale', 1), material.get('m_Friction', .4),
@@ -124,9 +141,21 @@ def compile_debris(data, kind, inventory, read, resolve, project):
         hull += [0] * (17-len(hull))
         owners = sorted({int(r['go'].rsplit('-', 1)[1][:-5]) for r in renderers})
         pieces.append(dict(root=root, owners=owners, flags=int(dynamic) | (2 if finishing else 0) |
-                           (4 if finishing.get('persistOffScreen', False) else 0),
+                           (4 if finishing.get('persistOffScreen', False) else 0) | (8 if debris is not None else 0),
                            physics=physics, hull=hull, finish=[finishing.get('waitDuration', 0),
                                                              finishing.get('shrinkDuration', 0)]))
+        if debris is not None:
+            pieces[-1]['depth'] = [(debris['forcedZ'] - origin[2]) if debris['forceZ'] else 0,
+                                   debris['zRandomRadius'] if debris['spinFactor'] else 0]
+        if kind == 'BreakablePoleSimple' and dynamic and hull_points:
+            landing = next((read(key)['m_Structure'] for key in parts.get('BreakablePoleTopLand', ())
+                            if read(key).get('m_Enabled', True)), None)
+            if landing is not None:
+                pieces[-1]['flags'] |= 16
+                pieces[-1]['landing'] = [landing['angleMin'], landing['angleMax']]
+                if landing.get('effects'):
+                    pieces[-1]['flags'] |= 32
+                    pieces[-1]['landing_owner'] = int(root.rsplit('-', 1)[1][:-5])
     return pieces, unresolved
 
 

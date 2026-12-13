@@ -37,8 +37,8 @@
 // schema include/great_door.hpp 5e626b21ba02c8f33e77decce64b1dac2ae7c29688ab2228817106301ce26b69
 // schema include/greenpath_enemy.hpp 9418f01006dff7f4e67571536b46caf125163a5cbcf76ba4f35b98a170ae5889
 // schema include/health_cocoon.hpp a5e6ec37ef362b84e5d421ce633996371b8525032fd6ce3b92d1e03866bc3eac
-// schema include/health_cocoon_fx.hpp e505889cb936936e05712b320fd09e0470af5b69e90e5c80c0dcb75056576e88
-// schema include/health_scuttler.hpp f1f6656bfcb1ee47a83a4bdbdd89fe3ec41abbb539111249c64d71b3d5c64573
+// schema include/health_cocoon_fx.hpp 6f4e6ebfbb0abb1815c215f780f714b98f56c9cb7cc4504af634a0d7cda877b7
+// schema include/health_scuttler.hpp 0a14374e800fbfb61c9a48ac1ac0f3fc2f4f4b22087c53644e916156332c5a17
 // schema include/hero.hpp cece3cd8345e124b9efe141af4e34a07e27b46d5970235ae14507e932f993b18
 // schema include/hero_death.hpp d7e34f682f139a57c5994ce35410041bacef2e599ce60565ccd84ca887ad3dc9
 // schema include/hero_effects.hpp 0302d75ad8de425356caf1d97da248b6799a7e1427a43dc0d601a6ee60b7ddf4
@@ -126,6 +126,12 @@
 // schema include/world_switches.hpp 4a690092da799dc8623823d15832b7e5e4f470d92debbf2dc429e52c74f2d01f
 // schema include/world_town_lift.hpp b084002b413e493e48f1ea32447fc9ddf3b14940ba6dc14c086f9bd8bc5bf7a3
 // schema include/world_waterways_room.hpp 49a6fac1e8c32ad9b6150e97bc4a600a28a15986ecd5dd755182ce29d9c4cd77
+    void add(const hk3ds::TerrainBank::ShroomContact& v) {
+        node(&v);
+        add(v.id);
+        add(v.shape);
+        add(v.shroom);
+    }
     void add(const hk3ds::TerrainBank& v) {
         node(&v);
         add(v.lifts);
@@ -133,6 +139,9 @@
         add(v.masks);
         add(v.levers);
         add(v.shrooms);
+        add(v.shroomContacts_);
+        add(v.previousShroomContacts_);
+        add(v.shroomRandom_);
         add(v.crawlerSpawn);
         add(v.region);
         add(v.actorMaterial);
@@ -2970,6 +2979,8 @@
         add(v.flags);
         add(v.position);
         add(v.promptPosition);
+        add(v.hazardFlags);
+        add(v.hazardMarker);
         add(v.prompt);
         add(v.startup);
     }
@@ -3199,6 +3210,10 @@
         add(v.shellCooldown);
         add(v.facingRight);
         add(v.walkZone);
+        add(v.conveyorSpeed);
+        add(v.inConveyorZone);
+        add(v.onConveyorBelt);
+        add(v.verticalConveyorSpeed);
         add(v.jumping);
         add(v.doubleJumping);
         add(v.doubleJumpUsed);
@@ -3934,6 +3949,7 @@
         add(v.shrink);
         add(v.age);
         add(v.invisibleFrames);
+        if(v.depthOffset!=0)add(v.depthOffset);
         add(v.active);
         add(v.shrinking);
     }
@@ -4756,6 +4772,7 @@
         add(v.capClip_);
         add(v.globLandClip_);
         add(v.globWobbleClip_);
+        add(v.globBreakClip_);
         add(v.particles_);
         add(v.drawList_);
         add(v.seed_);
@@ -4823,6 +4840,7 @@
         add(v.age);
         add(v.timer);
         add(v.phase);
+        add(v.airContacts);
     }
     void add(const hk3ds::HollowShade& v) {
         node(&v);

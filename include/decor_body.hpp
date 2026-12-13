@@ -9,7 +9,8 @@ inline float cross(Vec2 a,Vec2 b){return a.x*b.y-a.y*b.x;}
 inline Vec2 rotate(Vec2 p,float angle)
 {const float c=std::cos(angle),s=std::sin(angle);return {c*p.x-s*p.y,s*p.x+c*p.y};}
 inline Vec2 centroid(const std::array<float,17>& hull){return {hull[1],hull[2]};}
-struct Contact {bool hit=false;float depth=0;Vec2 normal{},point{},other{};};
+struct Contact {bool hit=false;float depth=0;Vec2 normal{},point{},other{};unsigned flags=0;};
+struct Entry {Contact contact{};Vec2 origin{};float angle=0,centerY=0;};
 inline Contact contact(Vec2 origin,float angle,const std::array<float,17>& hull,float radius,const World& world,bool groundOnly=false)
 {
     using namespace decorTerrain;
@@ -18,7 +19,7 @@ inline Contact contact(Vec2 origin,float angle,const std::array<float,17>& hull,
     for(unsigned i=0;i<count;++i)points[i]=add(origin,rotate({hull[3+2*i],hull[4+2*i]},angle));
     const Vec2 center=add(origin,rotate(centroid(hull),angle));
     Contact best;
-    fixtures(world,area(origin,origin,radius+.02f),[&](const Vec2* vertices,unsigned n,bool filled){
+    fixtures(world,area(origin,origin,radius+.02f),[&](const Vec2* vertices,unsigned n,bool filled,unsigned flags){
         float winding=0;
         if(filled)for(unsigned j=0;j<n;++j)winding+=cross(vertices[j],vertices[(j+1)%n]);
         for(unsigned edge=0;edge<(filled?n:n-1);++edge){
@@ -54,7 +55,7 @@ inline Contact contact(Vec2 origin,float angle,const std::array<float,17>& hull,
             }
             const float depth=std::max(0.f,.005f-minimum);
             if(supports&&minimum<.01f&&minimum>-2*radius&&(!best.hit||depth>best.depth))
-                best={true,depth,normal,support,other};
+                best={true,depth,normal,support,other,flags};
         }
     });
     return best;
@@ -73,7 +74,7 @@ inline void impulse(Vec2& velocity,float& spin,Vec2 arm,Vec2 direction,float amo
 template<class Random>
 inline void step(Vec2& origin,Vec2& velocity,float& angle,float& spin,float& sleep,float& touching,
                  float dt,const std::array<float,16>& body,const std::array<float,17>& hull,
-                 float gravity,const World& world,Random random)
+                 float gravity,const World& world,Random random,Entry* entry=nullptr)
 {
     using namespace decorTerrain;
     // A sleeping Rigidbody2D stays asleep until something wakes it; nothing here does, so the
@@ -102,7 +103,10 @@ inline void step(Vec2& origin,Vec2& velocity,float& angle,float& spin,float& sle
         center=add(oldCenter,mul(sub(center,oldCenter),fraction));
         angle=oldAngle+(angle-oldAngle)*fraction;origin=sub(center,rotate(localCenter,angle));
     }
-    bool hit=sweep.hit;Vec2 firstNormal=sweep.normal;
+    constexpr float steepContact=2.f;
+    bool hit=sweep.hit;
+    bool steep=(sweep.flags&TerrainShape::steepSlope)!=0;
+    Vec2 firstNormal=sweep.normal;
     for(unsigned pass=0;pass<8;++pass){
         auto c=contact(origin,angle,hull,body[14],world);
         // Rotation follows an arc while the vertex sweep follows its chord.
@@ -110,9 +114,22 @@ inline void step(Vec2& origin,Vec2& velocity,float& angle,float& spin,float& sle
         // rotated hull lies just outside the static manifold's contact offset.
         if(!c.hit&&pass==0&&sweep.hit){
             const Vec2 point=add(origin,rotate(sweptLocal,angle));
-            c={true,0,sweep.normal,point,point};
+            c={true,0,sweep.normal,point,point,sweep.flags};
         }
         if(!c.hit)break;
+        steep|=(c.flags&TerrainShape::steepSlope)!=0;
+        if(entry&&pass==0&&touching==0){
+            if(sweep.hit){
+                const Vec2 point=add(origin,rotate(sweptLocal,angle));
+                entry->contact={true,0,sweep.normal,point,point,sweep.flags};
+            }else entry->contact=c;
+            float low=origin.y+rotate({hull[3],hull[4]},angle).y,high=low;
+            for(unsigned index=1;index<unsigned(hull[0]);++index){
+                const float y=origin.y+rotate({hull[3+2*index],hull[4+2*index]},angle).y;
+                low=std::min(low,y);high=std::max(high,y);
+            }
+            entry->origin=origin;entry->angle=angle;entry->centerY=(low+high)*.5f;
+        }
         if(!hit)firstNormal=c.normal;
         hit=true;
         // Translation-only overlap correction avoids adding rotational energy.
@@ -149,7 +166,8 @@ inline void step(Vec2& origin,Vec2& velocity,float& angle,float& spin,float& sle
         origin=sub(center,rotate(localCenter,angle));
     }
     origin=separate(origin,angle,hull,body[14],world);
-    touching=hit?1.f:0.f;
+    if(steep&&touching==steepContact){velocity.y=-20.f;sleep=0;}
+    touching=steep?steepContact:hit?1.f:0.f;
     // Source Physics2DSettings: .01 units/s, 2 degrees/s, .5 s to sleep.
     if(hit&&std::hypot(velocity.x,velocity.y)<.01f&&std::abs(spin)<.034906585f)sleep+=dt;
     else sleep=0;

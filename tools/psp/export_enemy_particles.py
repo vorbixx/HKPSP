@@ -8,7 +8,8 @@ same HAP1 v5 row the ambient particle runtime reads, plus what the FSM actions n
 
     python -I tools/psp/export_enemy_particles.py <levelN> <owner> ...   (prints what it would export)
 
-Record: u32 owner, u16 texture, u16 flags, u8 shape, u8 bursts, u8 prewarm, u8 pad,
+Record: u32 owner, u16 texture, u16 flags, u8 shape, u8 bursts, u8 prewarm,
+u8 trigger (0 normal, 1 death with freeze, 2 death without freeze, 3 uninfected hit, 4 ghost hit),
 f32 duration, u32 pool contribution, then sampled particle data.
 """
 import math
@@ -358,7 +359,48 @@ def section(level, owners):
     return data, mats, total
 
 
-def section_sizes(level, owners, blood=False, joined=(), pooled=()):
+def _effect_prefabs(level, hit):
+    """Resolve placed effect owners, prefab references, origins and trigger modes."""
+    env, _ = room_level(level)
+    asset = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+    scripts, out = {}, {}
+    for component in asset.objects.values():
+        if component.type.name != 'MonoBehaviour':
+            continue
+        head = component.parse_monobehaviour_head()
+        script = head.m_Script
+        key = (script.m_FileID, script.path_id)
+        if not script.path_id:
+            continue
+        if key not in scripts:
+            scripts[key] = script.deref().read().m_ClassName
+        variant = scripts[key]
+        fields = ({'EnemyHitEffectsUninfected': 'uninfectedHitPt', 'EnemyHitEffectsGhost': 'ghostHitPt'} if hit else
+                  {'EnemyDeathEffectsBubble': 'bubblePopPrefab', 'EnemyDeathEffectsUninfected': 'uninfectedDeathPt'})
+        field = fields.get(variant)
+        if not field:
+            continue
+        data = tree(component)
+        prefab = data[field]
+        if data.get('m_Enabled', 1) and prefab['m_PathID']:
+            file_id = prefab['m_FileID']
+            name = asset.externals[file_id - 1].path.split('/')[-1] if file_id else level
+            origin = data['effectOrigin']
+            mode = (3 if variant == 'EnemyHitEffectsUninfected' else 4) if hit else (
+                variant == 'EnemyDeathEffectsBubble' or bool(data['doKillFreeze']))
+            out[head.m_GameObject.path_id] = ((name, prefab['m_PathID']), (origin['x'], origin['y']), mode)
+    return out
+
+
+def death_prefabs(level):
+    return _effect_prefabs(level, False)
+
+
+def hit_prefabs(level):
+    return _effect_prefabs(level, True)
+
+
+def section_sizes(level, owners, blood=False, joined=(), pooled=(), *, manual=None, deaths=None, hits=None):
     """section() plus the largest start size each texture is drawn at (the bank's page density). joined: additive
     levels [(level, local owners, base)] whose emitters follow, their owners moved by base (tools/psp/additive_levels.py).
     pooled: pooled prefab copies [(asset file, [(path id, table owner)])] (tools/psp/room_prefab_pool.py), read from the
@@ -376,8 +418,38 @@ def section_sizes(level, owners, blood=False, joined=(), pooled=()):
             mats.append(material); sizes.append(0.0)
         i = mats.index(material)
         rec, need = pack(owner, system, transform, i, material_tint(material))
+        if manual and owner in manual:
+            need = min(int(system['InitialModule']['maxNumParticles']), need + manual[owner])
+            rec = rec[:16] + struct.pack('<I', need) + rec[20:]
         recs.append(rec); total += need
         sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)))
+    prefabs = {}
+    effects = [(owner, ref, origin, 1 if freeze else 2) for owner, (ref, origin, freeze) in (deaths or {}).items()]
+    effects += [(owner, ref, origin, mode) for owner, (ref, origin, mode) in (hits or {}).items()]
+    for owner, ref, origin, mode in sorted(effects):
+        key = (ref, mode >= 3)
+        if key not in prefabs:
+            [(unused, system, transform, renderer, material)] = emitters(ref[0], [ref[1]])
+            if system.get('looping') or renderer['m_RenderMode'] != 0 or system['ShapeModule']['type'] != 10:
+                raise ValueError(f'Unsupported enemy effect particle configuration: {ref}')
+            if material not in mats:
+                mats.append(material); sizes.append(0.0)
+            index = mats.index(material)
+            sizes[index] = max(sizes[index], max(samples(system['InitialModule']['startSize'], _range)))
+            zero_origin = dict(transform, m_LocalPosition={'x': 0, 'y': 0})
+            rec, need = pack(0, dict(system, playOnAwake=False), zero_origin, index)
+            if mode >= 3:
+                arc = system['ShapeModule']['arc']
+                if arc['mode'] != 0:
+                    raise ValueError(f'Unsupported enemy hit particle arc: {ref}')
+                offset = HEAD.size + 21 * 4
+                rec = rec[:offset] + struct.pack('<f', arc['value']) + rec[offset + 4:]
+            prefabs[key] = rec, need
+        rec, need = prefabs[key]
+        offset = HEAD.size + 24 * 4
+        recs.append(struct.pack('<I', owner) + rec[4:11] + bytes((mode,)) + rec[12:offset]
+                    + struct.pack('<2f', *origin) + rec[offset + 8:])
+        total += need
     if blood:  # the room's FSMs run SpawnBlood
         more, live = blood_records(mats, sizes, len(recs))
         recs += more; total += live

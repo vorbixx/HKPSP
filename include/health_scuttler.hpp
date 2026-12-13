@@ -9,6 +9,7 @@ struct HealthScuttler {
     GeoVisualDraw draw;
     float scale=1,maxSpeed=0,age=0,timer=0;
     ScuttlerPhase phase=ScuttlerPhase::Spent;
+    unsigned airContacts=0;
     bool alive() const { return phase!=ScuttlerPhase::Healing&&phase!=ScuttlerPhase::Spent; }
     Rect bounds() const;
     Vec2 renderPosition(PresentationTime time) const { return history.sample(position,time); }

@@ -274,6 +274,8 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
             names += ['Scuttler Land', 'Scuttler Run']
         if group['kind'] == 'splat':
             names += ['Splat', 'Health Get']
+        if group['kind'] == 'glob' and 'Glob Break' not in names:
+            names.append('Glob Break')
         for name in names:
             if (group['library'], name) in seen_clips:
                 continue

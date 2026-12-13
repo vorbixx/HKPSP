@@ -1,5 +1,6 @@
 #include "scene_enemies.hpp"
 #include "broken_vessel_data.hpp"
+#include "room_fsms.hpp"
 #include "hero_tuning.hpp"
 #include <algorithm>
 #include <cmath>
@@ -162,17 +163,17 @@ void SceneEnemies::clear(){
     battle.bind({});
     gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
     count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();sentryFsmOwners_.clear();used_.fill(false);poolEffects_.clear();
-    rewards_.clear();life_=nullptr;scene_[0]=0;
+    rewards_.clear();life_=nullptr;room_=nullptr;scene_[0]=0;
     elders_={};elderPlacement_=false;elderCount_=0;sceneBools_=nullptr;
     c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
     for(auto& o:objects_)o.colliderEnabled=false;
 }
 bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& nails,const AnimationBank& art,
                         const CrawlerConfig& crawler,EnemyRandom random,const World& terrain,std::uint32_t flags,CrossroadsBoss& boss,
-                        WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent,bool roomFsmTableBound){
+                        WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent,bool roomFsmTableBound,RoomFsms* room){
     clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",sceneName?sceneName:"");
-    sceneBools_=sceneBools;
+    sceneBools_=sceneBools;room_=room;
     {const auto placements=elderPlacements(scene_);
         if(std::any_of(scene.enemies.begin(),scene.enemies.end(),[this](const SceneSpawn& e){
             return elderPlaced(scene_,e.owner)&&sceneEnemyKind(e.prefab)==SceneEnemyKind::ElderBaldur;}))
@@ -384,6 +385,16 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     }
     brokenVessel.reset();
     if(brokenRoom_&&!brokenVessel.bind(objects_.data()+watcherObjectBegin,&banks_[6],random_,brokenProgress_,WatcherEncounter::capacity))return (failLine=__LINE__,false);
+    return bindCombat();
+}
+bool SceneEnemies::bindCombat(){
+    if(room_)for(unsigned index=0;index<count_;++index){
+        const auto& slot=slots_[index];
+        if(!slot.active)continue;
+        auto& object=slot.kind>=SceneEnemyKind::Bully&&slot.kind<=SceneEnemyKind::FlyingSentry?
+            c_.objects[slot.actor]:objects_[index];
+        object.bigBouncer=room_->bigBouncer(slot.owner);
+    }
     return combat_.bind(objects_.data(),combatObjectCount(),nails_);
 }
 unsigned SceneEnemies::combatObjectCount() const{
@@ -542,7 +553,7 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
         else {e.saveActive=e.active=true;changed=true;}
     }
     if(changed){
-        if(!combat_.bind(objects_.data(),combatObjectCount(),nails_))return false;
+        if(!bindCombat())return false;
     }
     return true;
 }
@@ -1420,6 +1431,9 @@ bool SceneEnemies::poolEffect(std::uint32_t owner,bool active,bool visible,unsig
     return false;
 }
 void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,Vec2 camera){
+    const auto requestKillFreeze=[&](std::uint32_t owner){
+        if(!freeze_&&(!room_||!room_->suppressKillFreeze(owner)))freeze_=true;
+    };
     if(!frozen)audioSeconds_+=dt;
     // Pooled effects: the clip advances each frame; DamageHero (damageDealt > 0, collider on) hurts the hero on overlap.
     if(!frozen)for(auto& e:poolEffects_)if(e.live){
@@ -1442,7 +1456,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
         for(unsigned i=0;i<spawns_.size();++i)if(spawns_[i].owner==spawn.owner){
             if(spawn.reposition)spawns_[i].position=spawn.position;
             if(!activateSpawn(i,terrain))return false;
-            return combat_.bind(objects_.data(),combatObjectCount(),nails_);
+            return bindCombat();
         }
         return false;
     });
@@ -1465,61 +1479,62 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
                 killed(s,elder.position,elder.scaleX);
                 // The Battle Scene Destroy FSM records the walled Blocker; open-field ones (Fungus1_28) have none.
                 if(sceneBools_&&elderPlacements(scene_).at[s.actor].terrainOwner)sceneBools_->set(SceneBoolSave::key(scene_,"Battle Scene"));
-                freeze_=true;
+                requestKillFreeze(s.owner);
             }
         }else if(s.kind==SceneEnemyKind::ZombieGuard){
             if(objects_[i].health.dead&&guard_.phase!=ZombieGuard::Phase::Dead){
                 guard_.phase=ZombieGuard::Phase::Dead;objects_[i].colliderEnabled=false;
-                killed(s,guard_.position,guard_.scaleX);freeze_=true;
+                killed(s,guard_.position,guard_.scaleX);requestKillFreeze(s.owner);
             }
         }else if(s.kind==SceneEnemyKind::Spitter){
             auto& actor=spitters_[s.actor];
             if(objects_[i].health.dead&&actor.phase!=Spitter::Phase::Dead){
                 actor.phase=Spitter::Phase::Dead;objects_[i].colliderEnabled=false;
                 actor.animation.play(banks_[9].require("Death Air"),0,true);
-                killed(s,actor.position,actor.scaleX);freeze_=true;
+                killed(s,actor.position,actor.scaleX);requestKillFreeze(s.owner);
             }
         }else if(s.kind==SceneEnemyKind::FungusFlyer){
             auto& actor=flyers_[s.actor];
             if(objects_[i].health.dead&&actor.phase!=FungusFlyer::Phase::Dead){
                 actor.phase=FungusFlyer::Phase::Dead;objects_[i].colliderEnabled=false;
                 actor.animation.play(banks_[10].require("Death"),0,true);actor.effect={};
-                killed(s,actor.position,actor.scaleX);freeze_=true;
+                killed(s,actor.position,actor.scaleX);requestKillFreeze(s.owner);
             }
         }else if(isFsmBodyKind(s.kind)){
             auto& actor=fsmBodies_[s.actor];
             if(objects_[i].health.dead&&!actor.dead){
                 actor.dead=actor.gone=true;objects_[i].colliderEnabled=false;
-                killed(s,actor.position,actor.scale.x);freeze_=true;
+                killed(s,actor.position,actor.scale.x);requestKillFreeze(s.owner);
             }
         }else if(s.kind==SceneEnemyKind::FungoonBaby){
             auto& actor=fungoonBabies_[s.actor];
             if(objects_[i].health.dead&&actor.phase!=FungoonBaby::Phase::Dead){
                 actor.phase=FungoonBaby::Phase::Dead;objects_[i].colliderEnabled=false;
                 actor.animation.play(banks_[12].require("Death"),0,true);
-                killed(s,actor.position,actor.scaleX);freeze_=true;
+                killed(s,actor.position,actor.scaleX);requestKillFreeze(s.owner);
             }
         }else if(isJellyfish(s.kind)){
             auto& actor=jellyfish_[s.actor];
             if(objects_[i].health.dead){
                 switch(actor.phase){
                 case Jellyfish::Phase::Sleep: case Jellyfish::Phase::Idle: case Jellyfish::Phase::Jump:
-                    killed(s,actor.position,actor.scaleX);actor.die(objects_[i],banks_[11],random_);freeze_=true;break;
+                    killed(s,actor.position,actor.scaleX);actor.die(objects_[i],banks_[11],random_);requestKillFreeze(s.owner);break;
                 case Jellyfish::Phase::Startle: case Jellyfish::Phase::Chase:
                     actor.phase=Jellyfish::Phase::Dead;actor.animation={};objects_[i].colliderEnabled=false;
-                    freeze_=true;break;
+                    if(room_)room_->playEnemyDeath(s.owner,actor.position.x,actor.position.y);
+                    requestKillFreeze(s.owner);break;
                 default: break;
                 }
             }
         }else if(s.kind==SceneEnemyKind::Crawler){auto& a=crawlers_[s.actor];if(!frozen)a.update(dt,dt,terrain);
-            if(a.killFreezeRequested){killed(s,a.position,a.scaleX);freeze_=true;a.killFreezeRequested=false;}}
+            if(a.killFreezeRequested){killed(s,a.position,a.scaleX);requestKillFreeze(s.owner);a.killFreezeRequested=false;}}
         else if(s.kind<=SceneEnemyKind::Hatchling){auto& a=a_[s.actor];if(!frozen)a.update(dt,hero,terrain);
-            if(a.killFreezeRequested)killed(s,a.geoPosition,a.scaleX,-a.geoRotation);
-            a.geoReleased=0;freeze_=freeze_||a.killFreezeRequested;a.killFreezeRequested=false;}
+            if(a.killFreezeRequested){killed(s,a.geoPosition,a.scaleX,-a.geoRotation);requestKillFreeze(s.owner);}
+            a.geoReleased=0;a.killFreezeRequested=false;}
         else if(usesEnemyB(s.kind)){auto& a=b_[s.actor];a.takeSmallGeo();
             if(!frozen)a.updateWalker(dt,camera,audioDepths_[i].value(audioSeconds_),random_,terrain);
-            if(a.killFreezeRequested)killed(s,a.geoPosition,a.scaleX);
-            freeze_=freeze_||a.killFreezeRequested;a.killFreezeRequested=false;}
+            if(a.killFreezeRequested){killed(s,a.geoPosition,a.scaleX);requestKillFreeze(s.owner);}
+            a.killFreezeRequested=false;}
     }
     c_.update(frozen?0:dt,hero,terrain);for(unsigned i=0;i<c_.dropCount;++i){const auto& d=c_.drops[i];
         if(d.kind==EnemyCKind::BroodingMawlek){geo_+=d.count;continue;}
@@ -1627,6 +1642,7 @@ SceneEnemyMovementAudio SceneEnemies::movementAudio(unsigned i)const{
         actor.position,audioDepths_[i].value(audioSeconds_)};
 }
 void SceneEnemies::killed(const Slot& s,Vec2 position,float scaleX,float rotation){
+    if(room_)room_->playEnemyDeath(s.owner,position.x,position.y);
     // A persistent payout requires a recorded death, including at the ledger limit.
     if(life_&&!life_->killed(scene_,s.owner,s.reward))return;
     rewards_.push(s.reward,position,scaleX,s.scaleY,rotation);

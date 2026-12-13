@@ -71,7 +71,7 @@ private:
     const Clip* spatterClip_=nullptr,*globClip_=nullptr;
     const Clip* spatterImpactClip_=nullptr;
     const Clip* capClip_=nullptr;
-    const Clip* globLandClip_=nullptr,*globWobbleClip_=nullptr;
+    const Clip* globLandClip_=nullptr,*globWobbleClip_=nullptr,*globBreakClip_=nullptr;
     std::array<Particle,capacity> particles_{};
     mutable std::array<GeoVisualDraw,capacity> drawList_{};
     std::uint32_t seed_=0x48434631u,random_=0x48434631u;

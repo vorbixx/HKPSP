@@ -96,6 +96,9 @@ def room_breakables(source, output, target):
     for mapping in maps:
         for row in [*mapping['inventory'], *scene_objects(mapping)]:
             inventory.setdefault(row['go'], []).append(row)
+    touch_hierarchy = {owner for touch in maps[1].get('touch_shakes', ())
+                       for row in inventory.get(touch['trigger'], ())
+                       for owner in row['owners']}
     records, missing, excluded = [], [], []
     for key, rows in inventory.items():
         parts = {}
@@ -107,7 +110,8 @@ def room_breakables(source, output, target):
                 components = {kind: refs for group in components if row['go'] in group.get('GameObject', [])
                               for kind, refs in group.items()}
             parts.update(components)
-        kind = next((k for k in ('Breakable', 'BreakableObject') if k in parts), None)
+        kind = next((k for k in ('Breakable', 'BreakableObject', 'BreakablePoleSimple', 'InfectedBurstLarge', 'BreakableInfectedVine')
+                     if k in parts), None)
         if not kind:
             continue
         go = read(key)
@@ -124,7 +128,10 @@ def room_breakables(source, output, target):
         if kind == 'Breakable' and not (data['inertForegroundThreshold'] <= origin[2] <= data['inertBackgroundThreshold']):
             continue
         # BreakableObject.Start disables its receiver outside this authored plane.
-        if kind == 'BreakableObject' and abs(origin[2] - .004) > 1:
+        pole = kind == 'BreakablePoleSimple'
+        burst = kind == 'InfectedBurstLarge'
+        vine = kind == 'BreakableInfectedVine'
+        if (kind == 'BreakableObject' or pole or vine) and abs(origin[2] - .004) > 1:
             continue
         prefix = key.rsplit('-', 1)[0]
 
@@ -148,8 +155,15 @@ def room_breakables(source, output, target):
                            if k in roots or any(roots.intersection(r.get('owners', [])) for r in rr)})
 
         triangles, circles, segments, vertices = [], [], [], []
-        for collider_kind in ('BoxCollider2D', 'PolygonCollider2D', 'CircleCollider2D', 'EdgeCollider2D'):
-            for collider in parts.get(collider_kind, []):
+        burst_circle = refkey(data.get('circleCollider') or {}) if burst else None
+        geometry = {name: parts.get(name, []) for name in
+                    ('BoxCollider2D', 'PolygonCollider2D', 'CircleCollider2D', 'EdgeCollider2D')}
+        if burst:
+            geometry = {'CircleCollider2D': [burst_circle] if burst_circle in paths and
+                        read(burst_circle).get('m_GameObject', {}).get('m_PathID') == int(key.rsplit('-', 1)[1][:-5])
+                        else []}
+        for collider_kind, collider_keys in geometry.items():
+            for collider in collider_keys:
                 shape = read(collider)
                 if not shape.get('m_Enabled', True):
                     continue
@@ -190,12 +204,39 @@ def room_breakables(source, output, target):
         if renderer and renderer in paths:
             # A disabled renderer leaves its children active.
             whole = sorted({*whole, read(renderer)['m_GameObject']['m_PathID']})
-        remnants = owners(data.get('remnantParts', []))
+        remnants = owners([data.get('bottom') or {}]) if pole else owners(data.get('remnantParts', []))
+        if burst:
+            renderer = refkey(data.get('spriteRenderer') or {})
+            if renderer not in paths or read(renderer)['m_GameObject']['m_PathID'] != owner:
+                missing.append(dict(owner=key, feature='unsupported burst renderer link'))
+                continue
+            whole = [owner]
+            remnants = owners([data.get('effects') or {}])
+        spatters = []
+        spatter = None
+        if vine:
+            roots = [refkey(ref) for ref in data.get('blobs', [])]
+            if not roots or any(root not in inventory for root in roots):
+                missing.append(dict(owner=key, feature='missing vine blob hierarchy'))
+                continue
+            whole = owners(data['blobs'])
+            remnants = owners(data.get('effects', []))
+            spatters = [project((0, 0, 0), [read(k) for k in inventory[root][0]['chain']])[:2] for root in roots]
+            spatter = [data.get(field, default) for field, default in (
+                ('spatterAmount', 5), ('spatterSpeedMin', 10), ('spatterSpeedMax', 20),
+                ('spatterAngleMin', 40), ('spatterAngleMax', 140))]
+            count, speed_min, speed_max, angle_min, angle_max = spatter
+            require(len(spatters) <= 32 and 0 <= count <= 256 and 0 <= speed_min <= speed_max <= 1000 and
+                    -1000 <= angle_min <= angle_max <= 1000 and
+                    all(math.isfinite(v) and abs(v) <= 100000 for point in spatters for v in point),
+                    'Invalid vine spatter')
         whole_children = set(whole) - {owner}
         terrain_ids = {s['id'] for s in json.loads((output / 'terrain/manifest.json').read_text())['shapes']}
         colliders = sorted({int(r['collider'].rsplit('-', 1)[1][:-5]) for rr in inventory.values() for r in rr
                             if 'collider' in r and (r['go'] == key or
                                 any(int(k.rsplit('-', 1)[1][:-5]) in whole_children for k in r.get('owners', [])))} & terrain_ids)
+        if burst:
+            colliders = sorted({int(burst_circle.rsplit('-', 1)[1][:-5])} & terrain_ids)
         for field in ('wholeParts', 'remnantParts', 'debrisParts', 'flingDebris'):
             for ref in data.get(field, []) or []:
                 if not ref.get('m_PathID'):
@@ -230,15 +271,34 @@ def room_breakables(source, output, target):
             effects |= 16
         source_effects = maps[1].get('breakable_prefabs', {}).get('effects', {})
         audio_authored = 'audio_cues' in source_effects
-        audio = (compile_audio(data, kind, parts[kind][0], read, resolve, source_effects, paths, target)
+        linked_audio = (source_effects.get('audio_cues', {}).get(parts[kind][0], {}).get('audioSource')
+                        if pole or burst or vine else None)
+        audio = (compile_audio(data, kind, parts[kind][0], read, resolve, source_effects, paths, target,
+                               audio_source=linked_audio)
                  if audio_authored else [])
-        records.append(dict(owner=owner, name=go['m_Name'], kind=kind, layer=go['m_Layer'],
+        disable = sorted({int(ref['m_PathID']) for ref in data.get('wholeParts', ())
+                          if refkey(ref) in touch_hierarchy}) if kind == 'Breakable' else []
+        activate = []
+        animator = 0
+        if burst or vine:
+            effects_refs = data.get('effects') or []
+            if burst:
+                effects_refs = [effects_refs] if effects_refs else []
+                animator_key = refkey(data.get('animator') or {})
+                if animator_key in paths:
+                    animator = read(animator_key)['m_GameObject']['m_PathID']
+            else:
+                disable = sorted({int(ref['m_PathID']) for ref in data['blobs'] if refkey(ref) in inventory})
+            activate = sorted({int(ref['m_PathID']) for ref in effects_refs if refkey(ref) in paths})
+        records.append(dict(owner=owner, name=go['m_Name'], kind=kind, layer=go['m_Layer'], disable=disable,
+                            activate=activate, animator=animator,
                             audio_authored=audio_authored, audio=audio,
                             vertices=vertices, triangles=triangles, circles=circles, segments=segments, whole=whole, remnants=remnants, colliders=colliders,
                             origin=origin[:3], effect=[effect.get('x', 0), effect.get('y', 0)],
                             angle=angle, effect_z=effect_z, effects=effects,
                             debris=bool(unresolved_debris), rigid_debris=rigid_debris,
-                            impulse=kind == 'BreakableObject', launch=launch(data, kind)))
+                            impulse=kind == 'BreakableObject', pole=pole, burst=burst, launch=launch(data, kind),
+                            spatter=spatter, spatter_origins=spatters))
     require(len(records) < 128, 'Room breakables exceed the combat admission budget')
     require(sum(len(c['choices']) for r in records for c in r['audio']) <= 512,
             'Room breakable audio metadata exceeds 512 choices')
@@ -248,11 +308,14 @@ def room_breakables(source, output, target):
     require(triangle_count + circle_count + segment_count <= 2048, 'Room breakable geometry exceeds 48 KiB budget')
     require(sum(len(r['rigid_debris']) for r in records) <= 512, 'Room debris exceeds 512-piece budget')
     require(sum(len(p['owners']) for r in records for p in r['rigid_debris']) <= 2048, 'Room debris renderer budget')
-    binary = bytearray(struct.pack('<4sI', b'HKB8', len(records)))
+    has_effect_links = any(row['activate'] or row['animator'] for row in records)
+    has_disable = has_effect_links or any(row['disable'] for row in records)
+    binary = bytearray(struct.pack('<4sI', b'HKBA' if has_effect_links else b'HKB9' if has_disable else b'HKB8', len(records)))
     for row in records:
         binary += struct.pack('<12I23f', row['owner'], row['layer'], int(row['debris']),
                               len(row['whole']), len(row['remnants']), len(row['colliders']), row['effects'],
-                              len(row['triangles']), len(row['circles']), len(row['rigid_debris']), int(row['impulse']), len(row['segments']),
+                              len(row['triangles']), len(row['circles']), len(row['rigid_debris']),
+                              4 if row['spatter'] else 3 if row['burst'] else 2 if row['pole'] else int(row['impulse']), len(row['segments']),
                               *row['origin'], *row['effect'], row['angle'], *row['launch'], row['effect_z'])
         for triangle in row['triangles']:
             binary += struct.pack('<6f', *(v for p in triangle for v in p))
@@ -263,12 +326,32 @@ def room_breakables(source, output, target):
         for field in ('whole', 'remnants', 'colliders'):
             require(len(row[field]) <= 512, 'Breakable activation hierarchy exceeds budget')
             binary += struct.pack('<' + 'I' * len(row[field]), *row[field])
+        if row['spatter']:
+            binary += struct.pack('<2I4f', len(row['spatter_origins']), *row['spatter'])
+            for point in row['spatter_origins']:
+                binary += struct.pack('<2f', *point)
         for piece in row['rigid_debris']:
             values = [*piece['physics'], *piece['hull'], *piece['finish']]
             require(all(math.isfinite(v) and abs(v) <= 1e6 for v in values), 'Invalid debris physics')
             binary += struct.pack('<2I35f', piece['flags'], len(piece['owners']), *values)
+            if 'depth' in piece:
+                require(all(math.isfinite(v) and abs(v) <= 1e6 for v in piece['depth']) and
+                        piece['depth'][1] >= 0, 'Invalid debris depth')
+                binary += struct.pack('<2f', *piece['depth'])
+            if 'landing' in piece:
+                low, high = piece['landing']
+                require(0 <= low <= high <= 360, 'Invalid pole landing angle')
+                binary += struct.pack('<2f', low, high)
+            if 'landing_owner' in piece:
+                binary += struct.pack('<I', piece['landing_owner'])
             binary += struct.pack('<' + 'I' * len(piece['owners']), *piece['owners'])
         binary += struct.pack('<I', row['audio_authored']) + write_audio(row['audio'])
+        if has_disable:
+            require(len(row['disable']) <= 512, 'Breakable wholeParts exceeds budget')
+            binary += struct.pack('<I' + 'I' * len(row['disable']), len(row['disable']), *row['disable'])
+        if has_effect_links:
+            require(len(row['activate']) <= 512, 'Breakable effect roots exceed budget')
+            binary += struct.pack('<2I' + 'I' * len(row['activate']), row['animator'], len(row['activate']), *row['activate'])
     (target / 'breakables.bin').write_bytes(binary)
     (target / 'room-breakable-audio.json').write_text(json.dumps(dict(scene=maps[1]['scene'],
         owners=[dict(owner=row['owner'], cues=row['audio']) for row in records if row['audio_authored']])))

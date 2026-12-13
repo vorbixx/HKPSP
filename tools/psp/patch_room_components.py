@@ -48,7 +48,8 @@ def main(argv=None):
                     print(f'skip    {scene} (already has HRT1/HRS1)', flush=True); continue
                 section = b''.join(ers.sections(level, own))
             else:
-                section = (b'' if b'HRC1' in tail else erc.section(level, own)) + \
+                section = (b'' if b'HRC1' in tail else
+                           erc.section(level, own, gameplay=False)) + \
                     (b'' if b'HRG1' in tail else erc.fall_section(level, own)) + \
                     (b'' if b'HRR1' in tail else erc.recoil_section(level, own)) + \
                     (b'' if b'HRA1' in tail else erc.anim_section(level, own))

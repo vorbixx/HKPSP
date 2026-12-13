@@ -6,11 +6,11 @@ from extract_crawler import write_asset
 from breakable_hierarchy import hierarchy
 
 
-ACTIVATION_FIELDS = ('wholeParts', 'remnantParts', 'debrisParts', 'flingDebris')
+ACTIVATION_FIELDS = ('wholeParts', 'remnantParts', 'debrisParts', 'flingDebris', 'bottom', 'top', 'blobs')
 SPAWN_FIELDS = ('audioSourcePrefab', 'dustHitRegularPrefab', 'dustHitDownPrefab',
                 'strikeEffectPrefab', 'nailHitEffectPrefab', 'spellHitEffectPrefab',
                 'objectNailEffectPrefab', 'midpointNailEffectPrefab',
-                'containingParticles')
+                'containingParticles', 'slashEffectPrefab', 'effects')
 
 
 def prefab_references(data):
@@ -35,7 +35,7 @@ def prefab_references(data):
 def collect_hierarchies(export, scene_collection):
     """Collect activation and spawn dependencies for full and incremental exports."""
     objects, references, prefabs = {}, [], {}
-    remnants, debris, sources = set(), set(), []
+    remnants, debris, sources, touch_shakes = set(), set(), [], []
     for row in export.client.search('MonoBehaviour'):
         if row['collection'] != scene_collection:
             continue
@@ -43,14 +43,33 @@ def collect_hierarchies(export, scene_collection):
         if not component.get('m_Script', {}).get('m_PathID'):
             continue
         script, _, _ = export.resolve(row['path']['C'], component['m_Script'])
-        if script.get('m_ClassName') not in ('Breakable', 'BreakableObject'):
+        kind = script.get('m_ClassName')
+        if kind == 'TouchShake':
+            touch_shakes.append((component, row['path']['C']))
             continue
-        sources.append(dict(component=key, collection=row['path']['C']))
+        if kind not in ('Breakable', 'BreakableObject', 'BreakablePoleSimple', 'BreakablePoleTopLand', 'InfectedBurstLarge', 'BreakableInfectedVine'):
+            continue
+        source = dict(component=key, collection=row['path']['C'])
+        sources.append(source)
         source_owner = None
         owner_ref = component.get('m_GameObject', {})
         if owner_ref.get('m_PathID'):
-            _, source_owner, _ = export.resolve(row['path']['C'], owner_ref)
-        for field, path, ref in prefab_references(component.get('m_Structure', {})):
+            owner, source_owner, owner_collection = export.resolve(row['path']['C'], owner_ref)
+            if kind in ('BreakablePoleSimple', 'BreakableInfectedVine'):
+                for entry in owner['m_Components']:
+                    settings, audio_key, audio_collection = export.resolve(owner_collection, entry['m_Component'])
+                    if 'm_PlayOnAwake' in settings and 'm_Volume' in settings:
+                        source['audio_source'] = (audio_key, audio_collection)
+                        break
+        data = component.get('m_Structure', {})
+        if kind == 'InfectedBurstLarge' and data.get('audioSource', {}).get('m_PathID'):
+            _, audio_key, audio_collection = export.resolve(row['path']['C'], data['audioSource'])
+            source['audio_source'] = (audio_key, audio_collection)
+        for field, path, ref in prefab_references(data):
+            if field == 'effects' and kind not in ('BreakablePoleTopLand', 'InfectedBurstLarge', 'BreakableInfectedVine'):
+                continue
+            if field == 'slashEffectPrefab' and kind != 'BreakablePoleSimple':
+                continue
             asset, reference, rc = export.resolve(row['path']['C'], ref)
             root, root_id = reference, ref['m_PathID']
             # AudioSource/ParticleSystem fields reference components, not GameObjects.
@@ -63,15 +82,16 @@ def collect_hierarchies(export, scene_collection):
                 if 'm_Components' not in asset:
                     raise ValueError('Breakable prefab owner is not a GameObject: ' + root)
             local = export.collection(rc)[0] == scene_collection
-            if field == 'remnantParts':
+            if field in ('remnantParts', 'bottom'):
                 remnants.add(root)
-            if field in ('debrisParts', 'flingDebris'):
+            if field in ('debrisParts', 'flingDebris', 'bottom', 'top'):
                 debris.add(root)
             if root not in objects:
                 for item in hierarchy(export, rc, root_id):
                     item['scene_instance'] = local
                     objects[item['go']] = item
-            mode = 'activate' if field in ACTIVATION_FIELDS else 'spawn'
+            burst_effect = kind in ('InfectedBurstLarge', 'BreakableInfectedVine') and field == 'effects'
+            mode = 'activate' if field in ACTIVATION_FIELDS or burst_effect else 'spawn'
             # Breakable.Break activates direct children; other weighted objects spawn.
             if field == 'containingParticles' and source_owner and objects[root]['owners'][1:2] == [source_owner]:
                 mode = 'activate'
@@ -80,7 +100,7 @@ def collect_hierarchies(export, scene_collection):
             if not local or mode == 'spawn':
                 prefabs[root] = [item for item in objects.values() if root in item['owners']]
     return dict(objects=objects, references=references, prefabs=prefabs,
-                remnants=remnants, debris=debris, sources=sources)
+                remnants=remnants, debris=debris, sources=sources, touch_shakes=touch_shakes)
 
 
 def export_prefab_assets(export, hierarchies):

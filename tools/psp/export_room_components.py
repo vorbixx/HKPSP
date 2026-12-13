@@ -11,6 +11,7 @@ table object is read here straight from the original level (UnityPy, as tools/ps
 Only objects with a tag other than Untagged or a flag get a record. Usage (prints what it would export):
     python -I tools/psp/export_room_components.py <levelN> <owner> ...
 """
+import math
 import struct
 import sys
 from pathlib import Path
@@ -21,13 +22,156 @@ sys.path.insert(0, str(ROOT / 'tools/psp'))
 
 RECORD = struct.Struct('<IHBxff')
 SCRIPTS = {'RestBenchTilt': 2, 'DontClinkGates': 4}
+LIFECYCLE_SCRIPTS = {'DeactivateInDarknessWithoutLantern': 1, 'DestroyOutOfBounds': 2,
+                     'DeactivateAfter2dtkAnimation': 4, 'AwakenChildren': 8,
+                     'ParticleSystemAutoRecycle': 16, 'ParticleSystemAutoDisable': 32,
+                     'WalkArea': 64, 'RespawnMarker': 128, 'EnemyDeathEffectsNoEffect': 256,
+                     'BigBouncer': 512, 'ConveyorZone': 1024, 'ConveyorSpeedZone': 2048, 'ConveyorBelt': 4096,
+                     'ConveyorMovement': 16384, 'SlopePlat': 32768}
 
 
 def _vec(v):
     return float(v.get('x', v.get('m_X', 0.0))), float(v.get('y', v.get('m_Y', 0.0)))
 
 
-def records(level, owners):
+def gate_hazard_marker(level, data, assets=None):
+    ref = data.get('respawnMarker') or {}
+    if data.get('nonHazardGate') or not ref.get('m_PathID'):
+        return None
+    from convert_terrain import transform_point
+    from export_enemy_particles import room_level, tree
+    from export_room_prefabs import _ar
+    if assets is None:
+        assets = {}
+    if level not in assets:
+        env, _ = room_level(level)
+        assets[level] = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+    asset = assets[level]
+
+    def local(pointer):
+        if pointer.get('m_FileID') or not pointer.get('m_PathID'):
+            raise ValueError(f'{level}: nonlocal gate hazard marker reference')
+        return asset.objects[pointer['m_PathID']]
+
+    marker = tree(local(ref))
+    owner = tree(local(marker['m_GameObject']))
+    transform = next(obj for item in owner['m_Component']
+                     if (obj := local(item['component'])).type.name == 'Transform')
+    chain = [_ar(tree(transform))]
+    while chain[-1]['m_Father']['m_PathID']:
+        if len(chain) >= 64:
+            raise ValueError(f'{level}: gate hazard marker hierarchy too deep')
+        chain.append(_ar(tree(local(chain[-1]['m_Father']))))
+    return (*transform_point([0, 0], chain), bool(marker['respawnFacingRight']))
+
+
+def authored_noninventory_objects(level):
+    from convert_terrain import transform_point
+    from export_enemy_particles import room_level, tree
+    from export_room_prefabs import _ar
+    env, _ = room_level(level)
+    asset = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+    passengers = set()
+    scripts = {}
+    for candidate in asset.objects.values():
+        if candidate.type.name != 'MonoBehaviour':
+            continue
+        head = candidate.parse_monobehaviour_head()
+        script = head.m_Script
+        key = (script.m_FileID, script.m_PathID)
+        if key not in scripts:
+            scripts[key] = script.deref().read().m_ClassName if script else ''
+        if scripts[key] == 'ConveyorMovement' and tree(candidate).get('m_Enabled', 1):
+            passengers.add(head.m_GameObject.m_PathID)
+    for candidate in asset.objects.values():
+        if candidate.type.name != 'GameObject':
+            continue
+        owner = tree(candidate)
+        is_passenger = candidate.path_id in passengers
+        if owner.get('m_Tag') != 20005 and not is_passenger:
+            continue
+        components = [asset.objects.get(part['component']['m_PathID']) for part in owner['m_Component']]
+        marker = next((part for part in components if part and part.type.name == 'MonoBehaviour' and
+                       part.parse_monobehaviour_head().m_Script.deref().read().m_ClassName == 'RespawnMarker'), None)
+        if marker is None and not is_passenger:
+            continue
+        transform = next(part for part in components if part and part.type.name == 'Transform')
+        chain = []
+        active = True
+        while transform is not None:
+            if len(chain) >= 64:
+                raise ValueError(f'{level}: gameplay owner hierarchy too deep')
+            data = tree(transform)
+            chain.append(_ar(data))
+            active &= bool(tree(asset.objects[data['m_GameObject']['m_PathID']])['m_IsActive'])
+            transform = asset.objects.get(data['m_Father']['m_PathID'])
+        x, y = transform_point((0, 0), chain)
+        yield dict(owner=candidate.path_id, parent=0, renderer=0, collider=0, x=x, y=y,
+                   name=owner['m_Name'], flags=int(active), gameplay=((128 if marker else 0) | (16384 if is_passenger else 0), 0, ()),
+                   component_off=64 if marker and tree(marker)['respawnFacingRight'] else 0)
+
+
+def animator_owner(component, load):
+    ref = (component.get('m_Structure', component) or {}).get('spriteAnimator') or {}
+    if not ref.get('m_PathID') or ref.get('m_FileID'):
+        return 0
+    animator = load(ref['m_PathID']) or {}
+    owner = animator.get('m_GameObject') or {}
+    return int(owner.get('m_PathID', 0)) if not owner.get('m_FileID') else 0
+
+
+def collect_lifecycle(records, owner, name, component, load):
+    flags, animator, targets, *speeds = records.get(owner, (0, 0, ()))
+    conveyor = tuple(speeds[:2]) if flags & 7168 else (0., 0.)
+    slope = tuple(speeds[2 if flags & 7168 else 0:]) if flags & 32768 else ()
+    if name == 'DeactivateAfter2dtkAnimation':
+        animator = animator_owner(component, load)
+        if animator == owner:
+            animator = 0
+    elif name == 'AwakenChildren':
+        data = component.get('m_Structure', component) or {}
+        targets = tuple(dict.fromkeys(int(ref['m_PathID']) for ref in data.get('awakenTarget', ())
+                                     if ref.get('m_PathID') and not ref.get('m_FileID')))
+    elif name in ('ConveyorZone', 'ConveyorSpeedZone', 'ConveyorBelt'):
+        data = component.get('m_Structure', component)
+        if name != 'ConveyorSpeedZone' and data.get('vertical'):
+            flags |= 8192
+        speed = float(data['speed'])
+        if not math.isfinite(speed):
+            raise ValueError(f'Invalid conveyor speed on {owner}')
+        conveyor = (speed, conveyor[1]) if name != 'ConveyorSpeedZone' else (conveyor[0], speed)
+    elif name == 'SlopePlat':
+        from convert_terrain import transform_point
+        from export_room_prefabs import _ar
+        data = component.get('m_Structure', component)
+        game_object = load(owner) or {}
+        parts = (p.get('component', p.get('m_Component', p)) for p in
+                 (game_object.get('m_Component') or game_object.get('m_Components') or []))
+        transform = next((part for ptr in parts if (part := load(ptr['m_PathID'])) and 'm_Father' in part), None)
+        if transform is None:
+            raise ValueError(f'Slope platform {owner} has no transform')
+        def single(value):
+            return struct.unpack('<f', struct.pack('<f', value))[0]
+
+        local_x = single(_vec(transform['m_LocalPosition'])[0])
+        chain = []
+        while parent := transform['m_Father']['m_PathID']:
+            transform = load(parent)
+            if not transform or len(chain) >= 64:
+                raise ValueError(f'Slope platform {owner} has an invalid transform chain')
+            converted = _ar(transform)
+            chain.append({field: {axis: single(value) for axis, value in converted[field].items()}
+                          for field in ('m_LocalRotation', 'm_LocalScale', 'm_LocalPosition')})
+        left, right = float(data['heroXLeft']), float(data['heroXRight'])
+        slope = (left, right, *(transform_point((local_x, single(data[field])), chain)[1]
+                                for field in ('platYLeft', 'platYRight')))
+        if not all(map(math.isfinite, slope)) or left >= right:
+            raise ValueError(f'Slope platform {owner} has an invalid motion profile')
+    flags |= LIFECYCLE_SCRIPTS[name]
+    records[owner] = flags, animator, targets, *(conveyor if flags & 7168 else ()), *slope
+
+
+def records(level, owners, lifecycle=None):
     """[(owner, tag, flags, offset x, offset y)] for the owners that carry a tag or a flagged component."""
     import export_enemy_particles as eep
     env, src = eep.room_level(level)
@@ -70,18 +214,118 @@ def records(level, owners):
                 flags |= 1
                 ox, oy = _vec(eep.tree(o).get('m_Offset') or {})
             elif kind == 'MonoBehaviour':
-                flags |= SCRIPTS.get(script_name(o), 0)
+                name = script_name(o)
+                flags |= SCRIPTS.get(name, 0)
+                if lifecycle is not None and name in LIFECYCLE_SCRIPTS:
+                    component = eep.tree(o)
+                    if not component.get('m_Enabled', 1):
+                        continue
+                    collect_lifecycle(lifecycle, owner, name, component,
+                                      lambda pid: eep.tree(f.objects[pid]) if pid in f.objects else None)
         if tag or flags:
             out.append((owner, tag, flags, ox, oy))
     return out
 
 
-def section(level, owners):
-    """The packed HRC1 section, or b'' when no owner has a record."""
-    recs = records(level, owners)
-    if not recs:
+def section(level, owners, *, tags=True, gameplay=True):
+    """Pack optional HRC1 and HGL1 sections without changing legacy records."""
+    lifecycle = {} if gameplay else None
+    recs = records(level, owners, lifecycle)
+    comps = b'HRC1' + struct.pack('<I', len(recs)) + b''.join(RECORD.pack(*r) for r in recs) if tags and recs else b''
+    return comps + lifecycle_section(lifecycle)
+
+
+def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=b''):
+    import json
+    from export_room_objects import objects, pack, scene_level
+    rows = objects(source, [], gameplay_only=True, scan_respawns=scan_respawns)
+    gameplay = gameplay_section(rows, gate_records)
+    rubble = rubble_owners(rows)
+    falls = b''
+    if rubble:
+        manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
+        falls = fall_section('level' + scene_level(manifest), sorted(rubble), rubble)
+    from export_room_objects import dream_animators
+    animators = dream_animators(rows)
+    animations = b''
+    if animators:
+        manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
+        level = 'level' + scene_level(manifest)
+        animations = anim_section(level, sorted(animators), animators) + dream_audio_section(level, rows)
+    return pack(rows, emitters + falls + animations, gameplay=gameplay) if gameplay or falls or emitters or any(
+        row.get('touch_shake') or row.get('infected_root') or row.get('dream_detector') or row.get('dream_platform') for row in rows) else b''
+
+
+def gate_gameplay_records(gates):
+    records = bytearray()
+    for index, gate in enumerate(gates):
+        marker = gate.get('hazard_marker')
+        if marker is not None:
+            if not all(math.isfinite(value) for value in marker[:2]):
+                raise ValueError('Invalid gate hazard marker')
+            records += struct.pack('<II2f', index, 1 | (int(marker[2]) << 1), *marker[:2])
+        elif gate.get('non_hazard'):
+            records += struct.pack('<II2f', index, 4, 0, 0)
+    return bytes(records)
+
+
+def bank_gate_records(blob):
+    if not blob:
         return b''
-    return b'HRC1' + struct.pack('<I', len(recs)) + b''.join(RECORD.pack(*r) for r in recs)
+    if len(blob) < 8 or blob[:4] != b'HRO2':
+        raise ValueError('Invalid object bank')
+    offset = 8 + 76 * struct.unpack_from('<I', blob, 4)[0]
+    if offset > len(blob):
+        raise ValueError('Truncated object bank')
+    tag = blob[offset:offset+4]
+    if tag not in (b'HGL2', b'HGL3', b'HGL4'):
+        return b''
+    count, gate_count = struct.unpack_from('<II', blob, offset + 4)
+    start = offset + 12
+    end = start + 16 * gate_count
+    if (tag == b'HGL2' and not gate_count) or end + 12 * count > len(blob):
+        raise ValueError('Truncated gameplay section')
+    return blob[start:end]
+
+
+def entry_event_records(rows, fsms, table):
+    slots = {fsm['component_id']: slot for slot, (_, _, fsm, _) in enumerate(fsms)
+             if 'component_id' in fsm}
+    return b''.join(struct.pack('<III', row['owner'], slots[target], table.s(event))
+                    for row in sorted(rows, key=lambda row: row['owner'])
+                    for target, event in row.get('entry_events', ()) if target in slots)
+
+
+def gameplay_section(rows, gate_records=b'', entry_events=b'', fsms=()):
+    records = {row['owner']: row['gameplay'] for row in rows if 'gameplay' in row}
+    lifecycle = lifecycle_section(records)
+    slots = {fsm['component_id']: slot for slot, (_, _, fsm, _) in enumerate(fsms)
+             if 'component_id' in fsm}
+    kills = sorted((event, row['owner'], register, slots.get(target, 0xfffffffe) if target else 0xffffffff)
+                   for row in rows for register, target, event in row.get('kill_events', ()))
+    if kills:
+        payload = bytearray(struct.pack('<I', len(kills)))
+        for event, owner, register, slot in kills:
+            name = event.encode('utf-8') + b'\0'
+            payload += struct.pack('<IIII', owner, register, slot, len(name)) + name
+        return (struct.pack('<4sII', b'HGL4', len(records), len(gate_records) // 16) + gate_records +
+                struct.pack('<I', len(entry_events) // 12) + entry_events + payload + lifecycle[8:])
+    if entry_events:
+        return (struct.pack('<4sII', b'HGL3', len(records), len(gate_records) // 16) + gate_records +
+                struct.pack('<I', len(entry_events) // 12) + entry_events + lifecycle[8:])
+    if not gate_records:
+        return lifecycle
+    return (struct.pack('<4sII', b'HGL2', len(records), len(gate_records) // 16) +
+            gate_records + lifecycle[8:])
+
+
+def lifecycle_section(records):
+    if not records:
+        return b''
+    return b'HGL1' + struct.pack('<I', len(records)) + b''.join(
+        struct.pack('<IIHH', owner, animator, flags, len(targets)) + struct.pack(f'<{len(targets)}I', *targets) +
+        struct.pack(f'<{len(speeds)}f', *speeds)
+        for owner, (flags, animator, targets, *speeds) in sorted(records.items()))
 
 
 # 'HRG1', u32 k, then k records of u32 owner, f32 Rigidbody2D gravityScale, u8 bodyType (0 dynamic, 1 kinematic,
@@ -90,7 +334,11 @@ def section(level, owners):
 FALL = struct.Struct('<IfBBxxff')
 
 
-def fall_records(level, owners):
+def rubble_owners(rows):
+    return {row['owner'] for row in rows if row.get('rubble')}
+
+
+def fall_records(level, owners, rubble=()):
     import export_enemy_particles as eep
     env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
@@ -114,15 +362,15 @@ def fall_records(level, owners):
                     bounce = t
         if body is None:
             continue
-        flags = (1 if bounce else 0) | (2 if bounce and bounce.get('sendFSMEvent') else 0)
+        flags = (1 if bounce else 0) | (2 if bounce and bounce.get('sendFSMEvent') else 0) | (4 if owner in rubble else 0)
         out.append((owner, float(body.get('m_GravityScale', 1.0)), int(body.get('m_BodyType', 0)), flags,
                     float(bounce.get('bounceFactor', 0.0)) if bounce else 0.0,
                     float(bounce.get('speedThreshold', 1.0)) if bounce else 1.0))
     return out
 
 
-def fall_section(level, owners):
-    recs = fall_records(level, owners)
+def fall_section(level, owners, rubble=()):
+    recs = fall_records(level, owners, rubble)
     if not recs:
         return b''
     return b'HRG1' + struct.pack('<I', len(recs)) + b''.join(FALL.pack(*r) for r in recs)
@@ -195,7 +443,133 @@ def _streamed(words):
     return frames
 
 
-def anim_records(level, owners):
+def dream_audio_section(level, rows):
+    owners = [row['owner'] for row in rows if row.get('dream_platform')]
+    if not owners:
+        return b''
+    import export_enemy_particles as eep
+    env, _ = eep.room_level(level)
+    scene = next(asset for asset in env.files.values() if asset.name == level)
+    records = []
+    for owner in owners:
+        audio, platform = None, None
+        for component in eep.tree(scene.objects[owner])['m_Component']:
+            obj = scene.objects.get(component['component']['m_PathID'])
+            if obj and obj.type.name == 'AudioSource' and audio is None:
+                audio = eep.tree(obj)
+            elif obj and obj.type.name == 'MonoBehaviour':
+                fields = eep.fields(obj, 'showOnEnable') or {}
+                if 'showOnEnable' in fields and 'activateSound' in fields and 'deactivateSound' in fields:
+                    platform = fields
+        if not audio or not audio.get('m_Enabled') or not platform:
+            continue
+        for show, field in enumerate(('deactivateSound', 'activateSound')):
+            ref = platform.get(field) or {}
+            if not ref.get('m_PathID'):
+                continue
+            file_id = ref.get('m_FileID', 0)
+            asset = scene.externals[file_id - 1].path.split('/')[-1] if file_id else level
+            positional = any(key['value'] for key in audio['panLevelCustomCurve']['m_Curve'])
+            records.append(struct.pack('<III32sf', owner, show | (int(positional) << 1), ref['m_PathID'],
+                                       asset.encode('ascii'), audio['m_Volume']))
+    return b'HDQ1' + struct.pack('<I', len(records)) + b''.join(records) if records else b''
+
+
+def streamed_sprite_frames(clip):
+    binding = clip['m_ClipBindingConstant']
+    index = 0
+    for curve in binding['genericBindings']:
+        if (curve['typeID'], curve['customType'], curve['path'], curve['isPPtrCurve']) == (212, 23, 0, 1):
+            break
+        index += {1: 3, 2: 4, 3: 3, 4: 3}.get(curve['attribute'], 1) if curve['typeID'] == 4 else 1
+    else:
+        return []
+    data = clip['m_MuscleClip']['m_Clip']['data']
+    fps = clip['m_SampleRate']
+    pointers = binding['pptrCurveMapping']
+    keys = {}
+    for time, curves in _streamed(data['m_StreamedClip']['data']):
+        for curve_index, _, _, _, value in curves:
+            if curve_index != index or not math.isfinite(time):
+                continue
+            sample = 0 if time < -1e30 else time * fps
+            frame = round(sample)
+            if abs(sample - frame) > 1e-4 or not 0 <= frame < 64 or not 0 <= value < len(pointers) or value != int(value):
+                raise ValueError('Unsupported streamed SpriteRenderer key')
+            keys[frame] = pointers[int(value)]
+    if 0 not in keys:
+        raise ValueError('Missing initial streamed SpriteRenderer key')
+    frames = []
+    for frame in range(max(keys) + 1):
+        frames.append(keys[frame] if frame in keys else frames[-1])
+    return frames
+
+
+def dream_sprite_artwork(mapping, read):
+    from PIL import Image
+    links = {}
+    for components in mapping.get('owner_components', {}).values():
+        for key in components.get('DreamPlatform', ()):
+            component = read(key)
+            if not component.get('m_Enabled', 1):
+                continue
+            level = key.rsplit('-', 1)[0]
+            pointer = component['m_Structure']['animator']
+            if pointer['m_FileID'] or not pointer['m_PathID']:
+                continue
+            animator = read(f"{level}-{pointer['m_PathID']}.json")
+            links.setdefault(level, set()).add(animator['m_GameObject']['m_PathID'])
+    inventory = {row['go']: row for row in mapping['inventory']}
+    decoded, profiles = {}, {}
+
+    def collect(owner, state, clip, resolve):
+        if state not in ('Hidden', 'Show', 'Hide'):
+            return
+        pointers = streamed_sprite_frames(clip)
+        if not pointers:
+            raise ValueError(f'Missing DreamPlatform sprite curve: {owner} {state}')
+        row = inventory[f'{level}-{owner}.json']
+        frames = []
+        for pointer in pointers:
+            if not pointer['m_PathID']:
+                key = '@null-sprite'
+                if key not in decoded:
+                    decoded[key] = (Image.new('RGBA', (1, 1)), (0., 0., 1., 1.), 1.)
+            else:
+                obj = resolve(pointer)
+                if obj is None or obj.type.name != 'Sprite':
+                    raise ValueError(f'Missing DreamPlatform Sprite: {owner} {state} {pointer}')
+                key = f'{obj.assets_file.name}-{obj.path_id}.json'
+                if key not in decoded:
+                    sprite = obj.read()
+                    image = sprite.image.convert('RGBA')
+                    rect, pivot = sprite.m_Rect, sprite.m_Pivot
+                    offset, ppu = sprite.m_RD.textureRectOffset, sprite.m_PixelsToUnits
+                    left = (offset.x - pivot.x * rect.width) / ppu
+                    bottom = (offset.y - pivot.y * rect.height) / ppu
+                    decoded[key] = (image, (left, bottom, left + image.width / ppu, bottom + image.height / ppu), ppu)
+            frames.append(key)
+        if not row.get('sprite') and state != 'Hidden':
+            row['sprite'] = next(key for key in frames if key != '@null-sprite')
+        row['_include_inactive'] = True
+        profiles.setdefault(owner, []).append(dict(name=state, fps=clip['m_SampleRate'], wrap=2,
+                                                   loop_start=0, frames=frames))
+
+    entries = []
+    for level, owners in links.items():
+        profiles.clear()
+        anim_records(level, sorted(owners), owners, sprite_clip=collect)
+        for owner in sorted(owners):
+            clips = profiles[owner]
+            if {clip['name'] for clip in clips} != {'Hidden', 'Show', 'Hide'}:
+                raise ValueError(f'Incomplete DreamPlatform sprite states: {owner}')
+            entries.append(dict(owner=owner, authored=inventory[f'{level}-{owner}.json']['sprite'],
+                                default=next(i for i, clip in enumerate(clips) if clip['name'] == 'Hidden'),
+                                play=1, clips=clips))
+    return entries, decoded
+
+
+def anim_records(level, owners, dream_animators=(), *, sprite_clip=None):
     import zlib
     import export_enemy_particles as eep
     env, src = eep.room_level(level)
@@ -249,6 +623,17 @@ def anim_records(level, owners):
         if not animator:
             continue
         h, ctrl = host(f, animator['m_Controller'])
+        overrides = {}
+        dream = owner in dream_animators
+        if dream and ctrl and ctrl.type.name == 'AnimatorOverrideController':
+            override_host = h
+            data = eep.tree(ctrl)
+            h, ctrl = host(override_host, data['m_Controller'])
+            for entry in data.get('m_Clips', ()):
+                original_host, original = host(override_host, entry['m_OriginalClip'])
+                replacement_host, replacement = host(override_host, entry['m_OverrideClip'])
+                if original and replacement:
+                    overrides[original_host.name, original.path_id] = (replacement_host, replacement)
         if not ctrl or ctrl.type.name != 'AnimatorController':
             continue
         ct = eep.tree(ctrl)
@@ -261,10 +646,15 @@ def anim_records(level, owners):
                 continue
             clip = eep.tree(co)
             name = clip.get('m_Name', '')
-            match = [s for s in states if name.endswith(s)]
+            match = [s for s in states if (name.casefold().endswith(s.casefold()) if dream else name.endswith(s))]
             state = max(match, key=len) if match else (name if len(clips) == 1 else None)
             if not state:
                 continue
+            if dream:
+                ch, co = overrides.get((ch.name, co.path_id), (ch, co))
+                clip = eep.tree(co)
+                if sprite_clip is not None:
+                    sprite_clip(owner, state, clip, lambda ref: host(ch, ref)[1])
             mc = clip['m_MuscleClip']; data = mc['m_Clip']['data']
             if data['m_DenseClip']['m_CurveCount'] or data['m_ConstantClip']['data']:
                 continue  # only streamed clips are read
@@ -278,7 +668,7 @@ def anim_records(level, owners):
                         kids = descendants(owner)
                     target = kids.get(bnd['path'], 0)
                 if bnd['typeID'] == 4 and bnd['attribute'] == 1:
-                    targets += [(target, 0), (target, 1), (target, 2)]
+                    targets += [(target, 4 if dream else 0), (target, 5 if dream else 1), (target, 2)]
                 elif bnd['typeID'] == 1:
                     targets.append((target, 3))
                 else:
@@ -297,8 +687,8 @@ def anim_records(level, owners):
     return out
 
 
-def anim_section(level, owners):
-    recs = anim_records(level, owners)
+def anim_section(level, owners, dream_animators=()):
+    recs = anim_records(level, owners, dream_animators)
     if not recs:
         return b''
     data = bytearray(b'HRA1' + struct.pack('<I', len(recs)))

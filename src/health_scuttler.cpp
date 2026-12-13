@@ -59,9 +59,22 @@ void HealthScuttlers::fixedUpdate(float dt,const World& world){
         }
         b.velocity.y-=9.81f*.6f*dt;
         const auto contacts=moveBox(b.position,b.velocity,body(b.scale),dt,world);
-        if(contacts.ground&&b.phase==ScuttlerPhase::InAir){
-            b.phase=ScuttlerPhase::Landing;b.timer=.25f;
-            b.draw.player.play(bank_->find("Scuttler Land"),0,true);
+        if(b.phase==ScuttlerPhase::InAir){
+            const unsigned sides=unsigned(contacts.ground)|(unsigned(contacts.roof)<<1)|
+                (unsigned(contacts.left)<<2)|(unsigned(contacts.right)<<3);
+            const unsigned entered=sides&~b.airContacts;
+            b.airContacts=sides;
+            if(entered&1u){
+                const Rect bounds=b.bounds();
+                auto terrain=world;terrain.queriesHitTriggers=false;
+                float distance=0;
+                for(const float x:{bounds.right,(bounds.left+bounds.right)*.5f,bounds.left}){
+                    if(!rayTerrain({x,bounds.bottom},{0,-1},.08f,terrain,distance,TerrainShape::terrainQueryExcluded))continue;
+                    b.phase=ScuttlerPhase::Landing;b.timer=.25f;
+                    b.draw.player.play(bank_->find("Scuttler Land"),0,true);
+                    break;
+                }
+            }
         }
         b.draw.position=b.position;
     }

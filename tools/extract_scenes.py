@@ -17,7 +17,7 @@ from extract_crawler import Export
 from extract_terrain import extract as terrain
 from door_transitions import prompt_binding, prompt_marker
 from extract_room_visuals import extract as visuals
-from extract_room_visuals import has_breakable_export, supplement_breakables
+from extract_room_visuals import has_breakable_export, missing_debris_sprites, supplement_breakables, supplement_debris_sprites
 from extract_scene_camera import extract as scene_camera
 from extract_scene_borders import extract_prefab as scene_borders
 from extract_scene_borders import valid_export as valid_scene_borders
@@ -243,6 +243,7 @@ def already_exported(base):
                 and valid_visual_header(mapping, base.name)
                 and has_breakable_export(mapping)
                 and source_assets_present(mapping, base/'visuals')
+                and next(missing_debris_sprites(mapping, base/'visuals'), None) is None
                 and 'tilemap' in mapping
                 and mapping.get('tilemap_checked') is True
                 and valid_scene_manager(settings)
@@ -301,6 +302,7 @@ def extract(client, scene, index, output_root=None):
         mapping = read_json_object(path)
         if not has_breakable_export(mapping):
             raise ValueError(f'Breakable export produced an incomplete bank for {scene}')
+    supplement_debris_sprites(client, base/'visuals', mapping)
     if scene_uses_borders(settings) and not valid_scene_borders(base, scene):
         scene_borders(client, base, index)
     if 'tilemap' not in mapping:

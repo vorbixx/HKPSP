@@ -480,14 +480,22 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         local_root = Path(__file__).resolve().parents[2] / '_private/converted/hero/romfs'
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from room_fsm_scenes import ROOM_FSM_SCENES
+        for leaf in ('scene-shrooms.bin', 'room-shrooms.bin'):
+            path = local_root / 'scenes' / scene / leaf
+            if path.is_file():
+                add(f'scenes/{scene}/{leaf}', path)
+        if scene not in ROOM_FSM_SCENES:
+            for leaf in ('room-objects.bin', 'room-fsm-anims.bin'):
+                path = local_root / 'scenes' / scene / leaf
+                if path.is_file():
+                    add(f'scenes/{scene}/{leaf}', path)
         if scene in ROOM_FSM_SCENES:
             for leaf in ('room-fsms.bin', 'room-objects.bin', 'room-spawns.bin', 'room-fsm-anims.bin', 'room-health.bin'):
                 path = local_root / 'scenes' / scene / leaf
                 if path.is_file():
                     add(f'scenes/{scene}/{leaf}', path)
-            # Enemy particle texture bank beside the tables (tools/psp/export_enemy_particles.py write_bank).
-            for path in sorted((local_root / 'scenes' / scene).glob('enemy-particles*')):
-                add(f'scenes/{scene}/{path.name}', path)
+        for path in sorted((local_root / 'scenes' / scene).glob('enemy-particles*')):
+            add(f'scenes/{scene}/{path.name}', path)
         if scene in ('Crossroads_33', 'Fungus1_06', 'Fungus2_18', 'Abyss_04', 'Fungus2_25'):
             cornifer_package = assets / 'Crossroads_33'
             cornifer = cornifer_package / 'cornifer-visual.bin'

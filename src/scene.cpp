@@ -514,6 +514,37 @@ bool SceneBank::load(const char* path) {
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
+    auto& objects=next.roomObjects;
+    if(objects.size()>=8&&!std::memcmp(objects.data(),"HRO2",4)){
+        std::uint32_t count=0;
+        std::memcpy(&count,objects.data()+4,4);
+        if(count>(objects.size()-8)/76)return false;
+        const auto offset=8+76*std::size_t(count);
+        if(objects.size()-offset>=4&&(!std::memcmp(objects.data()+offset,"HGL2",4)||
+                                     !std::memcmp(objects.data()+offset,"HGL3",4)||
+                                     !std::memcmp(objects.data()+offset,"HGL4",4))){
+            if(objects.size()-offset<12)return false;
+            std::uint32_t gateCount=0;
+            std::memcpy(&gateCount,objects.data()+offset+8,4);
+            if((!gateCount&&objects[offset+3]=='2')||gateCount>next.rules.gates.size()||
+               gateCount>(objects.size()-offset-12)/16)return false;
+            for(unsigned index=0;index<gateCount;++index){
+                const auto* record=objects.data()+offset+12+16*index;
+                std::uint32_t gateIndex=0,flags=0;
+                Vec2 position{};
+                std::memcpy(&gateIndex,record,4);
+                std::memcpy(&flags,record+4,4);
+                std::memcpy(&position,record+8,8);
+                if(gateIndex>=next.rules.gates.size()||
+                   (flags!=RoomGate::KeepHazardMarker&&(flags&~RoomGate::HazardFaceRight)!=RoomGate::HasHazardMarker)||
+                   !std::isfinite(position.x)||!std::isfinite(position.y))return false;
+                auto& gate=next.rules.gates[gateIndex];
+                if(gate.hazardFlags)return false;
+                gate.hazardFlags=flags;
+                gate.hazardMarker=position;
+            }
+        }
+    }
     *this=std::move(next);return true;
 }
 bool SceneBank::enter(const char* name,const Vec2* checkpoint) {

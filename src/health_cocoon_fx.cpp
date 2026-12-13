@@ -63,6 +63,7 @@ bool HealthCocoonFx::bind(const AnimationBank& bank,const char* spatterClip,
     bank_=&bank;spatterClip_=spatter;globClip_=glob;capClip_=cap;
     spatterImpactClip_=bank.find("Spatter Blue Impact");
     globLandClip_=bank.find("Glob Land");globWobbleClip_=bank.find("Glob Wobble");
+    globBreakClip_=bank.find("Glob Break");
     seed_=seed?seed:1;reset();return true;
 }
 
@@ -218,6 +219,11 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
         }
         if(i>=50&&i<particleCapacity&&p.landed) {
             p.phaseElapsed+=seconds;
+            if(globBreakClip_&&p.draw.player.clip==globBreakClip_){
+                p.draw.player.advance(seconds);
+                if(p.draw.player.complete){p.active=false;p.draw.visible=false;--activeCount_;}
+                continue;
+            }
             if(p.draw.player.clip==globLandClip_&&globWobbleClip_&&
                p.phaseElapsed>=static_cast<float>(globLandClip_->count)/globLandClip_->fps) {
                 p.draw.player.play(globWobbleClip_,0,true);p.phaseElapsed=0;
@@ -260,7 +266,15 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
             } else if(i<particleCapacity&&hit.normal.y>.55f) {
                 p.velocity={0,0};
                 p.landed=true;p.phaseElapsed=0;
-                if(globLandClip_)p.draw.player.play(globLandClip_,0,true);
+                const float halfWidth=.40502933f*p.scaleModifier;
+                const float rayY=p.position.y+.3473301f*p.scaleModifier;
+                const float rayLength=.3473301f*p.scaleModifier+.25f;
+                const float centerX=p.position.x+.00815737f*p.scaleModifier;
+                float distance=0;
+                const bool supported=rayTerrain({centerX-halfWidth+.1f,rayY},{0,-1},rayLength,world,distance,TerrainShape::terrainQueryExcluded)&&
+                    rayTerrain({centerX+halfWidth-.1f,rayY},{0,-1},rayLength,world,distance,TerrainShape::terrainQueryExcluded);
+                if(!supported&&globBreakClip_)p.draw.player.play(globBreakClip_,0,true);
+                else if(globLandClip_)p.draw.player.play(globLandClip_,0,true);
                 else if(globWobbleClip_)p.draw.player.play(globWobbleClip_,0,true);
             } else if(cap) {
                 // ObjectBounce reflects the whole velocity and scales its speed,

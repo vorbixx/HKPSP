@@ -45,6 +45,14 @@ def trim_transparent(bitmap, bounds):
     return bitmap.crop((x0, y0, x1, y1)), (left+x0*dx, top-y1*dy, left+x1*dx, top-y0*dy)
 
 
+def slash_clip_name(fsm):
+    chooser = next(value['value'] for value in fsm['variables']['boolVariables'] if value['name'] == 'Chooser')
+    choose = next(state for state in fsm['states'] if state['name'] == 'Choose Anim')
+    target = next(link['toState'] for link in choose['transitions'] if link['fsmEvent']['name'] == ('TRUE' if chooser else 'FALSE'))
+    animation = next(state for state in fsm['states'] if state['name'] == target)
+    return next(param['value'].strip() for param in animation['actionData']['fsmStringParams'] if not param['useVariable'])
+
+
 def prefilter_flash(bitmap, bounds):
     # approximation: integrate the source flash before 5-8x minification on the
     # 400x240 display. Native high-resolution capture includes this integration;
@@ -624,11 +632,7 @@ def observe(source=SOURCE):
     # The FSM tests its persisted Chooser before RandomBool. A fresh instance
     # starts false (Anim 2); the animator's defaultClipId=3 is overridden.
     fsm=read('resources.assets-23653.json')['m_Structure']['fsm']
-    chooser=next(v['value'] for v in fsm['variables']['boolVariables'] if v['name']=='Chooser')
-    choose=next(s for s in fsm['states'] if s['name']=='Choose Anim')
-    state=next(t['toState'] for t in choose['transitions'] if t['fsmEvent']['name']==('TRUE' if chooser else 'FALSE'))
-    animation=next(s for s in fsm['states'] if s['name']==state)
-    clip_name=next(p['value'].strip() for p in animation['actionData']['fsmStringParams'] if not p['useVariable'])
+    clip_name=slash_clip_name(fsm)
     strike_clip=next(i for i,c in enumerate(library['clips']) if c['name']==clip_name)
     for clip_id,scale,renderer in [(strike_clip,(strike_scale['m_X'],strike_scale['m_Y']),'resources.assets-12084.json'),
                                    (0,(1.5,1.5),'resources.assets-12081.json')]:

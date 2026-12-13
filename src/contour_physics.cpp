@@ -76,7 +76,8 @@ void addContact(Contacts& c,const TerrainShape& s,Vec2 n,float impulse)
         if (c.surfaces[i].id==s.id && dot(c.surfaces[i].normal,n)>0.999f)
         { c.surfaces[i].normalImpulse+=impulse; return; }
     if (c.count==c.surfaces.size()) { c.limited=true; return; }
-    c.surfaces[c.count++]={s.id,n,impulse};
+    c.surfaces[c.count++]={s.id,n,impulse,0,0,false,
+        s.flags&(TerrainShape::steepSlope|TerrainShape::slopeLeft|TerrainShape::slopeRight)};
 }
 }
 #ifndef HK3DS_RAY_EXHAUSTIVE

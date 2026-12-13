@@ -5,6 +5,7 @@
 // room without such emitters spends nothing. Simulation follows Unity's ParticleSystem modules the exporter keeps:
 // start lifetime / speed / size / rotation / colour, gravity, velocity / force over lifetime, clamp velocity, rotation
 // over lifetime and by speed, colour and size over lifetime (16 samples).
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,10 @@ public:
         std::array<float, samples> size{};
         // Run state: playing (isPlaying), emitting (emission.enabled), time into the duration, emission remainder.
         bool playing = false, emitting = true, prewarm = false, starting = false;
+        std::uint8_t trigger = 0;
+        bool hitThisFrame = false;
+        float hitRotation = 0;
+        unsigned liveCount = 0;
         float time = 0, carry = 0, rate = 0;
         float x = 0, y = 0;  // the owner's world position this frame (set by the game)
         std::array<float, 6> cone{1, 0, 0, 1, 0, 0};
@@ -51,6 +56,7 @@ public:
             std::uint16_t tex, flags; std::memcpy(&e.owner, r, 4); std::memcpy(&tex, r + 4, 2); std::memcpy(&flags, r + 6, 2);
             e.texture = tex; e.flags = flags; e.shape = r[8]; e.bursts = r[9];
             e.prewarm = (flags & Looping) && r[10];
+            e.trigger = r[11] <= 4 ? r[11] : 0;
             std::memcpy(&e.duration, r + 12, 4); std::memcpy(&e.need, r + 16, 4);
             std::memcpy(e.f.data(), r + head, 4 * floats);
             std::memcpy(e.color.data(), r + head + 4 * floats, 4 * 4 * samples);
@@ -69,11 +75,38 @@ public:
         for (auto& p : particles_) p.alive = 0;
         free_ = 0; live_ = 0; subs_.clear();
         for (auto& e : emitters_) {
-            e.playing = (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0;
+            e.playing = !e.trigger && (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0;
+            e.hitThisFrame = false;
+            e.liveCount = 0;
             e.starting = e.prewarm; e.time = e.carry = 0; e.rate = e.f[1];
         }
     }
-    Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (e.owner == owner) return &e; return nullptr; }
+    Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (!e.trigger && e.owner == owner) return &e; return nullptr; }
+    bool suppressKillFreeze(std::uint32_t owner) const {
+        for (const auto& emitter : emitters_) if (emitter.owner == owner && emitter.trigger == 2) return true;
+        return false;
+    }
+    bool playDeath(std::uint32_t owner, float x, float y) {
+        for (auto& e : emitters_) {
+            if (!e.trigger || e.trigger >= 3 || e.owner != owner || e.playing) continue;
+            e.x = x; e.y = y; e.time = e.carry = 0;
+            e.playing = true;
+            return e.trigger == 1;
+        }
+        return false;
+    }
+    void playHit(std::uint32_t owner, float x, float y, float direction) {
+        if (!std::isfinite(direction)) return;
+        for (auto& emitter : emitters_) {
+            if (emitter.trigger < 3 || emitter.owner != owner || emitter.hitThisFrame) continue;
+            constexpr float rotations[][4] = {{-45, 45, -225, 225}, {-22.5f, 70, 160, -110}};
+            const float wrapped = std::fmod(direction, 360.f);
+            const unsigned cardinal = unsigned((wrapped + 405.f) / 90.f) % 4;
+            emitter.hitRotation = rotations[emitter.trigger - 3][cardinal];
+            emitter.x = x; emitter.y = y; emitter.time = emitter.carry = 0;
+            emitter.playing = emitter.hitThisFrame = true;
+        }
+    }
     // ParticleSystem.Play (PlayParticleEmitter with emit 0) restarts the duration; Emit(n) spawns n at once.
     void play(std::uint32_t owner, int emit = 0) {
         Emitter* e = find(owner); if (!e) return;
@@ -103,6 +136,7 @@ public:
     void update(float dt) {
         if (dt <= 0) return;
         for (auto& e : emitters_) {
+            e.hitThisFrame = false;
             if (!e.playing) continue;
             if (e.starting) prewarm(e);
             emitStep(e, dt);
@@ -124,9 +158,16 @@ private:
         for (auto& p : particles_) if (p.alive == 2) p.alive = 1;
     }
     void emitStep(Emitter& e, float dt, unsigned cohort = 1) {
+        if (e.trigger) dt = std::min(dt, std::max(0.f, e.duration - e.time));
         if (e.emitting) {
-            e.carry += e.rate * dt;
-            while (e.carry >= 1) { e.carry -= 1; spawn(e, nullptr, cohort); }
+            if (e.trigger) {
+                const int before = int(e.rate * e.time);
+                const int after = int(e.rate * std::min(e.duration, e.time + dt));
+                for (int birth = before; birth < after; ++birth) spawn(e, nullptr, cohort);
+            } else {
+                e.carry += e.rate * dt;
+                while (e.carry >= 1) { e.carry -= 1; spawn(e, nullptr, cohort); }
+            }
             // Bursts: (time, count) pairs at f[42..45].
             for (unsigned b = 0; b < e.bursts && b < 2; ++b) {
                 const float at = e.f[42 + 2 * b];
@@ -157,8 +198,8 @@ private:
             ++seen;
             if (p.alive != cohort) continue;
             p.age += dt;
-            if (p.age >= p.life) { p.alive = 0; --live_; continue; }
-            const Emitter& e = emitters_[p.emitter];
+            Emitter& e = emitters_[p.emitter];
+            if (p.age >= p.life) { p.alive = 0; --live_; --e.liveCount; continue; }
             const float* f = e.f.data();
             p.vy += gravity * mid(f[10], f[11]) * dt;
             float ax = 0, ay = 0, vx = 0, vy = 0;
@@ -175,7 +216,7 @@ private:
             if ((e.flags & Kill) && terrain && (mx != 0 || my != 0)) {
                 const float len = std::sqrt(mx * mx + my * my); float hit = 0;
                 if (terrain(terrainCtx, p.x, p.y, mx / len, my / len, len, hit) && hit <= len) {
-                    p.alive = 0; --live_;
+                    p.alive = 0; --live_; --e.liveCount;
                     const unsigned sub = unsigned(e.f[50]);
                     if ((e.flags & Sub) && sub < emitters_.size()) {
                         const Emitter& se = emitters_[sub];
@@ -250,11 +291,15 @@ private:
             // includes its local offset) already has: adding it again moved child emitters by their offset twice
             // (Crossroads_10 Dust 2 under Slope fell 2.8 units low).
             float ox = 0, oy = 0, dir = 0, dx = 0, dy = 0;
-            const bool cone = !shot && e.shape == 4;
+            const bool cone = !shot && e.shape == 4 && e.trigger < 3;
             if (shot && (e.flags & Arc)) {
                 // Circle shape with an arc (SpawnBlood): from the centre outwards, at an angle in [angle, angle + arc].
                 dir = (shot->angle + pick(0.f, shot->arc)) * .017453293f;
                 const float r = f[20] * std::sqrt(unit()); ox = r * std::cos(dir); oy = r * std::sin(dir);
+            } else if (e.trigger >= 3) {
+                dir = (e.hitRotation + pick(0.f, f[21])) * .017453293f;
+                const float radius = f[20] * std::sqrt(unit());
+                ox = radius * std::cos(dir); oy = radius * std::sin(dir);
             } else if (cone) {
                 const float azimuth = pick(0.f, 6.2831853f), radius = std::sqrt(unit());
                 const float u = std::cos(azimuth), v = std::sin(azimuth);
@@ -266,8 +311,8 @@ private:
                 dy = planarY * std::sin(spread) + e.cone[5] * std::cos(spread);
             } else {
                 if (e.shape == 5) { ox = pick(-f[22], f[22]); oy = pick(-f[23], f[23]); }
-                else { const float a = pick(0.f, 6.2831853f), r = f[20] * std::sqrt(unit()); ox = r * std::cos(a); oy = r * std::sin(a); }
-                dir = pick(0.f, 6.2831853f);
+                else { const float a = pick(0.f, 6.2831853f), r = f[20] * std::sqrt(unit()); ox = r * std::cos(a); oy = r * std::sin(a); dir = a; }
+                if (!e.trigger) dir = pick(0.f, 6.2831853f);
             }
             const float speed = shot ? pick(shot->lo, shot->hi) : pick(f[4], f[5]);
             p.x = (shot ? shot->x : e.x) + ox; p.y = (shot ? shot->y : e.y) + oy;
@@ -281,7 +326,7 @@ private:
             p.row = 0;
             if (e.flags & Sheet) { const float rows = f[48] > 1 ? f[48] : 1.f; p.row = std::uint8_t(std::fmin(rows - 1, std::floor(unit() * rows))); }
             if (f[51] > 0) p.size *= f[51];
-            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = cohort; ++live_;
+            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = cohort; ++live_; ++e.liveCount;
             return;
         }
     }

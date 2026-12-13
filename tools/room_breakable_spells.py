@@ -1,7 +1,83 @@
-"""Instantiate exported static spell-hit sprites in the active room bank."""
+"""Compile linked breakable effect sprites into the active room bank."""
 import math
 
 from convert_room_visuals import decode, sprite_tint
+from room_tk2d_artwork import decode as decode_tk2d
+
+
+def pole_clip(reference, objects, read, ref, image, texture):
+    root = reference['root']
+    slash = reference['field'] == 'slashEffectPrefab'
+    parts = objects.get(root, {}).get('components', {})
+    kinds = ('Transform', 'tk2dSprite', 'tk2dSpriteAnimator',
+             'PlayMakerFSM' if slash else 'RecycleAfter2dtkAnimation')
+    if not all(len(parts.get(kind, ())) == 1 for kind in kinds):
+        return None
+    transform_key, sprite_key, animator_key, recycle_key = (parts[kind][0] for kind in kinds)
+    transform, sprite, animator, recycle = map(read, (transform_key, sprite_key, animator_key, recycle_key))
+    if not all(data.get('m_Enabled', True) for data in (sprite, animator, recycle)):
+        return None
+    sprite, anim, lifecycle = (data['m_Structure'] for data in (sprite, animator, recycle))
+    if anim['isRealtime'] or anim['spriteOverride']['m_PathID']:
+        return None
+    if not slash and (ref(recycle_key, lifecycle['spriteAnimator']) != animator_key or lifecycle['randomiseRotation'] or
+                      not anim['playAutomatically'] or sprite['renderLayer'] != 0 or
+                      any(transform['m_LocalRotation']['m_' + axis] for axis in 'XYZ')):
+        return None
+    library_key = ref(animator_key, anim['library'])
+    clips = read(library_key)['m_Structure']['clips']
+    if not 0 <= anim['defaultClipId'] < len(clips):
+        return None
+    clip = clips[anim['defaultClipId']]
+    low, high = 0., 0.
+    if slash:
+        from convert_decor_effects import slash_clip_name
+        name = slash_clip_name(lifecycle['fsm'])
+        clip = next((candidate for candidate in clips if candidate['name'] == name), None)
+        if clip is None:
+            return None
+        owner = read(reference['component'])['m_Structure']
+        low, high = sorted(math.radians(owner[field]) for field in ('slashAngleMin', 'slashAngleMax'))
+    frames, fps = clip['frames'], clip['fps']
+    if clip['wrapMode'] != 2 or not (1 <= len(frames) <= 64 and 0 < fps <= 240 and len(frames)/fps <= 60):
+        return None
+    scale = [transform['m_LocalScale']['m_' + axis.upper()] * sprite['_scale'][axis] for axis in 'xy']
+    if slash:
+        scale[0] = sprite['_scale']['x']
+    rgba = [sprite['_color'][channel] for channel in 'rgba']
+    if not all(math.isfinite(value) for value in (*scale, *rgba)) or min(scale) <= 0:
+        return None
+    decoded, atlases = [], {}
+    for frame in frames:
+        if frame.get('triggerEvent'):
+            return None
+        collection_key = ref(library_key, frame['spriteCollection'])
+        if collection_key not in atlases:
+            collection = read(collection_key)['m_Structure']
+            if len(collection['textures']) != 1:
+                return None
+            atlases[collection_key] = collection, texture(ref(collection_key, collection['textures'][0]))
+        collection, atlas = atlases[collection_key]
+        definitions = collection['spriteDefinitions']
+        if not 0 <= frame['spriteId'] < len(definitions):
+            return None
+        bitmap, bounds = decode_tk2d(atlas, {'_tk2d_definition': definitions[frame['spriteId']]})
+        decoded.append((bitmap, tuple(value * scale[index % 2] for index, value in enumerate(bounds))))
+    first = None
+    for index, (bitmap, bounds) in enumerate(decoded):
+        tile = image(('pole-clip', root, index), bitmap, bounds)
+        if index == 0:
+            first = tile
+        elif tile != first + index:
+            raise ValueError('Noncontiguous pole clip: ' + root)
+    values = [0.] * 60
+    values[7:9], values[11:13] = [len(frames)/fps] * 2, [1., 1.]
+    values[46:50], values[50] = rgba, fps
+    values[9:11] = [low, high]
+    return dict(source=root, owner=root, sprite=first, tiles=len(frames), count=1,
+                rate=0, values=values, cone=[0.] * 11, bases=[0.] * 12,
+                axes=[0.] * 18, shape_origins=[0.] * 9, shape=16 if slash else 15, visual=True,
+                sorting=[0, sprite['renderLayer']])
 
 
 def spell_emitter(reference, objects, read, ref, image, texture, ambient):

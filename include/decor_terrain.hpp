@@ -60,12 +60,12 @@ template<class F> inline void fixtures(const World& world,Rect area,F visit,cons
     const auto shape=[&](std::size_t i){
         const auto& s=world.shapes[i];
         if(!s.enabled||(s.flags&1)||s.count<2||!overlaps(area,s.bounds))return;
-        visit(world.vertices+s.first,s.count,s.kind==0);
+        visit(world.vertices+s.first,s.count,s.kind==0,s.flags);
     };
     const auto solid=[&](std::size_t i){
         const auto r=world.solids[i].bounds;if(!overlaps(area,r))return;
         const Vec2 v[]={{r.left,r.bottom},{r.right,r.bottom},{r.right,r.top},{r.left,r.top}};
-        visit(v,4,true);
+        visit(v,4,true,0u);
     };
     if(query&&query->covers(area)){
         observeSimulationWork(SimulationWork::DecorTerrainTests,query->count);
@@ -91,7 +91,7 @@ inline Vec2 separate(Vec2 p,float radius,const World& world,const FixtureQuery* 
     // Births can intersect the terrain; size-over-life can also grow a circle.
     for(unsigned pass=0;pass<4;++pass){
         bool moved=false;
-        fixtures(world,area(p,p,radius),[&](const Vec2* v,unsigned count,bool filled){
+        fixtures(world,area(p,p,radius),[&](const Vec2* v,unsigned count,bool filled,unsigned){
             bool inside=false;float best=1e30f;Vec2 nearest{},outward{};
             const unsigned edges=filled?count:count-1;
             const auto consider=[&](Vec2 a,Vec2 b){
@@ -120,15 +120,15 @@ inline Vec2 separate(Vec2 p,float radius,const World& world,const FixtureQuery* 
     }
     return p;
 }
-struct Hit {float fraction=1;Vec2 normal{};bool hit=false;};
+struct Hit {float fraction=1;Vec2 normal{};bool hit=false;unsigned flags=0;};
 inline Hit cast(Vec2 p,Vec2 delta,float radius,const World& world,const FixtureQuery* query=nullptr)
 {
     Hit hit;
-    const auto accept=[&](float t,Vec2 n){
-        if(t>=0&&t<=hit.fraction&&dot(delta,n)<-1e-7f){hit={t,n,true};}
+    const auto accept=[&](float t,Vec2 n,unsigned flags){
+        if(t>=0&&t<=hit.fraction&&dot(delta,n)<-1e-7f){hit={t,n,true,flags};}
     };
     const auto swept=area(p,add(p,delta),radius+.0001f);
-    fixtures(world,swept,[&](const Vec2* v,unsigned count,bool filled){
+    fixtures(world,swept,[&](const Vec2* v,unsigned count,bool filled,unsigned flags){
         for(unsigned j=0;j<(filled?count:count-1);++j){
             const auto a=v[j],b=v[(j+1)%count];
             // A contour can span the whole room. Reject distant segments before
@@ -142,7 +142,7 @@ inline Hit cast(Vec2 p,Vec2 delta,float radius,const World& world,const FixtureQ
                 if(speed>=-1e-7f)continue;
                 const float t=(radius-dot(sub(p,a),n))/speed;
                 const float along=dot(sub(add(p,mul(delta,t)),a),tangent);
-                if(along>=0&&along<=len)accept(t,n);
+                if(along>=0&&along<=len)accept(t,n,flags);
             }
             const float speed2=dot(delta,delta);if(speed2<=1e-14f)continue;
             for(auto endpoint:{a,b}){
@@ -150,7 +150,7 @@ inline Hit cast(Vec2 p,Vec2 delta,float radius,const World& world,const FixtureQ
                 const float discriminant=bq*bq-speed2*(dot(offset,offset)-radius*radius);
                 if(discriminant<0)continue;
                 const float t=(-bq-std::sqrt(discriminant))/speed2;
-                if(t>=0&&t<=hit.fraction)accept(t,mul(sub(add(p,mul(delta,t)),endpoint),1/radius));
+                if(t>=0&&t<=hit.fraction)accept(t,mul(sub(add(p,mul(delta,t)),endpoint),1/radius),flags);
             }
         }
     },query);

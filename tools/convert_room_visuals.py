@@ -312,7 +312,7 @@ def exclude_native_gate_owners(gate_profile, native_draws):
     return [gate for gate in gate_profile if gate['gate'] not in owners], owners
 
 
-def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None):
+def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None):
     if preserve_source_dimensions and texture_scale!=1:
         raise ValueError('Source texture dimensions require texture_scale=1')
     for p in (output,romfs):
@@ -351,6 +351,8 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
                 item['_include_inactive'] = True
     if mapping['scene'] != 'Tutorial_01':
         remnant_roots=set(mapping.get('breakable_debris_roots', []))
+        remnant_roots.update(ref['root'] for ref in mapping.get('breakable_references', [])
+                             if ref['field'] == 'effects' and ref['mode'] == 'activate' and ref['scene_instance'])
         for item in mapping['inventory']:
             components=item.get('components',{})
             for key in components.get('Breakable',[])+components.get('BreakableObject',[]):
@@ -406,6 +408,13 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     artwork.update(gate_sprites)
     from room_fsm_animation import artwork as fsm_animation_artwork, bind as bind_fsm_animation
     fsm_animation_profile,fsm_animation_sprites=fsm_animation_artwork(mapping,source,read)
+    component_frames = {}
+    if component_artwork is not None:
+        profiles, component_frames = component_artwork(mapping, read)
+        fsm_animation_profile.extend(profiles)
+        for key, (_, _, ppu) in component_frames.items():
+            if key not in artwork:
+                fsm_animation_sprites[key] = (None, dict(m_PixelsToUnits=ppu))
     # In a room-FSM scene the object's own FSM plays its clips (Crossroads_06 Pillar Control); the hand-made lever
     # gate table gives way. Elsewhere the lever gate keeps the object.
     fsm_owners={entry['owner'] for entry in fsm_animation_profile}
@@ -478,9 +487,12 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     grass_sprite_keys={f'resources.assets-{i}.json' for i in (grass_sources or {})
                        if f'resources.assets-{i}.json' not in mapping['sprites']}
     for key,(texture,sprite) in artwork.items():
-        if texture not in textures:textures[texture]=Image.open(texture).convert('RGBA')
+        if texture is not None and texture not in textures:textures[texture]=Image.open(texture).convert('RGBA')
         try:
-            if key in grass_sprite_keys:
+            if texture is None:
+                image, geometry, _ = component_frames[key]
+                image=prefilter(image,footprints.get(key,0))
+            elif key in grass_sprite_keys:
                 from grass_artwork import decode as decode_grass
                 image,geometry=decode_grass(sprite,textures[texture])
             else:
@@ -509,7 +521,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         for y in range(0,image.height,512):
             for x in range(0,image.width,512):
                 bitmap=image.crop((x,y,min(x+512,image.width),min(y+512,image.height)))
-                if not bitmap.getchannel('A').getbbox():continue
+                if not bitmap.getchannel('A').getbbox() and key not in component_frames:continue
                 index=len(tiles);by_sprite[key].append(index)
                 bounds=(left+x*(right-left)/image.width,top-(y+bitmap.height)*(top-bottom)/image.height,
                         left+(x+bitmap.width)*(right-left)/image.width,top-y*(top-bottom)/image.height)

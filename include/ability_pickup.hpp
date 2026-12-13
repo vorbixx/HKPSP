@@ -10,6 +10,13 @@
 #include <algorithm>
 
 namespace hk3ds {
+inline bool spellOrbScene(const char* scene){
+    if(!scene)return false;
+    return !std::strcmp(scene,"Crossroads_ShamanTemple")||
+           !std::strcmp(scene,"Ruins1_24")||
+           !std::strcmp(scene,"Room_Fungus_Shaman")||
+           !std::strcmp(scene,"Mines_35");
+}
 // Room interaction state; artwork and platform input remain in adapters.
 struct AbilityPickup {
     enum class Kind { None, Spirit, Cloak, Claw, Wings, CrystalHeart, IsmasTear, ShadeCloak, ShadeSoul, SimpleKey, DreamNail, Memorial, CityCrest };

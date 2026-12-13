@@ -30,6 +30,8 @@ bool groundSupport(Hero& h,const World& world) {
 }
 }
 bool Hero::canSuperDash() const {
+    for(std::size_t i=0;i<contacts.count;++i)
+        if(contacts.surfaces[i].flags&(TerrainShape::slopeLeft|TerrainShape::slopeRight))return false;
     return !surfaceSwim.active()&&abilities.superDash&&inputEnabled&&controlEnabled&&!superDash.active()&&
         actor!=Actor::Dead&&actor!=Actor::Damage&&actor!=Actor::HardLanding&&castTime<=0&&
         !dashing&&freezePhase==0&&recoilDirection==0&&
@@ -52,6 +54,20 @@ void Hero::resumeSuperDash(int direction) {
 void Hero::cancelSuperDash() {
     if(!superDash.active())return;
     superDash={};controlEnabled=true;gravityEnabled=true;
+}
+bool Hero::applySteepSlopeStay(const Contacts& previous) {
+    for(std::size_t current=0;current<contacts.count;++current) {
+        const auto& surface=contacts.surfaces[current];
+        if(!(surface.flags&TerrainShape::steepSlope))continue;
+        for(std::size_t prior=0;prior<previous.count;++prior) {
+            const auto& old=previous.surfaces[prior];
+            if(old.id!=surface.id||!(old.flags&TerrainShape::steepSlope))continue;
+            velocity.y=-20.0f;fallTime=0;willHardLand=false;
+            cancelSuperDash();
+            return true;
+        }
+    }
+    return false;
 }
 bool Hero::updateSuperDash(float dt,const World& world) {
     if(!superDash.active()) {
@@ -115,11 +131,21 @@ void Hero::fixedSuperDash(float dt,const World& world) {
         gravityEnabled=false;velocity={superDash.direction*super_dash::speed,0};
     } else if(phase==SuperDashPhase::Braking) {
         gravityEnabled=false;velocity.x*=super_dash::deceleration;velocity.y*=super_dash::deceleration;
-    } else {gravityEnabled=false;velocity={};}
+    } else {gravityEnabled=false;velocity={0,verticalConveyorSpeed};}
+    const Contacts previous=contacts;
+    const float baseX=velocity.x;
+    if(inConveyorZone)velocity.x+=conveyorSpeed;
+    const float contactX=velocity.x;
     contacts=moveBody(position,velocity,dt,world);
+    if(inConveyorZone&&velocity.x==contactX)velocity.x=baseX;
+    const bool slopeCancelled=applySteepSlopeStay(previous);
     falling=false;fallTime=0;willHardLand=false;
     actor=contacts.ground?Actor::Idle:Actor::Airborne;
-    if(phase!=SuperDashPhase::Flying)return;
+    if(slopeCancelled||phase!=SuperDashPhase::Flying)return;
+    if(inConveyorZone) {
+        superDash.phase=SuperDashPhase::Braking;superDash.elapsed=0;
+        return;
+    }
     if((superDash.direction<0&&contacts.left)||(superDash.direction>0&&contacts.right)) {
         superDash.phase=SuperDashPhase::WallRecovery;superDash.elapsed=0;
         superDash.wall=superDash.direction;velocity={};

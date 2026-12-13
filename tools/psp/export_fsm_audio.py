@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transcode_audio as ta  # noqa: E402
 import export_room_sources as sources  # noqa: E402
+from transcode_room import fsm_clip_sprites  # noqa: E402
 
 RECORD = struct.Struct('<40sII')
 BANK = 256
@@ -122,7 +123,7 @@ def source_refs(path):
     if not path.is_file():
         return set()
     blob = path.read_bytes()
-    if blob[:4] != b'HRO2':
+    if len(blob) < 8 or blob[:4] != b'HRO2':
         return set()
     at, end, refs = 8 + 76 * struct.unpack_from('<I', blob, 4)[0], len(blob), set()
     i = blob.find(b'HRS1', at)
@@ -142,6 +143,19 @@ def source_refs(path):
     return refs
 
 
+def dream_audio_refs(blob):
+    if len(blob) < 8 or blob[:4] != b'HRO2':
+        return set()
+    start = 8 + 76 * struct.unpack_from('<I', blob, 4)[0]
+    offset = blob.find(b'HDQ1', start)
+    if offset < 0 or offset + 8 > len(blob):
+        return set()
+    count = struct.unpack_from('<I', blob, offset + 4)[0]
+    offset += 8
+    if count > (len(blob) - offset) // 48:
+        return set()
+    return {(asset.rstrip(b'\0').decode('ascii'), pid) for _, _, pid, asset, _ in
+            struct.iter_unpack('<III32sf', blob[offset:offset + 48 * count])}
 def pooled_impact_refs(path):
     if not path.is_file():
         return set()
@@ -197,6 +211,15 @@ def main(argv=None):
         named, bad = table_refs(table)
         rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin') |
                                     pooled_impact_refs(table.parent / 'room-spawns.bin'), bad)
+    for table in sorted((args.tables / 'scenes').glob('*/room-objects.bin')):
+        refs = dream_audio_refs(table.read_bytes())
+        if refs:
+            rooms.setdefault(table.parent.name, (set(), 0))[0].update(refs)
+    for bank in sorted((args.tables / 'scenes').glob('*/room-fsm-anims.bin')):
+        refs = set()
+        fsm_clip_sprites(bank.read_bytes(), refs)
+        if refs:
+            rooms.setdefault(bank.parent.name, (set(), 0))[0].update(refs)
     every = sorted(common | set().union(*(r for r, _ in rooms.values())))
     levels = sources.scene_levels(args.game)
     placed, added = {}, {}

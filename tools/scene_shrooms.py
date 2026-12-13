@@ -9,6 +9,22 @@ from convert_terrain import transform_point
 
 def export(mapping, read, target):
     circles = []
+    contacts = {}
+    for row in mapping['inventory']:
+        local = row['components'][0]
+        parent = next((entry['BounceShroom'][0] for entry in row['components'] if 'BounceShroom' in entry), None)
+        if not parent or 'CollisionEnterEvent' not in local:
+            continue
+        event = read(local['CollisionEnterEvent'][0])
+        collider = read(row['collider'])
+        if not (event['m_Enabled'] and collider['m_Enabled'] and all(read(key)['m_IsActive'] for key in row['owners'])):
+            continue
+        policy = event['m_Structure']
+        if (row['type'] != 'BoxCollider2D' or collider['m_IsTrigger'] or parent in contacts or
+                not policy['checkDirection'] or policy['ignoreTriggers'] or policy['otherLayer'] != 9 or
+                policy['doCollisionStay']):
+            raise ValueError('Unsupported BounceShroom body contact')
+        contacts[parent] = int(row['collider'].rsplit('-', 1)[1].split('.')[0])
     for row in mapping['inventory']:
         local = row['components'][0]
         if 'BounceShroom' not in local:
@@ -32,11 +48,14 @@ def export(mapping, read, target):
         collider_id = int(row['collider'].rsplit('-', 1)[1].split('.')[0])
         if not (0 < radius < 100 and all(math.isfinite(x) for x in (*center, radius))):
             raise ValueError('Invalid BounceShroom circle')
-        circles.append(dict(owner=owner_id, collider=collider_id, center=center, radius=radius))
+        circles.append(dict(owner=owner_id, collider=collider_id, center=center, radius=radius,
+                            contact=contacts.get(local['BounceShroom'][0], 0)))
     if len(circles) > 256 or len({c['collider'] for c in circles}) != len(circles):
         raise ValueError('BounceShroom trigger capacity/identity')
-    (target/'scene-shrooms.bin').write_bytes(struct.pack('<4sI', b'HSB1', len(circles)) + b''.join(
-        struct.pack('<II3f', c['owner'], c['collider'], *c['center'], c['radius']) for c in circles))
+    linked = any(circle['contact'] for circle in circles)
+    (target/'scene-shrooms.bin').write_bytes(struct.pack('<4sI', b'HSB2' if linked else b'HSB1', len(circles)) + b''.join(
+        struct.pack('<II3f', c['owner'], c['collider'], *c['center'], c['radius']) +
+        (struct.pack('<I', c['contact']) if linked else b'') for c in circles))
     return circles
 
 

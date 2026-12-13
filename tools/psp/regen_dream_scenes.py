@@ -16,6 +16,7 @@ room.import_pil()
 import convert_scenes
 import extract_scenes
 import extract_world_switch_session
+from export_room_components import dream_sprite_artwork
 from scene_sources import saved_scenes
 
 
@@ -39,7 +40,7 @@ def main():
             extract_world_switch_session.run(port, exports, scene=scene, level=level,
                                              extractor=partial(export, scene, level), input_root=source)
         convert_scenes.convert(scene, host / 'romfs', catalog, output_root=host / 'scenes',
-                               source_root=exports / scene, frozen_catalog=True)
+                               source_root=exports / scene, frozen_catalog=True, component_artwork=dream_sprite_artwork)
     room_packages.convert(source, assets, room_packages.DEFAULT_STAGE, rooms=room_packages.DREAM_SCENES)
 
 

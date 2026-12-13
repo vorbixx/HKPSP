@@ -23,6 +23,19 @@ int main(int argc, char** argv) {
     std::ifstream in(argv[1], std::ios::binary);
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     FsmTable table(std::move(bytes));
+    if (table.findFsm("Object assignment") >= 0) {
+        GateHost host;
+        FsmInstance fsm(table, unsigned(table.findFsm("Object assignment")), host);
+        const auto operand = table.value(table.action(table.state(0).firstAct).params).get("objectVariable");
+        fsm.start();
+        const auto asset = fsm.assetRef(operand);
+        check(asset.get("go").number() == 111 && asset.get("asset").string() &&
+              std::string(asset.get("asset").string()) == "sharedassets32.assets", "object assignment preserves asset identity");
+        check(fsm.object(operand) == 0, "an external asset is not a room object");
+        check(fsm.send("COPY") && fsm.assetRef(operand).get("go").number() == 222, "repeating assignment can copy a variable asset");
+        check(fsm.send("CLEAR") && !fsm.assetRef(operand).valid() && fsm.object(operand) == 0, "null assignment clears both reference kinds");
+        return failures ? 1 : 0;
+    }
     const int gate = table.findFsm("BG Control");
     check(gate >= 0, "arena has a BG Control FSM");
     if (gate < 0) return 1;

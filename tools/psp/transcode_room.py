@@ -160,7 +160,7 @@ def density_factors(table: RoomTable, focal: float, swaps=None, scale_max: float
     return result
 
 
-def fsm_clip_sprites(data: bytes) -> dict[int, set[int]]:
+def fsm_clip_sprites(data: bytes, audio_refs=None) -> dict[int, set[int]]:
     """Owner -> room atlas sprites of its room-FSM tk2d clips (HFA1, include/room_fsm_animation.hpp load).
 
     The runtime swaps these frames into the owner's baked draw, which density_factors does not see."""
@@ -178,7 +178,34 @@ def fsm_clip_sprites(data: bytes) -> dict[int, set[int]]:
             result.setdefault(owner, set()).update(struct.unpack_from(f"<{count}I", data, o))
             o += 4 * count
     if o != len(data):
-        raise ValueError("room FSM animation bank size")
+        stride = {b"HTS1": 8, b"HTS2": 12, b"HTS3": 20}.get(data[o:o + 4])
+        if not stride or len(data) - o < 8:
+            raise ValueError("room FSM animation bank size")
+        count, = struct.unpack_from("<I", data, o + 4)
+        if not 0 < count <= entries or len(data) - o < 8 + count * stride:
+            raise ValueError("room FSM animation bank size")
+        o += 8 + count * stride
+        if o != len(data):
+            if len(data) - o < 8 or data[o:o + 4] != b"HTA1":
+                raise ValueError("TouchShake audio header")
+            cues, = struct.unpack_from("<I", data, o + 4)
+            if not 0 < cues <= count:
+                raise ValueError("TouchShake audio cue count")
+            o += 8
+            for _ in range(cues):
+                if len(data) - o < 24:
+                    raise ValueError("TouchShake audio cue size")
+                _, choices = struct.unpack_from("<2I", data, o)
+                o += 24
+                if not 0 < choices <= 32 or len(data) - o < 48 * choices:
+                    raise ValueError("TouchShake audio choice size")
+                for _ in range(choices):
+                    asset, path_id = struct.unpack_from("<40sI", data, o)
+                    if path_id and audio_refs is not None:
+                        audio_refs.add((asset.split(b"\0", 1)[0].decode("ascii"), path_id))
+                    o += 48
+            if o != len(data):
+                raise ValueError("TouchShake audio trailer size")
     return result
 
 

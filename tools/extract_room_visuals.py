@@ -15,6 +15,64 @@ from breakable_prefabs import collect_hierarchies, export_prefab_assets
 from breakable_effect_assets import export_effect_assets
 
 
+def touch_shake_sprites(export, entries, sprites, hashes):
+    result = []
+    for component, collection in entries:
+        data = component['m_Structure']
+        if not component.get('m_Enabled'):
+            continue
+        _, trigger, _ = export.resolve(collection, component['m_GameObject'])
+        effect = {}
+        count = data.get('emitParticles', 20)
+        if count > 0 and data.get('particles', {}).get('m_PathID'):
+            particles, _, particle_collection = export.resolve(collection, data['particles'])
+            _, emitter, _ = export.resolve(particle_collection, particles['m_GameObject'])
+            effect = dict(emitter=emitter, emit=count)
+        if data.get('audioTable', {}).get('m_PathID') and data.get('audioSourcePrefab', {}).get('m_PathID'):
+            table, _, audio_collection = export.resolve(collection, data['audioTable'])
+            source, _, _ = export.resolve(collection, data['audioSourcePrefab'])
+            settings = table['m_Structure']
+            choices = []
+            for option in settings['options']:
+                pointer = option['Clip']
+                asset = ''
+                if pointer['m_PathID']:
+                    _, deps = export.collection(audio_collection)
+                    asset = deps[pointer['m_FileID']][1]
+                choices.append((asset, pointer['m_PathID'], option['Weight']))
+            if choices:
+                effect['audio'] = dict(choices=choices, pitch=[settings['pitchMin'], settings['pitchMax']],
+                                       gain=source['m_Volume'], positional=bool(source.get('m_SpatialBlend', 0)))
+        if not data.get('anim', {}).get('m_PathID'):
+            if data.get('tk2dAnim', {}).get('m_PathID'):
+                animator, _, anim_collection = export.resolve(collection, data['tk2dAnim'])
+                _, owner, _ = export.resolve(anim_collection, animator['m_GameObject'])
+                result.append(dict(trigger=trigger, tk2d_owner=owner, **effect))
+            continue
+        if not data.get('spriteRenderer', {}).get('m_PathID'):
+            continue
+        animator, _, anim_collection = export.resolve(collection, data['anim'])
+        _, renderer, _ = export.resolve(collection, data['spriteRenderer'])
+        settings = animator['m_Structure']
+        frames = []
+        for pointer in settings['frames']:
+            sprite, sprite_key, sprite_collection = export.resolve(anim_collection, pointer)
+            if sprite_key not in sprites:
+                texture_ref = sprite['m_RD']['m_Texture']
+                _, texture_key, texture_collection = export.resolve(sprite_collection, texture_ref)
+                texture_png = texture_key.removesuffix('.json') + '.png'
+                if texture_png not in hashes and texture_png not in export.hashes:
+                    raw = export.client.request('/Assets/Image', Path=json.dumps({
+                        'C': texture_collection, 'D': texture_ref['m_PathID']}), Extension='png')
+                    write_asset(export.output / texture_png, raw)
+                    export.hashes[texture_png] = hashlib.sha256(raw).hexdigest()
+                sprites[sprite_key] = texture_png
+            frames.append(sprite_key)
+        if frames:
+            result.append(dict(renderer=renderer, trigger=trigger, fps=settings['fps'], frames=frames, **effect))
+    return result
+
+
 def extract(client, output, collection='level6', scene='Tutorial_01'):
     if not any(output.resolve().is_relative_to(p.resolve()) for p in (ROOT/'_private', ROOT/'_private/research')):
         raise ValueError('Export must remain private')
@@ -82,6 +140,7 @@ def extract(client, output, collection='level6', scene='Tutorial_01'):
             print(json.dumps(dict(renderers=index, sprites=len(sprites), textures=len(textures))), flush=True)
     breakable_prefabs = export_prefab_assets(e, prefab_hierarchies)
     breakable_prefabs['effects'] = export_effect_assets(e, dependencies)
+    touch_shakes = touch_shake_sprites(e, dependencies['touch_shakes'], sprites, e.hashes)
     mesh_rows = [r for r in client.search('MeshRenderer') if r['collection']==scene_collection]
     mesh_audit = []
     for row in mesh_rows:
@@ -94,7 +153,8 @@ def extract(client, output, collection='level6', scene='Tutorial_01'):
     blur_planes = extract_blur_planes(e, scene_collection)
     manifest = dict(build=22529139, scene=scene, inventory=inventory, tilemap=tilemap, blur_planes=blur_planes,
                     sprites=sprites, source_sha256=e.hashes, owner_components=owner_components,
-                    breakable_debris_roots=sorted(debris_roots),
+                    breakable_debris_roots=sorted(debris_roots), breakable_export_version=10,
+                    touch_shakes=touch_shakes,
                     breakable_objects=list(breakable_objects.values()),
                     breakable_references=breakable_references,
                     breakable_prefabs=breakable_prefabs,
@@ -143,7 +203,9 @@ def has_breakable_export(mapping):
         return False
     bank = mapping.get('breakable_prefabs')
     effects = bank.get('effects') if isinstance(bank, dict) else None
-    return (isinstance(mapping.get('breakable_objects'), list)
+    return (mapping.get('breakable_export_version') == 10
+            and isinstance(mapping.get('touch_shakes'), list)
+            and isinstance(mapping.get('breakable_objects'), list)
             and isinstance(mapping.get('breakable_references'), list)
             and isinstance(mapping.get('breakable_debris_roots'), list)
             and isinstance(bank, dict)
@@ -152,6 +214,44 @@ def has_breakable_export(mapping):
             and isinstance(effects, dict)
             and all(isinstance(effects.get(name), dict)
                     for name in ('media', 'particles', 'audio_cues')))
+
+
+def missing_debris_sprites(mapping, source):
+    roots = {row['go'] for row in mapping.get('breakable_objects', ())
+             if 'DebrisPiece' in row.get('components', {})}
+    roots.update(mapping.get('breakable_debris_roots', ()))
+    for row in mapping.get('inventory', ()):
+        is_debris = ('DebrisPiece' in row.get('components', {})
+                     or roots.intersection(row.get('owners', ())))
+        if row.get('sprite') or not is_debris:
+            continue
+        renderer = json.loads((source / row['renderer']).read_bytes())
+        if renderer.get('m_Sprite', {}).get('m_PathID'):
+            yield row, renderer['m_Sprite']
+
+
+def supplement_debris_sprites(client, output, mapping):
+    pending = list(missing_debris_sprites(mapping, output))
+    if not pending:
+        return False
+    collections = {row['collection']: row['path']['C'] for row in client.search('SpriteRenderer')}
+    export = Export(client, output)
+    for row, pointer in pending:
+        collection = collections[row['renderer'].rsplit('-', 1)[0]]
+        sprite, sprite_key, sprite_collection = export.resolve(collection, pointer)
+        if sprite_key not in mapping['sprites']:
+            texture_ref = sprite['m_RD']['m_Texture']
+            _, texture_key, texture_collection = export.resolve(sprite_collection, texture_ref)
+            texture_png = texture_key.removesuffix('.json') + '.png'
+            if texture_png not in mapping['source_sha256'] and texture_png not in export.hashes:
+                raw = client.request('/Assets/Image', Path=json.dumps({
+                    'C': texture_collection, 'D': texture_ref['m_PathID']}), Extension='png')
+                write_asset(output / texture_png, raw)
+                export.hashes[texture_png] = hashlib.sha256(raw).hexdigest()
+            mapping['sprites'][sprite_key] = texture_png
+        row['sprite'] = sprite_key
+    mapping['source_sha256'].update(export.hashes)
+    return True
 
 
 def supplement_breakables(client, output, collection):
@@ -170,9 +270,12 @@ def supplement_breakables(client, output, collection):
     dependencies = collect_hierarchies(e, collection)
     bank = export_prefab_assets(e, dependencies['prefabs'])
     bank['effects'] = export_effect_assets(e, dependencies)
+    touch_shakes = touch_shake_sprites(e, dependencies.get('touch_shakes', ()), manifest['sprites'],
+                                       manifest['source_sha256'])
     manifest.update(breakable_objects=list(dependencies['objects'].values()),
                     breakable_references=dependencies['references'], breakable_prefabs=bank,
-                    breakable_debris_roots=sorted(dependencies['debris']))
+                    breakable_debris_roots=sorted(dependencies['debris']), breakable_export_version=10,
+                    touch_shakes=touch_shakes)
     manifest.setdefault('collection_dependencies', {}).update(
         {name: {str(i): label for i, (_, label) in deps.items()}
          for name, deps in e.collections.values()})

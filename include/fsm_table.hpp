@@ -30,6 +30,7 @@ public:
         Value() = default;
         Value(const FsmTable* t, std::uint32_t off) : t_(t), off_(off) {}
         bool valid() const { return t_ != nullptr; }
+        std::uint32_t offset() const { return off_; }
         std::uint8_t tag() const { return valid() ? t_->vb(off_) : 0; }
         bool boolean(bool def = false) const { const auto g = tag(); return g == 2 ? true : g == 1 ? false : def; }
         float number(float def = 0) const {
@@ -190,7 +191,7 @@ struct FsmHost {
 class FsmInstance {
 public:
     // vector3 ('3'): x in f; colour ('c'): r, g, b, a in f, y, z, w.
-    struct Var { std::uint16_t name; char type; std::int32_t i; float f; float y = 0, z = 0, w = 0; };
+    struct Var { std::uint16_t name; char type; std::int32_t i; float f; float y = 0, z = 0, w = 0; std::uint32_t asset = 0; };
     static constexpr int pending = -2;
 
     FsmInstance(const FsmTable& table, unsigned fsm, FsmHost& host) : t_(table), f_(table.fsm(fsm)), host_(host) { reset(); }
@@ -318,15 +319,11 @@ public:
     Var* variable(const char* name) { return name ? var(t_.find(name)) : nullptr; }
     Var* variableById(int id) { return var(id); }
     const Var* variable(const char* name) const { return name ? var(t_.find(name)) : nullptr; }
-    void setObjectVar(const char* name, std::uint32_t object) { if (auto* v = var(t_.find(name))) v->i = std::int32_t(object); }
-    // The table default of a {"var": name} operand's variable. Object variables naming an asset ({"go", "asset"}: an
-    // AudioMixerSnapshot, a clip) hold no room object, so the runtime variable stays 0; hosts read the asset here.
-    FsmTable::Value varDefault(FsmTable::Value operand) const {
-        if (operand.tag() != 7) return {};
-        const int id = operand.get("var").stringId();
-        const auto v = t_.value(f_.vars);
-        for (unsigned k = 0; k < v.size(); ++k) if (v.keyId(k) == id) return v.item(k).get("value");
-        return {};
+    void setObjectVar(const char* name, std::uint32_t object) { if (auto* v = var(t_.find(name))) { v->i = std::int32_t(object); v->asset = 0; } }
+    FsmTable::Value assetRef(FsmTable::Value operand) const {
+        if (!operand.get("var").valid()) return operand;
+        const auto* variable = ref(operand);
+        return variable && variable->asset ? t_.value(variable->asset - 1) : FsmTable::Value{};
     }
 
     // Operands: a literal or {"var": name}. Hosts use these to read action params.
@@ -363,7 +360,7 @@ public:
     }
     void store(FsmTable::Value target, float value) { if (auto* x = ref(target)) { if (x->type == 'f') x->f = value; else x->i = std::int32_t(value); } }
     void storeInt(FsmTable::Value target, int value) { if (auto* x = ref(target)) { if (x->type == 'f') x->f = float(value); else x->i = value; } }
-    void storeObject(FsmTable::Value target, std::uint32_t object) { if (auto* x = ref(target)) x->i = std::int32_t(object); }
+    void storeObject(FsmTable::Value target, std::uint32_t object) { if (auto* x = ref(target)) { x->i = std::int32_t(object); x->asset = 0; } }
     // Strings outside the table (an object's name from GetName) are kept per FSM after the table's own ids.
     int intern(const char* s) {
         if (!s) return -1;
@@ -424,7 +421,10 @@ private:
                 x.type = 'o';
                 const auto go = value.get("go");
                 // {"go", "file"}: an asset outside the scene (prefab), never a room object with the same path id.
-                if (go.valid() && go.tag() && !value.get("file").valid() && !value.get("asset").valid()) x.i = std::int32_t(go.number());
+                if (go.valid() && go.tag()) {
+                    if (value.get("file").valid() || value.get("asset").valid()) x.asset = value.offset() + 1;
+                    else x.i = std::int32_t(go.number());
+                }
             }
             vars_.push_back(x);
         }
@@ -505,6 +505,16 @@ private:
         if (!std::strcmp(type, "GetOwner")) { storeObject(p.get("storeGameObject"), owner_); return -1; }
         if (!std::strcmp(type, "GetLastEvent")) { storeInt(p.get("storeEvent"), lastEvent_); return -1; }
         if (!std::strcmp(type, "SetGameObject")) { storeObject(p.get("variable"), object(p.get("gameObject"))); return -1; }
+        if (!std::strcmp(type, "SetObjectValue")) {
+            if (auto* target = ref(p.get("objectVariable"))) {
+                const auto source = p.get("objectValue");
+                const auto asset = assetRef(source);
+                const bool external = asset.get("go").valid() && (asset.get("asset").valid() || asset.get("file").valid());
+                target->i = external ? 0 : source.get("go").valid() ? std::int32_t(source.get("go").number()) : std::int32_t(object(source));
+                target->asset = external ? asset.offset() + 1 : 0;
+            }
+            return -1;
+        }
         // SendRandomEventV2 / V3 (decompiled): weighted picks until one is under its eventMax; the picked trackingInt
         // counts up and the others reset. V3 also counts misses and forces an event that reached missedMax; after 100
         // tries it sends the first event (V2 has no such guard and would spin; the same cap is used here).

@@ -243,7 +243,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
                            '_private/research/ambient-particles/mesh-10209.json') if particles is not None else ()
         stage = CONVERTED + 'scene-terrain/' + scene
         terrain_rule = 'terrain-scene-' + scene
-        scene_inputs = (scene_source(scene).as_posix(),)
+        scene_inputs = (scene_source(scene).as_posix(), 'tools/scene_shrooms.py')
         # Rooms converted from a filled private copy (tools/fill_all_rooms.py) whose converters also name the shared
         # export directly (switch art, Shaman pillar, Waterways_05 boss staging): declare it as well. Found by the
         # v0.3.2 player build's access audit; listed, not added for every copy, so other rooms keep their rules.
@@ -286,6 +286,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
         # the Shaman temple Bone Gate); the access audit needs these tools declared.
         scene_inputs += ('tools/psp/export_gate_fsms.py', 'tools/psp/compile_fsm_table.py',
                          'tools/psp/export_room_fsms.py', 'tools/psp/export_room_objects.py',
+                         'tools/psp/export_room_components.py',
+                         'tools/room_tk2d_artwork.py', 'tools/room_fsm_animation.py',
                          # The room FSM audit reads the action types the PSP FSM runtime supports.
                          'include/fsm_table.hpp', 'include/scene_gate_fsms.hpp')
         # Room FSM rooms: the converter reads the runtime's action list, the health/spawn exporters and the prefab pool.
@@ -297,21 +299,29 @@ def rules(*, actor_scenes=None, scene_filter=None):
         # with UnityPy (export_enemy_particles.environment: Managed typetrees, globalgamemanagers, the level and the
         # assets its emitters reference). 2026-12-09 clean build: Abyss_03 failed the access audit without these.
         from room_fsm_scenes import ROOM_FSM_SCENES as _RFS
+        _game = '_private/original/Hollow Knight/hollow_knight_Data/'
+        scene_inputs += (_game + 'Managed', _game + 'globalgamemanagers', _game + 'globalgamemanagers.assets',
+                         _game + 'level*', _game + 'resources.assets', _game + 'resources.assets.resS',
+                         _game + 'resources.resource', _game + 'Resources/unity_builtin_extra',
+                         _game + 'sharedassets*.assets',
+                         _game + 'sharedassets*.assets.resS', _game + 'sharedassets*.resource',
+                         'tools/psp/export_enemy_particles.py',
+                         'tools/psp/export_room_prefabs.py',
+                         'tools/psp/export_room_sources.py') + unitypy_inputs()
         if scene in _RFS:
-            _game = '_private/original/Hollow Knight/hollow_knight_Data/'
-            scene_inputs += (_game + 'Managed', _game + 'globalgamemanagers', _game + 'globalgamemanagers.assets',
-                             _game + _RFS[scene], _game + 'resources.assets', _game + 'resources.assets.resS',
-                             _game + 'resources.resource', _game + 'Resources/unity_builtin_extra',
-                             _game + 'sharedassets*.assets',
-                             _game + 'sharedassets*.assets.resS', _game + 'sharedassets*.resource',
-                             'tools/psp/export_enemy_particles.py', 'tools/psp/export_room_components.py',
-                             'tools/psp/export_room_sources.py') + unitypy_inputs()
             # FSM templates and asset externals (tools/psp/export_fsm_templates_unitypy.py) for every FSM room:
             # player builds have them since 2026-12-10, and the access audit stopped every room without this.
             scene_inputs += ('_private/fsm-templates',)
-        scene_inputs += ( 'tools/breakable_hierarchy.py',
+        scene_inputs += ('tools/convert_breakable.py', 'tools/breakable_debris.py', 'tools/breakable_hierarchy.py',
+                         'tools/breakable_prefabs.py', 'tools/extract_room_visuals.py',
                          'tools/room_breakable_effects.py', 'tools/room_breakable_fling.py',
-                         'tools/room_breakable_audio.py', 'tools/convert_decor_effects.py')
+                         'tools/room_breakable_audio.py', 'tools/room_breakable_spells.py', 'tools/convert_decor_effects.py',
+                         'tools/psp/additive_levels.py', 'tools/eastern_rooms.py')
+        import sys as _sys
+        if str(ROOT / 'tools/psp') not in _sys.path:
+            _sys.path.append(str(ROOT / 'tools/psp'))
+        from additive_levels import ADDITIVE as _ADD
+        scene_inputs += tuple(_game + lvl for lvl in _ADD.get(scene, ()))
         if scene == 'Waterways_13':
             scene_inputs += optional_tool('boss-python') + (
                              '_private/original/Hollow Knight/hollow_knight_Data/sharedassets33.assets',
@@ -476,7 +486,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
                       (CONVERTED + 'tutorial/manifest.json', CONVERTED + 'tutorial/tutorial-room.bin')))
     pack('room-terrain', 'convert_room_terrain', ('terrain', 'room-visuals'), texture=False)
     # This converter has no --romfs flag; it owns only its door bank.
-    graph.append(Rule('breakable', (command('convert_breakable'),), (RESEARCH + 'terrain', RESEARCH + 'room-visuals'),
+    graph.append(Rule('breakable', (command('convert_breakable'),), (RESEARCH + 'terrain', RESEARCH + 'room-visuals',
+                      'tools/breakable_debris.py', 'tools/breakable_hierarchy.py'),
                       (CONVERTED + 'door/*', ROMFS + '/door.bin')))
     graph.append(Rule('room-rules', (command('convert_room_rules'),),
                       tuple(RESEARCH + e for e in ('tutorial', 'terrain', 'room-visuals', 'fury-mask',

@@ -27,7 +27,7 @@ bool TerrainBank::load(const char* path)
         std::uint32_t a[5]; float m[2];
         if (!read(a,sizeof(a)) || !read(m,sizeof(m))) { ok=false; break; }
         s.id=a[0]; s.kind=a[1]; s.flags=a[2]; s.first=a[3]; s.count=a[4]; s.material={m[0],m[1]};
-        if (!s.id || s.kind>1 || s.flags>4095 || s.first!=offset || s.count<(s.kind==0?3u:2u) || s.count>512 ||
+        if (!s.id || s.kind>1 || (s.flags&~TerrainShape::knownFlags) || s.first!=offset || s.count<(s.kind==0?3u:2u) || s.count>512 ||
             s.first>h[1] || s.count>h[1]-s.first || !std::isfinite(m[0]) || m[0]<0 || m[0]>100 || m[1]!=0) ok=false;
         offset+=s.count;
     }
@@ -375,7 +375,9 @@ bool TerrainBank::load(const char* path)
         if(auto* file=std::fopen(filename.c_str(),"rb")){
             const auto read=[file](void* out,std::size_t bytes){return std::fread(out,1,bytes,file)==bytes;};
             char magic[4];unsigned count=0;
-            bool valid=read(magic,4)&&!std::memcmp(magic,"HSB1",4)&&read(&count,4)&&count<=256;
+            bool valid=read(magic,4);
+            const bool linked=valid&&!std::memcmp(magic,"HSB2",4);
+            valid=valid&&(linked||!std::memcmp(magic,"HSB1",4))&&read(&count,4)&&count<=256;
             for(unsigned i=0;valid&&i<count;++i){
                 TerrainShroom shroom;float circle[3];
                 valid=read(&shroom.owner,4)&&read(&shroom.collider,4)&&read(circle,sizeof(circle));
@@ -383,9 +385,20 @@ bool TerrainBank::load(const char* path)
                 valid=shroom.owner&&shroom.collider&&std::isfinite(circle[0])&&std::isfinite(circle[1])&&
                       std::isfinite(circle[2])&&circle[2]>0&&circle[2]<100;
                 for(const auto& previous:next.shrooms)valid=valid&&previous.collider!=shroom.collider;
+                if(linked){
+                    unsigned id=0;valid=valid&&read(&id,4);
+                    if(valid&&id){
+                        const auto shape=std::find_if(next.shapes.begin(),next.shapes.end(),[id](const TerrainShape& entry){return entry.id==id;});
+                        valid=shape!=next.shapes.end()&&shape->actorContact(true)&&shape->kind==0&&shape->count==4;
+                        if(valid)next.shroomContacts_.push_back({id,unsigned(shape-next.shapes.begin()),i});
+                    }
+                }
                 shroom.center={circle[0],circle[1]};shroom.radius=circle[2];next.shrooms.push_back(shroom);
             }
             valid=valid&&std::fgetc(file)==EOF;std::fclose(file);if(!valid)return false;
+            auto& links=next.shroomContacts_;
+            std::sort(links.begin(),links.end(),[](const auto& left,const auto& right){return left.id<right.id;});
+            for(std::size_t index=1;index<links.size();++index)if(links[index-1].id==links[index].id)return false;
         }
     }
     {
@@ -452,6 +465,47 @@ void TerrainBank::fixedLeverMotion(float seconds,const Hero& hero,const NailBank
         }
     }
     applyLeverCollision();
+}
+
+void TerrainBank::shroomContacts(Hero& hero)
+{
+    if(shroomContacts_.empty())return;
+    std::array<unsigned,16> current{};
+    unsigned count=0;
+    const Rect body=bodyBounds(hero.position);
+    const auto along=[](float minimum,float maximum,float low,float high){
+        const auto inside=[low,high](float point){return point>=low&&point<=high;};
+        return inside(minimum)||inside((minimum+maximum)*.5f)||inside(maximum);
+    };
+    const auto reaches=[](float origin,float low,float high,bool positive){
+        return positive?origin<=high&&origin+.08f>=low:origin>=low&&origin-.08f<=high;
+    };
+    for(std::size_t index=0;index<hero.contacts.count;++index){
+        const unsigned id=hero.contacts.surfaces[index].id;
+        if(std::find(current.begin(),current.begin()+count,id)!=current.begin()+count)continue;
+        const auto link=std::lower_bound(shroomContacts_.begin(),shroomContacts_.end(),id,
+            [](const ShroomContact& entry,unsigned target){return entry.id<target;});
+        if(link==shroomContacts_.end()||link->id!=id)continue;
+        current[count++]=id;
+        if(std::find(previousShroomContacts_.begin(),previousShroomContacts_.end(),id)!=previousShroomContacts_.end())continue;
+        const Rect box=shapes[link->shape].bounds;
+        const bool horizontal=along(box.left,box.right,body.left,body.right);
+        const bool vertical=along(box.bottom,box.top,body.bottom,body.top);
+        const bool top=horizontal&&body.top>=box.top&&reaches(box.top,body.bottom,body.top,true);
+        const bool bottom=horizontal&&body.bottom<=box.bottom&&reaches(box.bottom,body.bottom,body.top,false);
+        const bool right=vertical&&body.right>=box.right&&reaches(box.right,body.left,body.right,true);
+        const bool left=vertical&&body.left<=box.left&&reaches(box.left,body.left,body.right,false);
+        if(top){
+            hero.reactToNailContact(Strike::Down);
+            shroomRandom_=shroomRandom_*1664525u+1013904223u;
+            hero.reactToNailContact(shroomRandom_>>31?Strike::Right:Strike::Left);
+        }
+        if(right)hero.reactToNailContact(Strike::Left);
+        if(left)hero.reactToNailContact(Strike::Right);
+        auto& shroom=shrooms[link->shroom];
+        if((top||right||bottom||left)&&shroom.bounceElapsed<0)shroom.bounceElapsed=0;
+    }
+    previousShroomContacts_=current;
 }
 
 void TerrainBank::fixedMotion(float seconds,Hero& hero,const NailBank* nails)

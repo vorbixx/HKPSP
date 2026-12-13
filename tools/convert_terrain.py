@@ -280,6 +280,14 @@ def observe(source, region, *, audit_cache=None):
                     f"Dynamic terrain requires simulation: {m['scene']}/{g['m_Name']} ({row['collider']})")
         local=row['components'][0]
         flags=int(c['m_IsTrigger']) | (2 if 'NonSlider' in local or 'Roof' in local else 0)
+        if 'NoHardLanding' in local:
+            flags |= 4
+        slopes = local.get('SteepSlope', ())
+        if slopes:
+            flags |= 4096
+            for key in slopes:
+                slope = read(key)['m_Structure']
+                flags |= (8192 if slope['slideLeft'] else 0) | (16384 if slope['slideRight'] else 0)
         if g['m_Layer']==25:
             # Crawler terrain rays only consume layer 8 (128). Actor contact follows Physics2DSettings: the hero
             # (layer 9) and enemies (layer 11) collide with layer 25, so a layer-25 solid such as the Shaman

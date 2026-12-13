@@ -15,6 +15,81 @@ from extract_crawler import Export, write_asset
 
 from room_tk2d_artwork import fsm_gates, runtime_owned
 from scene_levers import controllers
+from psp.export_room_components import animator_owner
+
+
+def lifecycle_animators(mapping, read, platform_clips=None):
+    result = {touch['tk2d_owner'] for touch in mapping.get('touch_shakes', ()) if 'tk2d_owner' in touch}
+    result.update(drop_platform_clips(mapping, read) if platform_clips is None else platform_clips)
+    for row in mapping.get('mesh_renderer_audit', ()):
+        parts = row['components']
+        if parts.get('BigCentipede') or parts.get('BigCentipedeSection'):
+            result.add(row['go'])
+        for ref in parts.get('DeactivateAfter2dtkAnimation', ()):
+            component = read(ref)
+            if not component.get('m_Enabled', 1):
+                continue
+            level = row['go'].rsplit('-', 1)[0]
+            owner = animator_owner(component, lambda pid: read(f'{level}-{pid}.json'))
+            if owner:
+                result.add(f'{level}-{owner}.json')
+            elif parts.get('tk2dSpriteAnimator'):
+                result.add(row['go'])
+    return result
+
+
+def drop_platform_clips(mapping, read):
+    result = {}
+    for row in mapping.get('mesh_renderer_audit', ()):
+        level = row['go'].rsplit('-', 1)[0]
+        for ref in row['components'].get('DropPlatform', ()):
+            component = read(ref)
+            if not component.get('m_Enabled', 1):
+                continue
+            owner = animator_owner(component, lambda path: read(f'{level}-{path}.json'))
+            if owner:
+                data = component.get('m_Structure', component)
+                result.setdefault(f'{level}-{owner}.json', set()).update(
+                    data[field] for field in ('idleAnim', 'dropAnim', 'raiseAnim') if data.get(field))
+    return result
+
+
+def platform_animation_clips(mapping, read, source):
+    result = drop_platform_clips(mapping, read)
+    terrain = source.parent / 'terrain'
+    inventory = terrain / 'terrain-map.json'
+    if not inventory.is_file():
+        return result
+    def read_component(key):
+        path = terrain / key
+        return read(key) or (json.loads(path.read_bytes()) if path.is_file() else {})
+    for row in json.loads(inventory.read_bytes())['inventory']:
+        level = row['go'].rsplit('-', 1)[0]
+        for group in row.get('components', ()):
+            for ref in (group or {}).get('BridgeLever', ()):
+                component = read_component(ref)
+                if not component.get('m_Enabled', 1):
+                    continue
+                data = component.get('m_Structure', component)
+                result.setdefault(row['go'], set()).update(('Lever Hit', 'Lever Activated'))
+                def link(pointer):
+                    return read_component(f"{level}-{pointer['m_PathID']}.json")
+                for pointer in data['sections']:
+                    section = link(pointer)['m_Structure']
+                    for field, clips in (('sectionAnim', ('Bridge Rise', 'Bridge Activated')),
+                                         ('fenceAnim', ('Fence Rise', 'Fence Activated'))):
+                        owner = link(section[field])['m_GameObject']['m_PathID']
+                        result.setdefault(f'{level}-{owner}.json', set()).update(clips)
+            for ref in (group or {}).get('FlipPlatform', ()):
+                component = read_component(ref)
+                if not component.get('m_Enabled', 1):
+                    continue
+                owner = animator_owner(component, lambda path: read_component(f'{level}-{path}.json'))
+                if owner:
+                    result.setdefault(f'{level}-{owner}.json', set()).update((
+                        'Idle Up', 'Glimmer Up', 'Shake Up', 'Flip Down 1', 'Flip Down 2',
+                        'Idle Down', 'Flip Up 1', 'Flip Up 1N', 'Flip Up 2'))
+    return result
 
 
 def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
@@ -28,9 +103,17 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
         raise ValueError('Expected a saved private scene visual export')
     raw = (source / 'room-visuals-map.json').read_bytes()
     mapping = json.loads(raw)
-    pairs = controllers(mapping, lambda n: json.loads((source / n).read_bytes()))
+    def read(name):
+        path = source / name
+        return json.loads(path.read_bytes()) if path.is_file() else {}
+
+    pairs = controllers(mapping, read)
     controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')} | fsm_gates(mapping)
     actors = set(fsm_actors)
+    platform_clips = platform_animation_clips(mapping, read, source)
+    lifecycle = lifecycle_animators(mapping, read, platform_clips)
+    if only_owners is not None:
+        only_owners = set(only_owners) | lifecycle
     rows = [r for r in mapping.get('mesh_renderer_audit', [])
             if 'tk2dSprite' in r['components'] and
             (only_owners is None or r['go'] in only_owners)]
@@ -39,7 +122,7 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
     previous = json.loads((output / 'manifest.json').read_bytes()) if only_owners and (output / 'manifest.json').is_file() else None
     # AssetRipper's server, or tools/psp/unity_tk2d_source.py reading the original assets with UnityPy (--unitypy).
     export = client.export(output) if hasattr(client, 'export') else Export(client, output)
-    entries, sprites, owners, rejected = [], {}, {}, []
+    entries, sprites, owners, rejected, animators = [], {}, {}, [], []
 
     def save(name, data):
         raw = json.dumps(data, indent=2).encode()
@@ -89,7 +172,7 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
             if local(transform_key) in chain:
                 raise ValueError('Cyclic tk2d transform')
         # Under an enemy the room's FSMs run, the whole hierarchy (body, child effects) is the FSM runtime's to draw.
-        if actors & set(owner_chain):
+        if actors & set(owner_chain) or row['go'] in lifecycle:
             actor = False
         if actor:
             rejected.append(dict(renderer=row['renderer'], reason='Actor/runtime-owned hierarchy'))
@@ -132,6 +215,12 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
         entries.append(dict(renderer=normalized_key, go=row['go'], active=active,
                             chain=[scale_key] + chain, owners=owner_chain, sprite=sprite,
                             materials=materials, components=parts, _tk2d_mesh=row['renderer']))
+        if row['go'] in lifecycle and parts.get('tk2dSpriteAnimator'):
+            animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
+            _, library, _ = export.resolve(collection, animator['library'])
+            animators.append(dict(owner=row['go'], library='tk2d/' + library, clips=sorted(platform_clips.get(row['go'], ())),
+                                  default_clip=animator['defaultClipId'], lifecycle=True,
+                                  play_automatically=bool(animator['playAutomatically'])))
     bouncers = []
     for row in rows:
         if 'BounceShroom' not in row['components']:
@@ -144,7 +233,10 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
                              idle=script['idleAnim'],bounce=script['bounceAnim']))
     levers = []
     for pair in pairs:
-        gate = pair['gate'];collection = collections[gate['go'].rsplit('-',1)[0]]
+        gate = pair['gate']
+        if only_owners is not None and gate['go'] not in only_owners and pair['lever']['go'] not in only_owners:
+            continue
+        collection = collections[gate['go'].rsplit('-',1)[0]]
         animator = json.loads((source / gate['components']['tk2dSpriteAnimator'][0]).read_bytes())['m_Structure']
         _, library, _ = export.resolve(collection, animator['library'])
         entry=dict(owner=pair['lever']['go'],gate=gate['go'],library='tk2d/' + library)
@@ -166,6 +258,13 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
             manifest[field] = {**previous[field], **manifest[field]}
         manifest['levers'] = [r for r in previous.get('levers', []) if r['owner'] not in only_owners] + levers
         manifest['bouncers'] = [r for r in previous.get('bouncers', []) if r['owner'] not in only_owners] + bouncers
+        for field in ('fsm_animators', 'fsm_sprites'):
+            if field in previous:
+                manifest[field] = previous[field]
+        animators = [entry for entry in previous.get('lifecycle_animators', ())
+                     if entry['owner'] not in only_owners] + animators
+    if animators:
+        manifest['lifecycle_animators'] = animators
     write_asset(output / 'manifest.json', json.dumps(manifest, indent=2).encode())
     print(json.dumps(dict(scene=mapping['scene'], tk2d_sprites=len(sprites),
                           tk2d_renderers=len(entries), rejected=len(rejected))), flush=True)

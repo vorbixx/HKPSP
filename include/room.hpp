@@ -32,6 +32,9 @@ struct RoomGate
     Vec2 position{},promptPosition{};
     char prompt[32]{};
     RoomDoorStartup startup;
+    enum : unsigned { HasHazardMarker=1, HazardFaceRight=2, KeepHazardMarker=4 };
+    unsigned hazardFlags=0;
+    Vec2 hazardMarker{};
 };
 Vec2 roomEntryPosition(const RoomGate& gate,bool authoredPosition);
 // A door entered by Up/Interact (Door Control), not by walking into its trigger.
@@ -150,7 +153,9 @@ public:
     // GameManager's completion event is separate from room phase / hero control.
     void finishedEnteringScene();
     void setVisitedCrossroads(bool visited) {visitedCrossroads_=visited;}
-    void enteredThrough(const char* gate);
+    struct HazardCheckpoint { Vec2 point; bool right; };
+    void enteredThrough(const char* gate,const HazardCheckpoint* previous=nullptr);
+    void startHazardCheckpoint(const Hero& hero) {hazardMarker=hero.position;hazardRight=hero.facingRight;}
     void groundDoorArrival(Hero& hero,const World& world);
     bool beginDoorArrival(Simulation& simulation,const AnimationBank& bank,float delayBeforeEnter=0);
     void groundHero(Hero& hero,const World& world) const;

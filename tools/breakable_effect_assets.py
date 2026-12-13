@@ -105,8 +105,12 @@ def export_effect_assets(export, dependencies, limit=4096):
                 walk(export.cache[key], key, row['collection'])
     for source in dependencies.get('sources', []):
         key, collection = source['component'], source['collection']
-        data = export.cache[key]['m_Structure']
         cue = {}
+        if source.get('audio_source'):
+            audio_key, audio_collection = source['audio_source']
+            walk(export.cache[audio_key], audio_key, audio_collection)
+            cue['audioSource'] = audio_key
+        data = export.cache[key]['m_Structure']
         for field in ('breakAudioEvent', 'breakAudioClipTable', 'cutSound'):
             entries = []
             for location, ref in references({field: data.get(field)}):

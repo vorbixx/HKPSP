@@ -54,6 +54,10 @@ struct Hero
     bool transitionInvincible=false;
     Vec2 renderPosition(PresentationTime time) const { return presentation.sample(position,time); }
     Vec2 position{}, velocity{};
+    float conveyorSpeed = 0;
+    bool inConveyorZone = false;
+    bool onConveyorBelt = false;
+    float verticalConveyorSpeed = 0;
     float platformDisplacement=0; // Consumed inside the next fixed presentation step.
     Contacts contacts{};
     Abilities abilities{};
@@ -146,6 +150,7 @@ struct Hero
     void cancelSuperDash();
     bool updateSuperDash(float dt,const World& world);
     void fixedSuperDash(float dt,const World& world);
+    bool applySteepSlopeStay(const Contacts& previous);
     bool canAttack() const;
     bool canFocus() const;
     bool canCast() const;

@@ -79,8 +79,11 @@ def merge(mapping, source):
     controlled = {p[k]['go'] for p in pairs for k in ('lever','gate')} | fsm_gates(mapping)
     # Enemies the room's own FSMs run (tools/export_room_fsm_actor_art.py): their hierarchy is FSM art, not native.
     actors = set(supplement.get('fsm_actors', []))
+    lifecycle = {entry['owner'] for entry in supplement.get('lifecycle_animators', ())}
     for row in supplement['inventory']:
-        if actors & set(row['owners']):
+        if row['go'] in lifecycle:
+            row['_include_inactive'] = True
+        if actors & set(row['owners']) or row['go'] in lifecycle:
             row['_fsm_actor'] = True
             continue
         hierarchy = [supplement['owner_components'].get(owner, {})

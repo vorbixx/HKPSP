@@ -9,7 +9,7 @@ import wave
 MAX_PCM_BYTES = 1024 * 1024
 
 
-def compile_audio(data, kind, component, read, resolve, effects, paths, target):
+def compile_audio(data, kind, component, read, resolve, effects, paths, target, audio_source=None):
     media = effects.get('media', {})
     cues = []
 
@@ -64,6 +64,19 @@ def compile_audio(data, kind, component, read, resolve, effects, paths, target):
         if refs:
             cue([(reference(component, ref), 1) for ref in refs], 1,
                 data.get('pitchMin', 1), data.get('pitchMax', 1))
+    elif kind in ('BreakablePoleSimple', 'InfectedBurstLarge', 'BreakableInfectedVine'):
+        if audio_source:
+            settings = read(audio_source)
+            ref = settings.get('m_Resource') or {}
+            if not ref.get('m_PathID'):
+                ref = settings.get('m_AudioClip') or settings.get('m_audioClip')
+            if settings.get('m_Enabled', True) and not settings.get('m_Mute', False):
+                clip = reference(audio_source, ref)
+                if clip:
+                    defaults = (.8, 1.1) if kind == 'BreakableInfectedVine' else (.85, 1.15)
+                    pitch = (.8, 1.2) if kind == 'InfectedBurstLarge' else (
+                        data.get('audioPitchMin', defaults[0]), data.get('audioPitchMax', defaults[1]))
+                    cue([(clip, 1)], settings.get('m_Volume', 1), *pitch)
     else:
         event = data.get('breakAudioEvent') or {}
         clip = reference(component, event.get('Clip'))

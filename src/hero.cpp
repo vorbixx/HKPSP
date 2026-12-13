@@ -385,15 +385,29 @@ void Hero::fixedUpdate(float dt, const World& sourceWorld)
         if (velocity.y > tuning::wallSlide) velocity.y = std::max(tuning::wallSlide, velocity.y - tuning::wallDeceleration);
         if (velocity.y < tuning::wallSlide) velocity.y = std::max(tuning::wallSlide, velocity.y + tuning::wallDeceleration);
     }
+    for (std::size_t i=0;i<contacts.count;++i)
+        if (contacts.surfaces[i].flags&TerrainShape::slopeLeft) {
+            velocity.x=std::min(velocity.x,-5.0f);
+            break;
+        }
     if (velocity.y < -tuning::maxFall && !shadeDashing && controlEnabled) velocity.y = -tuning::maxFall;
     tickQueue(jumpQueued, tuning::jumpQueue); tickQueue(doubleQueued, tuning::doubleJumpQueue);
     tickQueue(dashQueued, tuning::dashQueue); tickQueue(attackQueued, tuning::attackQueue);
     if (ledgeSteps > 0) --ledgeSteps;
     if (headSteps > 0) --headSteps;
     if (nail.active) { nail.hitbox = nail.step >= 1 && nail.step < 5; ++nail.step; }
-    if (gravityEnabled) velocity.y += tuning::gravity * tuning::gravityScale * dt;
+    if (wallSliding && verticalConveyorSpeed != 0) velocity.y = verticalConveyorSpeed;
+    else if (gravityEnabled) velocity.y += tuning::gravity * tuning::gravityScale * dt;
     const Contacts previous = contacts;
+    const float baseX = velocity.x;
+    const bool beltMoves = onConveyorBelt && (previous.ground || actor == Actor::HardLanding);
+    if (beltMoves && !controlEnabled) velocity = {};
+    if (beltMoves) velocity.x += conveyorSpeed;
+    if (inConveyorZone) velocity.x += conveyorSpeed;
+    const float contactX = velocity.x;
     contacts = moveBody(position, velocity, dt, world);
+    if ((beltMoves || inConveyorZone) && velocity.x == contactX) velocity.x = beltMoves && !controlEnabled ? 0 : baseX;
+    applySteepSlopeStay(previous);
     if (actor == Actor::Damage || actor == Actor::HardLanding) return;
     // HeroController.OnCollisionStay2D uses three ground rays rather than
     // requiring a floor manifold. A wall contact can therefore land a falling
