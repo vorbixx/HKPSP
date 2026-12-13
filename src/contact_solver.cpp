@@ -445,10 +445,17 @@ Contacts solveContacts(Vec2& p,Vec2& velocity,Rect local,float dt,const World& w
                    std::max(sweepStart.y,end.y)+half.y+margin<s.bounds.bottom ||
                    std::min(sweepStart.y,end.y)-half.y-margin>s.bounds.top)continue;
 #endif
+                // Exact per-edge reject: impact() targets at most radius and its contact check at most
+                // radius+epsilon, so an edge wholly outside the swept box plus radius+2*slop cannot be hit.
+                const float pad=radius+2*slop;
+                const float left=std::min(sweepStart.x,end.x)-half.x-pad,right=std::max(sweepStart.x,end.x)+half.x+pad;
+                const float bottom=std::min(sweepStart.y,end.y)-half.y-pad,top=std::max(sweepStart.y,end.y)+half.y+pad;
                 for(std::size_t j=0;j<edges;++j)
                 {
+                    const auto a=v[j],b=v[(j+1)%s.count];
+                    if((a.x<left&&b.x<left)||(a.x>right&&b.x>right)||(a.y<bottom&&b.y<bottom)||(a.y>top&&b.y>top))continue;
                     float time;Manifold m;
-                    if(impact(sweepStart,half,sweepDelta,v[j],v[(j+1)%s.count],s,radius,time,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && time<best)
+                    if(impact(sweepStart,half,sweepDelta,a,b,s,radius,time,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && time<best)
                     {best=time;chosen=m;}
                 }
             }
