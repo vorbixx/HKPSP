@@ -256,8 +256,16 @@ Manifolds collect(Vec2 center,Vec2 half,const World& w,Vec2 velocity,const Conta
         if(center.x+half.x+radius<s.bounds.left || center.x-half.x-radius>s.bounds.right ||
            center.y+half.y+radius<s.bounds.bottom || center.y-half.y-radius>s.bounds.top)continue;
         const auto* v=w.vertices+s.first; const auto edges=s.kind==0?s.count:s.count-1;
+        // Exact reject: manifold() needs a gap <= radius+epsilon (SAT gap and rounded distance are
+        // both >= the axis-aligned separation), so edges whose bounds are farther cannot touch.
+        const float limit=radius+epsilon;
         for(std::size_t j=0;j<edges;++j)
-        { Manifold m; if(manifold(center,half,v[j],v[(j+1)%s.count],s,radius,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && !(m.endpoint && dot(velocity,m.normal)>epsilon))append(all,m); }
+        {
+            const auto a=v[j],b=v[(j+1)%s.count];
+            if(center.x-half.x-std::max(a.x,b.x)>limit || std::min(a.x,b.x)-center.x-half.x>limit ||
+               center.y-half.y-std::max(a.y,b.y)>limit || std::min(a.y,b.y)-center.y-half.y>limit)continue;
+            Manifold m; if(manifold(center,half,a,b,s,radius,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && !(m.endpoint && dot(velocity,m.normal)>epsilon))append(all,m);
+        }
     }
     return all;
 }
