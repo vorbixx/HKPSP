@@ -69,6 +69,9 @@ bool AmbientParticles::load(const char* path,unsigned spriteOverride)
         }
         int sourceLayer=0;
         ok=ok&&readU32(f,e.count)&&readI32(f,sourceLayer)&&readI32(f,e.order)&&readU32(f,e.flags);
+        e.warmTicks=e.flags>>16;
+        ok=ok&&e.warmTicks<=3600;
+        e.flags&=0xffffu;
         // Repair the verified legacy foreground ID before ordinal validation.
         if(version==2&&sourceLayer==-1717784197)sourceLayer=11;
         // v3 stores fixed random texture-sheet rows in flags 8..15.
@@ -362,13 +365,18 @@ void AmbientParticles::prewarm(Vec2 camera)
 {
     if(!ready_)return;
     reset(seed_);
+    unsigned ticks=0;
+    for(unsigned i=0;i<activeEmitters_;++i)ticks=std::max(ticks,emitters_[i].warmTicks);
+    constexpr float step=1.0f/60.0f;
+    if(ticks){
+        for(;ticks;--ticks)simulate(step,camera,ticks);
+        return;
+    }
+#ifndef __PSP__
     float duration=0;
     for(unsigned i=0;i<activeEmitters_;++i)duration=std::max(duration,emitters_[i].lifeMax);
-    constexpr float step=1.0f/60.0f;
-    // Two lifetimes let the pool reach a stable age distribution through its
-    // authored emission and expiry rules, without forcing the pool to capacity.
-    for(float elapsed=0;elapsed<duration*2;elapsed+=step)
-        update(std::min(step,duration*2-elapsed),camera);
+    for(float elapsed=0;elapsed<duration*2;elapsed+=step)update(std::min(step,duration*2-elapsed),camera);
+#endif
 }
 
 float AmbientParticles::curve(const std::array<float,curveSamples>& values,float t) const
@@ -387,6 +395,11 @@ std::array<float,4> AmbientParticles::colorCurve(const Emitter& e,float t) const
 }
 
 void AmbientParticles::update(float seconds,Vec2 camera)
+{
+    simulate(seconds,camera,0);
+}
+
+void AmbientParticles::simulate(float seconds,Vec2 camera,unsigned ticksLeft)
 {
     if(!ready_||!std::isfinite(seconds)||seconds<=0||
        !std::isfinite(camera.x)||!std::isfinite(camera.y))return;
@@ -412,6 +425,7 @@ void AmbientParticles::update(float seconds,Vec2 camera)
     }
     for(unsigned e=0;e<activeEmitters_;++e){
         auto& clock=emissionClock_[e];const auto& config=emitters_[e];
+        if(config.warmTicks<ticksLeft)continue;
         const float total=clock+seconds*config.rate;unsigned births=unsigned(total);
         clock=total-float(births);
         for(unsigned b=0;b<births;++b)spawn(e,camera,float(births-1-b)/config.rate);

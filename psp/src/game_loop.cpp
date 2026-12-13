@@ -1,3 +1,4 @@
+#include "terrain.hpp"
 #include "../include/platform.hpp"
 #include "draw_list.hpp"
 #include "hud_draw.hpp"
@@ -37,6 +38,9 @@
 #include <cstring>
 #include <unordered_map>
 #include <iostream>
+#include <fstream>  // room survey state (PSP and host)
+#include <map>
+#include <iomanip>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -737,7 +741,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // or "<scene> at=<x> wait=<ticks>" / "<scene> at=<x>,<y> wait=<ticks>" (survey-only placement: hero x set, y kept
     // or set when given, velocity zeroed, then settle on the floor), or "<scene> pose=<x>,<y>"
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
-    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;};
+    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;};
     std::vector<SurveyWalk> surveyWalks;
     if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
         const auto path=platform.sceneRoot()+"/room-survey.txt";
@@ -759,7 +763,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         walk={0,0,wait,true,x,true,y};
                     else if(std::sscanf(space+1,"at=%f wait=%u",&x,&wait)==2&&std::isfinite(x))
                         walk={0,0,wait,true,x};
+                    else if(std::sscanf(space+1,"stimulus wait=%u",&wait)==1&&wait)
+                        walk.stimulus=true,walk.wait=wait;
                     else if(std::sscanf(space+1,"pose=%f,%f %c",&x,&y,&extra)==2&&std::isfinite(x)&&std::isfinite(y)&&!roomSurvey.empty())
+                        walk={0,180,0,false,x,false,y,true};
+                    else if(std::sscanf(space+1,"first=%f,%f %c",&x,&y,&extra)==2&&std::isfinite(x)&&std::isfinite(y)&&!roomSurvey.empty())
                         walk={0,0,0,false,x,false,y,true};
                     else throw std::runtime_error("Invalid room survey walk");
                 }
@@ -777,11 +785,16 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     const bool surveying=!roomSurvey.empty();
     std::unique_ptr<FILE,decltype(&std::fclose)> surveyLog(nullptr,&std::fclose);
     std::unique_ptr<FILE,decltype(&std::fclose)> enemySurvey(nullptr,&std::fclose);
+    std::ofstream surveyState;
+    struct SurveyObjectState { std::string state; unsigned age=0, spawnFrame=0, despawnFrame=0, ordinal=0; std::uint32_t spawner=0; bool spawned=false, despawned=false; };
+    std::map<std::pair<std::string,std::uint32_t>,SurveyObjectState> surveyObjectState;
     if(surveying){
         surveyLog.reset(std::fopen((platform.audioOutput()+"/room-survey.csv").c_str(),"wb"));
-        if(!surveyLog||std::fprintf(surveyLog.get(),"frame,scene,animation_missing_plays,entry_ticks,hero_x,hero_y,camera_x,camera_y,boss_phase,boss_x,boss_y\n")<0)
+        if(!surveyLog||std::fprintf(surveyLog.get(),"frame,scene,animation_missing_plays,entry_ticks,hero_x,hero_y,camera_x,camera_y,boss_phase,boss_x,boss_y,dual_enemy_owners\n")<0)
             throw std::runtime_error("Cannot open room survey report");
         enemySurvey.reset(std::fopen((platform.audioOutput()+"/enemy-survey.csv").c_str(),"wb"));
+        surveyState.open(platform.audioOutput()+"/survey-state.jsonl",std::ios::binary);
+        if(!surveyState)throw std::runtime_error("Cannot open survey state report");
         if(!enemySurvey||std::fputs("scene,owner,bank,bound,quads,x,y,path\n",enemySurvey.get())<0)
             throw std::runtime_error("Cannot open enemy survey report");
     }
@@ -894,6 +907,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         for(auto& pieces:roomTiles)for(auto& piece:pieces)piece.page+=firstPage;
         terrain.bindMotionVisuals(room);
         if(returning){
+            const auto priorClock=game.simulation.clock;
+            const auto priorFrameTime=game.simulation.frameTime;
+            const auto priorControlTicks=game.simulation.controlTicks;
+            const auto priorPhysicsTicks=game.simulation.physicsTicks;
             actorArt->bindTerrain(platform,game,terrain);
             load(plants,platform,"static-plants.bin");load(dynamics,platform,"static-room-dynamics.bin");load(grass,platform,"static-grass.bin");
             if(!game.roomDynamics.bind(dynamics,room)||!game.plants.bind(plants,room,{&seed,randomUnit})||
@@ -903,10 +920,15 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(!game.bind(rules,terrain,hero,crawler,crawlerConfig,nails,entities,{&seed,randomUnit},
                           &door,&geo,&buzzer,&decor,float(screenWidth)/screenHeight,false,&plants,&shadeConfig,&shade)||
                !game.restoreSceneEntry(*saved,entryState,gate.entry))throw std::runtime_error("Tutorial return failed");
+            game.simulation.clock=priorClock;
+            game.simulation.frameTime=priorFrameTime;
+            game.simulation.controlTicks=priorControlTicks;
+            game.simulation.physicsTicks=priorPhysicsTicks;
+            game.simulation.hero.scale=priorClock.scale;
             if(!game.bindEnemyOnlyFsms(kingsPassFsms,kingsPassObjects))throw std::runtime_error("King's Pass enemy FSMs failed");
             game.enemyLife=std::move(life);
             for(const auto& entry:rules.gates)if(!std::strcmp(entry.name,gate.entry)){
-                auto& h=game.simulation.hero;h.position={(entry.trigger.left+entry.trigger.right)*.5f-2,(entry.trigger.bottom+entry.trigger.top)*.5f};
+                auto& h=game.simulation.hero;h.position=hk3ds::roomEntryPosition(entry,entry.authoredPosition);
                 h.inputEnabled=h.controlEnabled=h.gravityEnabled=true;h.velocity={};game.flow.phase=hk3ds::RoomPhase::Playing;
                 game.flow.camera=h.position;game.flow.enteredThrough(gate.entry);game.rememberTutorialGate(gate.entry);
             }
@@ -1056,6 +1078,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             }
             greenpathArt.load(platform,textures,animationPages,game.greenpath,nails,
                               directory+"/greenpath-enemies.bin",saved->flags);
+            if(!game.checkGreenpathOwnership())throw std::runtime_error("Dual Greenpath ownership");
         }
         appendGlowPage();
         game.collectibles.bind({});game.collectibles.load((directory+"/collectibles.bin").c_str());
@@ -1146,6 +1169,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 if(const auto* fb=se.fungoon(e.owner)){p=fb->position;v=fb->velocity;sx=fb->scaleX;driven=1;alive=se.fungoonAlive(e.owner,b);}}
             else if(e.flyer){hk3ds::Rect b{};bool al=false;const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies).flyerBody(e.owner,p,v,b,al);sx=o->scaleX;driven=1;alive=al;}
             else if(e.spitter){hk3ds::Rect b{};bool al=false;const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies).spitterBody(e.owner,p,v,b,al);sx=o->scaleX;driven=1;alive=al;}
+            else if(e.body){if(const auto* fb=const_cast<hk3ds::SceneEnemies&>(game.sceneEnemies).fsmBody(e.owner)){p=fb->position;v=fb->velocity;sx=fb->scale.x;driven=1;alive=!fb->gone;}}
             else if(const auto* k=g.fsmHusk(e)){p=k->position;v=k->velocity;sx=k->scaleX;driven=k->fsmDriven();alive=k->alive();}
             else if(const auto* z=g.fsmGruzzer(e)){p=z->position;v=z->velocity;sx=z->scaleX;driven=z->fsmDriven();alive=z->alive();}
             else continue;
@@ -1191,11 +1215,29 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         // Position and collider bottom of each table object (objpos rows: where moved bodies, items and regions ended).
         for(const auto& o:game.roomFsms.objects())if(o.collider)
             std::fprintf(csv,"objpos,%u,%.2f,%.2f,%.2f%c",unsigned(o.owner),double(o.x),double(o.y),double(o.box.bottom),10);
+        // Pooled copies drawn from a tk2d / sprite bank: how often each was spawned (serial) and binds that found no bank.
+        for(const auto& v:game.roomFsms.poolVisuals())
+            std::fprintf(csv,"poolvis,%u,%s,%s,%u%c",unsigned(v.owner),v.bank,v.clip,v.serial,10);
+        // Debris bodies (DebrisParticle / FinishingRigidBody copies): where each ended, shown, finish state and scale.
+        for(const auto& v:game.roomFsms.poolVisuals())if(v.body>=0)if(const auto* o=game.roomFsms.object(v.owner))
+            std::fprintf(csv,"debris,%u,%d,%d,%.2f,%.2f,%u,%.2f,%.0f%c",unsigned(v.owner),int(o->active),int(o->destroyed),
+                         double(o->x),double(o->y),unsigned(v.finish),double(v.scale),double(v.tint),10);
+        // Room FSM colliders the terrain has no shape for (tmissing: owner, collider). Solid Terrain-layer colliders
+        // should all have one; the FSM switches them by id (Crossroads_10 level48 ids did not match, 2026-12-11).
+        if(const auto* t=game.terrainBank()){
+            for(const auto& o:game.roomFsms.objects())if(o.collider){bool found=false;
+                for(const auto& sh:t->shapes)if(sh.id==o.collider){found=true;break;}
+                if(!found)std::fprintf(csv,"tmissing,%u,%u%c",unsigned(o.owner),unsigned(o.collider),10);}
+        }
+        std::fprintf(csv,"poolmiss,%u%c",game.poolEffectMisses,10);
+        std::fprintf(csv,"poolfull,%u%c",game.roomFsms.poolFull(),10);
+        for(const auto& q:game.roomFsms.poolFullBy())std::fprintf(csv,"poolfullby,%u,%u%c",unsigned(q.first),q.second,10);
         // Geo in flight and picked up this visit (Geo Rock checks: the FSM's FlingObjectsFromGlobalPool reached GeoBank).
         std::fprintf(csv,"coins,%u,%u%c",game.coins.activeCount(),game.coins.pickups,10);
         // The Knight's own FSMs (knight-fsms.bin) and whether the hero runs its charms from them.
         std::fprintf(csv,"charmFsms,%d%c",int(game.simulation.hero.charmFsms),10);
         std::fprintf(csv,"missingHeroClip,%s%c",game.missingHeroClip,10);
+        std::fprintf(csv,"dual_enemy_owners,%u%c",game.dualEnemyOwners,10);
         std::fprintf(csv,"stalealpha,%u,%u%c",staleAlphaCount,staleAlphaOwner,10);
         std::fprintf(csv,"handShaman,%d%c",int(game.spellShamanActor()),10);
         game.sceneEnemies.eachCrawler([&](std::uint32_t owner,const hk3ds::Crawler& c){
@@ -1305,6 +1347,19 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifndef HKPSP_DIAG
     const auto replayPath=platform.inputReplay();
     if(!surveying&&!fixedPose&&!replayPath.empty()){
+#ifndef __PSP__
+        if(platform.stateTraceInterval()){
+            std::ifstream input(replayPath,std::ios::binary);
+            std::vector<unsigned char> bytes(12+32768*12+1);
+            input.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+            bytes.resize(static_cast<std::size_t>(input.gcount()));
+            if(!input.eof()||bytes.size()<8||std::memcmp(bytes.data(),"HKIR0001",8)||!replay.loadBytes(bytes.data(),bytes.size()))
+                throw std::runtime_error("Invalid diagnostic replay: "+replayPath);
+            std::ofstream captured(platform.audioOutput()+"/replay-input.hkir",std::ios::binary);
+            if(!captured.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())).flush())
+                throw std::runtime_error("Cannot write diagnostic replay evidence");
+        }else
+#endif
         if(!replay.load(replayPath.c_str()))throw std::runtime_error("Input replay invalid: "+replayPath);
     }else if(frames&&!menus&&!surveying&&!fixedPose&&!replay.loadBytes(hk3ds::tutorialReplay,sizeof(hk3ds::tutorialReplay)))throw std::runtime_error("Built-in replay invalid");
     if(frames&&!menus&&!surveying&&!fixedPose&&replayPath.empty()){
@@ -1328,10 +1383,74 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
     }
 #endif
+#ifndef __PSP__
+    if(platform.waitForReplayControl()){
+        if(!enteredSavedRoom||!replay.active())throw std::runtime_error("Replay boundary requires a restored room and tape");
+        hk3ds::InputLatch neutral;
+        const auto ready=[&]{const auto& actor=game.simulation.hero;
+            return game.flow.phase==hk3ds::RoomPhase::Playing&&!game.flow.transition&&actor.controlEnabled&&
+                actor.inputEnabled&&actor.contacts.ground&&actor.vitals.health>0;};
+        unsigned settleTicks=0;
+        while(!ready()){
+            if(settleTicks==1800||game.flow.transition)
+                throw std::runtime_error("Host replay entry never became playable: "+std::string(game.sceneName()));
+            game.advance(hk3ds::tuning::controlStep,neutral);
+            ++settleTicks;
+        }
+        if(platform.replaySpiritFixture()){
+            if(!game.hasAbility(hk3ds::AbilityReward::VengefulSpirit)&&
+               !game.collectAbility(hk3ds::AbilityReward::VengefulSpirit))
+                throw std::runtime_error("Cannot prime replay spell fixture");
+            game.simulation.hero.vitals.soul=33;
+        }
+        if(const auto phaseText=platform.replayClockPhase();!phaseText.empty()){
+            std::size_t end=0;
+            const double remainder=std::stod(phaseText,&end);
+            if(end!=phaseText.size()||!std::isfinite(remainder)||remainder<0||remainder>=hk3ds::tuning::physicsStep)
+                throw std::runtime_error("Invalid pre-Update replay clock phase: "+phaseText);
+            game.simulation.frameTime.remainder=remainder;
+        }
+        const auto position=game.simulation.hero.position;
+        std::cout<<"Host replay ready: "<<game.sceneName()<<" after "<<settleTicks<<" neutral updates; hero="
+            <<position.x<<','<<position.y<<std::endl;
+        if(const auto fixturePath=platform.replayStartPath();!fixturePath.empty()){
+            std::ifstream fixture(fixturePath);
+            std::string room,actor,extra;
+            hk3ds::Vec2 start{},velocity{};
+            int facing=0,health=0,soul=0,geo=0,spell=0,dash=0,walljump=0;
+            auto& hero=game.simulation.hero;
+            if(!(fixture>>room>>start.x>>start.y>>velocity.x>>velocity.y>>actor>>facing>>health>>soul>>geo>>spell>>dash>>walljump)||
+               (fixture>>extra)||room!=game.sceneName()||actor!="idle"||
+               !std::isfinite(start.x)||!std::isfinite(start.y)||velocity.x!=0||velocity.y!=0||
+               facing<0||facing>1||health!=hero.vitals.health||soul!=hero.vitals.soul||geo<0||unsigned(geo)!=game.geo||
+               spell!=int(hero.abilities.spiritLevel())||dash!=int(hero.abilities.dash)||walljump!=int(hero.abilities.wallJump))
+                throw std::runtime_error("Incompatible grounded replay fixture: "+fixturePath);
+            hero.position=start;hero.velocity=velocity;hero.actor=hk3ds::Actor::Idle;hero.facingRight=facing!=0;
+            std::ofstream matched(platform.audioOutput()+"/fixture-start.tsv");
+            matched<<std::setprecision(9)<<room<<'\t'<<hero.position.x<<'\t'<<hero.position.y<<'\t'
+                <<hero.velocity.x<<'\t'<<hero.velocity.y<<'\t'<<actor<<'\t'<<hero.facingRight<<'\t'
+                <<hero.vitals.health<<'\t'<<hero.vitals.soul<<'\t'<<game.geo<<'\t'<<hero.abilities.spiritLevel()<<'\t'
+                <<hero.abilities.dash<<'\t'<<hero.abilities.wallJump<<'\n';
+            if(!matched)throw std::runtime_error("Cannot write grounded replay fixture evidence");
+        }
+    }
+#endif
     HKPSP_DIAG_ONLY(diag::start(game);)
     struct Source {hk3ds::InputReplay* replay;Platform* platform;hk3ds::TutorialSession* game;
         GameplayMenuGuard* guard;bool neutral;unsigned steps=0;};
     Source source{&replay,&platform,&game,menus?&menus->guard:nullptr,menus&&menus->replay.active()};hk3ds::InputLatch input;
+    std::map<std::uint32_t,unsigned> surveyOrdinals;
+    struct SurveyLifetimeContext { decltype(surveyObjectState)* states; unsigned* frame; hk3ds::TutorialSession* game; std::map<std::uint32_t,unsigned>* ordinals; };
+    SurveyLifetimeContext lifetime{&surveyObjectState,&source.steps,&game,&surveyOrdinals};
+    if(surveying){
+        game.roomFsms.observeLifetime(&lifetime,[](void* context,std::uint32_t owner,std::uint32_t spawner,[[maybe_unused]] std::uint32_t parent,bool spawn){
+            auto& trace=*static_cast<SurveyLifetimeContext*>(context);
+            const auto key=std::make_pair(std::string(trace.game->sceneName()),owner);
+            auto& state=(*trace.states)[key];
+            if(spawn){state.spawned=true;state.spawnFrame=*trace.frame;state.spawner=spawner;state.ordinal=++(*trace.ordinals)[spawner];}
+            else {state.despawned=true;state.despawnFrame=*trace.frame;}
+        });
+    }
     input.bindSource(&source,[](void* context,hk3ds::InputLatch& latch){
         HKPSP_PROFILE(const auto inputRunStart=perf::runClock(perf::gameThread);const auto inputStart=perf::now();)
         auto& s=*static_cast<Source*>(context);++s.steps;
@@ -1369,6 +1488,50 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     auto* stateMarker=std::fopen(platform.path("simulation-state.cfg").c_str(),"rb");
     const bool stateHashRequested=stateMarker!=nullptr;
     if(stateMarker)std::fclose(stateMarker);
+#endif
+#ifndef __PSP__
+    const unsigned stateInterval=platform.stateTraceInterval();
+    unsigned stateTick=0;
+    double scaledGameTime=0;
+    std::ofstream stateTrace,clockTrace,dispatchTrace,lifetimeTrace;
+    struct DispatchTraceContext { const Source& source; std::ofstream& stream; } dispatchContext{source,dispatchTrace};
+    struct LifetimeTraceContext {
+        const Source& source;
+        std::ofstream& stream;
+        std::unordered_map<std::uint32_t,unsigned> ordinals;
+        std::unordered_map<std::uint32_t,std::pair<std::uint32_t,unsigned>> live;
+    } lifetimeContext{source,lifetimeTrace,{},{}};
+    if(stateInterval){
+        stateTrace.open(platform.audioOutput()+"/state.jsonl",std::ios::binary);
+        clockTrace.open(platform.audioOutput()+"/clock.tsv",std::ios::binary);
+        dispatchTrace.open(platform.audioOutput()+"/fsm-dispatch.tsv",std::ios::binary);
+        lifetimeTrace.open(platform.audioOutput()+"/spawn-lifetime.tsv",std::ios::binary);
+        if(!stateTrace||!clockTrace||!dispatchTrace||!lifetimeTrace)throw std::runtime_error("Cannot open host trace");
+        lifetimeTrace<<"update\towner\tparent\tspawner\tordinal\tevent\n";
+        game.roomFsms.observeLifetime(&lifetimeContext,[](void* context,std::uint32_t owner,
+                std::uint32_t spawner,[[maybe_unused]] std::uint32_t parent,bool spawn){
+            auto& trace=*static_cast<LifetimeTraceContext*>(context);
+            const auto prior=trace.live.find(owner);
+            if(prior!=trace.live.end()){
+                trace.stream<<trace.source.steps<<'\t'<<owner<<'\t'<<parent<<'\t'<<prior->second.first
+                    <<'\t'<<prior->second.second<<"\tdespawn\n";
+                trace.live.erase(prior);
+            }
+            if(spawn){
+                const auto ordinal=++trace.ordinals[spawner];
+                trace.live.emplace(owner,std::make_pair(spawner,ordinal));
+                trace.stream<<trace.source.steps<<'\t'<<owner<<'\t'<<parent<<'\t'<<spawner<<'\t'<<ordinal<<"\tspawn\n";
+            }
+        });
+        dispatchTrace<<"update\towner\tfsm\tevent\n";
+        game.roomFsms.observeDispatch(&dispatchContext,[](void* context,const hk3ds::FsmInstance& fsm,const char* event){
+            auto& trace=*static_cast<DispatchTraceContext*>(context);
+            if(trace.source.steps)
+                trace.stream<<trace.source.steps<<'\t'<<fsm.owner()<<'\t'<<std::quoted(fsm.name())<<'\t'<<std::quoted(event)<<'\n';
+        });
+        stateTrace<<"{\"diagnostic_schema\":1,\"source\":\"port\",\"complete\":false,\"hero_flags\":true}\n"<<std::setprecision(9)<<std::boolalpha;
+        clockTrace<<"frame\tupdateTime\tgameTime\tfixedDeltaTime\tfixedSteps\n"<<std::setprecision(17);
+    }
 #endif
     // Opt-in parity evidence only; ordinary captures and hardware timings do no
     // hashing or trace I/O. Compare logical draws before backend grade variants.
@@ -1453,13 +1616,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 game.simulation.hero.position=position;
                 game.simulation.hero.velocity={};
                 game.simulation.hero.facingRight=true;
-                for(unsigned tick=0;tick<180;++tick){
+                for(unsigned tick=0;tick<surveyPose->ticks;++tick){
                     game.advance(step,neutral,&position);
                     if(game.flow.transition)throw std::runtime_error("Room survey pose left the scene: "+std::string(game.sceneName()));
                 }
                 game.setFrameCaptureActive(false);
                 game.testPinnedHeroTriggers=false;
-            }else if(frame&&(surveyWalks[frame].side||surveyWalks[frame].place)){
+            }else if(frame&&(surveyWalks[frame].side||surveyWalks[frame].place||surveyWalks[frame].stimulus)){
                 const auto& walk=surveyWalks[frame];
                 hk3ds::InputLatch walkInput;
                 if(walk.place){
@@ -1473,10 +1636,44 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         if(game.flow.transition)throw std::runtime_error("Room survey placement left the scene: "+std::string(game.sceneName()));
                     }
                 }
-                for(unsigned tick=0;tick<walk.ticks+walk.wait;++tick){
-                    walkInput.sample(tick<walk.ticks?float(walk.side):0.f,0,0);
+                const unsigned ticks=walk.stimulus?900:walk.ticks+walk.wait;
+                for(unsigned tick=0;tick<ticks;++tick){
+                    float axis=walk.stimulus?(tick<180?-1.f:tick<360?1.f:0.f)
+                                             :(tick<walk.ticks?float(walk.side):0.f);
+                    std::uint16_t held=walk.stimulus&&tick>=360&&tick<420?hk3ds::Jump:
+                                       walk.stimulus&&tick>=420&&tick<480?hk3ds::Attack:0;
+                    walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
                     if(game.flow.transition)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
+                    surveyState<<"{\"frame\":"<<source.steps<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
+                    std::string separator;
+                    for(const auto& object:game.roomFsms.objects()){
+                        const auto* state=game.roomFsms.state(object.owner);
+                        const float timeout=game.roomFsms.stateTimeout(object.owner);
+                        const auto key=std::make_pair(std::string(game.sceneName()),object.owner);
+                        const std::string currentState=state?state:"";
+                        auto& history=surveyObjectState[key];
+                        if(history.state!=currentState){history.state=currentState;history.age=0;}
+                        else ++history.age;
+                        surveyState<<separator<<std::quoted(std::to_string(object.owner))<<":{\"kind\":"<<std::quoted(object.name)
+                            <<",\"active\":"<<object.active<<",\"position\":["<<object.x<<","<<object.y
+                            <<"],\"facing\":"<<(object.scaleX>=0)<<",\"velocity\":["<<object.vx<<","<<object.vy
+                            <<"],\"collider_enabled\":"<<object.colliderOn<<",\"renderer_visible\":"<<object.shown()
+                            <<",\"animation\":"<<std::quoted(object.clip)<<",\"fsm_states\":["<<std::quoted(state?state:"")
+                            <<"],\"fsm_events\":[],\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero
+                            <<",\"damage_active\":"<<(object.damageHero>=0)
+                            <<",\"parent\":"<<object.parent<<",\"spawner\":"<<(history.spawned?std::to_string(history.spawner):"null")
+                            <<",\"spawn_ordinal\":"<<(history.spawned?std::to_string(history.ordinal):"null")
+                            <<",\"spawn_frame\":"<<(history.spawned?std::to_string(history.spawnFrame):"null")
+                            <<",\"despawn_frame\":"<<(history.despawned?std::to_string(history.despawnFrame):"null")
+                            <<",\"fsm_state_age\":"<<history.age<<",\"fsm_timeout\":";
+                        if(timeout<0.f) surveyState<<"null";
+                        else surveyState<<timeout;
+                        surveyState<<"}";
+                        separator=",";
+                    }
+                    surveyState<<"},\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}}\n";
+                    if(!surveyState)throw std::runtime_error("Survey state report write failed");
                 }
             }
         }
@@ -1587,6 +1784,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             (fixedPose?hk3ds::Vec2{fixedPose->heroX,fixedPose->heroY}:game.heroRenderPosition());
         auto camera=fixedPose?hk3ds::Vec2{fixedPose->cameraX,fixedPose->cameraY}:game.flow.camera;
         if(!fixedPose)camera=slyShopCamera(camera,game.slyShop.open);
+        if(const auto* start=platform.startPose())if(start->watch&&frame>=start->watchFrom)camera={start->watchX,start->watchY};
+        if(const auto* start=platform.startPose())if(start->place&&frame>=start->watchFrom){
+            auto& h=game.simulation.hero;h.position={start->placeX,start->placeY};h.velocity={};}
         const auto shake=game.decorEffects.shake(),chestShake=game.furyChest.shake(),fsmShake=game.cameraShake();
         const float shakeScale=menus?menus->state.pause.settings.cameraShakeMultiplier():1.f;
         if(surveyPose)camera=pose;
@@ -1662,7 +1862,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,false));
         submitPass();
         HKPSP_GPU_PASS(list,Actors,(appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::AfterForeground),
-            appendFury(list,*actorArt,game,camera,true)));
+            appendFury(list,*actorArt,game,camera,true),appendSceneEnemiesOver(list,sceneEnemyArt,actorArt->crawler,camera)));
         submitPass();
         HKPSP_GPU_PASS(list,Lights,appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,1,game.darkness.scale()));
         submitPass();
@@ -1784,10 +1984,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(surveying){
             const unsigned missing=hk3ds::animationMissingPlayCount();
             if(std::strcmp(game.sceneName(),roomSurvey[frame].scene)||
-               std::fprintf(surveyLog.get(),"%u,%s,%u,%u,%.9g,%.9g,%.9g,%.9g,%u,%.9g,%.9g\n",frame,game.sceneName(),
+               std::fprintf(surveyLog.get(),"%u,%s,%u,%u,%.9g,%.9g,%.9g,%.9g,%u,%.9g,%.9g,%u\n",frame,game.sceneName(),
                    missing-surveyMissing,surveyEntryTicks,double(pose.x),double(pose.y),
                    double(camera.x),double(camera.y),unsigned(game.crossroadsBoss.phase),
-                   double(game.crossroadsBoss.position.x),double(game.crossroadsBoss.position.y))<0||
+                   double(game.crossroadsBoss.position.x),double(game.crossroadsBoss.position.y),game.dualEnemyOwners)<0||
                std::fflush(surveyLog.get())||std::fflush(enemySurvey.get()))throw std::runtime_error("Room survey report failed");
             surveyMissing=missing;
         }
@@ -1823,7 +2023,15 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(frameClock)simulationStartUs=frameClock();
         if(!fixedPose&&!surveying&&!map.pauses()&&(!menus||menus->state.simulate()))for(unsigned tick=0;tick<2;++tick){
             const auto deathsBefore=game.flow.progress.deaths,retriesBefore=game.flow.progress.retries;
+#ifndef __PSP__
+            const auto physicsBefore=stateInterval?game.simulation.physicsTicks:0;
+            const auto controlBefore=stateInterval?game.simulation.controlTicks:0;
+#endif
             game.advance(hk3ds::tuning::controlStep,input);
+#ifndef __PSP__
+            const auto fixedSteps=stateInterval?game.simulation.physicsTicks-physicsBefore:0;
+            if(stateInterval&&game.simulation.controlTicks!=controlBefore)scaledGameTime+=game.simulation.scaledSeconds;
+#endif
             if(playTicks!=UINT32_MAX)++playTicks;
             acceptanceDeaths+=game.flow.progress.deaths-deathsBefore;
             acceptanceRetries+=game.flow.progress.retries-retriesBefore;
@@ -1833,6 +2041,83 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 if(!std::strcmp(game.flow.transition->scene,"Town"))++acceptanceTownExits;
                 const auto gate=*game.flow.transition;loadScene(gate);
             }
+#ifndef __PSP__
+            if(stateInterval&&source.steps!=stateTick){
+                stateTick=source.steps;
+                const double updateTime=(stateTick-1)*hk3ds::tuning::controlStep;
+                if(stateTick==1)scaledGameTime=0;
+                clockTrace<<stateTick<<'\t'<<updateTime<<'\t'<<scaledGameTime<<'\t'<<hk3ds::tuning::physicsStep<<'\t'<<fixedSteps<<'\n';
+                if(!clockTrace||!dispatchTrace)throw std::runtime_error("Host clock or FSM dispatch trace write failed");
+                if((stateTick-1)%stateInterval!=0)continue;
+                const auto& hero=game.simulation.hero;
+                stateTrace<<"{\"frame\":"<<stateTick<<",\"update_time\":"<<updateTime<<",\"game_time\":"<<scaledGameTime<<",\"fixed_steps\":"<<fixedSteps
+                    <<",\"scene\":"<<std::quoted(game.sceneName())
+                    <<",\"hero\":{\"position\":["<<hero.position.x<<','<<hero.position.y
+                    <<"],\"velocity\":["<<hero.velocity.x<<','<<hero.velocity.y<<"],\"actor\":"<<unsigned(hero.actor)
+                    <<",\"grounded\":"<<hero.contacts.ground<<",\"attacking\":"<<hero.nail.active
+                    <<",\"facing_right\":"<<hero.facingRight
+                    <<",\"spell_serial\":"<<hero.spellSerial<<"}"
+                    <<",\"camera\":["<<game.flow.camera.x<<','<<game.flow.camera.y<<"]"
+                    <<",\"player_data\":{\"health\":"<<int(hero.vitals.health)<<",\"soul\":"<<int(hero.vitals.soul)<<",\"geo\":"<<game.geo
+                    <<",\"hasDash\":"<<game.hasAbility(hk3ds::AbilityReward::MothwingCloak)
+                    <<",\"hasWalljump\":"<<game.hasAbility(hk3ds::AbilityReward::MantisClaw)
+                    <<",\"fireballLevel\":"<<hero.abilities.spiritLevel()<<"}"
+                    <<",\"objects\":{";
+                const char* separator="";
+                for(const auto& object:game.roomFsms.objects()){
+                    stateTrace<<separator<<'"'<<object.owner<<"\":{\"parent\":"<<object.parent
+                        <<",\"active\":"<<object.active<<",\"destroyed\":"<<object.destroyed
+                        <<",\"position\":["<<object.x<<','<<object.y<<"],\"velocity\":["<<object.vx<<','<<object.vy
+                        <<"],\"scale_sign\":["<<(object.scaleX>0)-(object.scaleX<0)<<','<<(object.scaleY>0)-(object.scaleY<0)
+                        <<"],\"collider\":"<<object.colliderOn<<",\"renderer\":"<<object.visible
+                        <<",\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero<<'}';
+                    separator=",";
+                }
+                stateTrace<<"},\"fsm_states\":[";
+                separator="";
+                for(std::size_t slot=0;slot<game.roomFsms.count();++slot){
+                    if(!game.roomFsms.running(slot))continue;
+                    const auto& fsm=game.roomFsms.at(slot);
+                    stateTrace<<separator<<"{\"owner\":"<<fsm.owner()<<",\"fsm\":"<<std::quoted(fsm.name())
+                        <<",\"state\":"<<std::quoted(fsm.state())<<'}';
+                    separator=",";
+                }
+                stateTrace<<"],\"authored_enemy_health\":{";
+                separator="";
+                game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t owner,bool active,const hk3ds::CombatObject& object,
+                                                         const hk3ds::Vec2* position,const hk3ds::Vec2* velocity){
+                    stateTrace<<separator<<'"'<<owner<<"\":{\"active\":"<<active
+                        <<",\"hp\":"<<object.health.hp<<",\"dead\":"<<object.health.dead
+                        <<",\"hits\":"<<object.health.hits;
+                    if(position)stateTrace<<",\"position\":["<<position->x<<','<<position->y
+                        <<"],\"velocity\":["<<velocity->x<<','<<velocity->y<<']';
+                    stateTrace<<'}';
+                    separator=",";
+                });
+                stateTrace<<"},\"tutorial_actors\":[";
+                separator="";
+                if(!std::strcmp(game.sceneName(),"Tutorial_01")){
+                    const auto recordActor=[&](const char* kind,unsigned slot,unsigned objectSlot,const auto& actor,bool active,int state){
+                        const auto& health=game.objects[objectSlot].health;
+                        stateTrace<<separator<<"{\"kind\":"<<std::quoted(kind)<<",\"slot\":"<<slot
+                            <<",\"active\":"<<active<<",\"state\":"<<state<<",\"table_driven\":"<<actor.fsmDriven()
+                            <<",\"position\":["<<actor.position.x<<','<<actor.position.y<<"],\"velocity\":["<<actor.velocity.x<<','<<actor.velocity.y
+                            <<"],\"hp\":"<<health.hp<<",\"dead\":"<<health.dead<<",\"hits\":"<<health.hits<<'}';
+                        separator=",";
+                    };
+                    for(unsigned slot=0;slot<game.crawlerCount;++slot){
+                        const auto& actor=game.crawlers[slot];
+                        recordActor("crawler",slot,slot,actor,actor.active(),int(actor.turning));
+                    }
+                    for(unsigned slot=0;slot<game.buzzerCount;++slot){
+                        const auto& actor=game.buzzers[slot];
+                        recordActor("buzzer",slot,game.crawlerCount+game.doorCount+slot,actor,true,int(actor.state));
+                    }
+                }
+                stateTrace<<"]}\n";
+                if(!stateTrace)throw std::runtime_error("Host state trace write failed");
+            }
+#endif
         }
         if(frameClock)simulationEndUs=frameClock();
         if(!fixedPose&&hk3ds::saveMayStart(game.flow.transition!=nullptr))writeSave(false);
@@ -1893,6 +2178,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #endif
     }
     writeSave(true);
+#ifndef __PSP__
+    game.roomFsms.observeDispatch(nullptr,nullptr);
+    if(stateInterval){
+        dispatchTrace.close();
+        if(!dispatchTrace)throw std::runtime_error("Host FSM dispatch trace close failed");
+    }
+#endif
     recordSaveState("tutorial-end.json");
     recordFsmEnemies("tutorial-end");
     if(audio)audio->finish();

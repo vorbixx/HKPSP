@@ -69,7 +69,7 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
 void AudioMixer::apply(const AudioState& state){
     for(unsigned i=0;i<audioVoiceCount;++i){
         if(state[i].generation!=state_[i].generation||state[i].clip!=state_[i].clip){
-            position_[i]=0;streamRestart_[i]=true;
+            position_[i]=state[i].initialPosition;streamRestart_[i]=true;
         }
     }
     state_=state;

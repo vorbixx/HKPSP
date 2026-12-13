@@ -73,6 +73,8 @@ class AnimationBank
 public:
     bool load(const char* path);
     const Clip* find(const char* name) const;
+    float clipSeconds(const char* name) const;
+    float triggerSeconds(const char* name, float after) const;
     // Required playback lookup. Optional feature probes must continue using find.
     const Clip* require(const char* name) const;
     mutable std::uint32_t missingPlayCount = 0;

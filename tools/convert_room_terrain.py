@@ -7,6 +7,7 @@ import converted_files  # Install hardlink copy-on-write before asset writes.
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import struct
 from pathlib import Path
@@ -97,10 +98,11 @@ def build(source, output, romfs):
         path.mkdir(parents=True, exist_ok=True)
     # Existing converter retains contours whole and verifies every source hash.
     # Its wide selection is intentionally distinct from tilemap dimensions.
-    convert(source, output / 'geometry', output / 'staging', [-1000, -1000, 1000, 1000])
+    cache = {}
+    convert(source, output / 'geometry', output / 'staging', [-1000, -1000, 1000, 1000],
+            audit_cache=cache if os.environ.get('HKPSP_FAST_CHECKPOINT') == '1' else None)
     report = json.loads((output / 'geometry/manifest.json').read_text())
     mapping = json.loads((source / 'terrain-map.json').read_text())
-    cache = {}
     def read(name):
         if name not in cache:
             cache[name] = json.loads((source / name).read_text())

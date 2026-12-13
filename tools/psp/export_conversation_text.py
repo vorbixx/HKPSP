@@ -10,6 +10,9 @@ Pages keep the original <page> breaks; lines wrap as the other dialogue converte
 
     python -I tools/psp/export_conversation_text.py [Scene ...]
 """
+import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -68,7 +71,6 @@ def room_keys(found, sheets):
 
 def owned():
     """Keys the other text fragments and text_spec.json already define."""
-    import json
     import pack_text
     keys = {k.lstrip('@') for k in text_spec.load_spec()}
     for path in pack_text.FRAGMENTS:
@@ -78,22 +80,35 @@ def owned():
 
 
 def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('scenes', nargs='*')
+    parser.add_argument('--audit', type=Path)
+    args = parser.parse_args(argv)
     sheets = {k.replace('_', ' '): v for k, v in
               ((p.name[3:-len('-decrypted.xml')], text_spec.sheet_entries(p)) for p in SHEETS.glob('EN_*-decrypted.xml'))}
     if not sheets:
         raise SystemExit(f'No English sheets in {SHEETS}; run tools/psp/export_language_sources.py')
-    scenes = argv or sorted(d.name for d in SCENES.iterdir() if (d / 'visuals').is_dir())
+    scenes = args.scenes or sorted(d.name for d in SCENES.iterdir() if (d / 'visuals').is_dir())
     keys, failed = set(), []
     for name in scenes:
         v = SCENES / name / 'visuals'
         try:
             found, _ = erf.room_fsms(v, level_of(v), ROOT / '_private/fsm-templates')
-        except Exception as e:  # a damaged export must not stop the rest
-            failed.append(name); print(name, 'FAILED', type(e).__name__, str(e)[:120], flush=True); continue
-        k = room_keys(found, sheets)
+            k = room_keys(found, sheets)
+        except Exception as error:
+            failed.append({'room': name, 'reason': 'conversation_fsm_scan_failed',
+                           'detail': f'{type(error).__name__}: {error}'})
+            print(name, 'FAILED', type(error).__name__, str(error)[:120], flush=True)
+            continue
         if k:
             print(name, len(k), flush=True)
         keys |= k
+    if args.audit:
+        args.audit.parent.mkdir(parents=True, exist_ok=True)
+        args.audit.write_text(json.dumps({'exporter': 'conversation_text', 'skips': failed}, indent=2) + '\n',
+                              encoding='utf-8')
+    if failed and os.environ.get('HKPSP_STRICT') == '1':
+        return 1
     by_sheet = {}
     for sheet, key in sorted(keys):
         by_sheet.setdefault(sheet, {})[key] = wrap_text(sheets[sheet][key]).replace('\f', '<page>')
@@ -103,10 +118,9 @@ def main(argv):
     own = owned()
     data = {k: t for k, t in data.items() if k not in own}
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    import json
     (OUTPUT / text_fragment.NAME).write_text(json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + '\n',
                                             encoding='utf-8', newline='\n')
-    print('===', len(scenes), 'rooms,', len(data), 'conversation texts,', len(failed), 'failed', failed)
+    print('===', len(scenes), 'rooms,', len(data), 'conversation texts,', len(failed), 'failed')
     return 1 if failed else 0
 
 

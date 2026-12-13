@@ -63,7 +63,12 @@ for arg in sys.argv[1:]:
     try:
         run(58421, ROOT / '_private/minimum-obstacles/sprite-supplement-session', scene=scene, level=int(level[5:]),
             extractor=extractor)
-    except Exception as x: print('  session failed', str(x)[:160], flush=True)
+    except Exception as x:
+        print('  session failed', str(x)[:160], flush=True)
+        # Player builds (HKPSP_STRICT=1, set by export_steam_extras.py) stop here: a skipped session leaves
+        # rooms without their supplements and the build would otherwise mark the job finished.
+        if __import__('os').environ.get('HKPSP_STRICT') == '1':
+            raise
     if filled[0]:
         old_bytes = mp.read_bytes(); mp.write_text(json.dumps(m), encoding='utf-8'); reanchor_tk2d(V, old_bytes)
     print('  filled', filled[0], 'failed', len(failed), failed[:5], flush=True)

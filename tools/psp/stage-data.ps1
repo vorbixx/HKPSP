@@ -100,6 +100,8 @@ foreach ($name in $files.Keys) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
     Copy-Item -LiteralPath $files[$name].source -Destination $target
 }
+& $python -I (Join-Path $PSScriptRoot 'ambient_prewarm.py') $destination (Get-HkpspSourceRoot $repo)
+if ($LASTEXITCODE) { throw 'ambient_prewarm.py failed' }
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'page_demand.py')) {
     & $python -I (Join-Path $PSScriptRoot 'page_demand.py') --manifests $destination
     if ($LASTEXITCODE) { throw 'page_demand.py failed' }

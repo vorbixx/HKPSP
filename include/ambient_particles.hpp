@@ -43,6 +43,7 @@ private:
     struct Emitter
     {
         unsigned count=0,flags=0,sprite=0,frames=1,material=4,shape=6;
+        unsigned warmTicks=0;
         int layer=0,order=0;
         Vec2 position{},halfExtent{};
         std::array<float,3> shapeHalf{};
@@ -82,6 +83,7 @@ private:
     bool ready_=false,bound_=false;
     float random(float low,float high);
     void spawn(unsigned emitter,Vec2 camera,float age=0);
+    void simulate(float seconds,Vec2 camera,unsigned ticksLeft);
     float curve(const std::array<float,curveSamples>& values,float t) const;
     std::array<float,4> colorCurve(const Emitter&,float t) const;
 };

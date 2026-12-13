@@ -30,14 +30,13 @@ def _vec(v):
 def records(level, owners):
     """[(owner, tag, flags, offset x, offset y)] for the owners that carry a tag or a flagged component."""
     import export_enemy_particles as eep
-    env, src = eep.environment()
-    env.load_file(str(src / level))
+    env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
     f = files[level]
     names = {}
 
     def script_name(mono):
-        ref = mono.read_typetree().get('m_Script') or {}
+        ref = eep.script_ref(mono)
         fid, pid = int(ref.get('m_FileID', 0)), int(ref.get('m_PathID', 0))
         if not pid:
             return ''
@@ -51,15 +50,16 @@ def records(level, owners):
         key = (id(host), pid)
         if key not in names:
             o = host.objects.get(pid) if host else None
-            names[key] = (o.read_typetree().get('m_ClassName', '') if o else '')
+            names[key] = (eep.tree(o).get('m_ClassName', '') if o else '')
         return names[key]
 
     out = []
     for owner in owners:
-        go = f.objects.get(owner)
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)  # pooled copies: (path id, owner)
+        go = f.objects.get(local)
         if not go or go.type.name != 'GameObject':
             continue
-        t = go.read_typetree()
+        t = eep.tree(go)
         tag, flags, ox, oy = int(t.get('m_Tag', 0)), 0, 0.0, 0.0
         for c in t['m_Component']:
             o = f.objects.get(c['component']['m_PathID'])
@@ -68,7 +68,7 @@ def records(level, owners):
             kind = o.type.name
             if kind == 'BoxCollider2D' and not flags & 1:
                 flags |= 1
-                ox, oy = _vec(o.read_typetree().get('m_Offset') or {})
+                ox, oy = _vec(eep.tree(o).get('m_Offset') or {})
             elif kind == 'MonoBehaviour':
                 flags |= SCRIPTS.get(script_name(o), 0)
         if tag or flags:
@@ -92,24 +92,24 @@ FALL = struct.Struct('<IfBBxxff')
 
 def fall_records(level, owners):
     import export_enemy_particles as eep
-    env, src = eep.environment()
-    env.load_file(str(src / level))
+    env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
     f = files[level]
     out = []
     for owner in owners:
-        go = f.objects.get(owner)
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)  # pooled copies: (path id, owner)
+        go = f.objects.get(local)
         if not go or go.type.name != 'GameObject':
             continue
         body, bounce = None, None
-        for c in go.read_typetree()['m_Component']:
+        for c in eep.tree(go)['m_Component']:
             o = f.objects.get(c['component']['m_PathID'])
             if not o:
                 continue
             if o.type.name == 'Rigidbody2D' and body is None:
-                body = o.read_typetree()
+                body = eep.tree(o)
             elif o.type.name == 'MonoBehaviour':
-                t = o.read_typetree()
+                t = eep.fields(o, 'bounceFactor')
                 if 'bounceFactor' in t and 'speedThreshold' in t:
                     bounce = t
         if body is None:
@@ -143,20 +143,20 @@ RECOIL = struct.Struct('<IffBxxx')
 
 def recoil_records(level, owners):
     import export_enemy_particles as eep
-    env, src = eep.environment()
-    env.load_file(str(src / level))
+    env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
     f = files[level]
     out = []
     for owner in owners:
-        go = f.objects.get(owner)
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)  # pooled copies: (path id, owner)
+        go = f.objects.get(local)
         if not go or go.type.name != 'GameObject':
             continue
-        for c in go.read_typetree()['m_Component']:
+        for c in eep.tree(go)['m_Component']:
             o = f.objects.get(c['component']['m_PathID'])
             if not o or o.type.name != 'MonoBehaviour':
                 continue
-            t = o.read_typetree()
+            t = eep.fields(o, 'recoilSpeedBase')
             if 'recoilSpeedBase' in t and 'recoilDuration' in t and 'freezeInPlace' in t:
                 out.append((owner, float(t['recoilSpeedBase']), float(t['recoilDuration']),
                             (1 if t.get('freezeInPlace') else 0) | (2 if t.get('preventRecoilUp') else 0)))
@@ -198,8 +198,7 @@ def _streamed(words):
 def anim_records(level, owners):
     import zlib
     import export_enemy_particles as eep
-    env, src = eep.environment()
-    env.load_file(str(src / level))
+    env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
     f = files[level]
     table = set(owners)
@@ -219,18 +218,18 @@ def anim_records(level, owners):
     def descendants(go_id):
         """{crc32 of the path below go_id: object path id} (AnimationClip binding paths)."""
         out = {}
-        go = f.objects[go_id].read_typetree()
+        go = eep.tree(f.objects[go_id])
         tr = next((f.objects[c['component']['m_PathID']] for c in go['m_Component']
                    if f.objects.get(c['component']['m_PathID']) and f.objects[c['component']['m_PathID']].type.name == 'Transform'), None)
         stack = [(tr, '')] if tr else []
         while stack:
             t, path = stack.pop()
-            for ch in t.read_typetree().get('m_Children', []):
+            for ch in eep.tree(t).get('m_Children', []):
                 co = f.objects.get(ch['m_PathID'])
                 if not co:
                     continue
-                cgo = co.read_typetree()['m_GameObject']['m_PathID']
-                name = f.objects[cgo].read_typetree()['m_Name']
+                cgo = eep.tree(co)['m_GameObject']['m_PathID']
+                name = eep.tree(f.objects[cgo])['m_Name']
                 p = name if not path else path + '/' + name
                 out[zlib.crc32(p.encode('utf-8'))] = cgo
                 stack.append((co, p))
@@ -238,20 +237,21 @@ def anim_records(level, owners):
 
     out = []
     for owner in owners:
-        go = f.objects.get(owner)
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)  # pooled copies: (path id, owner)
+        go = f.objects.get(local)
         if not go or go.type.name != 'GameObject':
             continue
         animator = None
-        for c in go.read_typetree()['m_Component']:
+        for c in eep.tree(go)['m_Component']:
             o = f.objects.get(c['component']['m_PathID'])
             if o and o.type.name == 'Animator':
-                animator = o.read_typetree(); break
+                animator = eep.tree(o); break
         if not animator:
             continue
         h, ctrl = host(f, animator['m_Controller'])
         if not ctrl or ctrl.type.name != 'AnimatorController':
             continue
-        ct = ctrl.read_typetree()
+        ct = eep.tree(ctrl)
         states = sorted({v for _, v in (ct.get('m_TOS') or []) if v and '.' not in v and '->' not in v and v not in ('Base Layer', 'GravityWeight')})
         clips = ct.get('m_AnimationClips') or []
         kids = None
@@ -259,7 +259,7 @@ def anim_records(level, owners):
             ch, co = host(h, ref)
             if not co:
                 continue
-            clip = co.read_typetree()
+            clip = eep.tree(co)
             name = clip.get('m_Name', '')
             match = [s for s in states if name.endswith(s)]
             state = max(match, key=len) if match else (name if len(clips) == 1 else None)

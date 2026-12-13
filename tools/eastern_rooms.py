@@ -37,6 +37,7 @@ def scene_source(scene):
     # Targeted gate recovery stages a complete room without mutating the shared
     # source export. All converters and validation use this same ownership map.
     obstacle_rooms = {
+        'Abyss_19': 'basin-gate-room',
         'Ruins1_05': 'ruins-gate-05-room',
         'Ruins1_05b': 'ruins-gate-room',
         'Ruins1_05c': 'ruins-gate-05c-room',

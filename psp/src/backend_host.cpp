@@ -209,7 +209,7 @@ class Host final:public Platform {
             if(alpha<=0)continue;
             for(unsigned channel=0;channel<3;++channel){
                 const float texel=color[channel]/255.f;
-                const float s=std::min(1.f,(texel+(1-texel)*q.whiteFlash)*(linear&&!foldedLight?1:q.rgba[channel])*(ambient?2:1)),d=pixels[offset+channel]/255.f;
+                const float s=std::min(1.f,(texel*(1-q.whiteFlash)+q.whiteFlash*(channel<3?q.flashRgb[channel]/255.f:1.f))*(linear&&!foldedLight?1:q.rgba[channel])*(ambient?2:1)),d=pixels[offset+channel]/255.f;
                 float value;
                 // Decode before filtering, matching the uploaded GE operand CLUT.
                 // This preserves D+2P-1; 2PD loses the light on dark backgrounds.
@@ -390,6 +390,11 @@ public:
         return (std::filesystem::path(options.source)/"_private/converted/hero/romfs").string();
     }
     std::string inputReplay()const override{return options.replay;}
+    unsigned stateTraceInterval()const override{return options.stateInterval;}
+    bool waitForReplayControl()const override{return options.waitForReplayControl;}
+    bool replaySpiritFixture()const override{return options.replaySpiritFixture;}
+    std::string replayStartPath()const override{return options.replayStart;}
+    std::string replayClockPhase()const override{return options.replayPhase;}
     std::string uiReplay()const override{return options.uiReplay;}
     std::string savePath()const override{return options.save;}
 #ifdef HKPSP_PAGE_TRACE

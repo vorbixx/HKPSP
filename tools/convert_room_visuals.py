@@ -11,9 +11,11 @@ import base64
 import hashlib
 import json
 import math
+import os
 import shutil
 import struct
 import tex3ds_cache
+import sys
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 from assetripper_client import ROOT
@@ -197,6 +199,8 @@ def additive_owner_id(owner, namespace=ADDITIVE_OWNER_NAMESPACE):
 
 def draw_owner_id(item):
     owner = int(item['go'].rsplit('-', 1)[1].split('.')[0])
+    if item.get('_owner_base') is not None:  # an additive level joined into the room tables (tools/psp/additive_levels.py)
+        return item['_owner_base'] + owner
     namespace = item.get('_owner_namespace')
     return additive_owner_id(owner, namespace) if namespace is not None else owner
 
@@ -253,6 +257,11 @@ def encode_pages(jobs, tex3ds):
 def merge_additive_visuals(mapping, source, additive_sources):
     """Merge selected owner subtrees from sibling scene visual exports."""
     audit=[]
+    # Levels joined into the room tables (tools/psp/additive_levels.py: Crossroads_10's level48) draw with their table
+    # ids (base + path id), so the level's FSMs show and hide them; other additive levels keep their namespace.
+    sys.path.insert(0,str(Path(__file__).resolve().parent/'psp'))
+    import additive_levels
+    bases={Path(f).resolve():b for _l,f,b in additive_levels.levels(Path(source))}
     for namespace,source_spec in enumerate(additive_sources or (),1):
         folder,root_name,*inactive_names=source_spec
         inactive_names=set(inactive_names[0]) if inactive_names else set()
@@ -275,7 +284,8 @@ def merge_additive_visuals(mapping, source, additive_sources):
             if root_name in names and (item['active'] or
                                        (names[0] in inactive_names and item.get('sprite'))):
                 merged=remap(item)
-                merged['_owner_namespace']=namespace
+                if folder.resolve() in bases:merged['_owner_base']=bases[folder.resolve()]
+                else:merged['_owner_namespace']=namespace
                 if not item['active']:merged['_include_inactive']=True
                 selected.append(merged)
         if not selected:
@@ -314,8 +324,15 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     additive_audit=merge_additive_visuals(mapping,source,additive_sources)
     ambient=mapping.get('scene_ambient_rgb') or scene_ambient()
     verified_json={}
+    player=os.environ.get('HKPSP_FAST_CHECKPOINT')=='1'
+    if player:
+        from scene_activation import _player_record
+        directory=os.path.abspath(source)
     for name,sha in mapping['source_sha256'].items():
-        raw=(source/name).read_bytes()
+        if player and name.endswith('.json') and '/' not in name and '\\' not in name and ':' not in name:
+            raw=_player_record(os.path.join(directory,name))
+        else:
+            raw=(source/name).read_bytes()
         if hashlib.sha256(raw).hexdigest()!=sha:raise ValueError('Changed source: '+name)
         if name.endswith('.json'):verified_json[name]=raw
     cache={}
@@ -633,7 +650,8 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             pz=project((0,0,1),chain,source_chain)
             source_owner=int(item['owners'][1].rsplit('-',1)[1].split('.')[0])
             namespace=item.get('_owner_namespace')
-            if namespace is not None:source_owner=additive_owner_id(source_owner,namespace)
+            if item.get('_owner_base') is not None:source_owner+=item['_owner_base']
+            elif namespace is not None:source_owner=additive_owner_id(source_owner,namespace)
             grass=grass_parameters(grass_materials[0],source_owner,origin,
                 px[1]-origin[1]+py[1]-origin[1]+pz[1]-origin[1])
             origin[2]+=grass['z_jitter']

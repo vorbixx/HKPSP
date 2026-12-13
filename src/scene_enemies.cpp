@@ -1,5 +1,6 @@
 #include "scene_enemies.hpp"
 #include "broken_vessel_data.hpp"
+#include "hero_tuning.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -160,7 +161,7 @@ void SceneEnemies::clear(){
     audioSerials_={};audioSeconds_=0;
     battle.bind({});
     gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
-    count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();used_.fill(false);
+    count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();sentryFsmOwners_.clear();used_.fill(false);poolEffects_.clear();
     rewards_.clear();life_=nullptr;scene_[0]=0;
     elders_={};elderPlacement_=false;elderCount_=0;sceneBools_=nullptr;
     c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
@@ -168,7 +169,7 @@ void SceneEnemies::clear(){
 }
 bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& nails,const AnimationBank& art,
                         const CrawlerConfig& crawler,EnemyRandom random,const World& terrain,std::uint32_t flags,CrossroadsBoss& boss,
-                        WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent){
+                        WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent,bool roomFsmTableBound){
     clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",sceneName?sceneName:"");
     sceneBools_=sceneBools;
@@ -181,15 +182,19 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     // A room on the room FSM runtime runs its gates there (Crossroads_ShamanTemple Bone Gate opens on the Shaman's
     // OPEN). A second copy here kept the gate's collider shut after the room FSM had hidden it: an invisible wall
     // at the gate (user 2026-12-01).
-    if(scene.roomFsms.empty()&&!scene.gateFsms.empty()&&!gateFsms_.loadBytes(scene.gateFsms))return (failLine=__LINE__,false);
+    const bool roomOwnsGateFsms=roomFsmTableBound||!scene.roomFsms.empty();
+    if(!roomOwnsGateFsms&&!scene.gateFsms.empty()&&!gateFsms_.loadBytes(scene.gateFsms))return (failLine=__LINE__,false);
     // Solid colliders of room-FSM objects (HRO2 records, tools/psp/export_room_objects.py): the room FSM runtime
     // switches them in the terrain; the battle lock must not override them.
     roomFsmColliders_.clear();
-    if(!scene.roomFsms.empty()&&scene.roomObjects.size()>=8&&!std::memcmp(scene.roomObjects.data(),"HRO2",4)){
+    if(roomOwnsGateFsms&&scene.roomObjects.size()>=8&&!std::memcmp(scene.roomObjects.data(),"HRO2",4)){
         std::uint32_t n=0;std::memcpy(&n,scene.roomObjects.data()+4,4);
         for(std::uint32_t i=0;i<n&&8+76*std::size_t(i+1)<=scene.roomObjects.size();++i){
             const auto* r=scene.roomObjects.data()+8+76*std::size_t(i);std::uint32_t collider=0;std::memcpy(&collider,r+12,4);
-            if(collider&&(r[40]&16)&&!(r[40]&32))roomFsmColliders_.push_back(collider);
+            const bool nativeArenaGate=!std::strcmp(scene_,"Waterways_05")&&
+                std::any_of(bossRoom_.gates.begin(),bossRoom_.gates.end(),
+                            [collider](const auto& gate){return gate.collider==collider;});
+            if(collider&&(r[40]&16)&&!(r[40]&32)&&!nativeArenaGate)roomFsmColliders_.push_back(collider);
         }
         std::sort(roomFsmColliders_.begin(),roomFsmColliders_.end());
     }
@@ -261,6 +266,7 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
         std::uint32_t vertices=0,id=0;
         for(const auto& s:lockShapes_){vertices=std::max(vertices,s.first+s.count);id=std::max(id,s.id);}
         lockVertices_.assign(terrain.vertices,terrain.vertices+vertices);
+        lockVertexCount_=vertices;lockVertexRevision_=terrain.vertexRevision;
         for(unsigned i=0;i<3;++i){
             TerrainShape s;s.id=id+1+i;s.first=vertices+4*i;s.count=4;s.queryBoundsValid=true;
             lockShapes_.push_back(s);
@@ -321,6 +327,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         }else if(isFsmBodyKind(k)){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
+            object.health.ignoreAcid=e.ignoreAcid;
             fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
@@ -343,6 +350,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             unsigned index=0;while(index<c_.capacity&&c_.actors[index].occupied())++index;
             if(!c_.spawn(kind,e.position,0,e.scale))return (failLine=__LINE__,false);
             c_.actors[index].scaleX=e.scale.x;
+            c_.actors[index].fsmDriven=sentryFsmOwner(e.owner);
             if(k==SceneEnemyKind::FlyingSentry){
                 c_.actors[index].battleRegions=prefab(e.prefab,"Ruins Flying SentryB");
                 c_.actors[index].startIdle=!c_.actors[index].battleRegions&&flyingSentryStartIdle(scene_,e.owner);
@@ -356,6 +364,11 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         ++count_;
     }
     if(boss_)boss_->reset();
+    // A boss the room runs on its FSMs (False Knight, FsmBody): the native arena (gates, floor collapse, camera box)
+    // of boss-room.bin stays off; the room's Battle Control, Floor Control and camera locks run it.
+    if(std::any_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& spawn){return sceneEnemyKind(spawn.prefab)==SceneEnemyKind::FalseKnightBody;})&&
+       std::none_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& spawn){return sceneEnemyKind(spawn.prefab)>=SceneEnemyKind::GruzMother;}))
+        bossRoom_={};
     if(const auto* e=bossSpawn()){
         const auto kind=sceneEnemyKind(e->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
             sceneEnemyKind(e->prefab)==SceneEnemyKind::GruzMother?CrossroadsBossKind::GruzMother:CrossroadsBossKind::FalseKnight;
@@ -377,6 +390,13 @@ unsigned SceneEnemies::combatObjectCount() const{
     if(elderPlacement_)return capacity; // Last objects are the spawned Rollers, independently spell-targetable.
     if(watcherRoom_||mantisRoom_||brokenRoom_)return objects_.size();
     return bossSpawn()?watcherObjectBegin:count_;
+}
+bool SceneEnemies::sentryFsmOwner(std::uint32_t owner)const{
+    return std::find(sentryFsmOwners_.begin(),sentryFsmOwners_.end(),owner)!=sentryFsmOwners_.end();
+}
+void SceneEnemies::bindSentryFsmOwner(std::uint32_t owner){
+    if(!sentryFsmOwner(owner))sentryFsmOwners_.push_back(owner);
+    if(auto* actor=sentry(owner))actor->fsmDriven=true;
 }
 bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(spawn>=spawns_.size())return false;
@@ -425,6 +445,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     }
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
+        objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -446,6 +467,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         unsigned actor=0;while(actor<c_.capacity&&c_.actors[actor].occupied())++actor;
         if(actor==c_.capacity||!c_.spawn(cKind(k),e.position,0,e.scale))return false;
         c_.actors[actor].scaleX=e.scale.x;
+        c_.actors[actor].fsmDriven=sentryFsmOwner(e.owner);
         if(k==SceneEnemyKind::FlyingSentry){
             c_.actors[actor].battleRegions=prefab(e.prefab,"Ruins Flying SentryB");
             c_.actors[actor].startIdle=!c_.actors[actor].battleRegions&&flyingSentryStartIdle(scene_,e.owner);
@@ -1126,8 +1148,8 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
-    // Rigidbody2D gravity (Physics2D -30 x gravity scale), for the kinds that walk (Zombie Miner).
-    if(config.gravity!=0)velocity.y-=30.f*config.gravity*dt;
+    // Rigidbody2D gravity: Physics2DSettings m_Gravity (0, -60) (globalgamemanagers, tuning::gravity) x gravity scale.
+    if(fsmGravity!=0)velocity.y+=tuning::gravity*fsmGravity*dt;
     world=terrain;hasWorld=true;heroPos=hero.position;
     if(walker)walkerUpdate(dt);
     else if(walking){
@@ -1147,30 +1169,38 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     object.bounds=boxBounds(position,local,1);
     // HealthManager.TakeDamage: the FSM hears TOOK DAMAGE (Ceiling Dropper Dive -> Explode).
-    if(lastHp>=0&&object.health.hp<lastHp)++injurySerial;
+    if(lastHp>=0&&object.health.hp<lastHp){++injurySerial;startFlash();}
+    stepFlash(dt);
     lastHp=object.health.hp;
     animation.advance(dt);
+    for(auto& part:parts)if(part.owner&&part.animation.clip)part.animation.advance(dt);
     if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
 // Walker (decompiled Walker.cs, Assembly-CSharp). Start: currentFacing from localScale.x * rightScale, then
 // WaitingForConditions. Update runs from step() once per frame before the body moves.
-void SceneEnemies::FsmBody::walkerInit(const char* stem){
-    walker=hk3ds::fsmBodyWalker(stem);if(!walker)return;
+void SceneEnemies::WalkerDrive::walkerInit(const WalkerConfig* config){
+    walker=config;if(!walker)return;
     rng=0x9e3779b9u^std::uint32_t(std::int32_t(position.x*977.f))^(std::uint32_t(std::int32_t(position.y*131.f))<<11);
     inactive=walker->startInactive;
     facing=scale.x*walker->rightScale>=0?1:-1;turnCooldown=-1e-6f;
     wstate=WalkerState::Waiting;camOk=heroXOk=false;
 }
 // tk2dSpriteAnimator.Play(clip): a clip already playing is not restarted; a missing clip plays nothing.
-void SceneEnemies::FsmBody::walkerPlay(const char* name){
+void SceneEnemies::WalkerDrive::walkerPlay(const char* name){
     if(!bank||!name||!*name)return;
+    char key[64];
+    if(clipPrefix){
+        std::snprintf(key,sizeof(key),"%s/%s",clipPrefix,name);
+        name=key;
+    }
     const Clip* c=bank->find(name);if(!c)return;
-    if(animation.clip!=c||animation.complete)animation.play(c);
+    auto& player=walkerPlayer();
+    if(player.clip!=c||player.complete)player.play(c,0,true);
 }
 // Sweep(collider, cardinal, 3).Check(offset, distance, terrain): three rays from the collider's side (skin 0.1 inside,
 // spread over the side), true when one hits terrain within distance.
-bool SceneEnemies::FsmBody::sweep(int dir,Vec2 off,float dist)const{
+bool SceneEnemies::WalkerDrive::sweep(int dir,Vec2 off,float dist)const{
     if(!hasWorld||dist<=0)return false;  // no step yet: no terrain known
     const float dx=dir==0?1.f:dir==2?-1.f:0.f,dy=dir==1?1.f:dir==3?-1.f:0.f;
     const float cx=(local.left+local.right)*.5f,cy=(local.bottom+local.top)*.5f;
@@ -1183,7 +1213,7 @@ bool SceneEnemies::FsmBody::sweep(int dir,Vec2 off,float dist)const{
     }
     return false;
 }
-void SceneEnemies::FsmBody::walkerUpdate(float dt){
+void SceneEnemies::WalkerDrive::walkerUpdate(float dt){
     lastDt=dt;turnCooldown-=dt;
     const WalkerConfig& w=*walker;
     switch(wstate){
@@ -1209,53 +1239,53 @@ void SceneEnemies::FsmBody::walkerUpdate(float dt){
         break;}
     case WalkerState::Turning:
         velocity.x=0;
-        if(!animation.clip||animation.complete)endTurning();
+        if(!walkerPlayer().clip||walkerPlayer().complete)endTurning();
         break;
     default:break;
     }
     walking=wstate==WalkerState::Walking||wstate==WalkerState::Turning;
 }
-void SceneEnemies::FsmBody::beginStopped(bool controlledStop){
-    wstate=WalkerState::Stopped;controlled=controlledStop;
+void SceneEnemies::WalkerDrive::beginStopped(bool controlledStop){
+    wstate=WalkerState::Stopped;controlled=controlledStop;walking=false;
     if(controlledStop)return;
     walkerPlay(walker->idleClip);velocity.x=0;
     if(walker->pauses)pauseTime=range(walker->pauseTimeMin,walker->pauseTimeMax);
     else endStopping();
 }
-void SceneEnemies::FsmBody::endStopping(){
+void SceneEnemies::WalkerDrive::endStopping(){
     if(facing==0)beginWalkingOrTurning(rand01()<.5f?1:-1);
     else if(int(rand01()*100.f)<walker->turnAfterIdlePercentage)beginTurning(-facing);
     else beginWalking(facing);
 }
-void SceneEnemies::FsmBody::beginWalkingOrTurning(int f){if(facing==f)beginWalking(f);else beginTurning(f);}
-void SceneEnemies::FsmBody::beginWalking(int f){
+void SceneEnemies::WalkerDrive::beginWalkingOrTurning(int f){if(facing==f)beginWalking(f);else beginTurning(f);}
+void SceneEnemies::WalkerDrive::beginWalking(int f){
     wstate=WalkerState::Walking;walkerPlay(walker->walkClip);
     if(!walker->preventScaleChange)scale.x=float(f)*walker->rightScale;
     walkTime=range(walker->pauseWaitMin,walker->pauseWaitMax);
     velocity.x=f>0?walker->walkSpeedR:walker->walkSpeedL;
     walking=true;
 }
-void SceneEnemies::FsmBody::beginTurning(int f){
+void SceneEnemies::WalkerDrive::beginTurning(int f){
     wstate=WalkerState::Turning;turningFacing=f;
     if(walker->preventTurn){endTurning();return;}
     turnCooldown=walker->turnPause;velocity.x=0;walkerPlay(walker->turnClip);
     walkerEvents|=f>0?1u:2u;walking=true;
 }
-void SceneEnemies::FsmBody::endTurning(){facing=turningFacing;beginWalking(facing);}
-void SceneEnemies::FsmBody::go(int f){
+void SceneEnemies::WalkerDrive::endTurning(){facing=turningFacing;beginWalking(facing);}
+void SceneEnemies::WalkerDrive::go(int f){
     turnCooldown=-1e-6f;
     if(wstate==WalkerState::Stopped||wstate==WalkerState::Walking)beginWalkingOrTurning(f);
     else if(wstate==WalkerState::Turning&&facing==f)cancelTurn();
     walkerUpdate(lastDt);
 }
-void SceneEnemies::FsmBody::startMoving(){
+void SceneEnemies::WalkerDrive::startMoving(){
     if(wstate==WalkerState::Stopped||wstate==WalkerState::Waiting){
         inactive=false;beginWalkingOrTurning(facing?facing:(rand01()<.5f?-1:1));}
     walkerUpdate(lastDt);
 }
-void SceneEnemies::FsmBody::cancelTurn(){if(wstate==WalkerState::Turning)beginWalking(facing);}
-void SceneEnemies::FsmBody::changeFacing(int f){if(wstate==WalkerState::Turning){turningFacing=f;facing=-f;}else facing=f;}
-void SceneEnemies::FsmBody::recieveGo(int f){if(!(wstate==WalkerState::Stopped&&controlled))go(f);}
+void SceneEnemies::WalkerDrive::cancelTurn(){if(wstate==WalkerState::Turning)beginWalking(facing);}
+void SceneEnemies::WalkerDrive::changeFacing(int f){if(wstate==WalkerState::Turning){turningFacing=f;facing=-f;}else facing=f;}
+void SceneEnemies::WalkerDrive::recieveGo(int f){if(!(wstate==WalkerState::Stopped&&controlled))go(f);}
 bool SceneEnemies::FungoonBaby::bind(CombatObject& object,const AnimationBank& bank,Vec2 spawn,float scale){
     const Clip* idle=bank.find("Idle");
     if(!idle||!bank.find("TurnToIdle")||!bank.find("Death"))return false;
@@ -1355,8 +1385,47 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
     if(!frozen&&brokenVessel.active())brokenVessel.fixedUpdate(dt,hero,world(terrain,*boss_));
     combat_.fixedUpdate(hero);
 }
+bool SceneEnemies::bindPoolEffect(const char* root,std::uint32_t owner,const char* stem,const char* clip){
+    unsigned slot=0;
+    for(unsigned i=0;i<fsmBodyKindCount&&!slot;++i)if(!std::strcmp(fsmBodyKinds[i].stem,stem))slot=15+i;
+    for(unsigned i=0;i<fsmEffectBankCount&&!slot;++i)if(!std::strcmp(fsmEffectBanks[i],stem))slot=15+fsmBodyKindCount+i;
+    if(!slot)return false;
+    if(!used_[slot]){
+        char path[256];std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,stem);
+        if(!banks_[slot-1].load(path))return false;
+        used_[slot]=true;
+    }
+    PoolEffect e;e.owner=owner;e.bank=slot;e.clip=banks_[slot-1].find(clip);
+    if(!e.clip)return false;
+    poolEffects_.push_back(e);
+    return true;
+}
+const AnimationBank* SceneEnemies::poolEffectBank(std::uint32_t owner)const{
+    for(const auto& effect:poolEffects_)if(effect.owner==owner&&effect.bank)return &banks_[effect.bank-1];
+    return nullptr;
+}
+bool SceneEnemies::poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,
+                              float rotation,Rect box,int damage,float alpha,const char* clip,float tint,bool over,
+                              unsigned plays,std::uint32_t frame){
+    for(auto& e:poolEffects_)if(e.owner==owner){
+        const bool spawned=active&&(!e.live||e.serial!=serial);
+        if(active&&(spawned||e.plays!=plays)){
+            const Clip* next=clip&&e.bank?banks_[e.bank-1].find(clip):nullptr;
+            if(spawned||next)e.animation.play(next?next:e.clip,frame,true);
+            e.serial=serial;e.plays=plays;}
+        e.live=active;e.show=active&&visible&&e.animation.clip;
+        e.position=position;e.scaleX=scaleX;e.scaleY=scaleY;e.rotation=rotation;e.alpha=alpha;e.tint=tint;e.box=box;e.damage=active?damage:0;e.over=over;
+        return active&&e.animation.complete;
+    }
+    return false;
+}
 void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,Vec2 camera){
     if(!frozen)audioSeconds_+=dt;
+    // Pooled effects: the clip advances each frame; DamageHero (damageDealt > 0, collider on) hurts the hero on overlap.
+    if(!frozen)for(auto& e:poolEffects_)if(e.live){
+        e.animation.advance(dt);
+        if(e.damage>0&&overlaps(e.box,bodyBounds(hero.position)))hero.takeDamage(e.damage,e.position.x<hero.position.x?1:-1);
+    }
     if(!frozen)battle.step(dt,hero.position,[&](unsigned owner)->int{
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner){
             const auto& slot=slots_[i];
@@ -1570,6 +1639,9 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     out.locked=locked();out.watcherBattle=watchers.active()||mantis.active()||brokenVessel.active();out.arena=mantis.locked()?MantisLords::arena():watchers.locked()?watchers.arena():mawlekArena_;
     out.c.capture(c_,time);
     for(unsigned index=0;index<c_.capacity;++index)out.cOwners[index]=c_.actors[index].cageOwner;
+    for(const auto& e:poolEffects_)if(e.show&&out.count<out.actors.size()){
+        SceneEnemyDraw d;d.bank=e.bank;d.owner=e.owner;d.animation=e.animation;d.position=e.position;
+        d.scaleX=e.scaleX;d.scaleY=e.scaleY;d.rotation=e.rotation;d.alpha=e.alpha;d.tint=e.tint;d.over=e.over;out.actors[out.count++]=d;}
     for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];if(!s.active)continue;SceneEnemyDraw d;d.bank=s.bank;d.scaleY=s.scaleY;d.owner=s.owner;
         if(s.kind==SceneEnemyKind::ElderBaldur){const auto& elder=elders_[s.actor];if(!elder.alive())continue;
             d.animation=elder.animation;d.position=elder.position;d.scaleX=elder.artScale();d.depth=.01f;}
@@ -1620,8 +1692,16 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             if(actor.gone||!actor.animation.clip)continue;
             d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);
             d.scaleX=actor.scale.x;d.scaleY=actor.scale.y;d.rotation=actor.angle*.017453293f;
+            d.flash=actor.flashCurrent;d.flashRgb=actor.flashRgb;
+            // Child parts (False Knight Head): drawn at the child's table position, in front of or behind the body by
+            // their local z (Unity draws the nearer tk2d mesh last).
+            // Parts behind the body (local z > 0) go first; the nearer ones follow the body (below).
+            for(const auto& part:actor.parts)if(part.show&&part.depth>0&&out.count+1<out.actors.size()){
+                SceneEnemyDraw p=d;p.animation=part.animation;p.position=part.position;
+                p.scaleX=part.scaleX;p.scaleY=std::fabs(part.scaleX)*(d.scaleY<0?-1.f:1.f);p.rotation=0;out.actors[out.count++]=p;}
         }
         else if(s.kind==SceneEnemyKind::Crawler){const auto& a=crawlers_[s.actor];if(!a.visible())continue;
+            if(a.alive()){d.flash=a.flash.flashCurrent;d.flashRgb=a.flash.flashRgb;}
             d.animation=a.animation;d.position=a.renderPosition(time);d.scaleX=a.alive()?a.artScale():a.corpseScaleX;}
         else if(s.kind<=SceneEnemyKind::Hatchling){const auto& a=a_[s.actor];if(!a.visible())continue;
             d.animation=a.animation();d.position=a.renderPosition(time);d.scaleX=a.artScale();d.rotation=a.rotation;}
@@ -1634,6 +1714,9 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             continue;
         }
         out.actors[out.count++]=d;
+        if(isFsmBodyKind(s.kind))for(const auto& part:fsmBodies_[s.actor].parts)if(part.show&&part.depth<=0&&out.count<out.actors.size()){
+            SceneEnemyDraw p=d;p.animation=part.animation;p.position=part.position;
+            p.scaleX=part.scaleX;p.scaleY=std::fabs(part.scaleX)*(d.scaleY<0?-1.f:1.f);p.rotation=0;out.actors[out.count++]=p;}
     }
     if(guard_.phase!=ZombieGuard::Phase::Dead&&guard_.swipe.clip&&!guard_.swipe.complete&&out.count<out.actors.size()){
         SceneEnemyDraw effect;
@@ -1735,6 +1818,10 @@ Rect SceneEnemies::arenaFor(const SceneSpawn& e,const World& terrain)const{
     return {e.position.x-std::max(6.f,left),bottom,e.position.x+std::max(6.f,right),bottom+13};
 }
 World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
+    // Terrain shapes that follow a room FSM body moved: refresh the copied vertices the lock shapes index.
+    if(lockVertexCount_&&terrain.vertexRevision!=lockVertexRevision_&&lockVertices_.size()>=lockVertexCount_){
+        std::copy(terrain.vertices,terrain.vertices+lockVertexCount_,lockVertices_.begin());lockVertexRevision_=terrain.vertexRevision;
+    }
     World result=terrain;
     if(brokenRoom_){
         using namespace broken_vessel_data;
@@ -1790,8 +1877,12 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
         for(unsigned i=0;i<terrain.shapeCount;++i){bool fsm=false;if(gateFsmCollider(lockShapes_[i].id,fsm))lockShapes_[i].enabled=fsm;else if(battle.owns(lockShapes_[i].id)&&!roomFsmCollider(lockShapes_[i].id))lockShapes_[i].enabled=battle.closed();}
         if(bossRoom_.authored)for(unsigned i=0;i<terrain.shapeCount;++i){
             auto& s=lockShapes_[i];
-            {bool fsm=false;if(!gateFsmCollider(s.id,fsm))for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;}
-            if(boss.floorCollapsed()&&std::find(bossRoom_.floorColliders.begin(),bossRoom_.floorColliders.end(),s.id)!=bossRoom_.floorColliders.end())s.enabled=false;
+            // The native boss replaces the authored gates and floor with its own shapes. A collider a room FSM drives
+            // (BG Control SetCollider, FK Floor Break) stays the FSM's: the False Knight on its FSMs left both gates
+            // open, and the hero walked out of the arena past the stunned boss (PPSSPP 2026-12-11).
+            const bool fsmOwned=roomFsmCollider(s.id);
+            {bool fsm=false;if(!fsmOwned&&!gateFsmCollider(s.id,fsm))for(const auto& g:bossRoom_.gates)if(s.id==g.collider)s.enabled=false;}
+            if(!fsmOwned&&boss.floorCollapsed()&&std::find(bossRoom_.floorColliders.begin(),bossRoom_.floorColliders.end(),s.id)!=bossRoom_.floorColliders.end())s.enabled=false;
         }
         for(unsigned i=0;i<3;++i){
             auto& s=lockShapes_[terrain.shapeCount+i];
@@ -1846,7 +1937,7 @@ bool SceneEnemies::elderDefeated(unsigned index)const{
 }
 bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
     // Mantis additive opening floors and descending battle cages.
-    if(mantis.active()&&(owner&0xff000000u)==0x81000000u){
+    if(mantis.active()&&MantisLords::sceneryOwner(owner)){
         const unsigned source=owner&0x00ffffffu;
         const bool openingFloor=source==7||source==8||source==19||source==20;
         return openingFloor?mantis.floorRetracted(source>=19?1:0):!mantis.sceneryVisible();

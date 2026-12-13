@@ -88,6 +88,20 @@ function Export-FsmAudio([string]$Data) {
     # The manifest is a build report, not game data.
     Move-Item -LiteralPath (Join-Path $Data 'fsm-audio-manifest.json') -Destination (Join-Path $repo 'build/psp/logs/fsm-audio-manifest.json') -Force
     "FSM audio: $((Get-Content -LiteralPath $log -Tail 1))"
+    $coverageArgs = @('--package-report', (Join-Path $Data 'scenes'), '--out', (Join-Path $repo 'build/psp/logs'))
+    $mapZoneAudit = Join-Path $repo 'build/psp/logs/map-zone-skips.json'
+    if (Test-Path -LiteralPath $mapZoneAudit -PathType Leaf) { $coverageArgs += @('--skip-audit', $mapZoneAudit) }
+    $conversationAudit = Join-Path $repo 'build/psp/logs/conversation-skips.json'
+    if (Test-Path -LiteralPath $conversationAudit -PathType Leaf) { $coverageArgs += @('--skip-audit', $conversationAudit) }
+    $prefabAudit = Join-Path $repo 'build/psp/logs/room-prefab-skips.json'
+    if (Test-Path -LiteralPath $prefabAudit -PathType Leaf) { $coverageArgs += @('--skip-audit', $prefabAudit) }
+    $roomCopyAudit = Join-Path $repo 'build/psp/logs/room-copy-skips.json'
+    if (Test-Path -LiteralPath $roomCopyAudit -PathType Leaf) { $coverageArgs += @('--skip-audit', $roomCopyAudit) }
+    & $python -I (Join-Path $PSScriptRoot 'component_fields.py') @coverageArgs
+    if ($LASTEXITCODE -ne 0) { throw "Package coverage audit failed: $LASTEXITCODE" }
+    $coverageArgs[0] = '--scenes'
+    & $python -I (Join-Path $PSScriptRoot 'component_fields.py') --game (Split-Path -Parent $gameData) @coverageArgs
+    if ($LASTEXITCODE -ne 0) { throw "Package field census failed: $LASTEXITCODE" }
 }
 if ($GameOnly) {
     & (Join-Path $PSScriptRoot 'stage-data.ps1') -Trace $routeTrace -GameOnly

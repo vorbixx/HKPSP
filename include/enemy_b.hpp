@@ -60,10 +60,9 @@ public:
     // recoil and hero contact.
     void fsmDrive(bool on){fsmDriven_=on;}
     bool fsmDriven()const{return fsmDriven_;}
-    bool fsmWalking()const{return fsmWalking_;}
-    void fsmWalker(bool walk,int facing);
-    void fsmFacing(int facing){if(facing)scaleX=facing>0?-1.f:1.f;}
+    const AnimationBank* animationBank()const{return bank_;}
     void fsmStep(float vx,float fsmScaleX,const char* clip,bool replay);
+    void fsmPlay(const char* name,std::uint32_t frame){if(alive())if(const auto* clip=fsmClip(name))animation.play(clip,frame,true);}
     float clipSeconds(const char* name)const;
     float artScale() const;
     Vec2 renderPosition(PresentationTime time) const { return presentation_.sample(position,time); }
@@ -90,7 +89,7 @@ private:
     const AnimationBank* bank_=nullptr;
     CombatObject* object_=nullptr;
     PresentationPosition presentation_;
-    bool fsmDriven_=false,fsmWalking_=true;float fsmVx_=0;
+    bool fsmDriven_=false;float fsmVx_=0;
     const Clip* fsmClip(const char* name)const;
     float clock_=0,recoil_=0,rotation_=0,authoredScaleY_=1,rotationCosine_=1,rotationSine_=0;
     unsigned pendingGeo_=0;

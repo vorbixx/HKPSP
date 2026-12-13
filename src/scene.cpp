@@ -327,12 +327,12 @@ bool SceneBank::load(const char* path) {
         unsigned spawns=0;ok=std::fread(&spawns,4,1,f)==1&&spawns<=128;
         if(ok)next.enemies.resize(spawns);
         for(auto& e:next.enemies){
-            unsigned active=0;
+            unsigned flags=0;
             ok=ok&&std::fread(&e.owner,4,1,f)==1&&std::fread(e.prefab,64,1,f)==1&&
-                std::fread(&e.position,sizeof(Vec2),1,f)==1&&std::fread(&e.scale,sizeof(Vec2),1,f)==1&&std::fread(&active,4,1,f)==1;
-            ok=ok&&std::memchr(e.prefab,0,64)&&e.prefab[0]&&active<=1&&
+                std::fread(&e.position,sizeof(Vec2),1,f)==1&&std::fread(&e.scale,sizeof(Vec2),1,f)==1&&std::fread(&flags,4,1,f)==1;
+            ok=ok&&std::memchr(e.prefab,0,64)&&e.prefab[0]&&flags<=3&&
                 std::isfinite(e.position.x)&&std::isfinite(e.position.y)&&std::isfinite(e.scale.x)&&std::isfinite(e.scale.y)&&e.scale.x!=0&&e.scale.y!=0;
-            e.active=active!=0;
+            e.active=(flags&1)!=0;e.ignoreAcid=(flags&2)!=0;
         }
     }
     if(ok&&!std::memcmp(magic,"HKS3",4)){
@@ -354,6 +354,7 @@ bool SceneBank::load(const char* path) {
             for(auto& g:next.rules.gates){
                 ok=ok&&std::fread(&g.flags,4,1,doors)==1&&std::fread(&g.position,sizeof(Vec2),1,doors)==1&&
                     std::fread(&g.promptPosition,sizeof(Vec2),1,doors)==1&&std::fread(g.prompt,32,1,doors)==1;
+                g.authoredPosition=true;
                 ok=ok&&!(g.flags&~(version3?255u:127u))&&(!(g.flags&RoomGate::JustFade)||(g.flags&RoomGate::Interact))&&
                     std::memchr(g.prompt,0,32)&&std::isfinite(g.position.x)&&
                     std::isfinite(g.position.y)&&std::isfinite(g.promptPosition.x)&&std::isfinite(g.promptPosition.y);
@@ -506,11 +507,12 @@ bool SceneBank::load(const char* path) {
     if(!loadBattle(path,next.battle))return false;
     if(!loadGateFsms(path,next.gateFsms))return false;
     // room-objects.bin: 768 KiB (Room_Colosseum_Gold with every FSM child filled in is 528,192 B, v0.3.2 player
-    // build); PSP-1000 memory is checked per room.
+    // build); PSP-1000 memory is checked per room. room-spawns.bin: 128 KiB (Crossroads_10 with the False Knight's pooled
+    // effect copies and its 150 Floor rubble rocks, 318 HRPV rows of 88 B and 150 HRPD rows of 148 B, is 67,104 B).
     if(!loadSidecarBytes(path,"room-fsms.bin",next.roomFsms,1u<<20)||
        !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,768u<<10)||
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
-       !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,16u<<10)||
+       !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
     *this=std::move(next);return true;
 }
@@ -524,20 +526,16 @@ bool SceneBank::enter(const char* name,const Vec2* checkpoint) {
         return false;
     }
     for(const auto& g:rules.gates)if(!std::strcmp(name,g.name)){
-        Vec2 p{(g.trigger.left+g.trigger.right)*.5f,(g.trigger.bottom+g.trigger.top)*.5f};
-        if(!std::strncmp(name,"left",4)){p.x=g.trigger.right+1.2f;rules.initialRight=true;}
-        else if(!std::strncmp(name,"right",5)){p.x=g.trigger.left-1.2f;rules.initialRight=false;}
-        else if(!std::strncmp(name,"top",3))p.y=g.trigger.bottom-1.5f;
-        else p.y=g.trigger.top+1.5f;
-        p.x+=g.offset.x;p.y+=g.offset.y;
-        // Entry offsets can point outside the room (top1 in Crossroads_01).
-        // Without the original entry coroutine, keep the hero on the inward
-        // side so falling through the gate cannot immediately send it back.
-        if(!std::strncmp(name,"left",4))p.x=std::max(p.x,g.trigger.right+1.2f);
-        else if(!std::strncmp(name,"right",5))p.x=std::min(p.x,g.trigger.left-1.2f);
-        else if(!std::strncmp(name,"top",3))p.y=std::min(p.y,g.trigger.bottom-1.5f);
-        else p.y=std::max(p.y,g.trigger.top+1.5f);
+        Vec2 p=roomEntryPosition(g,g.authoredPosition);
+        if(!std::strncmp(name,"left",4))rules.initialRight=true;
+        else if(!std::strncmp(name,"right",5))rules.initialRight=false;
         if(g.flags&RoomGate::Door)p={g.position.x+g.offset.x,g.position.y+g.offset.y};
+        if(!g.authoredPosition){
+            if(!std::strncmp(name,"left",4))p.x=std::max(p.x,g.trigger.right+1.2f);
+            else if(!std::strncmp(name,"right",5))p.x=std::min(p.x,g.trigger.left-1.2f);
+            else if(!std::strncmp(name,"top",3))p.y=std::min(p.y,g.trigger.bottom-1.5f);
+            else p.y=std::max(p.y,g.trigger.top+1.5f);
+        }
         if(g.flags&RoomGate::FaceRight)rules.initialRight=true;
         if(g.flags&RoomGate::FaceLeft)rules.initialRight=false;
         rules.initial=rules.retry=rules.initialHazard=p;

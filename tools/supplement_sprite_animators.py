@@ -84,7 +84,12 @@ for arg in sys.argv[1:]:
         try:
             run(58421, ROOT / '_private/minimum-obstacles/sprite-animator-session', scene=scene, level=int(level[5:]),
                 extractor=extractor)
-        except Exception as x: print('  session failed', str(x)[:160], flush=True)
+        except Exception as x:
+            print('  session failed', str(x)[:160], flush=True)
+            # Player builds (HKPSP_STRICT=1, set by export_steam_extras.py) stop here: a skipped session leaves
+            # rooms without their supplements and the build would otherwise mark the job finished.
+            if __import__('os').environ.get('HKPSP_STRICT') == '1':
+                raise
     (V / 'sprite-animators.json').write_text(json.dumps(found, indent=1), encoding='utf-8')
     if found:
         bak = mp.with_name('room-visuals-map.before-sprite-animators.json')

@@ -576,6 +576,14 @@ public:
 #ifdef __PSP__
         join();
 #endif
+        // The ring pool and its owner table are global and outlive this device (a new one is made for every
+        // session from the title menu). A stream that still owns a ring must leave the table, or a later
+        // session's take() asks the dead stream to hand its ring back (PSP-1000 reload test: third quit to
+        // title, mixer read through the freed stream's file_ at 0x2940).
+        for(auto& owner:streamRingOwner){
+            auto* h=owner.load(std::memory_order_acquire);
+            for(const auto& stream:streams_)if(stream&&h==stream.get()){owner.store(nullptr,std::memory_order_release);break;}
+        }
         if(wav_)std::fclose(wav_);
 #ifdef __PSP__
         if(dump_)std::fclose(dump_);
@@ -692,6 +700,13 @@ public:
         volumePan(voice,gain,pan,pitch);
     }
     void stop(unsigned voice)override{state_.at(voice).clip=~0u;}
+    void advanceStart(unsigned voice,std::uint64_t samples)override{
+        auto& state=state_.at(voice);
+        const auto end=std::uint64_t(clips_[state.clip].frames)<<16;
+        const auto position=samples*state.step;
+        if(!state.loop&&position>=end){stop(voice);return;}
+        position_[voice]=state.initialPosition=position%end;
+    }
     void volumePan(unsigned voice,float gain,float pan,float pitch)override{
         if(!std::isfinite(gain)||gain<0||gain>64||!std::isfinite(pan)||std::abs(pan)>1||!std::isfinite(pitch)||pitch<=0||pitch>8)
             throw std::runtime_error("Invalid audio mix");

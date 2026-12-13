@@ -26,6 +26,12 @@ param(
     [switch]$Psp1000,
     [string]$Eboot,
     [string]$Data,
+    [ValidateRange(1,100000)][int]$TestFrames,
+    [string]$RoomSurvey,
+    [ValidatePattern('^survey-[0-9]+$')][string]$SurveyWorker,
+    [string]$RouteTape,
+    [string]$MenuTape,
+    [switch]$RouteFixtureSave,
     [int]$TimeoutSec = 60,
     # -Play smoke check: keep the memstick lock, wait this long, report "play alive: True|False",
     # then stop the emulator. Without it -Play returns at once and releases the lock, so another
@@ -39,6 +45,25 @@ $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if ($Gpu -and ($Perf -or $Play)) { throw '-Gpu, -Perf and -Play are mutually exclusive' }
 if ($Diag -and ($Gpu -or $Perf -or $Play)) { throw '-Diag cannot be combined with -Gpu, -Perf or -Play' }
 if ($DiagConfig -and -not $Diag) { throw '-DiagConfig requires -Diag' }
+if ($TestFrames -and (-not $Data -or $Play -or $Check -or $Diag -or $Perf -or $Gpu)) {
+    throw '-TestFrames requires -Data and a regular game run.'
+}
+if ($RoomSurvey -and (-not $TestFrames -or -not $Psp1000 -or -not (Test-Path -LiteralPath $RoomSurvey -PathType Leaf))) {
+    throw '-RoomSurvey requires a survey file, -TestFrames and -Psp1000.'
+}
+if ($SurveyWorker -and (-not $RoomSurvey -or $env:PPSSPP_MEMSTICK -or $ExactPixels)) {
+    throw '-SurveyWorker requires a room survey and its own portable memstick.'
+}
+if ($RouteTape -and (-not $TestFrames -or $RoomSurvey -or -not (Test-Path -LiteralPath $RouteTape -PathType Leaf))) {
+    throw '-RouteTape requires a tape file and -TestFrames, without -RoomSurvey.'
+}
+if ($RouteTape -and $env:PPSSPP_MEMSTICK) { throw '-RouteTape requires an isolated portable memstick.' }
+if ($MenuTape -and (-not $TestFrames -or -not $Psp1000 -or $RoomSurvey -or $RouteTape -or $env:PPSSPP_MEMSTICK -or -not (Test-Path -LiteralPath $MenuTape -PathType Leaf))) {
+    throw '-MenuTape requires a tape file, -TestFrames, -Psp1000 and an isolated portable memstick.'
+}
+if ($RouteFixtureSave -and (-not $RouteTape -or -not (Test-Path -LiteralPath (Join-Path $Data 'replay-save.bin') -PathType Leaf))) {
+    throw '-RouteFixtureSave requires -RouteTape and replay-save.bin in -Data.'
+}
 
 function Find-Ppsspp {
     $candidates = @($env:PPSSPP_EXE) + @('F:/Tools/PPSSPP', 'C:/Tools/PPSSPP', 'C:/Program Files/PPSSPP' |
@@ -77,7 +102,7 @@ elseif (-not $Play -and -not $env:PPSSPP_MEMSTICK) {
     # 2026-11-18 (user "how to speed up checks"): every checkout runs checks in its own portable copy
     # (exe + assets ~41 MB, own memstick and save) so agents no longer queue on one shared memstick
     # lock and never restore another run's tutorial.sav. -Play keeps the user's memstick.
-    $portable=Join-Path $repo ($(if ($Psp1000) { 'build/psp/ppsspp-portable-1000' } else { 'build/psp/ppsspp-portable' }))
+    $portable=Join-Path $repo ($(if ($SurveyWorker) { "build/psp/ppsspp-portable-$SurveyWorker" } elseif ($MenuTape) { 'build/psp/ppsspp-portable-gate-reload' } elseif ($RouteTape) { 'build/psp/ppsspp-portable-gate-route' } elseif ($Psp1000) { 'build/psp/ppsspp-portable-1000' } else { 'build/psp/ppsspp-portable' }))
     New-Item -ItemType Directory -Force $portable | Out-Null
     $portableExe=Join-Path $portable 'PPSSPPWindows64.exe'
     if (-not (Test-Path -LiteralPath $portableExe) -or
@@ -103,6 +128,18 @@ elseif (-not $Play -and -not $env:PPSSPP_MEMSTICK) {
     }
     $exe=$portableExe;$memstick=Join-Path $portable 'memstick'
 }
+if (-not $Play) {
+    # 2026-12-13: PPSSPP ignores bad memory accesses by default, so a crash that kills a real PSP passed checks
+    # silently (third quit to title read a freed audio stream). Checks stop on the first bad access instead.
+    $checkIni=Join-Path $memstick 'PSP/SYSTEM/ppsspp.ini'
+    if (Test-Path -LiteralPath $checkIni) {
+        $ini=[IO.File]::ReadAllText($checkIni)
+        $ini=$ini -replace '(?m)^IgnoreBadMemAccess\s*=.*\r?\n',''
+        if ($ini -notmatch '(?m)^\[General\]\r?$') { $ini="[General]`n"+$ini }
+        $ini=$ini -replace '(?m)^\[General\]\r?$',"[General]`nIgnoreBadMemAccess = False"
+        [IO.File]::WriteAllText($checkIni,$ini,[Text.UTF8Encoding]::new($false))
+    }
+}
 if ($Check) {
     "exe:      $exe"
     "version:  $((Get-Item $exe).VersionInfo.ProductVersion)"
@@ -119,7 +156,7 @@ if ($Play) {
 # never writes out/done.txt and only ends at the timeout. Stage with tools/psp/stage-data.ps1 -Test, or use -Play.
 # Only the game itself needs it: fixture EBOOTs (tests/psp/test_hud_runtime.py) write done.txt on their own.
 if (-not ($Play -or $Perf -or $Gpu -or $Diag -or $Check) -and $Data -and $Eboot -and
-    -not (Test-Path -LiteralPath (Join-Path $Data 'test-mode.cfg'))) {
+    -not $TestFrames -and -not (Test-Path -LiteralPath (Join-Path $Data 'test-mode.cfg'))) {
     $game = @((Join-Path $repo 'psp/EBOOT.PBP'), (Join-Path $repo 'build/psp/package/PSP/GAME/HKPSP/EBOOT.PBP')) |
         ForEach-Object { [IO.Path]::GetFullPath($_) }
     if ([IO.Path]::GetFullPath($Eboot) -in $game) {
@@ -131,6 +168,8 @@ if ($Gpu -and -not $Eboot) { $Eboot=Join-Path $repo 'build/psp/EBOOT-GPU.PBP' }
 if ($Diag -and -not $Eboot) { $Eboot=Join-Path $repo 'build/psp/EBOOT-DIAG.PBP' }
 if (-not $Eboot) { throw 'Pass -Eboot <path>, -Play or -Check.' }
 
+# HKPSP_HEADLESS=1: checks with -TestFrames run in headless PPSSPP inside WSL (see the run step below).
+$headlessRun = $env:HKPSP_HEADLESS -eq '1' -and -not $Play -and -not $ExactPixels -and [bool]$TestFrames
 # One run per PPSSPP memstick at a time (orchestrator 2026-11-15): all agents share this memstick, and
 # concurrent runs deleted each other's HKPSP/data and out folders (flaky "file in use" / missing
 # done.txt). Machine-wide mutex keyed by the memstick path; waits up to 30 min.
@@ -192,9 +231,62 @@ try {
         # (2026-12-05, 185-room promotion). robocopy /MIR copies only changed files and removes extra ones, so the
         # memstick ends up identical to $Data; exit codes below 8 are success.
         New-Item -ItemType Directory -Force $targetData | Out-Null
-        $null = robocopy $Data $targetData /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1
-        if ($LASTEXITCODE -ge 8) { throw "Data mirror failed (robocopy $LASTEXITCODE)" }
+        # 2026-12-13: every portable copy held its own 1.3 GB mirror (11 copies filled drive C:). Files are now hard
+        # links to $Data when both sit on one volume, so a copy costs no space; per-run files below are removed
+        # before they are written, which breaks the link instead of writing into $Data. Other volumes: robocopy.
+        $sameVolume=[IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Data)) -eq [IO.Path]::GetPathRoot($targetData)
+        if ($headlessRun) {
+            # Headless runs read the data from the WSL cache; this folder only carries the per-run files below.
+            foreach ($name in @('test-mode.cfg','room-survey.txt','room-replay.hkir','menu-replay.hkir','replay-save.bin')) {
+                Remove-Item -LiteralPath (Join-Path $targetData $name) -Force -ErrorAction SilentlyContinue
+            }
+        } elseif ($sameVolume) {
+            $source=[IO.Path]::GetFullPath($Data).TrimEnd('\')
+            $wanted=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($file in [IO.Directory]::EnumerateFiles($source,'*',[IO.SearchOption]::AllDirectories)) {
+                $relative=$file.Substring($source.Length+1); $null=$wanted.Add($relative)
+                $target=Join-Path $targetData $relative
+                $info=[IO.FileInfo]::new($file); $have=[IO.FileInfo]::new($target)
+                if ($have.Exists -and $have.Length -eq $info.Length -and $have.LastWriteTimeUtc -eq $info.LastWriteTimeUtc) { continue }
+                if ($have.Exists) { $have.Delete() }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+                try { New-Item -ItemType HardLink -Path $target -Target $file -ErrorAction Stop | Out-Null }
+                catch { [IO.File]::Copy($file,$target,$true) }
+            }
+            foreach ($file in [IO.Directory]::EnumerateFiles($targetData,'*',[IO.SearchOption]::AllDirectories)) {
+                if (-not $wanted.Contains($file.Substring($targetData.TrimEnd('\').Length+1))) { [IO.File]::Delete($file) }
+            }
+        } else {
+            $null = robocopy $Data $targetData /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1
+            if ($LASTEXITCODE -ge 8) { throw "Data mirror failed (robocopy $LASTEXITCODE)" }
+        }
         $global:LASTEXITCODE = 0
+        # Per-run files: give each its own copy so a later write never reaches the shared source through a hard link.
+        foreach ($name in @('test-mode.cfg','room-survey.txt','room-replay.hkir','menu-replay.hkir','replay-save.bin')) {
+            $own=Join-Path $targetData $name
+            if (Test-Path -LiteralPath $own) { $bytes=[IO.File]::ReadAllBytes($own); [IO.File]::Delete($own); [IO.File]::WriteAllBytes($own,$bytes) }
+        }
+        if ($TestFrames) {
+            $interval = if ($RoomSurvey -or $RouteFixtureSave -or $MenuTape) { $TestFrames } else { 0 }
+            [IO.File]::WriteAllText((Join-Path $targetData 'test-mode.cfg'), "frames=$TestFrames capture_interval=$interval`n")
+        }
+        if ($RoomSurvey) {
+            Copy-Item -LiteralPath $RoomSurvey -Destination (Join-Path $targetData 'room-survey.txt') -Force
+        }
+        if ($RouteTape) {
+            Copy-Item -LiteralPath $RouteTape -Destination (Join-Path $targetData 'room-replay.hkir') -Force
+            $save = Join-Path $game 'tutorial.sav'
+            if (Test-Path -LiteralPath $save) { Remove-Item -LiteralPath $save -Force }
+        }
+        if ($MenuTape) {
+            foreach ($name in @('room-replay.hkir', 'replay-save.bin', 'room-survey.txt')) {
+                Remove-Item -LiteralPath (Join-Path $targetData $name) -Force -ErrorAction SilentlyContinue
+            }
+            foreach ($name in @('tutorial.sav', 'system.sav')) {
+                Remove-Item -LiteralPath (Join-Path $game $name) -Force -ErrorAction SilentlyContinue
+            }
+            Copy-Item -LiteralPath $MenuTape -Destination (Join-Path $targetData 'menu-replay.hkir') -Force
+        }
     }
     $capture = Join-Path $game 'out'
     if ([IO.Path]::GetFullPath($capture) -ne [IO.Path]::GetFullPath("$memstick/PSP/GAME/$gameName/out")) { throw 'Unsafe capture path' }
@@ -208,6 +300,27 @@ try {
     if ($ExactPixels) {
         [IO.File]::WriteAllText((Join-Path $run 'renderer.txt'),"software`nnative_1x`n",[Text.Encoding]::ASCII)
         'Pixel parity: native 1x software rasterizer, isolated portable settings.'
+    }
+    # HKPSP_HEADLESS=1: run in headless PPSSPP inside WSL (tools/psp/ppsspp-headless.sh), no window and no frame
+    # limit; a 21-room survey took 3 s instead of 38 s with an identical result (2026-12-13).
+    if ($headlessRun) {
+        $source=[IO.Path]::GetFullPath($Data).TrimEnd('\')
+        $sha=[Security.Cryptography.SHA1]::Create(); $text=[Text.StringBuilder]::new()
+        foreach ($file in [IO.Directory]::EnumerateFiles($source,'*',[IO.SearchOption]::AllDirectories) | Sort-Object) {
+            $info=[IO.FileInfo]::new($file)
+            $null=$text.Append($file.Substring($source.Length+1)).Append('|').Append($info.Length).Append('|').Append($info.LastWriteTimeUtc.Ticks).Append("`n")
+        }
+        $key=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text.ToString()))) -replace '-','').Substring(0,16).ToLowerInvariant()
+        $toWsl={ param($path) $full=[IO.Path]::GetFullPath($path); '/mnt/' + $full.Substring(0,1).ToLowerInvariant() + ($full.Substring(2) -replace '\\','/') }
+        $worker = if ($SurveyWorker) { $SurveyWorker } else { 'w' + ($lockKey -replace '[^0-9A-Za-z]','').Substring(0,[Math]::Min(12,($lockKey -replace '[^0-9A-Za-z]','').Length)) }
+        $script = & $toWsl (Join-Path $PSScriptRoot 'ppsspp-headless.sh')
+        & wsl.exe -e bash $script (& $toWsl $source) $key (& $toWsl $game) $worker (& $toWsl $run) $TimeoutSec ($(if ($Psp1000) { '1' } else { '0' }))
+        if (Test-Path (Join-Path $run 'done.txt')) { 'done marker seen' }
+        elseif (Test-Path (Join-Path $run 'error.txt')) { 'error.txt seen' }
+        else { "no done.txt after headless run (limit $TimeoutSec s)" }
+        "run: $run"
+        if (Test-Path $log) { Get-Content $log -Tail 20 }
+        return
     }
     # A boot whose memory map fails ("MemMap ... Failed at view") never starts the game and PPSSPP
     # stays open: it cost a 1,266 s timeout on 2026-11-16 with five agents running. Retry it once.

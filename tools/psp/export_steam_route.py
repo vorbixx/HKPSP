@@ -36,6 +36,7 @@ ROUTE_PACKING = {'1': True, '0': False}.get(os.environ.get('HKPSP_ROUTE_PACKS', 
 
 
 GATE_OWNERS = {
+    'Abyss_19': {'level343-2558.json'},
     'Crossroads_ShamanTemple': {'level76-2144.json'},
     # Greenpath bench Toll Gates (tools/room_tk2d_artwork.py FSM_GATES); RouteTolls hides them once paid.
     'Fungus1_31': {'level158-2280.json', 'level158-2713.json'},

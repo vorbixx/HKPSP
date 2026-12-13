@@ -3,7 +3,7 @@ tools/supplement_spawn_prefabs.py wrote through AssetRipper: <out>/manifest.json
 and component (<asset>-<path id>.json), which tools/psp/room_prefab_pool.py and export_room_fsms.room_fsms read.
 
 The spawned prefabs are found as supplement_spawn_prefabs.spawn_refs does: CreateObject / SpawnObjectFromGlobalPool
-assets, and GameObject variables a SetGameObject fills for a spawner. Components are written as AssetRipper did:
+assets, including GameObject variable defaults and values assigned by SetGameObject. Components are written as AssetRipper did:
 MonoBehaviours keep their script fields under m_Structure and are named by script class; vectors outside
 m_Structure use m_X / m_Y / m_Z / m_W. A PlayMakerFSM read this way matches the AssetRipper export of the same
 component field for field (Relic Get Msg, resources.assets 23733; only an editor state position differs in its
@@ -16,38 +16,43 @@ import argparse
 import json
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/psp'))
 TEMPLATES = ROOT / '_private/fsm-templates'
-SPAWNERS = ('CreateObject', 'SpawnObjectFromGlobalPool')
+from component_fields import DIRECT_ROOM_SPAWNS, TIMED_ROOM_SPAWNS, references
+
+SPAWNERS = DIRECT_ROOM_SPAWNS | TIMED_ROOM_SPAWNS
+ROOM_POOL_FLINGS = {('resources.assets', 4231), ('resources.assets', 7254), ('sharedassets10.assets', 200)}
 VEC = ({'x', 'y'}, {'x', 'y', 'z'}, {'x', 'y', 'z', 'w'})
 
 
 def spawn_refs(found):
-    """(asset, path id) of the prefabs these decoded FSMs spawn (supplement_spawn_prefabs.spawn_refs)."""
+    """Find prefab references in enabled spawns, including possible local variable values."""
     refs = set()
-    for _go, _name, fsm, _src in found:
-        spawn_vars = set()
-        for st in fsm['states']:
-            for a in st['actions']:
-                if a.get('type') in SPAWNERS:
-                    g = (a.get('params') or {}).get('gameObject') or {}
-                    if isinstance(g, dict) and g.get('var'):
-                        spawn_vars.add(g['var'])
-        for st in fsm['states']:
-            for a in st['actions']:
-                p = a.get('params') or {}
-                if a.get('type') in SPAWNERS:
-                    g = p.get('gameObject') or {}
-                elif a.get('type') == 'SetGameObject' and (p.get('variable') or {}).get('var') in spawn_vars:
-                    g = p.get('gameObject') or {}
-                else:
-                    continue
-                if isinstance(g, dict) and g.get('asset') and g.get('go'):
-                    refs.add((g['asset'], int(g['go'])))
+    for _owner, _name, fsm, _source in found:
+        values = defaultdict(list)
+        for name, variable in (fsm.get('variables') or {}).items():
+            if variable.get('type') in ('gameobject', 'object'):
+                values[name].append(variable.get('value'))
+        actions = [action for state in fsm['states'] for action in state['actions']
+                   if action.get('enabled', True)]
+        for action in actions:
+            params = action.get('params') or {}
+            if action.get('type') == 'SetGameObject' and isinstance(params.get('variable'), dict):
+                name = params['variable'].get('var')
+                if name:
+                    values[name].append(params.get('gameObject'))
+        for action in actions:
+            kind = action.get('type')
+            if kind in SPAWNERS or kind in ('FlingObjectsFromGlobalPool', 'SpawnRandomObjects'):
+                for target in references((action.get('params') or {}).get('gameObject'), values):
+                    ref = (target.get('asset'), int(target['go']))
+                    if ref[0] and (kind in SPAWNERS or ref in ROOM_POOL_FLINGS):
+                        refs.add(ref)
     return sorted(refs)
 
 
@@ -128,32 +133,63 @@ def export(assets, asset, root, out):
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     a.add_argument('--out', type=Path, help='write every room under <out>/<scene> instead of its visuals')
+    a.add_argument('--audit', type=Path)
     a.add_argument('rooms', nargs='+', help='Scene:levelN')
     args = a.parse_args(argv)
+    import additive_levels
     import export_room_fsms as erf
+    from export_room_health import hit_prefab_refs
     from eastern_rooms import scene_source
     from assetripper_client import ROOT as SRC
     assets = Assets()
     failed = []
+    skips = []
     for arg in args.rooms:
         scene, level = (x.strip() for x in arg.split(':'))
         t0 = time.time()
+        stage = 'room-fsm-input'
         try:
             vis = SRC / scene_source(scene) / 'visuals'
-            found, _ = erf.room_fsms(vis, level, TEMPLATES)
+            input_skips = defaultdict(int)
+            found, missing = erf.room_fsms(vis, level, TEMPLATES, input_skips=input_skips)
+            for reason, count in sorted(input_skips.items()):
+                skips.extend(dict(room=scene, reason=f'{stage}:{reason}') for _ in range(count))
+            for template in missing:
+                skips.append(dict(room=scene, reason='missing-fsm-template', owner=template['owner']))
             if not found:
                 raise ValueError(f'no FSMs decoded from {vis} {level!r}')
-            refs = spawn_refs(found)
+            stage = 'prefab-discovery'
+            refs = set(spawn_refs(found))
+            refs.update(hit_prefab_refs(assets, level))
+            for name in additive_levels.ADDITIVE.get(scene, ()):
+                refs.update(hit_prefab_refs(assets, name))
             out = (args.out / scene) if args.out else vis / 'prefabs'
             out.mkdir(parents=True, exist_ok=True)
             manifest = {}
-            for asset, pid in refs:
-                manifest[f'{asset}:{pid}'] = export(assets, asset, pid, out)
+            pending = sorted(refs)
+            while pending:
+                asset, pid = pending.pop()
+                key = f'{asset}:{pid}'
+                if key in manifest:
+                    continue
+                stage = 'prefab-export'
+                entry = manifest[key] = export(assets, asset, pid, out)
+                owners = [int(Path(node['go']).stem.rsplit('-', 1)[1]) for node in entry['tree']]
+                pending.extend(sorted(set(hit_prefab_refs(assets, asset, owners))))
+            stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
-            print(f'{scene}: {len(refs)} prefabs in {time.time() - t0:.1f} s', flush=True)
+            print(f'{scene}: {len(manifest)} prefabs in {time.time() - t0:.1f} s', flush=True)
+        except erf.MissingFsmTemplate as error:
+            failed.append(scene)
+            skips.append(dict(room=scene, reason='missing-fsm-template', owner=error.owner))
+            print(f'FAILED {scene}: {error}', flush=True)
         except Exception as x:
             failed.append(scene)
+            skips.append(dict(room=scene, reason=f'{stage}:{type(x).__name__}'))
             print(f'FAILED {scene}: {str(x)[:160]}', flush=True)
+    if args.audit:
+        args.audit.parent.mkdir(parents=True, exist_ok=True)
+        args.audit.write_text(json.dumps(dict(exporter='room-prefabs', skips=skips), indent=2) + '\n', encoding='utf-8')
     return 1 if failed else 0
 
 

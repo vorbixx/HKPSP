@@ -18,7 +18,9 @@ from extract_world_switch import extract
 
 
 def run(port, output, *, scene='Crossroads_03', level=39, extractor=extract, input_root=ROOT):
-    original = input_root / '_private/original/Hollow Knight/hollow_knight_Data'
+    # Player builds pass the installed game data; development checkouts use the private copy.
+    original = (Path(os.environ['HKPSP_ORIGINAL_DATA']) if os.environ.get('HKPSP_ORIGINAL_DATA')
+                else input_root / '_private/original/Hollow Knight/hollow_knight_Data')
     output = output.absolute()
     if not output.is_relative_to((ROOT / '_private').resolve()):
         raise ValueError('Extraction output must remain in this worktree private area')

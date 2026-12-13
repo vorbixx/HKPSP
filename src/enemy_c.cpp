@@ -244,6 +244,7 @@ void EnemyCEncounter::hit(unsigned i,const NailHit& hit,HitOutcome outcome)
            (a.phase==EnemyCPhase::Windup||a.phase==EnemyCPhase::Attack||a.phase==EnemyCPhase::Recover))
             enter(i,EnemyCPhase::Move,random_.range(1.5f,4.f),"Move");
     }
+    if(a.fsmDriven)return;
     if(a.kind==EnemyCKind::FlyingSentry||a.kind==EnemyCKind::Baldur){
         // Roller: RECOIL HORIZONTAL during a roll -> Recoil Decel (roll speed 0). Recoil speed 25.
         if(a.kind==EnemyCKind::Baldur&&a.phase==EnemyCPhase::Move&&(hit.direction==Strike::Left||hit.direction==Strike::Right))
@@ -414,11 +415,7 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                 }else step(Triple,"Attack 03");
             };
             if(a.fsmDriven){
-                // Its "Ruins Sentry" FSM decides (TutorialSession::syncFsmEnemiesOut): the Walker (2.4, turning at a
-                // ledge as the native patrol) between StartWalker and StopWalker, else the FSM's velocity; Slash1 /
-                // Slash2 strike while the FSM keeps them active.
-                if(a.fsmWalking){if(!groundAhead())a.scaleX=-a.scaleX;a.velocity.x=-sign(a.scaleX)*2.4f;}
-                else a.velocity.x=a.fsmVx;
+                a.velocity.x=a.fsmVx;
                 if(a.fsmSlash&1u)swipe(false);
                 if(a.fsmSlash&2u)swipe(true);
             }else switch(SentryStep(a.step)){
@@ -523,11 +520,7 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
             };
             if(a.airPause>0)a.airPause=std::max(0.f,a.airPause-dt);
             if(a.fsmDriven){
-                // Its "Ruins Sentry Fat" FSM decides (TutorialSession::syncFsmEnemiesOut): the Walker (2.4) between
-                // StartWalker and StopWalker, else the FSM's x velocity; Launch sets y once; Ground Slash (bit 0) and
-                // Charge Hit (bit 1) strike while the FSM keeps them active.
-                if(a.fsmWalking){if(!groundAhead())a.scaleX=-a.scaleX;a.velocity.x=-sign(a.scaleX)*2.4f;}
-                else a.velocity.x=a.fsmVx;
+                a.velocity.x=a.fsmVx;
                 if(a.fsmVySet){a.velocity.y=a.fsmVy;a.fsmVySet=false;}
                 if(a.fsmSlash&1u)slash();
                 if((a.fsmSlash&2u)&&strikes(a,hero,chargeHit))hero.takeDamage(1,forward>0?-1:1);

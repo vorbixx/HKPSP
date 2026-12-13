@@ -30,13 +30,75 @@ std::vector<std::uint8_t> bytes(const char* path) {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
 }
+
+std::uint32_t readU32(const std::vector<std::uint8_t>& data, std::size_t offset) {
+    std::uint32_t value = 0;
+    for (unsigned index = 0; index < 4; ++index)
+        value |= std::uint32_t(data[offset + index]) << (index * 8);
+    return value;
+}
+
+int checkHealth(RoomFsms& room, const std::vector<std::uint8_t>& health, const char* scene) {
+    Game game;
+    unsigned tested = 0, skipped = 0, failures = 0;
+    const unsigned count = health.empty() ? 0 : readU32(health, 4);
+    for (unsigned index = 0; index < count; ++index) {
+        const auto offset = 8 + 12 * std::size_t(index);
+        const auto owner = readU32(health, offset);
+        const auto expected = std::int32_t(readU32(health, offset + 4));
+        const bool invincible = health[offset + 8] != 0;
+        const auto& objects = room.loadedObjects();
+        const auto initial = std::find_if(objects.begin(), objects.end(), [owner](const auto& object) {
+            return object.owner == owner;
+        });
+        if (initial == objects.end() || initial->hp != expected || initial->invincible != invincible) {
+            std::printf("FAIL %s: HealthManager %u did not load authored HP/invincibility (%d/%d)\n",
+                        scene, owner, expected, invincible);
+            ++failures;
+            continue;
+        }
+        game = Game{};
+        room.start(game);
+        const auto* target = room.object(owner);
+        if (expected <= 1 || (health[offset + 9] & 1) || !target || !target->active || target->destroyed ||
+            target->external || target->dead || target->damageOverride ||
+            target->hp != expected || target->invincible != invincible) {
+            ++skipped;
+        } else {
+            ++tested;
+            room.nailHit(owner, 0, 0.f, expected - 1);
+            target = room.object(owner);
+            if (!target || target->dead || target->destroyed || target->hp != (invincible ? expected : 1)) {
+                std::printf("FAIL %s: HealthManager %u did not survive the first hit at expected HP %d\n",
+                            scene, owner, invincible ? expected : 1);
+                ++failures;
+            } else if (!invincible) {
+                room.nailHit(owner, 0, 0.f, 1);
+                target = room.object(owner);
+                if (!target || !(target->dead || target->destroyed) || target->hp > 0) {
+                    std::printf("FAIL %s: HealthManager %u survived lethal damage at authored HP %d\n",
+                                scene, owner, expected);
+                    ++failures;
+                }
+            }
+        }
+    }
+    std::printf("health authored=%u tested=%u skipped=%u failures=%u\n", count, tested, skipped, failures);
+    return failures ? 1 : 0;
+}
 }
 
 int main(int argc, char** argv) {
     if (argc < 4) { std::fprintf(stderr, "usage: room_battle_check <room-fsms.bin> <room-objects.bin> <room-health.bin> [scene]\n"); return 2; }
     const char* scene = argc > 4 ? argv[4] : "room";
     RoomFsms room;
-    if (!room.load(argv[1], argv[2]) || !room.loadHealth(bytes(argv[3]))) { std::printf("FAIL %s: tables do not load\n", scene); return 1; }
+    const auto health = bytes(argv[3]);
+    if (argc > 5 && !std::strcmp(argv[5], "--health") && health.empty()) {
+        std::printf("FAIL %s: missing or empty HealthManager table\n", scene);
+        return 1;
+    }
+    if (!room.load(argv[1], argv[2]) || !room.loadHealth(health)) { std::printf("FAIL %s: tables do not load\n", scene); return 1; }
+    if (argc > 5 && !std::strcmp(argv[5], "--health")) return checkHealth(room, health, scene);
     Game g;
     room.start(g);
     const auto run = [&](float s) { for (float t = 0; t < s; t += 1.f / 30) room.update(1.f / 30); };

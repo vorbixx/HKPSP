@@ -34,7 +34,7 @@ struct EnemyCActor {
     float clipTime=0;
     // Run by its original FSM (Ruins Sentry, 2026-12-07): the native Walker while StartWalker holds, else the FSM's
     // x velocity; fsmSlash bit 0 / 1: the FSM keeps the Slash1 / Slash2 hitbox active.
-    bool fsmDriven=false,fsmWalking=true;
+    bool fsmDriven=false;
     float fsmVx=0;
     std::uint8_t fsmSlash=0;
     // Ruins Sentry Fat: a y velocity the FSM set (Launch, once) and the body's contacts since the FSM last read them

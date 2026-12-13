@@ -13,6 +13,7 @@ values. Templates come from --templates (JSON per '<asset file>-<path id>.json' 
 """
 import argparse
 import json
+import os
 import re
 import struct
 import sys
@@ -81,7 +82,13 @@ def template_externals(directory, asset):
     return json.loads(p.read_text(encoding='utf-8')) if p and p.is_file() else []
 
 
-def room_fsms(scene_dir, level='', templates_dir=None):
+class MissingFsmTemplate(ValueError):
+    def __init__(self, room, owner, name, file_id, path_id):
+        super().__init__(f'{room}: missing FSM template {file_id}:{path_id} for {name} (owner {owner})')
+        self.owner = owner
+
+
+def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None):
     """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
     Also returns templated FSMs whose template is missing."""
     externals, templates = load_templates(templates_dir, level)
@@ -89,6 +96,7 @@ def room_fsms(scene_dir, level='', templates_dir=None):
     # The scene export splits objects over visuals/, terrain/ and tk2d/ (and possibly more); an FSM on an object
     # exported only for terrain (Death Respawn Trigger, Title And Music) is still part of the room.
     scene_dir = Path(scene_dir)
+    room_name = scene_dir.parent.name if scene_dir.name == 'visuals' else scene_dir.name
     folders = [scene_dir] + ([scene_dir.parent / d for d in ('terrain', 'tk2d') if (scene_dir.parent / d).is_dir()]
                              if scene_dir.name == 'visuals' else [])
     seen = {}
@@ -98,15 +106,29 @@ def room_fsms(scene_dir, level='', templates_dir=None):
     def sibling(name):
         return seen.get(name)
     parents = {}  # GameObject path id -> (its Transform file, the father Transform path id)
+    triggers, controllers = [], {}
     for p in sorted(seen.values(), key=lambda q: q.name):
         try:
-            j = json.loads(p.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+            raw = read_bytes(p)
+            if b'"m_Father"' not in raw and b'"m_Structure"' not in raw and b'\\' not in raw:
+                continue
+            j = json.loads(raw.decode('utf-8'))
+        except (OSError, ValueError) as error:
+            reason = type(error).__name__
+            if input_skips is not None:
+                input_skips[reason] += 1
+            message = f'{room_name}: skipped room object {p.name} ({reason})'
+            if os.environ.get('HKPSP_STRICT') == '1':
+                raise ValueError(message) from error
+            print(message, file=sys.stderr)
             continue
         if isinstance(j, dict) and 'm_Father' in j and 'm_GameObject' in j:
             parents[int(j['m_GameObject'].get('m_PathID') or 0)] = (p, int(j['m_Father'].get('m_PathID') or 0))
         s = j.get('m_Structure') if isinstance(j, dict) else None
         f = s.get('fsm') if isinstance(s, dict) else None
+        if (isinstance(f, dict) and 'm_PathID' in f and j.get('m_Enabled')
+                and all(isinstance(s.get(key), str) for key in ('enterEvent', 'exitEvent'))):
+            triggers.append((p, j['m_GameObject']['m_PathID'], f, s))
         if not (isinstance(f, dict) and 'states' in f):
             continue
         if 'category' in s and 'fsmTemplate' not in s:
@@ -125,6 +147,8 @@ def room_fsms(scene_dir, level='', templates_dir=None):
                    f'{level}-{pid}' if fid == 0 and level else None)
             if key not in templates:
                 missing.append(dict(owner=go, name=name, template=[fid, pid]))
+                if os.environ.get('HKPSP_STRICT') == '1':
+                    raise MissingFsmTemplate(room_name, go, name, fid, pid)
                 continue
             tj = json.loads(templates[key].read_text(encoding='utf-8'))
             # A template exported as a whole FsmTemplate asset keeps its FSM under m_Structure.
@@ -132,7 +156,7 @@ def room_fsms(scene_dir, level='', templates_dir=None):
             # Template states/events/start with this component's variable values (HK3DS fsm_extract).
             f = dict(tf, name=f.get('name') or tf.get('name'), variables=f.get('variables') or tf.get('variables'))
             source = 'template'
-        decoded = decode_fsm(f, name)
+        decoded = decode_fsm(f, name, scene=scene_dir.parent.name if scene_dir.name == 'visuals' else scene_dir.name)
         if source == 'template':
             # States and actions come from the template's asset file; variables from this level's component.
             asset_ext = template_externals(templates_dir, key.rsplit('-', 1)[0])
@@ -141,6 +165,25 @@ def room_fsms(scene_dir, level='', templates_dir=None):
         else:
             decoded = name_assets(decoded, externals)
         found.append((go, name, decoded, source))
+        controllers[p.name] = (go, decoded['fsm'])
+    for path, owner, reference, component in triggers:
+        prefix = path.name.rsplit('-', 1)[0]
+        if reference.get('m_FileID', 0):
+            continue
+        target = controllers.get(f'{prefix}-{reference["m_PathID"]}.json')
+        if not target:
+            continue
+        target_owner, target_fsm = target
+        actions = [{'type': 'SendTrigger2DEventByName', 'params': {
+            'trigger': trigger, 'collideTag': 'Player', 'sendEvent': component[key],
+            'eventTarget': {'target': 1, 'sceneOwner': target_owner, 'fsmName': target_fsm},
+            'initialEnter': trigger == 0,
+        }} for trigger, key in ((0, 'enterEvent'), (2, 'exitEvent')) if component[key]]
+        if actions:
+            go_file = sibling(f'{prefix}-{owner}.json')
+            name = json.loads(read_bytes(go_file)).get('m_Name', '?') if go_file else '?'
+            found.append((owner, name, {'fsm': f'Trigger Events {path.stem}', 'start': 'Listen',
+                         'states': [{'name': 'Listen', 'actions': actions}]}, 'own'))
     # Objects a running game instantiated ('(Clone)': seven UI Msg Get Item copies in Crossroads_10, Fungus1_04,
     # Waterways_12, Abyss_12, Room_Colosseum_Gold) are not part of the scene file: the scene dump was taken from a
     # running game. Their FSMs and their children's leave the table (Crossroads_10: 297 KB, PSP-1000 bad_alloc on entry
@@ -167,6 +210,18 @@ def room_fsms(scene_dir, level='', templates_dir=None):
                 return False
         return False
     found = [x for x in found if not runtime_clone(x[0])]
+    # Additive levels joined into this room's tables (tools/psp/additive_levels.py: False Knight's level48), each read
+    # with its own externals and moved to its base. A template's states point into the template's asset, so only its
+    # variables (this component's, scene references) move.
+    if scene_dir.name == 'visuals':
+        import additive_levels
+        for lvl, folder, base in additive_levels.levels(scene_dir):
+            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips)
+            for go, name, fsm, src in more:
+                fsm = additive_levels.shift_fsm(fsm, base) if src == 'own' else \
+                    dict(fsm, variables=additive_levels.shift_fsm(fsm.get('variables'), base))
+                found.append((go + base, name, fsm, src))
+            missing += [dict(m, owner=m['owner'] + base) for m in gone]
     found.sort(key=lambda x: x[0])
     return found, missing
 
@@ -204,16 +259,20 @@ def stub_actions(text):
 def supported_actions(headers):
     """(exact names, prefixes, stubs) the runtime compares action types against (strcmp / strncmp); stubs are the
     accepted no-ops (stub_actions), reported apart from the working types."""
-    exact, prefixes, stubs = set(), set(), set()
+    exact, prefixes, stubs, implemented = set(), set(), set(), set()
     for h in headers:
         text = Path(h).read_text(encoding='utf-8')
-        exact.update(EXACT_RE.findall(text)); prefixes.update(PREFIX_RE.findall(text)); stubs.update(stub_actions(text))
-    return exact, prefixes, stubs
+        names, local_stubs = set(EXACT_RE.findall(text)), stub_actions(text)
+        exact.update(names); prefixes.update(PREFIX_RE.findall(text)); stubs.update(local_stubs)
+        implemented.update(names - local_stubs)
+    return exact, prefixes, stubs - implemented
 
 
 def audit(found, missing, supported):
     used, owners = Counter(), {}
+    parameter_skips = Counter()
     for go, name, fsm, _ in found:
+        parameter_skips.update(row['reason'] for row in fsm.get('parameter_skips', ()))
         for st in fsm['states']:
             for a in st['actions']:
                 t = a.get('type') if isinstance(a, dict) else str(a)
@@ -225,7 +284,7 @@ def audit(found, missing, supported):
                    if t not in exact and not any(t.startswith(s) for s in prefixes)}
     stubbed = {t: n for t, n in used.items() if t in stubs and t not in unsupported}
     return dict(fsms=len(found), templated=sum(1 for x in found if x[3] == 'template'),
-                missing_templates=missing, action_types=len(used),
+                missing_templates=missing, action_types=len(used), parameter_skips=dict(parameter_skips),
                 supported_types=sorted(t for t in used if t not in unsupported and t not in stubbed),
                 stubbed={t: dict(uses=n, owners=sorted(owners[t])[:8])
                          for t, n in sorted(stubbed.items(), key=lambda x: -x[1])},
@@ -244,7 +303,8 @@ def main(argv=None):
     a.add_argument('--supported', nargs='*', type=Path,
                    default=[root / 'include/fsm_table.hpp', root / 'include/scene_gate_fsms.hpp'])
     args = a.parse_args(argv)
-    found, missing = room_fsms(args.scene_dir, args.level, args.templates)
+    object_skips = Counter()
+    found, missing = room_fsms(args.scene_dir, args.level, args.templates, input_skips=object_skips)
     table = Table()
     for _, _, fsm, _ in found:
         table.add_fsm(fsm)
@@ -254,6 +314,8 @@ def main(argv=None):
     # HRF1, u32 n, u32 owner[n] (one per FSM, same order as the HFT1 table), HFT1 table.
     args.out.write_bytes(b'HRF1' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) + blob)
     report = audit(found, missing, supported_actions(args.supported))
+    report.update(room=args.scene_dir.parent.name if args.scene_dir.name == 'visuals' else args.scene_dir.name,
+                  object_skips=dict(object_skips))
     report.update(bytes=len(blob) + 8 + 4 * len(owners), states=len(table.states), actions=len(table.actions))
     if args.audit:
         args.audit.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding='utf-8')

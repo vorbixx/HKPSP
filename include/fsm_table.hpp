@@ -179,6 +179,9 @@ struct FsmHost {
     virtual std::uint32_t globalObject(const char* /*name*/) { return 0; }
     // World position of an object handle (GetPosition semantics: the hero's feet centre); false when unknown.
     virtual bool objectPosition(std::uint32_t /*go*/, float& /*x*/, float& /*y*/) { return false; }
+#ifndef __PSP__
+    virtual void observeDispatch(const FsmInstance&, const char*) {}
+#endif
 };
 
 // One running FSM. Variables are typed like in PlayMaker (bool, int, float, string, GameObject); a GameObject
@@ -206,15 +209,15 @@ public:
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;
-        if (!pending_ && repeat_.empty()) transit(t_.finished(), 0);
+        if (!pending_ && repeat_.empty() && fixed_.empty()) transit(t_.finished(), 0);
     }
     void update(float dt) {
         dt_ = dt;
         const unsigned gen = gen_;
-        if (next_ >= 0) {
+        if (next_ != -1) {
             const int e = next_; next_ = -1; if (pending_) --pending_;
-            if (transit(e, 0) || gen != gen_) return;
-            if (!pending_ && repeat_.empty()) { transit(t_.finished(), 0); return; }
+            if ((e >= 0 && transit(e, 0)) || gen != gen_) return;
+            if (!pending_ && repeat_.empty() && fixed_.empty()) { transit(t_.finished(), 0); return; }
         }
         for (std::size_t i = 0; i < waits_.size();) {
             waits_[i].first -= dt;
@@ -223,7 +226,7 @@ public:
             waits_.erase(waits_.begin() + std::ptrdiff_t(i));
             if (pending_) --pending_;
             if (e >= 0 && transit(e, 0)) return;
-            if (!pending_ && repeat_.empty()) { transit(t_.finished(), 0); return; }
+            if (!pending_ && repeat_.empty() && fixed_.empty()) { transit(t_.finished(), 0); return; }
         }
         for (std::size_t i = 0; i < repeat_.size(); ++i) {
             const int e = run(repeat_[i]);
@@ -231,9 +234,45 @@ public:
             if (e >= 0 && transit(e, 0)) return;
         }
     }
+    // One FixedUpdate step (the host's 0.02 s physics clock): the state's everyFrame actions that run in
+    // OnFixedUpdate instead of OnUpdate (fixedRepeat), in action order. Time.deltaTime there is the fixed step.
+    void fixedUpdate(float step) {
+        if (fixed_.empty()) return;
+        const float frameDt = dt_; dt_ = step;
+        const unsigned gen = gen_;
+        for (std::size_t i = 0; i < fixed_.size(); ++i) {
+            const int e = run(fixed_[i]);
+            if (gen != gen_) return;
+            if (e >= 0 && transit(e, 0)) return;
+        }
+        dt_ = frameDt;
+    }
+    // Decompiled (Assembly-CSharp IL, 2026-12-11): SetVelocity2d repeats in OnFixedUpdate only (Awake sets
+    // HandleFixedUpdate; no OnUpdate). FloatMultiplyV2 / FloatAddV2 / FloatDivideV2 with fixedUpdate set skip OnUpdate
+    // (brtrue fixedUpdate) and repeat in OnFixedUpdate (brfalse fixedUpdate). OnEnter runs each once either way.
+    static bool fixedRepeat(const char* type, FsmTable::Value p) {
+        if (!std::strcmp(type, "SetVelocity2d")) return true;
+        return (!std::strcmp(type, "FloatMultiplyV2") || !std::strcmp(type, "FloatAddV2") || !std::strcmp(type, "FloatDivideV2")) &&
+               p.get("fixedUpdate").boolean();
+    }
     const char* state() const { return t_.string(t_.state(f_.firstState + cur_).name); }
+    float stateTimeout() const {
+        float timeout = -1.f;
+        const auto& st = t_.state(f_.firstState + cur_);
+        for (unsigned i = 0; i < st.acts; ++i) {
+            const auto& action = t_.action(st.firstAct + i);
+            if (!action.enabled) continue;
+            const char* type = t_.string(action.type);
+            const auto params = t_.value(action.params);
+            float bound = -1.f;
+            if (!std::strcmp(type, "Wait")) bound = num(params.get("time"));
+            else if (!std::strcmp(type, "RandomWait")) bound = num(params.get("max"));
+            if (bound >= 0.f && bound > timeout) timeout = bound;
+        }
+        return timeout;
+    }
     // The owner was destroyed (DestroySelf/DestroyObject): the FSM ends at once, the rest of its state does not run.
-    void stop() { stopped_ = true; ++gen_; waits_.clear(); repeat_.clear(); next_ = -1; pending_ = 0; }
+    void stop() { stopped_ = true; ++gen_; waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
     bool stopped() const { return stopped_; }
     // Bumped on every state entry: hosts drop listeners an older state registered.
     unsigned generation() const { return gen_; }
@@ -325,6 +364,7 @@ public:
     float deltaTime() const { return dt_; }
     int eventId(FsmTable::Value v) const { return v.tag() == 7 ? v.get("event").stringId() : v.stringId(); }
     const FsmTable& table() const { return t_; }
+    const FsmTable::Fsm& definition() const { return f_; }
 
     // The FSM's own random stream, for host actions that draw from it (FlingObjectsFromGlobalPool counts).
     std::uint32_t draw() { return random(); }
@@ -344,7 +384,7 @@ private:
     const Var* var(int id) const { if (id >= 0) for (const auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     Var* var(int id) { if (id >= 0) for (auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     void reset() {
-        vars_.clear(); waits_.clear(); repeat_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
+        vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
         const auto v = t_.value(f_.vars);
         for (unsigned k = 0; k < v.size(); ++k) {
             const auto item = v.item(k), value = item.get("value");
@@ -372,6 +412,9 @@ private:
     }
     bool transit(int event, int depth) {
         if (event < 0 || stopped_) return false;
+#ifndef __PSP__
+        host_.observeDispatch(*this, t_.string(unsigned(event)));
+#endif
         for (unsigned i = 0; i < f_.globals; ++i) {
             const auto& tr = t_.transition(f_.firstGlobal + i);
             if (tr.event == event && tr.to != FsmTable::none) { lastEvent_ = event; enter(tr.to, depth + 1); return true; }
@@ -391,7 +434,7 @@ private:
         if (depth > 1000) throw std::runtime_error("HFT1: transition loop");
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
         prev_ = int(cur_); depth_ = depth;
-        cur_ = s; waits_.clear(); repeat_.clear(); pending_ = 0; next_ = -1;
+        cur_ = s; waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1;
         if (entries_.size() < f_.states) entries_.resize(f_.states, 0u);
         if (s < entries_.size()) ++entries_[s];
         const unsigned gen = ++gen_;
@@ -403,10 +446,11 @@ private:
             if (gen != gen_) return;  // the host sent this FSM an event that changed its state
             if (event == pending) { ++pending_; continue; }
             const auto p = t_.value(t_.action(a).params);
-            if (p.get("everyFrame").boolean() || p.get("everyframe").boolean()) repeat_.push_back(a);
+            if (p.get("everyFrame").boolean() || p.get("everyframe").boolean())
+                (fixedRepeat(t_.string(t_.action(a).type), p) ? fixed_ : repeat_).push_back(a);
             if (event >= 0 && transit(event, depth)) return;
         }
-        if (!pending_ && repeat_.empty()) transit(t_.finished(), depth);
+        if (!pending_ && repeat_.empty() && fixed_.empty()) transit(t_.finished(), depth);
     }
     static float pick(float a, float b, bool highest) { return highest ? (a > b ? a : b) : (a < b ? a : b); }
     int compare(float x, float y, float tolerance, FsmTable::Value p, const char* eq, const char* lt, const char* gt) const {
@@ -435,7 +479,10 @@ private:
             if (t <= 0) return e;
             waits_.push_back({t, e}); return pending;
         }
-        if (!std::strcmp(type, "NextFrameEvent")) { next_ = eventId(p.get("sendEvent")); return pending; }
+        // NextFrameEvent.OnUpdate (PlayMaker): Finish(), then Fsm.Event(sendEvent). With no event set the action still
+        // finishes next frame, so the state's FINISHED fires (False Knight FalseyControl "State 4" -> Init); kNextFinish
+        // marks that case.
+        if (!std::strcmp(type, "NextFrameEvent")) { const int e = eventId(p.get("sendEvent")); next_ = e >= 0 ? e : kNextFinish; return pending; }
         if (!std::strcmp(type, "GetOwner")) { storeObject(p.get("storeGameObject"), owner_); return -1; }
         if (!std::strcmp(type, "GetLastEvent")) { storeInt(p.get("storeEvent"), lastEvent_); return -1; }
         if (!std::strcmp(type, "SetGameObject")) { storeObject(p.get("variable"), object(p.get("gameObject"))); return -1; }
@@ -499,7 +546,7 @@ private:
             return -1;
         }
         // KeepFloatPositive (decompiled): floatVariable = -floatVariable when negative (everyFrame repeats).
-        // FloatDivideV2 (decompiled): floatVariable /= divideBy (everyFrame repeats; fixedUpdate only changes when).
+        // FloatDivideV2 (decompiled): floatVariable /= divideBy (everyFrame repeats; fixedUpdate: on the fixed step).
         if (!std::strcmp(type, "FloatDivideV2")) { store(p.get("floatVariable"), num(p.get("floatVariable")) / num(p.get("divideBy"))); return -1; }
         if (!std::strcmp(type, "KeepFloatPositive")) {
             const float v = num(p.get("floatVariable"));
@@ -605,7 +652,7 @@ private:
         if (!std::strcmp(type, "RandomFloatEither")) {
             store(p.get("storeResult"), num(p.get(random() % 100 < 50 ? "value1" : "value2"))); return -1;
         }
-        // FloatAddV2: FloatAdd that only adds while activeBool is None or true (fixedUpdate runs it per update here).
+        // FloatAddV2: FloatAdd that only adds while activeBool is None or true (fixedUpdate: on the fixed step, dt_ = step).
         if (!std::strcmp(type, "FloatAddV2")) {
             const auto active = p.get("activeBool");
             if (!given(active) || flag(active)) {
@@ -778,12 +825,13 @@ private:
     FsmHost& host_;
     unsigned cur_ = 0, pending_ = 0, gen_ = 0;
     int prev_ = -1, depth_ = 0;
+    static constexpr int kNextFinish = -2;  // NextFrameEvent with no event: finish only
     int next_ = -1, lastEvent_ = -1;
     bool stopped_ = false;
     float dt_ = 0;
     std::uint32_t owner_ = 0, rng_ = 0x2545f491u;
     std::vector<std::pair<float, int>> waits_;
-    std::vector<unsigned> repeat_;
+    std::vector<unsigned> repeat_, fixed_;  // everyFrame actions run in OnUpdate / OnFixedUpdate
     std::vector<unsigned> entries_;  // per state: entries counted in enter()
     std::vector<Var> vars_;
     std::vector<std::string> extra_;

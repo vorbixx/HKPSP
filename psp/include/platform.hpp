@@ -16,7 +16,11 @@ inline unsigned passPreUs[16]{},passPostUs[16]{},passCount=0;
 struct DrawList;
 struct Texture;
 // Capture-only fixed pose: no route input; settle scene timers before capture.
-struct RenderPose { float heroX=0,heroY=0,cameraX=0,cameraY=0; bool mortal=false; };
+// watch: capture-only drawn camera from frame watchFrom on (start poses); the game camera and logic are unchanged.
+struct RenderPose { float heroX=0,heroY=0,cameraX=0,cameraY=0; bool mortal=false;
+    bool watch=false; float watchX=0,watchY=0; unsigned watchFrom=0;
+    // place: capture only, the hero is held at (placeX, placeY) from watchFrom on (to compare a still with the original).
+    bool place=false; float placeX=0,placeY=0; };
 // Position map from docs/psp/controls.md; Select/Start are UI actions outside Input.
 enum class Button { Cross, Square, Circle, Triangle, R, L, SelectTap, SelectHold, Start };
 struct ButtonBinding { Button button; const char* switchButton; const char* action; std::uint16_t simulation; };
@@ -43,6 +47,13 @@ public:
     virtual std::string sceneRoot()const{return {};}
     virtual std::string sceneEnemyRoot()const{return sceneRoot();}
     virtual std::string inputReplay()const{return {};}
+#ifndef __PSP__
+    virtual unsigned stateTraceInterval()const{return 0;}
+    virtual bool waitForReplayControl()const{return false;}
+    virtual bool replaySpiritFixture()const{return false;}
+    virtual std::string replayStartPath()const{return {};}
+    virtual std::string replayClockPhase()const{return {};}
+#endif
     // Empty for deterministic capture/performance runs; ordinary play persists.
     virtual std::string savePath()const{return {};}
     // Diagnostic boundary includes transition allocations in the destination visit.
@@ -69,6 +80,11 @@ public:
 struct HostOptions {
     std::string assets,source,output,replay,data,save,uiReplay;
     unsigned frames=300,every=1;
+    unsigned stateInterval=0;
+    bool waitForReplayControl=false;
+    bool replaySpiritFixture=false;
+    std::string replayStart;
+    std::string replayPhase;
     bool realtime=true,raster=true,capturesOnly=false;
     bool fixedPose=false;
     bool roomGe=false;

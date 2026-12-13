@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from room_packages import DEFAULT_STAGE, explicit_rooms, scene_directory, selected_rooms
 import transcode_room as room
-from fsm_body_kinds import KINDS as FSM_BODY_KINDS
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS, EFFECT_BANKS
 
 SCENE_ENEMY_RENDER = (
     ("tiktik", "crossroads-enemies-a/tiktik-anim"),
@@ -33,6 +33,8 @@ SCENE_ENEMY_RENDER = (
     ("fung-crawler", "fung-crawler/fung-crawler-anim"),
     # Enemies with no native code on the shared FsmBody (tools/psp/fsm_body_kinds.py).
     *((kind["stem"], f'{kind["stem"]}/{kind["stem"]}-anim') for kind in FSM_BODY_KINDS),
+    # Pooled prefab tk2d libraries (False Knight Shockwave Spurt): rooms whose room-spawns.bin names them (HRPV).
+    *((bank["stem"], f'{bank["stem"]}/{bank["stem"]}-anim') for bank in EFFECT_BANKS),
     ("greenpath", "greenpath-enemies/greenpath-scene"),
     ("elder-baldur", "elder-baldur/elder-baldur-art"),
     ("broken-vessel", "broken-vessel/broken-vessel-art"),
@@ -74,6 +76,35 @@ SCENE_BANKS = {
                            "uumuu-gate-art.bin", "uumuu-effects-art.bin"),
     "Dream_Guardian_Monomon": ("monomon-guardian-art.bin",),
 }
+
+
+def pool_visual_banks(spawns: Path) -> set[str]:
+    """<stem>-anim.bin of the banks a room-spawns.bin HRPV section names (tools/psp/room_spawns.py)."""
+    if not spawns.is_file():
+        return set()
+    data = spawns.read_bytes()
+    if len(data) < 8 or data[:4] != b'HRS1':
+        raise ValueError(f'Invalid room spawns: {spawns}')
+    end = 8 + 56 * struct.unpack_from('<I', data, 4)[0]
+    if len(data) == end:
+        return set()
+    sizes = {b'HRPV': 88, b'HRPD': 148, b'HRPE': 80, b'HRPO': 32, b'HRPS': 12}
+    stems = set()
+    if end > len(data):
+        raise ValueError(f'Truncated room spawns: {spawns}')
+    while end < len(data):
+        if len(data) - end < 8:
+            raise ValueError(f'Truncated room spawn section: {spawns}')
+        tag, count = struct.unpack_from('<4sI', data, end)
+        end += 8
+        size = sizes.get(tag)
+        if size is None or count * size > len(data) - end:
+            raise ValueError(f'Invalid room spawn section {tag!r}: {spawns}')
+        if tag == b'HRPV':
+            stems.update(data[pos + 4:pos + 28].split(b'\0')[0].decode('utf-8')
+                         for pos in range(end, end + count * size, size))
+        end += count * size
+    return {s + '-anim.bin' for s in stems if s}
 
 
 def scene_enemy_banks(table: Path) -> set[str]:
@@ -629,6 +660,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             add('rooms/Room_shop/sly-icons-visual.bin', icons / 'sly-shop-icons.psp.bin')
             add('rooms/Room_shop/sly-icons-page-0.hpt', icons / 'page-0.hpt')
         enemy_banks.update(scene_enemy_banks(directory / "scene.bin"))
+        enemy_banks.update(pool_visual_banks(Path(__file__).resolve().parents[2] / '_private/converted/hero/romfs/scenes'
+                                             / scene / 'room-spawns.bin'))
         greenpath = directory / "greenpath-enemies.bin"
         if greenpath.is_file():
             with greenpath.open('rb') as stream:
@@ -680,7 +713,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             generated = assets / "anim-libraries/host/fungoon-baby/fungoon-baby-anim" / name
         if name == "fung-crawler-anim.bin":
             generated = assets / "anim-libraries/host/fung-crawler/fung-crawler-anim" / name
-        for kind in FSM_BODY_KINDS:
+        for kind in FSM_BODY_KINDS + EFFECT_BANKS:
             if name == kind["stem"] + "-anim.bin":
                 generated = assets / f'anim-libraries/host/{kind["stem"]}/{kind["stem"]}-anim' / name
         add(name, root / name if name.endswith("-art.bin") else generated)

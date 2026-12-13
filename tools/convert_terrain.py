@@ -8,7 +8,7 @@ import shutil
 import struct
 from pathlib import Path
 from assetripper_client import ROOT
-from scene_activation import ActivationCompiler
+from scene_activation import ActivationCompiler, source_bytes
 from scene_walls import observe_walls, write_walls, identity
 from scene_levers import observe_levers, write_levers
 from scene_chain_platform import observe as observe_chain_platform
@@ -164,7 +164,7 @@ def observe_lifts(mapping, read, visual_source):
     return motions, colliders
 
 
-def observe(source, region):
+def observe(source, region, *, audit_cache=None):
     require(len(region)==4 and all(math.isfinite(v) and abs(v)<=100000 for v in region) and region[0]<region[2] and region[1]<region[3], 'Invalid region')
     m=json.loads((source/'terrain-map.json').read_text())
     visual_source=source.parent/'visuals'
@@ -179,10 +179,10 @@ def observe(source, region):
     activation=ActivationCompiler(activation_sources,activation_maps)
     verified_json={}
     for name,sha in m['source_sha256'].items():
-        raw=(source/name).read_bytes()
+        raw=source_bytes(source/name)
         require(hashlib.sha256(raw).hexdigest()==sha,'Changed source: '+name)
         if name.endswith('.json'):verified_json[name]=raw
-    cache={}
+    cache={} if audit_cache is None else audit_cache
     def read(name):
         if name not in cache:
             raw=verified_json.pop(name) if name in verified_json else (source/name).read_bytes()
@@ -356,11 +356,11 @@ def write_motion(report, path):
     return data
 
 
-def convert(source, output, romfs, region):
+def convert(source, output, romfs, region, *, audit_cache=None):
     for p in (output,romfs):
         require(converted_files.private_output(p,ROOT,allow_build=True),'Output must remain private')
         p.mkdir(parents=True,exist_ok=True)
-    m,report=observe(source,region)
+    m,report=observe(source,region,audit_cache=audit_cache)
     shapes=report['shapes'];n=sum(len(s['points']) for s in shapes)
     require(n<=8192,'Vertex capacity exceeded')
     data=bytearray(struct.pack('<4s4I10f',b'HKT1',len(shapes),n,1,0,*report['crawler_spawn'],*region,*report['actor_material'],*report['corpse_material']))

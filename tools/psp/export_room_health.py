@@ -1,6 +1,8 @@
 """Room HealthManager table (HRH1): hp and invincibility of the room objects the FSMs run as enemies.
 
-Layout, little endian: 'HRH1', u32 n, then n records of u32 owner, i32 hp, u8 invincible, u8 pad[3]; then optionally
+Layout, little endian: 'HRH1', u32 n, then n records of u32 owner, i32 hp, u8 invincible, u8 flags (1: hasSpecialDeath,
+HealthManager.Die then sends ZERO HP and takes a NonFatalHit instead of dying: False Knight; 2–4: hit flash; 8: ignoreAcid),
+u8 pad[2]; then optionally
 'HRB1', u32 m, m records of u32 enemy, u32 battle scene: every HealthManager of the room whose serialized battleScene
 is set (Crossroads_08 Spitters, Fungus2_05 Mushroom Brawlers); its death takes one off that object's Battle Control
 Battle Enemies (HealthManager.Die), so the arena gates open.
@@ -19,9 +21,146 @@ def ident(key):
     return int(str(key).rsplit('-', 1)[1].split('.')[0])
 
 
+def _vis(scene):
+    """The visuals folder of a room export, or an additive level's flat export itself (tools/psp/additive_levels.py)."""
+    scene = Path(scene)
+    return scene / 'visuals' if (scene / 'visuals').is_dir() else scene
+
+
+def _joined(scene):
+    """[(level folder, base, end)] of the additive levels joined into this room's tables."""
+    import additive_levels
+    vis = Path(scene) / 'visuals'
+    if not vis.is_dir():
+        return []
+    return [(f, b, additive_levels.end(f, b)) for _l, f, b in additive_levels.levels(vis)]
+
+
+def _move(link, base):
+    return (link & KILLED_LINK) | ((link & ~KILLED_LINK) + base)
+
+
+HIT_PREFABS = {
+    'InfectedEnemyEffects': ('hitFlashOrangePrefab', 'hitPuffPrefab'),
+    'EnemyHitEffectsArmoured': ('dustHit',),
+    'EnemyHitEffectsBlackKnight': ('hitFlashOrange', 'hitPuffLarge'),
+    'EnemyHitEffectsGhost': ('ghostHitPt', 'slashEffectGhost1', 'slashEffectGhost2'),
+    'EnemyHitEffectsShade': ('hitFlashBlack', 'hitShade', 'slashEffectGhostDark1', 'slashEffectGhostDark2',
+                             'slashEffectShade'),
+    'EnemyHitEffectsUninfected': ('uninfectedHitPt', 'slashEffectGhost1', 'slashEffectGhost2'),
+}
+
+
+def hit_prefab_refs(assets, level, owners=None):
+    source = assets.file(level)
+    scripts = {}
+    readers = source.objects.values() if owners is None else (
+        source.objects.get(entry['component']['m_PathID'])
+        for owner in owners for entry in source.objects[owner].read_typetree()['m_Component'])
+    for reader in readers:
+        if reader is None or reader.type.name != 'MonoBehaviour':
+            continue
+        header = reader.parse_monobehaviour_head()
+        script = header.m_Script
+        key = (script.m_FileID, script.m_PathID)
+        if key not in scripts:
+            scripts[key] = assets.script_class(source, {'m_Script': dict(zip(('m_FileID', 'm_PathID'), key))})
+        fields = HIT_PREFABS.get(scripts[key])
+        if not fields or not header.m_Enabled:
+            continue
+        data = reader.read_typetree()
+        for field in fields:
+            ref = data.get(field) or {}
+            if ref.get('m_PathID'):
+                file_id = ref['m_FileID']
+                yield (source.externals[file_id - 1].path.split('/')[-1] if file_id else level, ref['m_PathID'])
+
+
+def infected_effects(level, owners):
+    if not owners:
+        return []
+    from export_room_prefabs import Assets
+    assets = Assets()
+    source = assets.file(level)
+    rows = []
+    scripts = {}
+    for local, owner in owners:
+        obj = source.objects.get(local)
+        if not obj or obj.type.name != 'GameObject':
+            continue
+        for component in obj.read_typetree()['m_Component']:
+            reader = source.objects.get(component['component']['m_PathID'])
+            if not reader or reader.type.name != 'MonoBehaviour':
+                continue
+            data = reader.read_typetree()
+            ref = data.get('m_Script', {})
+            key = (ref.get('m_FileID'), ref.get('m_PathID'))
+            if key not in scripts:
+                scripts[key] = assets.script_class(source, data)
+            kind = scripts[key]
+            if kind not in HIT_PREFABS or not data.get('m_Enabled', True):
+                continue
+            origin = data['effectOrigin']
+            infected = kind == 'InfectedEnemyEffects'
+            armoured = kind == 'EnemyHitEffectsArmoured'
+            shade = kind == 'EnemyHitEffectsShade'
+            ghost = kind == 'EnemyHitEffectsGhost'
+            uninfected = kind == 'EnemyHitEffectsUninfected'
+            def sound(field):
+                audio = data[field]
+                clip = audio['Clip']
+                file_id = clip['m_FileID']
+                asset = source.externals[file_id - 1].path.split('/')[-1] if file_id else level
+                return (asset.encode('ascii'), int(clip['m_PathID']), float(audio['PitchMin']),
+                        float(audio['PitchMax']), float(audio['Volume']))
+            audio = sound('impactAudio' if infected else 'hollowShadeStartled' if shade else 'enemyDamage')
+            player = data['audioSourcePrefab' if infected else 'audioPlayerPrefab']
+            player_file_id = player['m_FileID']
+            player_file = assets.file(source.externals[player_file_id - 1].path.split('/')[-1]) if player_file_id else source
+            voice = player_file.objects.get(player['m_PathID'])
+            flags = int(not infected or bool(data['noBlood']))
+            flags |= 4 if armoured else 16 if shade else 32 if ghost else 64 if uninfected else 8 if not infected else 0
+            if uninfected and not data.get('sendDamageFlashEvent', True):
+                flags |= 128
+            if voice and player_file.name == 'resources.assets' and voice.read_typetree().get('m_GameObject', {}).get('m_PathID') == 4126:
+                flags |= 2
+            prefabs = []
+            for name in HIT_PREFABS[kind]:
+                pointer = data[name]
+                file_id = pointer['m_FileID']
+                prefab_asset = source.externals[file_id - 1].path.split('/')[-1] if file_id else level
+                prefabs.extend((prefab_asset.encode('ascii'), int(pointer['m_PathID'])))
+            if armoured:
+                target = data['armourHit']
+                target_id = target['m_PathID']
+                prefabs[:0] = [b'', int(target_id + owner - local) if target_id and not target['m_FileID'] else 0]
+            if ghost or uninfected:
+                prefabs[:0] = [b'', 0]
+            prefabs += [b'', 0] * (5 - len(prefabs) // 2)
+            extra_audio = sound('heroDamage') if shade else (b'', 0, 1, 1, 1)
+            rows.append((owner, float(origin['x']), float(origin['y']), flags, *audio, *prefabs, *extra_audio))
+            break
+    return rows
+
+
+def pack_infected_effects(rows):
+    return (b'HRI2' + struct.pack('<I', len(rows)) +
+            b''.join(struct.pack('<IffI32sIfff' + '32sI' * 5 + '32sIfff', *row) for row in sorted(rows))) if rows else b''
+
+
 def health(scene, owners):
     """[(owner, hp, invincible)] for every owner in `owners` that carries a HealthManager."""
-    vis = Path(scene) / 'visuals'
+    joined = _joined(scene)
+    if joined:
+        rows = _health(scene, {o for o in owners if not any(b <= o < e for _f, b, e in joined)})
+        for f, b, e in joined:
+            rows += [(o + b, hp, inv) for o, hp, inv in _health(f, {o - b for o in owners if b <= o < e})]
+        return sorted(rows)
+    return _health(scene, owners)
+
+
+def _health(scene, owners):
+    vis = _vis(scene)
     m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
     out = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
@@ -34,7 +173,15 @@ def health(scene, owners):
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
             s = d.get('m_Structure', d)
-            out[go] = (go, int(s.get('hp', 0)), int(bool(s.get('invincible', False))))
+            # The hit-effect receiver's SpriteFlash (decompiled RecieveHitEffect): flags bits 1-2.
+            comps = item.get('components') or {}
+            flash = 0
+            if comps.get('SpriteFlash'):
+                flash = (1 if comps.get('EnemyHitEffectsArmoured') else
+                         2 if comps.get('InfectedEnemyEffects') or comps.get('EnemyHitEffectsBlackKnight') else
+                         3 if comps.get('EnemyHitEffectsUninfected') or comps.get('EnemyHitEffectsGhost') else 0)
+            out[go] = (go, int(s.get('hp', 0)), int(bool(s.get('invincible', False))) | (256 if s.get('hasSpecialDeath') else 0)
+                       | (flash << 9) | (2048 if s.get('ignoreAcid') else 0))
             break
     return [out[k] for k in sorted(out)]
 
@@ -43,7 +190,18 @@ def battle_links(scene, fsms=()):
     """[(enemy, battle scene object)] for every HealthManager in the room with a serialized battleScene; and
     [(enemy, target | KILLED_LINK)] for a serialized sendKilledToObject / sendKilledToName (Ruins1_09 Mage ->
     'Battle Scene'), which HealthManager.Die sends KILLED to. Names resolve over the visuals map and the FSM owners."""
-    vis = Path(scene) / 'visuals'
+    joined = _joined(scene)
+    if joined:
+        out = dict(_battle_links(scene, [r for r in fsms if not any(b <= r[0] < e for _f, b, e in joined)]))
+        for f, b, e in joined:
+            own = [(r[0] - b,) + tuple(r[1:]) for r in fsms if b <= r[0] < e]
+            out.update({g + b: _move(t, b) for g, t in _battle_links(f, own)})
+        return sorted(out.items())
+    return _battle_links(scene, fsms)
+
+
+def _battle_links(scene, fsms=()):
+    vis = _vis(scene)
     m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
     names = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
@@ -81,13 +239,20 @@ def fsm_battle_links(scene, fsms):
     SetBattleScene with that variable as target and the owner (GetOwner / Self) as battleScene (Fungus1_32 Moss Knight B).
     The enemy often runs natively and is not in the room object table, so FindGameObject finds nothing at run time;
     the scene object of that name is resolved here instead."""
-    vis = Path(scene) / 'visuals'
+    vis = _vis(scene)
     m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
     names = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
         n = item.get('name')
         if n and n not in names:
             names[n] = ident(item['go'])
+    # Objects of joined additive levels, after the room's own (FindGameObject returns the first of a name) [H].
+    for f, b, _e in _joined(scene):
+        lm = json.loads((f / 'room-visuals-map.json').read_text(encoding='utf-8'))
+        for item in lm['inventory'] + lm.get('mesh_renderer_audit', []):
+            n = item.get('name')
+            if n and n not in names:
+                names[n] = ident(item['go']) + b
     # An object with no renderer (Battle Scene) is missing from the visuals map; FSM owners carry their names too.
     for row in fsms:
         if row[1] and row[1] not in names:
@@ -126,7 +291,7 @@ def fsm_battle_links(scene, fsms):
 def pack(rows, links=()):
     data = bytearray(b'HRH1' + struct.pack('<I', len(rows)))
     for owner, hp, inv in rows:
-        data += struct.pack('<IiB3x', owner, hp, inv)
+        data += struct.pack('<IiBB2x', owner, hp, inv & 1, inv >> 8)
     if links:
         data += b'HRB1' + struct.pack('<I', len(links))
         for enemy, battle in links:

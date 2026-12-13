@@ -592,10 +592,11 @@ void appendText(DrawList& list,TextCanvas& text,const ActorArt& actors,
     if(overlay==hk3ds::HudOverlay::Focus)text.focus(game.prompts);
     if(overlay==hk3ds::HudOverlay::Reminder)text.reminder(game.prompts);
     // main.cpp:953-957: Crossroads boss title, else Hornet title, else the area title.
-    const auto title=selectTitle(game.crossroadsBoss.active(),
-        game.crossroadsBoss.phase==hk3ds::BossPhase::Dormant,game.inspection.locked(),
+    const float fsmTitle=game.roomFsms.falseKnightTitleAlpha();
+    const auto title=selectTitle(game.crossroadsBoss.active()||fsmTitle>0,
+        game.crossroadsBoss.phase==hk3ds::BossPhase::Dormant&&!(fsmTitle>0),game.inspection.locked(),
         game.greenpath.titleAlpha());
-    if(title==TitleKind::Boss)text.bossTitle("False Knight",game.crossroadsBoss.titleAlpha());
+    if(title==TitleKind::Boss)text.bossTitle("False Knight",fsmTitle>0?fsmTitle:game.crossroadsBoss.titleAlpha());
     else if(title==TitleKind::Hornet)text.bossTitle("Hornet",game.greenpath.titleAlpha());
     else if(title==TitleKind::Area)text.areaTitle(game.areaTitle);
     if(!game.sceneActive()&&hk3ds::hudEventVisible(overlay))text.dialogue(game.conditionalEvents,actors);

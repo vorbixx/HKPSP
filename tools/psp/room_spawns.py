@@ -8,6 +8,15 @@ prefab at the door, and the scene's own Shaman Trapped (2080) is its twin. Prefa
 
 Input: <room visuals>/prefabs/manifest.json (tools/supplement_spawn_prefabs.py).
 Layout, little endian: 'HRS1', u32 n, then n records of char asset[48], u32 path id, u32 twin owner.
+Then, only when some pooled instance has one (tools/psp/room_prefab_pool.py visual): 'HRPV', u32 n, n records of u32
+owner, char bank[24], char clip[32], u16 flags, i8 damage, u8 hazard, f32 sprite scale x, y, f32 RandomScale
+minScale, maxScale, f32 WaveEffectControl accelStart, scaleMultiplier (88 bytes). An empty bank: nothing drawn (a
+particle prefab that only recycles itself).
+Then, in any order, optional 'HRPS' (u32 owner, f32 root localScale x, y of copies whose prefab root is scaled) and,
+only when some visual has body extras: 'HRPD', u32 n, n records of u32 owner, u8 sprite count, u8
+FinishingRigidBody conclusion (0 Disable, 1 Recycle, 2 Destroy), u8 persistOffScreen, pad, char sprites[4][24]
+(DebrisParticle randomSpriteIds), f32 startZ, blackChance, waitDuration, shrinkDuration, AutoRecycleSelf timeToWait
+(0: none), Rigidbody2D mass, angular drag, BoxCollider2D size x, y, offset x, y (148 bytes).
 """
 import json
 import struct
@@ -69,11 +78,51 @@ def table(visuals, objects):
     return rows
 
 
-def pack(rows):
+def pack(rows, visuals=()):
     data = bytearray(struct.pack('<4sI', b'HRS1', len(rows)))
     for asset, pid, owner in rows:
         name = asset.encode('utf-8')
         if len(name) > 47:
             raise ValueError('Asset name too long: ' + asset)
         data += struct.pack('<48sII', name, pid, owner)
+    if visuals:
+        data += struct.pack('<4sI', b'HRPV', len(visuals))
+        for v in visuals:
+            bank, clip = v['bank'].encode('utf-8'), v['clip'].encode('utf-8')
+            if len(bank) > 23 or len(clip) > 31:
+                raise ValueError(f"Visual names too long: {v['bank']} {v['clip']}")
+            data += struct.pack('<I24s32sHbBffffff', v['owner'], bank, clip, v['flags'], v['damage'], v['hazard'],
+                                v['sx'], v['sy'], v['scale_min'], v['scale_max'], v['wave_accel'], v['wave_scale'])
+    bodies = [v for v in visuals if v.get('body')]
+    if bodies:
+        data += struct.pack('<4sI', b'HRPD', len(bodies))
+        for v in bodies:
+            b = v['body']
+            names = [n.encode('utf-8') for n in b['sprites']]
+            if len(names) > 4 or any(len(n) > 23 for n in names):
+                raise ValueError(f"Debris sprites: {b['sprites']}")
+            names += [b''] * (4 - len(names))
+            data += struct.pack('<IBBBx24s24s24s24s11f', v['owner'], len(b['sprites']), b['conclusion'], int(b['persist']),
+                                *names, b['start_z'], b['black'], b['wait'], b['shrink'], b['auto_time'], b['mass'],
+                                b['angular_drag'], *b['box'])
+    scaled = [v for v in visuals if v.get('root_scale')]
+    bullets = [v for v in visuals if v.get('bullet')]
+    if bullets:
+        data += struct.pack('<4sI', b'HRPE', len(bullets))
+        for v in bullets:
+            *settings, audio_asset, audio_id = v['bullet']
+            audio = (audio_asset or '').encode('utf-8')
+            if len(audio) > 47:
+                raise ValueError(f'Bullet audio asset name too long: {audio_asset}')
+            data += struct.pack('<I6f48sI', v['owner'], *settings, audio, audio_id)
+    orbs = [v for v in visuals if v.get('orb')]
+    if orbs:
+        data += struct.pack('<4sI', b'HRPO', len(orbs))
+        for v in orbs:
+            data += struct.pack('<I6fI', v['owner'], *v['orb'])
+    if scaled:
+        # HRPS: owner, root Transform.localScale x, y of the copies whose prefab root is not at scale 1.
+        data += struct.pack('<4sI', b'HRPS', len(scaled))
+        for v in scaled:
+            data += struct.pack('<Iff', v['owner'], *v['root_scale'])
     return bytes(data)

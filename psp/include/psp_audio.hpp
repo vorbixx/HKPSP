@@ -37,6 +37,7 @@ public:
     // Both commands take source gain/pitch; Device applies clip metadata once.
     virtual void play(unsigned voice,unsigned clip,bool loop,float gain=1,float pitch=1,float pan=0)=0;
     virtual void stop(unsigned voice)=0;
+    virtual void advanceStart(unsigned,std::uint64_t){}
     virtual void volumePan(unsigned voice,float gain,float pan,float pitch=1)=0;
     virtual bool active(unsigned voice)const=0;
     // Before start: reserve tail caches only for voices that can play long

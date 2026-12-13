@@ -16,7 +16,7 @@
 namespace hk3ds {
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, GruzMother, FalseKnight, DungDefender };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool isFsmBodyKind(SceneEnemyKind k){return k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother;}
 static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)==fsmBodyKindCount,
@@ -37,13 +37,19 @@ struct SceneEnemyMovementAudio {
 struct SceneEnemyDraw {
     AnimationPlayer animation;
     Vec2 position{};
-    float scaleX=1,scaleY=1,rotation=0,depth=.004f;
+    float scaleX=1,scaleY=1,rotation=0,depth=.004f,alpha=1;  // alpha: a pooled copy's colour alpha (WaveEffectControl)
+    float tint=1;  // colour multiplier of a pooled copy (DebrisParticle black: 0)
+    float flash=0;std::array<float,3> flashRgb{{1,1,1}};  // SpriteFlash of an FSM body (and its child parts)
     unsigned bank=0;
     bool foreground=false;
+    // A pooled copy on a sorting layer over the room foreground (room_prefab_pool flag 32768): drawn in the pass
+    // after the foreground, not among the enemies.
+    bool over=false;
     unsigned owner=0;
 };
 struct SceneEnemyRenderState {
-    static constexpr unsigned capacity=128;
+    // Pooled copies come first: the False Knight Floor rubble alone is 150 rocks.
+    static constexpr unsigned capacity=320;
     std::array<SceneEnemyDraw,capacity> actors{};
     unsigned count=0;
     bool locked=false,watcherBattle=false;
@@ -58,13 +64,13 @@ struct SceneEnemyRenderState {
 class SceneEnemies {
     friend struct SimulationStateHash;
 public:
-    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15+fsmBodyKindCount;
+    static constexpr unsigned capacity=pools::sceneEnemies,bankCount=15+fsmBodyKindCount+fsmEffectBankCount;
     static constexpr unsigned movementCapacity=capacity+EnemyCEncounter::capacity;
     // Line in src/scene_enemies.cpp where bind/restart last failed (the game names it in "Scene enemies failed").
     int failLine=0;
     bool bind(const SceneBank&,const char* root,const NailBank&,const AnimationBank& crawlerArt,
               const CrawlerConfig&,EnemyRandom,const World&,std::uint32_t flags,CrossroadsBoss&,
-              WatcherProgress={},unsigned nailSmithUpgrades=0,const char* sceneName="",EnemyLifeState* life=nullptr,const SceneActivationState* activation=nullptr,SceneBoolSave* sceneBools=nullptr,bool mantisDefeated=false,BrokenVesselProgress brokenProgress={},bool cityCrestSpent=false);
+              WatcherProgress={},unsigned nailSmithUpgrades=0,const char* sceneName="",EnemyLifeState* life=nullptr,const SceneActivationState* activation=nullptr,SceneBoolSave* sceneBools=nullptr,bool mantisDefeated=false,BrokenVesselProgress brokenProgress={},bool cityCrestSpent=false,bool roomFsmTableBound=false);
     bool restart(const World&,std::uint32_t flags);
     bool updateActivation(const SceneActivationState&,const World&);
     void clear();
@@ -91,6 +97,21 @@ public:
     CombatObject* combatObject(std::uint32_t owner){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner)return &objects_[i];
         return nullptr;}
+#ifndef __PSP__
+    template<class F> void eachAuthoredHealth(F visit)const{
+        for(unsigned index=0;index<count_;++index){
+            const auto& slot=slots_[index];
+            if(!slot.owner||!objects_[index].hasHealth)continue;
+            const Vec2* position=nullptr;
+            const Vec2* velocity=nullptr;
+            const auto motion=[&](const auto& actor){position=&actor.position;velocity=&actor.velocity;};
+            if(slot.kind==SceneEnemyKind::Crawler)motion(crawlers_[slot.actor]);
+            else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
+            else if(slot.kind>=SceneEnemyKind::Wandering&&slot.kind<=SceneEnemyKind::Goam)motion(b_[slot.actor]);
+            visit(slot.owner,slot.active,objects_[index],position,velocity);
+        }
+    }
+#endif
     // Every bound scene crawler with its owner (diagnostics: native and FSM-run crawlers side by side).
     template<class F> void eachCrawler(F f){
         for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Crawler)f(slots_[i].owner,crawlers_[slots_[i].actor]);}
@@ -110,19 +131,34 @@ public:
     bool spitterDrive(std::uint32_t owner,bool on){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Spitter){spitters_[slots_[i].actor].fsmDriven=on;return true;}
         return false;}
-    void spitterStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool fire,bool dribble){
+    bool projectileBodyFsmDriven(std::uint32_t owner)const{
+        for(unsigned index=0;index<count_;++index){
+            const auto& slot=slots_[index];if(slot.owner!=owner)continue;
+            if(slot.kind==SceneEnemyKind::Spitter)return spitters_[slot.actor].fsmDriven;
+            if(slot.kind==SceneEnemyKind::FungusFlyer)return flyers_[slot.actor].fsmDriven;
+        }
+        return false;
+    }
+    void spitterStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool fire,bool dribble,const Vec2* position=nullptr){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::Spitter){
             auto& a=spitters_[slots_[i].actor];if(objects_[i].health.dead)return;
+            if(position)a.position=*position;
             a.fsmVelocity={vx,vy};a.scaleX=scaleX<0?-1.f:1.f;a.fsmFire=a.fsmFire||fire;a.fsmDribble=a.fsmDribble||dribble;
             if(replay&&clip)if(const auto* c=banks_[9].find(clip))a.animation.play(c,0,true);
             return;}
     }
     float spitterClipSeconds(const char* name)const{const auto* c=banks_[9].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    float spitterTriggerSeconds(const char* name,float after)const{return bankTriggerSeconds(&banks_[9],name,after);}
     // The native Ruins Sentry / Ruins Sentry Fat on `owner`: its C-encounter actor (nullptr / -1 when that enemy is not a scene Ruins Sentry).
     int sentryIndex(std::uint32_t owner)const{
-        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::Sentry||slots_[i].kind==SceneEnemyKind::HeavySentry||slots_[i].kind==SceneEnemyKind::FlyingSentry))return int(slots_[i].actor);
+        for(unsigned index=0;index<count_;++index){
+            const auto& slot=slots_[index];
+            if(slot.active&&slot.owner==owner&&(slot.kind==SceneEnemyKind::Sentry||slot.kind==SceneEnemyKind::HeavySentry||slot.kind==SceneEnemyKind::FlyingSentry)&&
+               c_.actors[slot.actor].occupied()&&c_.actors[slot.actor].audioSerial==slot.cSerial)return int(slot.actor);
+        }
         return -1;}
     EnemyCActor* sentry(std::uint32_t owner){const int k=sentryIndex(owner);return k>=0?&c_.actors[unsigned(k)]:nullptr;}
+    void bindSentryFsmOwner(std::uint32_t owner);
     EnemyCEncounter& encounterC(){return c_;}
     // The native Gruzzer on `owner` (nullptr when that enemy is not a scene Gruzzer).
     CrossroadsEnemy* gruzzer(std::uint32_t owner){
@@ -150,6 +186,10 @@ public:
     Rect arenaFor(const SceneSpawn&,const World&)const;
     World world(const World&,const CrossroadsBoss&);
     bool hides(unsigned owner,const CrossroadsBoss&)const;
+    template<class Emit> void visitDungGateOwners(Emit emit)const{
+        if(std::strcmp(scene_,"Waterways_05"))return;
+        for(const auto& gate:bossRoom_.gates)for(const auto owner:gate.owners)emit(owner);
+    }
     bool locked()const{return mantis.locked()||brokenVessel.locked()||watchers.locked()||(mawlekStarted_&&c_.actors[mawlek_].alive());}
     WatcherEncounter watchers;
     MantisLords mantis;
@@ -185,6 +225,9 @@ private:
     std::array<CombatObject,watcherObjectBegin+WatcherEncounter::capacity> objects_{};
     std::array<AnimationBank,bankCount-1> banks_;
     std::array<bool,bankCount> used_{};
+    struct PoolEffect{std::uint32_t owner=0;unsigned bank=0,serial=0,plays=0;const Clip* clip=nullptr;AnimationPlayer animation;
+        Vec2 position{};float scaleX=1,scaleY=1,rotation=0,alpha=1,tint=1;Rect box{};int damage=0;bool show=false,live=false,over=false;};
+    std::vector<PoolEffect> poolEffects_;
     std::array<CrossroadsEnemyConfig,4> aConfig_{};
     EnemyBConfigs bConfig_{};
     CrawlerConfig crawlerConfig_{};
@@ -272,9 +315,10 @@ public:
     bool flyerDrive(std::uint32_t owner,bool on){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){flyers_[slots_[i].actor].fsmDriven=on;return true;}
         return false;}
-    void flyerStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool spit,bool awake){
+    void flyerStep(std::uint32_t owner,float vx,float vy,float scaleX,const char* clip,bool replay,bool spit,bool awake,const Vec2* position=nullptr){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&slots_[i].kind==SceneEnemyKind::FungusFlyer){
             auto& a=flyers_[slots_[i].actor];if(objects_[i].health.dead)return;
+            if(position)a.position=*position;
             a.fsmVelocity={vx,vy};a.scaleX=scaleX<0?-1.f:1.f;a.fsmSpit=spit;a.fsmAwake=awake;
             if(replay&&clip)if(const auto* c=banks_[10].find(clip))a.animation.play(c,0,true);
             return;}
@@ -351,22 +395,16 @@ private:
     // velocity, angle and clip (TutorialSession::syncFsmEnemiesOut); the body moves against the terrain, reports the
     // sides it hits (bonks: 1 roof, 2 right, 4 ground, 8 left), takes nail hits (HP from the room's HealthManager
     // table) and hurts the hero on contact while its collider is on.
-    struct FsmBody {
+public:
+    struct WalkerDrive {
         Vec2 position{},velocity{},scale{1,1};
-        float angle=0;  // degrees (FaceAngle)
         Rect local{-.5f,-.5f,.5f,.5f};  // collider around the pivot (the FSM object's table box)
-        PresentationPosition presentation;
         AnimationPlayer animation;
-        unsigned bonks=0,injurySerial=0;
-        int lastHp=-1;
-        bool dead=false,gone=false;
-        // SetDamageHeroAmount on the FSM object: 0 keeps contact harmless (Moss Flyer hidden in its grass until
-        // Activate); -1, the serialized amount, hurts as the prefab's DamageHero does.
-        int contactDamage=-1;
-        // Walker (StartWalker / StopWalker): walks the way it faces (scale x > 0: right), turning at walls and holes.
-        FsmBodyConfig config{};
+        AnimationPlayer* carriedAnimation=nullptr;
+        AnimationPlayer& walkerPlayer(){return carriedAnimation?*carriedAnimation:animation;}
         bool walking=false;
         const AnimationBank* bank=nullptr;
+        const char* clipPrefix=nullptr;
         // Walker (decompiled Walker.cs) of a kind that has one (fsmBodyWalkers): state, facing, timers, and the TURN RIGHT /
         // TURN LEFT events it sends to the FSM object (walkerEvents 1 / 2). walking: Walking or Turning (it owns velocity x).
         const WalkerConfig* walker=nullptr;
@@ -383,11 +421,27 @@ private:
         World world{};bool hasWorld=false;
         float rand01(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
         float range(float a,float b){return a+(b-a)*rand01();}
-        void walkerInit(const char* stem);void walkerUpdate(float dt);void walkerPlay(const char* name);
+        void walkerInit(const WalkerConfig* config);void walkerUpdate(float dt);void walkerPlay(const char* name);
         bool sweep(int dir,Vec2 off,float dist)const;
         void beginStopped(bool controlledStop);void endStopping();void beginWalkingOrTurning(int f);
         void beginWalking(int f);void beginTurning(int f);void endTurning();
         void go(int f);void startMoving();void cancelTurn();void changeFacing(int f);void recieveGo(int f);
+        bool drives() const { return wstate!=WalkerState::NotReady&&!(wstate==WalkerState::Stopped&&controlled); }
+        bool ownsHorizontal() const { return walking||(wstate==WalkerState::Stopped&&!controlled); }
+    };
+private:
+    struct FsmBody : EnemySpriteFlash, WalkerDrive {
+        float angle=0;
+        float fsmGravity=0;
+        PresentationPosition presentation;
+        struct Part{std::uint32_t owner=0,plays=0;Vec2 position{};float scaleX=1,depth=0;AnimationPlayer animation;bool show=false;};
+        std::array<Part,4> parts{};
+        unsigned bonks=0,injurySerial=0;
+        int lastHp=-1;
+        bool dead=false,gone=false;
+        int contactDamage=-1;
+        FsmBodyConfig config{};
+        void walkerInit(const char* stem){WalkerDrive::walkerInit(hk3ds::fsmBodyWalker(stem));}
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
     };
@@ -407,19 +461,37 @@ public:
         return c&&c->fps>0&&c->count?float(std::min<std::uint32_t>(frame,c->count-1))/float(c->fps):-1.f;}
     float fsmBodyClipSeconds(std::uint32_t owner,const char* name)const{
         const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    // A child part of an FSM body (FsmBody::Part): its world position, mirror, renderer state and the clip the FSM
+    // played on it (plays: the table's Tk2dPlayAnimation count, a new count restarts the clip). False when the bank has
+    // no such clip or the four part slots are full.
+    // Pooled prefab instances drawn from a converted tk2d library (room-spawns.bin HRPV, tools/psp/room_prefab_pool.py):
+    // False Knight Shockwave Spurt, Mace Head Bug. bindPoolEffect loads the bank (an enemy kind's or an effect bank)
+    // at room entry; poolEffect sets the instance's table state each frame (a new spawn serial replays its default
+    // clip: tk2dSpriteAnimator playAutomatically / RecycleAfter2dtkAnimation.OnEnable PlayFromFrame(0)) and returns
+    // true once a Once clip has ended (tk2dSpriteAnimator.Playing false).
+    bool bindPoolEffect(const char* root,std::uint32_t owner,const char* bankStem,const char* clip);
+    const AnimationBank* poolEffectBank(std::uint32_t owner)const;
+    bool poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,float rotation,
+                    Rect box,int damage,float alpha=1,const char* clip=nullptr,float tint=1,bool over=false,
+                    unsigned plays=0,std::uint32_t frame=0);
+    bool fsmBodyPart(std::uint32_t owner,std::uint32_t child,bool show,const char* clip,std::uint32_t plays,std::uint32_t frame,
+                     Vec2 position,float scaleX,float depth){
+        auto* f=fsmBody(owner);const auto* b=fsmBodyBank(owner);if(!f||!b)return false;
+        FsmBody::Part* part=nullptr;
+        for(auto& q:f->parts)if(q.owner==child){part=&q;break;}
+        const Clip* c=clip&&*clip?b->find(clip):nullptr;
+        if(!part){if(!c)return false;for(auto& q:f->parts)if(!q.owner){part=&q;part->owner=child;part->plays=plays-1;break;}}
+        if(!part)return false;
+        if(c&&(part->plays!=plays||part->animation.clip!=c)){part->animation.play(c,frame,true);part->plays=plays;}
+        part->show=show&&part->animation.clip;part->position=position;part->scaleX=scaleX;part->depth=depth;
+        return part->animation.clip!=nullptr;}
     // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there; 0 for a plain play.
     void fsmBodyClip(std::uint32_t owner,const char* clip,std::uint32_t frame=0){
         if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,frame,true);}
     // The FSM ended the enemy (InstaDeath, deactivated): the body dies once, as a nail kill would.
     // tk2d frame triggers of the body's clip: seconds from the clip start of its first trigger frame after `after`.
     float fsmBodyTriggerSeconds(std::uint32_t owner,const char* name,float after)const{
-        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;
-        if(!c||c->fps<=0)return -1;
-        const long from=after<0?-1:long(after*c->fps+1e-3f);
-        for(const auto& e:b->events.entries()){
-            if(e.frame<c->first||e.frame>=c->first+c->count)continue;
-            const long f=long(e.frame-c->first);if(f>from)return float(f)/c->fps;}
-        return -1;}
+        return bankTriggerSeconds(fsmBodyBank(owner),name,after);}
     void fsmBodyWalker(std::uint32_t owner,bool walk,int facing){
         auto* f=fsmBody(owner);if(!f||!f->config.walkClip)return;
         if(facing)f->scale.x=facing>0?std::fabs(f->scale.x):-std::fabs(f->scale.x);
@@ -427,6 +499,14 @@ public:
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
 private:
+    static float bankTriggerSeconds(const AnimationBank* bank,const char* name,float after){
+        const auto* clip=bank?bank->find(name):nullptr;
+        if(!clip||clip->fps<=0)return -1;
+        const long from=after<0?-1:long(after*clip->fps+1e-3f);
+        for(const auto& event:bank->events.entries()){
+            if(event.frame<clip->first||event.frame>=clip->first+clip->count)continue;
+            const long frame=long(event.frame-clip->first);if(frame>from)return float(frame)/clip->fps;}
+        return -1;}
 public:
     // A scene Fungoon Baby run on its FSM, by owner.
     FungoonBaby* fungoon(std::uint32_t owner){
@@ -448,6 +528,7 @@ private:
     std::vector<Solid> solids_;
     std::vector<TerrainShape> lockShapes_;
     std::vector<Vec2> lockVertices_;
+    std::uint32_t lockVertexCount_=0,lockVertexRevision_=0;  // terrain vertices copied, and their revision
     Rect mawlekArena_{};
     unsigned count_=0,geo_=0,mawlek_=EnemyCEncounter::capacity;
     bool cityCrestSpent_=false;
@@ -465,6 +546,8 @@ private:
     bool gateFsmCollider(unsigned collider,bool& enabled)const;
     bool roomFsmCollider(unsigned collider)const{return std::binary_search(roomFsmColliders_.begin(),roomFsmColliders_.end(),collider);}
     std::vector<unsigned> roomFsmColliders_;
+    std::vector<std::uint32_t> sentryFsmOwners_;
+    bool sentryFsmOwner(std::uint32_t owner)const;
     WatcherProgress watcherProgress_{};
     BrokenVesselProgress brokenProgress_{};
     unsigned nailSmithUpgrades_=0;

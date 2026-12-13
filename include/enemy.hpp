@@ -3,6 +3,8 @@
 #include "animation.hpp"
 #include "combat.hpp"
 #include <cstdint>
+#include <algorithm>
+#include <array>
 
 namespace hk3ds
 {
@@ -50,11 +52,39 @@ struct WalkProbes { bool grounded=false, wall=false, missingFloor=false; };
 // synchronizes Rigidbody, as observed in source FixedUpdate enter/exit pairs.
 bool translateRecoil(Vec2& rigidbody, Vec2& transform, Rect capturedBox,
                      Vec2 direction, float distance, const World& world);
+struct EnemySpriteFlash {
+    // SpriteFlash (decompiled) the hit-effect receiver starts on each TakeDamage: hitFlash 1 EnemyHitEffectsArmoured
+    // flashArmoured, 2 InfectedEnemyEffects / EnemyHitEffectsBlackKnight flashInfected, 3 EnemyHitEffectsUninfected /
+    // Ghost flashFocusHeal (room-health flags). Update steps on scaled time, so FreezeMoment holds it.
+    std::uint8_t hitFlash=0,flashState=0;
+    float flashTimer=0,flashAmount=0,flashUp=0,flashStay=0,flashDown=0,flashCurrent=0;
+    std::array<float,3> flashRgb{{1,1,1}};
+    void startFlash(){
+        if(hitFlash==1){flashRgb={1,1,1};flashAmount=.9f;flashUp=.01f;flashStay=.01f;flashDown=.25f;}
+        else if(hitFlash==2){flashRgb={1,.31f,0};flashAmount=.9f;flashUp=.01f;flashStay=.01f;flashDown=.25f;}
+        else if(hitFlash==3){flashRgb={1,1,1};flashAmount=.85f;flashUp=.01f;flashStay=.01f;flashDown=.35f;}
+        else return;
+        flashState=1;flashTimer=0;
+    }
+    // SpriteFlash.Update: the states run in sequence in one call, as there.
+    void stepFlash(float dt){
+        if(flashState==1){
+            if(flashTimer<flashUp){flashTimer+=dt;flashCurrent=flashAmount*std::min(1.f,flashTimer/flashUp);}
+            else{flashCurrent=flashAmount;flashTimer=0;flashState=2;}
+        }
+        if(flashState==2){if(flashTimer<flashStay)flashTimer+=dt;else{flashTimer=0;flashState=3;}}
+        if(flashState==3){
+            if(flashTimer<flashDown){flashTimer+=dt;flashCurrent=flashAmount*(1-std::min(1.f,flashTimer/flashDown));}
+            else{flashCurrent=0;flashTimer=0;flashState=0;}
+        }
+    }
+};
 class Crawler
 {
     friend struct SimulationStateHash;
 public:
     static bool canBind(const CrawlerConfig&,const AnimationBank&,EnemyRandom,float initialScale);
+    EnemySpriteFlash flash;
     bool bind(const CrawlerConfig& config, const AnimationBank& bank, CombatObject& object,
               Vec2 position, const World& world, EnemyRandom random, float initialScale=1);
     void update(float scaled, float unscaled, const World& world);

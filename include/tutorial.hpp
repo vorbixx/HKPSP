@@ -130,6 +130,8 @@ public:
     void enterScene(const RoomConfig& rules,TerrainBank& terrain,const char* scene,const char* gate);
     bool sceneActive() const {return sceneActive_;}
     const char* sceneName() const {return sceneActive_?sceneSave_.scene:"Tutorial_01";}
+    // Read-only view of the room terrain for run reports.
+    const TerrainBank* terrainBank() const {return terrain_;}
     void rememberTutorialGate(const char* gate);
     // A fixed view override also moves the emitters, never existing world motes.
     void advance(double seconds,InputLatch& input,const Vec2* emitterCamera=nullptr);
@@ -162,6 +164,7 @@ public:
         // Names the part that failed for the game's error message (PSP 2026-11-29 showed only "Scene enemies failed").
         const auto fail=[&](const char* part){sceneBindFailure=part;return false;};
         sceneBindFailure="";
+        dualEnemyOwners=0;
         if(!std::strcmp(sceneName(),"Room_shop")&&!slyShop.loadRegion(root))return fail("shop");
         const bool tollPaid=!std::strcmp(sceneName(),"Crossroads_49b")?playerData_.get("cityLift1")!=0:
                             collectibles.saved().contains(!std::strcmp(sceneName(),"Fungus1_31")?158001811:272000380);
@@ -172,14 +175,17 @@ public:
         if(!bindRoomFsms(scene)){
             std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
         if(!sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
-                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
-        bindFsmEnemies();
+                                 watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0,!roomFsms.empty())){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
+        startRoomFsms();
+        if(dualEnemyOwners)return fail("dual enemy ownership");
         if(!uumuu.enter(root,sceneName(),*nails_,random_,uumuuProgress))return fail("uumuu");
         if(!monomon.enter(root,sceneName(),*nails_,dreamArrival?*dreamArrival:playerData_))return fail("monomon");
         if(!bindSceneBreakables(root)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"breakables, breakable.cpp:%d id %u",breakableFailLine,breakableFailId);return fail(enemyFailure_);}
         return true;
     }
     const char* sceneBindFailure="";
+    unsigned dualEnemyOwners=0;
+    bool checkGreenpathOwnership();
     const char* roomFsmLoadError_="";char roomFsmFailure_[64]={};
     char enemyFailure_[48]={};
     void bindBossArt(const AnimationBank* bank){bossBank_=bank;if(crossroadsBoss.active())crossroadsBoss.bindArt(bank);}
@@ -410,6 +416,9 @@ private:
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
         Box heroBox() override;
+        bool cameraCenter(float& x,float& y) override;
+        void ignoreOwnColliders(std::uint32_t owner,bool on) override;
+        bool freezeMoment(int type) override;
         bool loadLevel(const char* scene,bool additive) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
@@ -422,6 +431,7 @@ private:
         void forceFootstepSound(int sound) override;
         bool heroFacingRight() override;
         bool terrainRay(float x,float y,float dx,float dy,float length,float& distance) override;
+        float nativePositionOffsetY(std::uint32_t owner) override;
         bool positioned=true;  // the hero stands at this room's entry (cleared while a room loads)
         bool heroInPosition() override {return positioned;}
         void setHeroFacing(bool right) override;
@@ -468,6 +478,8 @@ private:
         bool placeEnemy(std::uint32_t handle,float x,float y) override;
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;
+        int* sharedEnemyHp(std::uint32_t owner) override;
+        void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
         void heroMessage(const char* function,float value) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
     };
@@ -539,6 +551,14 @@ private:
     std::vector<unsigned> roomFsmFaded_;
     // Room-FSM objects with a renderer whose colour is not white, sorted by owner, with the packed tint.
     std::vector<std::pair<unsigned,std::uint32_t>> roomFsmTinted_;
+    // Terrain shapes of solid room-FSM objects, moved with their object (Unity moves a collider with its transform):
+    // object index, shape index, its rest vertices in movingBase_, the object's loaded pose and the pose last applied.
+    struct MovingShape{std::size_t object=0,shape=0,first=0;float x0=0,y0=0,a0=0,x=0,y=0,a=0;};
+    std::vector<MovingShape> movingShapes_;std::vector<Vec2> movingBase_;
+    const void* movingKey_=nullptr;const void* movingTerrain_=nullptr;std::size_t movingCount_=0;
+    std::vector<std::size_t> ownIgnored_;  // shapes switched off for a body's own rays
+    std::vector<std::pair<std::uint32_t,std::size_t>> ownerShapes_;  // (owner, shape index) of movingShapes_, sorted
+    void moveRoomFsmShapes();
     // Objects a room FSM governs (an FSM on the object or an ancestor): the port's own secret, remask and reveal fades
     // give way to the FSM (Crossroads_ShamanTemple Secret Mask: its unmasker FSM showed it, a remask rule hid it).
     std::vector<std::uint8_t> roomFsmGovernedBits_;
@@ -550,6 +570,7 @@ private:
         return a<0?0.f:a>1?1.f:a;
     }
     bool roomFsmGoverned(unsigned owner) const { return owner<roomFsmGovernedBits_.size()&&roomFsmGovernedBits_[owner]; }
+    float dungGateAlpha() const { return crossroadsBoss.locked()&&crossroadsBoss.phase!=BossPhase::Dormant?1.f:0.f; }
     std::uint32_t roomFsmRevision_=0;  // RoomFsms::revision() applyRoomFsmObjects last saw  // indexed by owner: 1 when in roomFsmHidden_
 public:
     // Conversation lines centred (room FSM SetTextMeshProAlignment on DialogueText: lore tablets).
@@ -557,13 +578,20 @@ public:
     RoomFsmAnimation roomFsmAnimation;  // FSM tk2d clips swapped into baked draws (room-fsm-anims.bin)
 private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     bool bindRoomFsms(const SceneBank& scene);
+    bool checkNativeRoomOwner(unsigned owner);
+    void startRoomFsms();
+    void syncPoolEffects();
+public:
+    unsigned poolEffectMisses=0;  // pooled visuals whose bank or clip did not load (room-spawns.bin HRPV)
+private:
     // Scene enemies the exported room table gives their original FSM (tools/psp/fsm_enemies.py): the FSM runs, the
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
     struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
-        unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;};
+        unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
+        int walkerIndex=-1;};
     const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
     const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
     const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}
@@ -578,21 +606,26 @@ private:
     // Children of an FSM-run enemy (Attack Range, Alert Range, TileDetector): their table boxes follow the body, as
     // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.
     // x / box: offsets from the root at its serialized position and mirror (scaleX0); they mirror with the root.
-    struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;};
+    struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;
+        float setX=0,setY=0;bool placed=false;};  // where the last follow put it (an FSM move since then re-bases x, y)
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();
     bool enemyOnlyFsms_=false;
+    CombatObject* fsmEnemyCombatObject(std::uint32_t owner);
     Crawler* fsmCrawler(const FsmEnemy& e);
     Buzzer* fsmBuzzer(const FsmEnemy& e);
     void stepEnemyOnlyFsms(float seconds);
     std::uint32_t fsmCrawlerOwner(unsigned index)const;
     std::vector<FsmEnemy> fsmEnemies_;
+    std::vector<SceneEnemies::WalkerDrive> fsmWalkers_;
+    SceneEnemies::WalkerDrive* enemyWalker(std::uint32_t owner);
+    void syncWalkerClip(FsmEnemy& enemy);
     // Fixed physics steps run so far: an FSM frame with no step since the last one keeps the velocity the FSM set.
     std::uint32_t physicsSteps_=0;
     void bindFsmEnemies();
-    void syncFsmEnemiesIn();
+    void syncFsmEnemiesIn(float seconds=0);
     void syncFsmEnemiesOut();
-    void updateRoomFsms(float seconds);
+    void updateRoomFsms(float seconds,bool nativeInteraction=false);
     void applyRoomFsmObjects();
     bool roomBattleDone() const;
     void roomBattleWon();
@@ -689,6 +722,8 @@ private:
     void captureDreamPlatformAlpha(unsigned source,std::vector<VisualAlphaInput>& output) const;
     float dreamPlatformAge_=-1;
     bool dreamPlatformsRepeat_=false;
+    bool dreamPlatformsAuthored_=false;
+    bool dreamWakeSent_=false;
     void updateWaterways(float dt,const Input& input);
     void updateAreaTitle(float seconds);
     bool waterwaysHides(unsigned owner) const;

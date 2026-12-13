@@ -372,7 +372,9 @@ def main(argv=None):
     stamps = ROOT / 'build/psp/steam-build/extras-done'
     stamps.mkdir(parents=True, exist_ok=True)
     log = ROOT / 'build/psp/steam-build/extras.log'
+    # HKPSP_ORIGINAL_DATA: the player's game data, for the isolated AssetRipper session tools.
     environment = dict(os.environ, HKPSP_ASSETRIPPER=str(args.assetripper.resolve(strict=True)),
+                       HKPSP_ORIGINAL_DATA=str(args.game_data.resolve(strict=True)), HKPSP_STRICT='1',
                        PYTHONIOENCODING='utf-8')
     selected = [job for job in JOBS if not args.only or job.name in args.only]
     unknown = set(args.only or ()) - {job.name for job in JOBS}

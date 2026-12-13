@@ -22,6 +22,19 @@ _VERIFIED_READS = {}
 _DIRECTORY_NAMES = {}
 
 
+@functools.lru_cache(maxsize=16384)
+def _player_record(path):
+    with open(path, 'rb', buffering=0) as stream:
+        return stream.read()
+
+
+def source_bytes(path):
+    """Share immutable export bytes, not mutable decoded FSM structures."""
+    if SHARE_VERIFIED_READS and path.suffix == '.json':
+        return _player_record(os.path.abspath(path))
+    return path.read_bytes()
+
+
 def _source_exists(path):
     """Player builds: one directory listing answers every lookup in that directory.
 
@@ -83,8 +96,9 @@ class ActivationCompiler:
         for source, mapping in zip(self.sources, self.maps):
             # Source roots and references must use the same lexical spelling,
             # including worktree junctions. No filesystem traversal per record.
-            self._source_hashes.update({Path(os.path.abspath(source / k)): v
-                                        for k, v in mapping.get('source_sha256', {}).items()})
+            directory = str(source)
+            self._source_hashes.update({os.path.normcase(os.path.abspath(os.path.join(directory, key))): digest
+                                        for key, digest in mapping.get('source_sha256', {}).items()})
         self._scan_components()
         self._scan_persistent_items()
         self._scan_fsm_tests()
@@ -122,11 +136,11 @@ class ActivationCompiler:
                 # retaining hash validation without resolving every source entry.
                 resolved = self._canonical_path(path)
                 if self._canonical_hashes is None:
-                    self._canonical_hashes = {self._canonical_path(key): value
+                    self._canonical_hashes = {self._canonical_path(Path(key)): value
                                               for key, value in self._source_hashes.items()}
         path = resolved
         if path not in self._cache:
-            expected = self._source_hashes.get(path)
+            expected = self._source_hashes.get(os.path.normcase(str(path)))
             if expected is None and self._canonical_hashes is not None:
                 expected = self._canonical_hashes.get(path)
             token = None
@@ -140,7 +154,7 @@ class ActivationCompiler:
                 # instead of re-reading and re-parsing them.
                 self._cache[path] = shared[1]
             else:
-                raw = path.read_bytes()
+                raw = source_bytes(path)
                 if expected and hashlib.sha256(raw).hexdigest() != expected:
                     raise ValueError('Changed activation source: ' + str(path))
                 self._cache[path] = json.loads(raw)
@@ -819,13 +833,14 @@ def visual_targets(visual_source, visual_map):
     return targets
 
 
-def export_scene(terrain_source, visual_source, output, target):
+def export_scene(terrain_source, visual_source, output, target, *, compiler=None):
     """Write per-scene HKA1 for emitted visual, terrain, gate, and spawn records."""
     terrain_source, visual_source = Path(terrain_source), Path(visual_source)
     output, target = Path(output), Path(target)
     terrain_map = json.loads((terrain_source / 'terrain-map.json').read_text(encoding='utf-8'))
     visual_map = json.loads((visual_source / 'room-visuals-map.json').read_text(encoding='utf-8'))
-    compiler = ActivationCompiler([terrain_source, visual_source], [terrain_map, visual_map])
+    if compiler is None:
+        compiler = ActivationCompiler([terrain_source, visual_source], [terrain_map, visual_map])
     targets = visual_targets(visual_source, visual_map)
     terrain_manifest = json.loads((output / 'terrain' / 'manifest.json').read_text(encoding='utf-8'))
     terrain_by_source = {row['collider']: row for row in terrain_map.get('inventory', [])}

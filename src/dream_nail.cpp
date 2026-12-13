@@ -17,6 +17,8 @@ float revealTime(bool repeat,unsigned index){return (repeat?8.75f:10.75f)+.25f*i
 void TutorialSession::enterDreamNail(){
     using Kind=AbilityPickup::Kind;
     dreamPlatformAge_=-1;
+    dreamPlatformsAuthored_=false;
+    dreamWakeSent_=false;
     if(!std::strcmp(sceneName(),"RestingGrounds_04"))abilityPickup.kind=Kind::Memorial;
     else if(!std::strcmp(sceneName(),"Dream_Nailcollection"))abilityPickup.kind=Kind::DreamNail;
     else return;
@@ -31,14 +33,14 @@ void TutorialSession::enterDreamNail(){
 }
 
 float TutorialSession::dreamPlatformAlpha(unsigned owner) const {
-    if(abilityPickup.kind==AbilityPickup::Kind::DreamNail)
+    if(abilityPickup.kind==AbilityPickup::Kind::DreamNail&&!dreamPlatformsAuthored_)
         for(unsigned index=0;index<3;++index)if(owner==platformOwners[index])
             return std::clamp((dreamPlatformAge_-revealTime(dreamPlatformsRepeat_,index))/.2f,0.f,1.f);
     return 1;
 }
 
 void TutorialSession::captureDreamPlatformAlpha(unsigned source,std::vector<VisualAlphaInput>& output) const {
-    if(abilityPickup.kind!=AbilityPickup::Kind::DreamNail)return;
+    if(abilityPickup.kind!=AbilityPickup::Kind::DreamNail||dreamPlatformsAuthored_)return;
     for(const auto owner:platformOwners){
         const float alpha=dreamPlatformAlpha(owner);
         if(alpha!=1.f)output.push_back({owner,source,alpha});
@@ -52,7 +54,13 @@ void TutorialSession::updateDreamNail(float dt,const Input& input){
     auto& hero=simulation.hero;
     const bool memorial=pickup.kind==Kind::Memorial;
     const bool awake=hero.contacts.ground&&hero.controlEnabled&&hero.inputEnabled;
-    if(!memorial&&(dreamPlatformAge_>=0||awake)){
+    if(dreamPlatformsAuthored_){
+        const char* state=roomFsms.state(546,"Control");
+        if(!dreamWakeSent_&&awake&&state&&!std::strcmp(state,"Idle")){
+            dreamWakeSent_=true;
+            roomFsms.sendTo(546,"DREAM WAKE");
+        }
+    }else if(!memorial&&(dreamPlatformAge_>=0||awake)){
         const float previous=dreamPlatformAge_;
         if(previous<0){setPlayerData("enteredDreamWorld",1);dreamPlatformAge_=0;}
         dreamPlatformAge_+=dt;

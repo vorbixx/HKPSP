@@ -113,19 +113,12 @@ float EnemyB::clipSeconds(const char* name) const
     const auto* c=fsmClip(name);
     return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
 }
-void EnemyB::fsmWalker(bool walk,int facing)
-{
-    if(!alive())return;
-    fsmFacing(facing);
-    if(walk){fsmWalking_=true;enter(EnemyBState::Patrol);}
-    else{fsmWalking_=false;state=EnemyBState::Windup;clock_=0;velocity.x=0;fsmVx_=0;}
-}
 void EnemyB::fsmStep(float vx,float fsmScaleX,const char* name,bool replay)
 {
-    if(!alive()||fsmWalking_)return;
+    if(!alive())return;
     fsmVx_=vx;
     if((fsmScaleX<0)!=(scaleX<0))scaleX=-scaleX;
-    if(replay)if(const auto* c=fsmClip(name))animation.play(c,0,true);
+    if(replay)fsmPlay(name,0);
 }
 bool EnemyB::bind(EnemyBKind kind,const EnemyBConfig& config,const AnimationBank& bank,CombatObject& object,Vec2 p,float facing,float rotation,float authoredScaleY)
 {
@@ -170,7 +163,7 @@ void EnemyB::updateStartCondition(Vec2 camera,float depth)
 void EnemyB::updateWalker(float dt,Vec2 camera,float depth,EnemyRandom random,const World& world)
 {
     if(!alive()||kind_==EnemyBKind::Goam||kind_==EnemyBKind::FungCrawler||!std::isfinite(dt)||dt<=0)return;
-    if(fsmDriven_&&!fsmWalking_)return;
+    if(fsmDriven_)return;
     walkerRandom_=random;
     if(random.walkerSample)walkerRandom_.sample=random.walkerSample;
     const bool waiting=state==EnemyBState::Waiting;
@@ -317,7 +310,7 @@ void EnemyB::fixedUpdate(float dt,Vec2 hero,const World& world)
     const bool clipFinished=animation.complete||(animation.clip&&animation.clip->wrap!=2&&animation.clip->wrap!=6&&
         clock_>=float(animation.clip->count)/std::max(animation.clip->fps,1.0f));
     if(recoil_>0)recoil_=std::max(0.0f,recoil_-dt);
-    else if(fsmDriven_&&!fsmWalking_)velocity.x=fsmVx_;
+    else if(fsmDriven_)velocity.x=fsmVx_;
     else if(!fsmDriven_&&target&&ready())beginAttack(hero);
     else if(state==EnemyBState::Patrol)
     {
@@ -365,8 +358,11 @@ void EnemyB::hit(const NailHit& hit,HitOutcome outcome)
         if(side&&!recoiling&&(state==EnemyBState::Windup||state==EnemyBState::Attack||
             state==EnemyBState::Land||state==EnemyBState::Idle))enter(EnemyBState::Patrol);
     }
-    ++injurySerial;recoil_=config_.recoilDuration;
-    velocity.x=(hit.direction==Strike::Left?-config_.recoilSpeed:hit.direction==Strike::Right?config_.recoilSpeed:0)*hit.recoilMultiplier;
+    ++injurySerial;
+    if(!fsmDriven_){
+        recoil_=config_.recoilDuration;
+        velocity.x=(hit.direction==Strike::Left?-config_.recoilSpeed:hit.direction==Strike::Right?config_.recoilSpeed:0)*hit.recoilMultiplier;
+    }
     if(outcome==HitOutcome::Killed)
     {
         ++deathSerial;pendingGeo_=config_.smallGeo;geoPosition=position;killFreezeRequested=true;

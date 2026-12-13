@@ -8,10 +8,12 @@ same HAP1 v5 row the ambient particle runtime reads, plus what the FSM actions n
 
     python -I tools/psp/export_enemy_particles.py <levelN> <owner> ...   (prints what it would export)
 
-Record: u32 owner, u32 texture (index into the room's enemy particle textures), u8 looping, u8 playOnAwake,
-u8 stopAction, u8 pad, f32 duration, then the HAP1 v5 row (tools/convert_ambient_particles.py ROW + v5 tail).
+Record: u32 owner, u16 texture, u16 flags, u8 shape, u8 bursts, u8 prewarm, u8 pad,
+f32 duration, u32 pool contribution, then sampled particle data.
 """
 import math
+import os
+from functools import lru_cache
 import struct
 import sys
 from pathlib import Path
@@ -20,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/psp'))
 
-HEAD = struct.Struct('<IIBBBBf')
 
 
 def environment():
@@ -41,23 +42,87 @@ def environment():
     return env, src
 
 
-def emitters(level, owners):
-    """[(owner, system typetree, transform typetree, renderer typetree, material ref)] for owners with a ParticleSystem."""
+def _load_level(level):
     env, src = environment()
     env.load_file(str(src / level))
+    return env, src
+
+
+def _tree(reader):
+    return reader.read_typetree()
+
+
+if os.environ.get('HKPSP_FAST_CHECKPOINT') == '1':
+    _trees = {}
+    _scripts = {}
+    _field_names = {}
+
+    def script_ref(reader):
+        key = id(reader)
+        if key not in _scripts:
+            script = reader.parse_monobehaviour_head().m_Script
+            _scripts[key] = (reader, dict(m_FileID=script.m_FileID, m_PathID=script.m_PathID))
+        return _scripts[key][1]
+
+    def fields(reader, required):
+        key = id(reader)
+        if key not in _field_names:
+            node = reader._get_typetree_node()
+            _field_names[key] = (reader, {child.m_Name for child in node.m_Children})
+        return tree(reader) if required in _field_names[key][1] else {}
+
+    def tree(reader):
+        key = id(reader)
+        if key not in _trees:
+            _trees[key] = (reader, reader.read_typetree())
+        return _trees[key][1]
+
+    @lru_cache(maxsize=1)
+    def _shared_environment():
+        return environment()
+
+    @lru_cache(maxsize=1)
+    def room_level(level):
+        _trees.clear()
+        _scripts.clear()
+        _field_names.clear()
+        env, src = _shared_environment()
+        for mapping in (env.files, env.cabs):
+            for key, asset in list(mapping.items()):
+                if getattr(asset, 'name', '').startswith('level'):
+                    del mapping[key]
+        env.load_file(str(src / level))
+        return env, src
+else:
+    tree = _tree
+    room_level = _load_level
+
+    def script_ref(reader):
+        return tree(reader).get('m_Script') or {}
+
+    def fields(reader, required):
+        return tree(reader)
+
+
+def emitters(level, owners):
+    """[(owner, system typetree, transform typetree, renderer typetree, material ref)] for owners with a ParticleSystem.
+    An owner may be (asset-local path id, table owner) for pooled or additive copies."""
+    env, src = room_level(level)
     f = next(x for x in env.files.values() if getattr(x, 'name', '') == level)
     out = []
     for owner in owners:
-        go = f.objects.get(owner)
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)
+        go = f.objects.get(local)
         if not go or go.type.name != 'GameObject':
             continue
         parts = {}
-        for c in go.read_typetree()['m_Component']:
+        for c in tree(go)['m_Component']:
             o = f.objects.get(c['component']['m_PathID'])
             if o and o.type.name in ('Transform', 'ParticleSystem', 'ParticleSystemRenderer'):
-                parts[o.type.name] = o.read_typetree()
+                parts[o.type.name] = o
         if 'ParticleSystem' not in parts or 'ParticleSystemRenderer' not in parts:
             continue
+        parts = {kind: tree(reader) for kind, reader in parts.items()}
         mats = [m for m in parts['ParticleSystemRenderer'].get('m_Materials', []) if m['m_PathID']]
         material = None
         if mats:
@@ -79,14 +144,15 @@ def summary(system):
 # Record: HEAD, then FLOATS fixed floats, then SAMPLES colour (rgba) and SAMPLES size samples over the lifetime.
 # flags: 1 looping, 2 playOnAwake, 4 world simulation space, 8 emission on, 16 colour over life, 32 size over life,
 # 64 force, 128 clamp velocity, 256 rotation over life, 512 rotation by speed, 1024 velocity over life.
-HEAD = struct.Struct('<IHHBBxxfI')
+HEAD = struct.Struct('<IHHBBBxfI')
 FLOATS = 52
 SAMPLES = 16
 DEG = 57.29577951308232
 
 
-def pack(owner, system, transform, texture):
-    """One HRE1 record and the live particle count the emitter can need."""
+def pack(owner, system, transform, texture, tint=(1.0, 1.0, 1.0, 1.0)):
+    """One HRE1 record and the live particle count the emitter can need. tint: the material colour every particle is
+    multiplied by (material_tint), folded into the start colour."""
     from archive_particles import samples, gradient_samples
     from convert_ambient_particles import _gradient_samples, _minmax_samples, _range
     def rng(curve):
@@ -109,6 +175,7 @@ def pack(owner, system, transform, texture):
     start = init['startColor']
     cmax = [float(start['maxColor'][c]) for c in 'rgba']
     cmin = [float(start['minColor'][c]) for c in 'rgba'] if start.get('minMaxState') == 2 else cmax
+    cmax = [v * t for v, t in zip(cmax, tint)]; cmin = [v * t for v, t in zip(cmin, tint)]
     lp = transform['m_LocalPosition']
     scale = shape.get('m_Scale') or {'x': 1, 'y': 1, 'z': 1}
     vel = system.get('VelocityModule') or {}
@@ -157,7 +224,8 @@ def pack(owner, system, transform, texture):
     # Live particles: a looping emitter keeps rate x longest life; a one-shot emits for its duration (+ bursts).
     emitted = rate[1] * (life[1] if looping else min(duration, life[1]) if duration > 0 else 0)
     need = min(int(init['maxNumParticles']), math.ceil(emitted + sum(c for _, c in bursts)) + 1)
-    rec = HEAD.pack(owner, texture, flags, int(shape.get('type', 0)), len(bursts), duration, need)
+    rec = HEAD.pack(owner, texture, flags, int(shape.get('type', 0)), len(bursts),
+                    bool(system.get('prewarm')), duration, need)
     rec += struct.pack(f'<{FLOATS}f', *floats)
     rec += struct.pack(f'<{SAMPLES * 4}f', *(v for c in colors for v in c))
     rec += struct.pack(f'<{SAMPLES}f', *sizes)
@@ -223,7 +291,7 @@ def blood_records(mats, sizes, first):
         if owner == BLOOD:
             assert [e.get('type') for e in system['SubModule']['subEmitters']] == [1]  # one Collision sub-emitter
             flags |= SUB; fl[50] = float(first + 1)
-        head[0], head[2], head[6] = owner, flags, pool
+        head[0], head[2], head[5], head[7] = owner, flags, False, pool
         recs.append(HEAD.pack(*head) + struct.pack(f'<{FLOATS}f', *fl) + rec[HEAD.size + 4 * FLOATS:])
         sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)) * max(1.0, fl[51]))
     return recs, BLOOD_POOL + SPLASH_POOL
@@ -246,23 +314,68 @@ def textures(mats):
     return out
 
 
+_TINTS = {}
+
+
+def material_tint(material):
+    """The colour the material multiplies each particle by, from its shader source: Sprites/* (Sprites/Lit, the FK
+    Destroy Dust's Particle_Lift_Dust) _Color x _RendererColor; the legacy Particles/* shaders 2 x _TintColor (grey 0.5
+    leaves the particle as it is); any other shader 1. Scene lighting is not baked in: the runtime grades the room."""
+    if material in _TINTS:
+        return _TINTS[material]
+    env, src = environment()
+    asset, pid = material
+    env.load_file(str(src / asset))
+    a = next(x for x in env.files.values() if getattr(x, 'name', '') == asset)
+    m = a.objects[pid].read_typetree()
+    sh, name = m['m_Shader'], ''
+    holder = a
+    if sh['m_FileID']:
+        ext = a.externals[sh['m_FileID'] - 1].path.split('/')[-1]
+        if (src / ext).is_file():
+            env.load_file(str(src / ext)); holder = next(x for x in env.files.values() if getattr(x, 'name', '') == ext)
+        else:
+            holder = None
+    if holder is not None and sh['m_PathID'] in holder.objects:
+        so = holder.objects[sh['m_PathID']].read_typetree()
+        name = (so.get('m_ParsedForm') or {}).get('m_Name') or so.get('m_Name') or ''
+    colors = dict(m['m_SavedProperties']['m_Colors'])
+    rgba = lambda c: tuple(float(c[k]) for k in 'rgba')
+    if name.startswith('Sprites/'):
+        c, r = rgba(colors.get('_Color', {'r': 1, 'g': 1, 'b': 1, 'a': 1})), rgba(colors.get('_RendererColor', {'r': 1, 'g': 1, 'b': 1, 'a': 1}))
+        out = tuple(x * y for x, y in zip(c, r))
+    elif name.startswith('Particles/') and '_TintColor' in colors:
+        out = tuple(min(2.0, 2 * v) for v in rgba(colors['_TintColor']))
+    else:
+        out = (1.0, 1.0, 1.0, 1.0)
+    _TINTS[material] = out
+    return out
+
+
 def section(level, owners):
     """(HRE1 bytes, [(asset, material path id)] in texture index order, total live particles)."""
     data, mats, total, _sizes = section_sizes(level, owners)
     return data, mats, total
 
 
-def section_sizes(level, owners, blood=False):
-    """section() plus the largest start size each texture is drawn at (the bank's page density)."""
+def section_sizes(level, owners, blood=False, joined=(), pooled=()):
+    """section() plus the largest start size each texture is drawn at (the bank's page density). joined: additive
+    levels [(level, local owners, base)] whose emitters follow, their owners moved by base (tools/psp/additive_levels.py).
+    pooled: pooled prefab copies [(asset file, [(path id, table owner)])] (tools/psp/room_prefab_pool.py), read from the
+    prefab's asset file."""
     from archive_particles import samples
     from convert_ambient_particles import _range
-    found = emitters(level, owners)
+    found = emitters(level, owners) if owners else []
+    for lvl, own, base in joined:
+        found += [(o + base, s, t, r, m) for o, s, t, r, m in emitters(lvl, own)]
+    for asset, pairs in pooled:
+        found += emitters(asset, pairs)
     mats, recs, total, sizes = [], [], 0, []
     for owner, system, transform, renderer, material in found:
         if material not in mats:
             mats.append(material); sizes.append(0.0)
         i = mats.index(material)
-        rec, need = pack(owner, system, transform, i)
+        rec, need = pack(owner, system, transform, i, material_tint(material))
         recs.append(rec); total += need
         sizes[i] = max(sizes[i], max(samples(system['InitialModule']['startSize'], _range)))
     if blood:  # the room's FSMs run SpawnBlood

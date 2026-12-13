@@ -138,7 +138,7 @@ void CrossroadsEnemy::hit(const NailHit& hit,HitOutcome outcome)
     ++injurySerial;
     const Vec2 d=hit.direction==Strike::Right?Vec2{1,0}:hit.direction==Strike::Left?Vec2{-1,0}:
                  hit.direction==Strike::Up?Vec2{0,1}:Vec2{0,-1};
-    velocity={d.x*config_.flight.recoilSpeed*hit.recoilMultiplier,d.y*config_.flight.recoilSpeed*hit.recoilMultiplier};recoil_=config_.flight.recoilDuration;
+    if(!fsmDriven_){velocity={d.x*config_.flight.recoilSpeed*hit.recoilMultiplier,d.y*config_.flight.recoilSpeed*hit.recoilMultiplier};recoil_=config_.flight.recoilDuration;}
     if(outcome==HitOutcome::Killed&&!killSerial)startCorpse(hit.direction);
 }
 void CrossroadsEnemy::startCorpse(Strike strike)
@@ -345,7 +345,7 @@ void CrossroadsEnemy::fixedUpdate(float dt,const Hero& hero,const World& world)
         else{
             // Legacy synthetic Solid worlds have no collider identities.
             const unsigned side=contacts.roof?1:contacts.right?2:contacts.ground?4:contacts.left?8:0;
-            if(side)gruzzerBounce(side);else velocity=flightVelocity_;
+            if(side)gruzzerBounce(side);else if(!fsmDriven_)velocity=flightVelocity_;
         }
     }else{
         hatchling_.fixedUpdate(dt,position,hero.position,velocity,random_);
@@ -486,6 +486,7 @@ void Crawler::command(bool right,const World& world)
 void Crawler::update(float scaled,float unscaled,const World& world)
 {
     if (!active()) return;
+    flash.stepFlash(scaled);
     time_+=scaled;
     animation.advance(scaled);
     if (alive() && fsmDriven_) syncBounds();
@@ -579,8 +580,9 @@ void Crawler::receive(void* self,const NailHit& hit,HitOutcome outcome)
 void Crawler::hit(const NailHit& hit,HitOutcome outcome)
 {
     if (outcome!=HitOutcome::Damaged && outcome!=HitOutcome::Killed) return;
+    flash.startFlash();
     ++injurySerial;
-    if (recoilTime_<=0)
+    if (!fsmDriven_ && recoilTime_<=0)
     {
         recoilTime_=config_.recoilDuration; recoilMultiplier_=hit.recoilMultiplier; sweeping_=true;
         recoilDirection_=direction(hit.direction); recoilBox_=boxBounds({},config_.body,scaleX);

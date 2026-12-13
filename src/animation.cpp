@@ -140,6 +140,23 @@ const Clip* AnimationBank::find(const char* name) const
     for (const auto& c : clips) if (std::strcmp(c.name, name) == 0) return &c;
     return nullptr;
 }
+float AnimationBank::clipSeconds(const char* name) const
+{
+    const auto* clip = find(name);
+    return clip && clip->fps > 0 ? float(clip->count) / clip->fps : -1;
+}
+float AnimationBank::triggerSeconds(const char* name, float after) const
+{
+    const auto* clip = find(name);
+    if (!clip || clip->fps <= 0) return -1;
+    const long from = after < 0 ? -1 : long(after * clip->fps + 1e-3f);
+    for (const auto& event : events.entries()) {
+        if (event.frame < clip->first || event.frame >= clip->first + clip->count) continue;
+        const long frame = long(event.frame - clip->first);
+        if (frame > from) return float(frame) / clip->fps;
+    }
+    return -1;
+}
 const Clip* AnimationBank::require(const char* name) const
 {
     const auto* result = find(name);

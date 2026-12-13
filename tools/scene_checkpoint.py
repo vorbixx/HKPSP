@@ -29,6 +29,17 @@ def _remove_tree(path, boundary):
         path.rmdir()
 
 
+def _listed_files(directory):
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name == '__pycache__':
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                yield from _listed_files(entry.path)
+            elif entry.is_file():
+                yield Path(entry.path), entry.stat()
+
+
 def snapshot(paths, excluded=()):
     """Hash content, including additions/removals; size/mtime alone are unsafe."""
     excluded = set(excluded)
@@ -41,6 +52,14 @@ def snapshot(paths, excluded=()):
         base = Path(base)
         if not base.exists():
             return None
+        if fast and base.is_dir():
+            listed = {path: info for path, info in _listed_files(base)
+                      if path not in excluded and '__pycache__' not in path.parts}
+            if not listed:
+                return None
+            for path, info in sorted(listed.items()):
+                result[str(path)] = f'{info.st_size}:{info.st_mtime_ns}'
+            continue
         files = [base] if base.is_file() else sorted(base.rglob('*'))
         count = 0
         for path in files:

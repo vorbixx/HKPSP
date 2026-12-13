@@ -13,8 +13,7 @@ from assetripper_client import ROOT
 from convert_terrain import paths, transform_point
 from convert_greenpath_enemies import write_scene_spawns
 from convert_room_terrain import build as terrain, write_hkt1
-from convert_room_visuals import (ADDITIVE_OWNER_NAMESPACE, additive_owner_id,
-                                  convert as visuals, encode_pages)
+from convert_room_visuals import convert as visuals, encode_pages
 from convert_room_resident import convert as resident
 from pickup_assets import export as pickups
 from scene_lighting import export_scene_lighting
@@ -31,7 +30,7 @@ from check_memory_budget import (_cpp_constants, old_scene_actor_paths, source_a
                                  actor_texture_bytes, MemoryBudgetError)
 from eastern_rooms import scene_source
 from scene_checkpoint import convert_cached, _remove_tree
-from scene_activation import ActivationCompiler, export_scene
+from scene_activation import ActivationCompiler, export_scene, source_bytes, SHARE_VERIFIED_READS, owner_id
 
 # Source-owned exports stay read-only; newly recovered route data belongs here.
 CHECKOUT_SCENES = {'Dream_Nailcollection': 394, 'Dream_Guardian_Hegemol': 400, 'Dream_Guardian_Lurien': 401}
@@ -208,22 +207,30 @@ def false_knight_room(source, output, target, inventory, read, report):
             local=[[[p['x']+x,p['y']+y] for p in path] for path in g['m_Points']['m_Paths']]
         else:raise ValueError('Unsupported additive terrain: '+c['type'])
         return [[transform_point(p,chain(o)) for p in path] for path in local]
+    # level48 objects and colliders carry their room-table ids (tools/psp/additive_levels.py: base + path id), so the
+    # level's FSMs (Floor Control, Battle Control) switch the same draws, terrain shapes and camera locks.
+    # tools/psp is on the path only from the room-table step on (below); this join runs first.
+    import sys as _sys
+    if str(ROOT/'tools/psp') not in _sys.path:_sys.path.insert(0,str(ROOT/'tools/psp'))
+    import additive_levels
+    base=next(b for l,_f,b in additive_levels.levels(source/'visuals') if l=='level48')
+    def table_id(owner):return base+owner
     floor=named('FK Floor');floor_shapes=[];collapse_ids=[];collapse_owners=[]
-    broken_floor_owners=[additive_owner_id(named('Broken')['id'],ADDITIVE_OWNER_NAMESPACE)]
+    broken_floor_owners=[table_id(named('Broken')['id'])]
     for o in objects:
         if floor not in lineage(o) or not all(p['active'] for p in lineage(o)):continue
         collapse=o['name']=='Break Floor' or o['name'].startswith('Floor Bit ')
-        if collapse:collapse_owners.append(additive_owner_id(o['id'],ADDITIVE_OWNER_NAMESPACE))
+        if collapse:collapse_owners.append(table_id(o['id']))
         for c in o['components']:
             g=c.get('geometry')
             if not g or not g['m_Enabled'] or g['m_IsTrigger']:continue
             for points in contours(o,c):
                 area=sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(points,points[1:]+points[:1]))
                 if area<0:points.reverse()
-                floor_shapes.append(dict(source=f"level48-{c['id']}.json",id=c['id'],name=o['name'],kind=0,
+                floor_shapes.append(dict(source=f"level48-{c['id']}.json",id=table_id(c['id']),name=o['name'],kind=0,
                                          flags=0,points=points,material=report['actor_material'],
                                          components=['AdditiveTerrain']))
-            if collapse:collapse_ids.append(c['id'])
+            if collapse:collapse_ids.append(table_id(c['id']))
     object_by_id={o['id']:o for o in objects}
     additive_visual_path=source/'visuals/level48/room-visuals-map.json'
     if not additive_visual_path.is_file():raise ValueError('Missing additive False Knight visual inventory')
@@ -233,7 +240,7 @@ def false_knight_room(source, output, target, inventory, read, report):
         owner=int(visual['go'].rsplit('-',1)[1].split('.')[0])
         obj=object_by_id.get(owner)
         if obj is not None and obj['name']!='Broken' and floor in lineage(obj):
-            collapse_owners.append(additive_owner_id(owner,ADDITIVE_OWNER_NAMESPACE))
+            collapse_owners.append(table_id(owner))
     if not floor_shapes or not collapse_ids:raise ValueError('Missing additive False Knight floor')
     if {s['id'] for s in floor_shapes}&{s['id'] for s in report['shapes']}:
         raise ValueError('Additive collider ID collides with primary scene')
@@ -271,12 +278,17 @@ def false_knight_room(source, output, target, inventory, read, report):
     for gate in gates:data+=struct.pack('<I4f',gate['collider'],*gate['bounds'])+ids(gate['owners'])
     data+=ids(room['floor_colliders'])+ids(room['floor_owners'])+ids(room['broken_floor_owners'])
     (target/'boss-room.bin').write_bytes(data)
-    actor=named('False Knight New');scale=[1,1]
-    for t in chain(actor):
-        scale[0]*=t['m_LocalScale']['m_X'];scale[1]*=t['m_LocalScale']['m_Y']
-    spawn=dict(owner=actor['id'],prefab=actor['name'],position=transform_point([0,0],chain(actor)),scale=scale,
-               active=all(o['active'] for o in lineage(actor)))
-    return spawn,room
+    named('False Knight New')
+    spawns=[]
+    for actor in objects:
+        if not PLACED_ACTORS.fullmatch(actor['name']):continue
+        transforms=chain(actor);scale=[1,1]
+        for transform in transforms:
+            scale[0]*=transform['m_LocalScale']['m_X'];scale[1]*=transform['m_LocalScale']['m_Y']
+        spawns.append(dict(owner=table_id(actor['id']),prefab=actor['name'],
+                           position=transform_point([0,0],transforms),scale=scale,
+                           active=all(parent['active'] for parent in lineage(actor))))
+    return spawns,room
 
 
 def metadata(source, output, target, scene, supported_scenes=None, *, frozen_catalog=False, obstacle_sources=None):
@@ -301,8 +313,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     if scene=='Fungus1_04':
         from hornet_room import compile_room
         hornet_spawn,hornet_room=compile_room(report)
-    boss_spawn,boss_room=(false_knight_room(source,output,target,m['inventory'],read,report)
-                         if scene=='Crossroads_10' else (None,None))
+    additive_spawns,boss_room=(false_knight_room(source,output,target,m['inventory'],read,report)
+                              if scene=='Crossroads_10' else ([],None))
+    boss_spawn=None
     if scene=='Waterways_05':
         from dung_defender_room import compile_room
         boss_spawn,boss_room=compile_room(source,target,m['inventory'],read,report)
@@ -354,7 +367,10 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                     break
             pts=[transform_point(p,chain) for path in paths(read(row['collider']),row['type']) for p in path]
             rect=[min(p[0] for p in pts),min(p[1] for p in pts),max(p[0] for p in pts),max(p[1] for p in pts)]
-            conditional=activation.condition_for_owners(row['owners']) is not None
+            if SHARE_VERIFIED_READS:
+                conditional=any(activation.owner_conditions.get(owner_id(owner)) for owner in row['owners'])
+            else:
+                conditional=activation.condition_for_owners(row['owners']) is not None
             gates.append(dict(name=go['m_Name'],scene=data['targetScene'],entry=data['entryPoint'],trigger=rect,
                               offset=[data['entryOffset']['x'],data['entryOffset']['y']],delay=data['entryDelay'],active=active,
                               is_door=data.get('isADoor',False),owners=row['owners'],activation_condition=conditional,
@@ -371,6 +387,10 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
             spawn=dict(owner=int(owner.split('-')[-1].split('.')[0]),prefab=actor['m_Name'],
                        position=transform_point([0,0],chain[i:]),scale=scale,
                        active=all(read(k)['m_IsActive'] for k in row['owners'][i:]),owners=row['owners'][i:])
+            health_refs=group.get('HealthManager', [])
+            if health_refs:
+                health=read(health_refs[0])
+                if health.get('m_Structure', health).get('ignoreAcid', False):spawn['ignoreAcid']=True
             if GOAM_PREFAB.fullmatch(actor['m_Name']):spawn['goamRotation']=goam_rotation(chain[i:])
             if supports_enemy_reward(spawn['prefab']):
                 reward=extract_enemy_reward(group,read,spawn['prefab'])
@@ -381,6 +401,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         raise ValueError('Unsupported gate count or door flag')
     (target/'gate-inputs.bin').write_bytes(struct.pack('<4sI',b'HKG1',len(gates))+
         b''.join(struct.pack('<I',2 if g['is_door'] else 1) for g in gates))
+    spawns.extend(additive_spawns)
     if boss_spawn:spawns.append(boss_spawn)
     if hornet_spawn:spawns.append(hornet_spawn)
     if len(water)>MAX_WATER_REGIONS:
@@ -402,7 +423,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     for e in spawns:
         name=e['prefab'].encode('ascii')
         if len(name)>=64:raise ValueError('Enemy prefab name too long')
-        binary+=struct.pack('<I64s4fI',e['owner'],name,*e['position'],*e['scale'],int(e['active']))
+        flags=int(e['active']) | (2 if e.get('ignoreAcid') else 0)
+        binary+=struct.pack('<I64s4fI',e['owner'],name,*e['position'],*e['scale'],flags)
     if water:
         binary+=struct.pack('<I',len(water))
         for rect in water:binary+=struct.pack('<4f',*rect)
@@ -435,17 +457,17 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     if scene in ROOM_FSM_SCENES:
         import export_room_fsms as _erf, export_room_objects as _ero
         _templates=ROOT/'_private/fsm-templates'
-        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates)
+        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates,read_bytes=source_bytes)
         # Prefabs the FSMs spawn with no scene twin and a Rigidbody2D (projectiles: the Shroom Turret's Spore Bomb)
         # get a small pool of instances with their own FSMs (tools/psp/room_prefab_pool.py).
         import room_spawns as _rs, room_prefab_pool as _rpp
-        _pf,_prows,_pspawns=_rpp.pool(source/'visuals',_templates,[])
+        _pf,_prows,_pspawns=_rpp.pool(source/'visuals',_templates,[],room=_rf)
         # Enemies listed in scene.bin run natively and the game disables their FSMs and their children's
         # (src/tutorial.cpp RoomFsms::disable): leave those FSMs out of the table instead of loading them unused
         # (Deepnest_Spider_Town: 90 of 243 FSMs, std::bad_alloc on PSP-1000).
         _native={int(_e['owner']) for _e in spawns}
         if _native:
-            _par={_r['owner']:_r['parent'] for _r in _ero.objects(source,[_x[0] for _x in _rf])}
+            _par={_r['owner']:_r['parent'] for _r in _ero.objects(source,[_x[0] for _x in _rf],parents_only=True)}
             def _under(_go):
                 for _ in range(64):
                     if _go in _native:return True
@@ -466,7 +488,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         # Tail sections and the particle bank beside the tables (tools/psp/export_room_objects.py tail_sections, the same
         # as tools/psp/regen_room_tables.py): particle emitters incl. SpawnBlood, components, falls, recoils, anims.
         import export_enemy_particles as _eep
-        _tail,_bank=_ero.tail_sections(ROOM_FSM_SCENES[scene],_objs,_rf,target/'.enemy-particles-work')
+        import additive_levels as _al  # tools/psp: additive levels joined into the tables (Crossroads_10 level48)
+        _tail,_bank=_ero.tail_sections(ROOM_FSM_SCENES[scene],_objs,_rf,target/'.enemy-particles-work',
+                                       [(_l,_b,_al.end(_f,_b)) for _l,_f,_b in _al.levels(source/'visuals')])
         (target/'room-objects.bin').write_bytes(_ero.pack(_objs,_tail))
         _eep.write_bank(target,_bank)
         # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
@@ -478,7 +502,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         else:(target/'room-health.bin').unlink(missing_ok=True)
         # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
         _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]
-        if _sp:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp))
+        if _sp:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp,_rpp.visual_rows(_prows)))
         else:(target/'room-spawns.bin').unlink(missing_ok=True)
         _audit=_erf.audit(_rf,_missing,_erf.supported_actions([ROOT/'include/fsm_table.hpp',ROOT/'include/scene_gate_fsms.hpp',ROOT/'include/room_fsms.hpp']))
         (target/'room-fsm-audit.json').write_text(json.dumps(_audit,indent=1,ensure_ascii=False),encoding='utf-8')
@@ -528,6 +552,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                                   'Enemy placements retain initial active state; unsupported prefabs are reported by runtime.'])
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2))
     print(scene,'gates',[(g['name'],g['scene'],g['entry']) for g in gates],'enemies',len(spawns),flush=True)
+    return activation if SHARE_VERIFIED_READS else None
 
 
 def install_terrain(source, output, target, stage=None):
@@ -565,15 +590,18 @@ def convert(scene,romfs,supported_scenes=None,*,full_scale=False,texture_scale=N
         (output/'lighting.json').write_text(json.dumps(lighting,indent=2)+'\n')
         install_terrain(source,output,staging,terrain_stage)
         if frozen_catalog:
-            metadata(source,output,staging,scene,supported_scenes,frozen_catalog=True,obstacle_sources=obstacle_sources)
+            compiler=metadata(source,output,staging,scene,supported_scenes,frozen_catalog=True,obstacle_sources=obstacle_sources)
         else:
-            metadata(source,output,staging,scene,supported_scenes,obstacle_sources=obstacle_sources)
+            compiler=metadata(source,output,staging,scene,supported_scenes,obstacle_sources=obstacle_sources)
         convert_art(source,output,staging,full_scale=full_scale,actor_romfs=romfs)
         if scene == 'Fungus2_15':
             from convert_ambient_particles import compile_fungus_config
             (staging/'ambient-particles.bin').write_bytes(
                 compile_fungus_config(source/'visuals/level180', 0))
-        export_scene(source/'terrain',source/'visuals',output,staging)
+        if SHARE_VERIFIED_READS:
+            export_scene(source/'terrain',source/'visuals',output,staging,compiler=compiler)
+        else:
+            export_scene(source/'terrain',source/'visuals',output,staging)
         if scene == 'Fungus2_21':
             from scene_city_gate import export_city_gate
             export_city_gate(staging)
@@ -599,7 +627,10 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
     # This is the New package. Old-profile conversion remains a separate pass.
     # Keep source pixels; compact partitions may omit transparent atlas space.
     budget=_cpp_constants(ROOT/'include/render_memory.hpp')['roomTextureBudget']
-    if source.name=='Fungus2_15':
+    # The scene is output.name: the source folder has its own name (Crossroads_10 converts from
+    # _private/minimum-obstacles/crossroads-10-room, Fungus2_15 from mantis-15-room), so the old source.name tests
+    # never held: no Mantis budget cap and no additive level art (the False Knight floor) since that move.
+    if output.name=='Fungus2_15':
         # Twelve native Mantis pages share linear RAM with this arena. Keep
         # eight RGBA4 room pages; defer optional RGBA8 fog promotion to retain
         # the existing 2 MiB runtime admission reserve with the corpse art.
@@ -619,10 +650,13 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None):
         old_actor_bytes=_cpp_constants(ROOT/'include/render_memory.hpp')['oldRoomTextureBudget']
     tex3ds=Path(TEX3DS_EXE)
     texture_jobs={}
-    additive_sources=([(source/'visuals/level48','FK Floor',{'Broken'})]
-                      if source.name=='Crossroads_10' else
+    # Hidden at the start, shown by the FK Floor Control FSM: Cracked 1/2 (Crack: ActivateGameObject), Broken (Break:
+    # ActivateGameObject), Floor Bit 1..3 (Break: SetSpriteRenderer active; their sprites come from
+    # tools/fill_export_sprites.py, the export left disabled renderers out).
+    additive_sources=([(source/'visuals/level48','FK Floor',{'Broken','Cracked 1','Cracked 2','Floor Bit 1','Floor Bit 2','Floor Bit 3'})]
+                      if output.name=='Crossroads_10' else
                       [(source/'visuals/level180','Mantis Battle')]
-                      if source.name=='Fungus2_15' else None)
+                      if output.name=='Fungus2_15' else None)
     compact=full_scale
     fungal=output.name.startswith(('Fungus2_', 'Fungus3_'))
     tile_limits=iter((126, 62) if fungal else ())

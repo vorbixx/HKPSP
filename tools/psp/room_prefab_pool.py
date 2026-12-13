@@ -9,10 +9,15 @@ the runtime spawns the first inactive one, so up to COUNT copies of a prefab can
 Input: <room visuals>/prefabs/manifest.json and the prefab component JSON next to it (tools/supplement_spawn_prefabs.py).
 """
 import copy
+import functools
 import json
+import math
 from pathlib import Path
 
 import export_room_fsms as erf
+import fsm_body_kinds
+
+TEMPLATES = Path(__file__).resolve().parents[2] / '_private/fsm-templates'
 
 BASE = 60000      # object ids of pooled instances; scene path ids of shipped rooms stay far below
 COUNT = 6         # live copies per prefab (Fungus2_04: 3 turrets, a spore lives up to 4.8 s, one shot per ~4 s)
@@ -42,6 +47,190 @@ def _collider(folder, components):
     return None
 
 
+# Sorting-layer ordinal of the camera vignette split (psp/src/game_loop.cpp vignetteSplit).
+OVER_LAYER = 13
+
+
+def _component(folder, components, kind):
+    """m_Structure of the node's first component of this kind, or None."""
+    for key in components.get(kind) or []:
+        p = folder / key
+        if p.is_file():
+            d = json.loads(p.read_text(encoding='utf-8'))
+            return d.get('m_Structure', d)
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def _library_clips(asset, obj):
+    """[(name, frames, fps, wrap mode)] of a tk2d animation library, read from the original game files."""
+    import transcode_anim_libraries as tal
+    import transcode_room
+    src = _original(str(transcode_room.source_root()))
+    return [(c['name'], len(c['frames']), float(c['fps']), int(c['wrapMode']))
+            for c in src.load(asset).objects[obj].read_typetree()['clips']]
+
+
+@functools.lru_cache(maxsize=None)
+def _original(root):
+    import transcode_anim_libraries as tal
+    return tal.Original(Path(root))
+
+
+def _ref_asset(asset, ref):
+    """Asset file of a PPtr serialized in `asset` (FileID 0: the file itself, N: its N-th external)."""
+    fid = int(ref.get('m_FileID', 0))
+    if not fid:
+        return asset
+    ext = json.loads((TEMPLATES / f'{asset}-externals.json').read_text(encoding='utf-8'))
+    return ext[fid - 1] if fid <= len(ext) else None
+
+
+def visual(folder, asset, components):
+    """The pooled root's tk2d presentation and DamageHero (decompiled tk2dSpriteAnimator, RecycleAfter2dtkAnimation,
+    DamageHero), or None when its library has no bank (fsm_body_kinds.bank_stem):
+    dict(bank, clip, seconds, flags, damage, hazard, sx, sy). flags: 1 playAutomatically, 2 RecycleAfter2dtkAnimation,
+    4 its randomiseRotation, 8 a DamageHero, 16 the default clip plays once (tk2d WrapMode.Once), 32 RandomScale,
+    64 its scaleOnEnable, 128 WaveEffectControl, 256 ParticleSystemAutoRecycle, 512 / 1024 wave doNotRecycle /
+    isRealtime, 2048 DebrisParticle (scale_min / max are its scaleMin / Max), 4096 FinishingRigidBody, 8192
+    PushableRubble, 16384 AutoRecycleSelf after a time; with any of the last four, 'body' (room_spawns HRPD)."""
+    anim = _component(folder, components, 'tk2dSpriteAnimator')
+    renderer = _component(folder, components, 'SpriteRenderer')
+    enabled = True
+    if anim:
+        lib = anim.get('library') or {}
+        lib_asset = _ref_asset(asset, lib)
+        stem = fsm_body_kinds.bank_stem(lib_asset, int(lib.get('m_PathID', 0))) if lib_asset else None
+        if not stem:
+            return None
+        clips = _library_clips(lib_asset, int(lib['m_PathID']))
+        cid = int(anim.get('defaultClipId', 0))
+        name, frames, fps, wrap = clips[cid] if 0 <= cid < len(clips) else ('', 0, 0.0, 0)
+        stem = fsm_body_kinds.bank_stem(lib_asset, int(lib['m_PathID']), name)
+        if not stem:
+            return None
+        play = bool(anim.get('playAutomatically'))
+        sprite = _component(folder, components, 'tk2dSprite') or {}
+        scale = sprite.get('_scale') or {}
+    elif renderer:
+        # A SpriteRenderer: its sprite as a single-frame clip of an effect bank (fsm_body_kinds.sprite_bank).
+        ref = renderer.get('m_Sprite') or {}
+        sprite_asset = _ref_asset(asset, ref)
+        stem = fsm_body_kinds.sprite_bank(sprite_asset, int(ref.get('m_PathID', 0))) if sprite_asset else None
+        if not stem:
+            return None
+        name, frames, fps, wrap, play, scale = _sprite_name(sprite_asset, int(ref['m_PathID'])), 1, 1.0, 1, True, {}
+        enabled = bool(renderer.get('m_Enabled', True))
+    elif components.get('DebrisParticle') and _component(folder, components, 'tk2dSprite') is not None:
+        # DebrisParticle (decompiled OnEnable): one of randomSpriteIds of its tk2d collection, each a single-frame clip
+        # of an effect bank (fsm_body_kinds.collection_bank). Without randomSpriteIds it keeps its own sprite: not
+        # pooled (no such prefab is spawned by a room FSM yet).
+        debris = _component(folder, components, 'DebrisParticle') or {}
+        sprite = _component(folder, components, 'tk2dSprite')
+        coll = sprite.get('collection') or {}
+        coll_asset = _ref_asset(asset, coll)
+        ids = [str(n) for n in debris.get('randomSpriteIds') or ()]
+        if not ids or not coll_asset or len(ids) > 4:
+            return None
+        stems = {fsm_body_kinds.collection_bank(coll_asset, int(coll.get('m_PathID', 0)), n) for n in ids}
+        if len(stems) != 1 or None in stems:
+            return None
+        stem, name, frames, fps, wrap, play, scale = stems.pop(), ids[0], 1, 1.0, 1, True, sprite.get('_scale') or {}
+    elif components.get('ParticleSystemAutoRecycle') and components.get('ParticleSystem'):
+        # No renderer of its own: a particle prefab (Dust Hit Plume R) that recycles when its system has finished;
+        # its emitters are HRE1 records of the copy (export_room_objects.pooled_candidates).
+        stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
+    else:
+        return None
+    recycle = _component(folder, components, 'RecycleAfter2dtkAnimation')
+    recycle = recycle if recycle is not None else ({} if components.get('RecycleAfter2dtkAnimation') else None)
+    wave = _component(folder, components, 'WaveEffectControl') if renderer else None
+    auto = bool(components.get('ParticleSystemAutoRecycle'))  # no serialized fields: its component data is {}
+    damage = _component(folder, components, 'DamageHero')
+    rscale = _component(folder, components, 'RandomScale')
+    debris = _component(folder, components, 'DebrisParticle') if components.get('DebrisParticle') else None
+    finish = _component(folder, components, 'FinishingRigidBody')
+    selfrec = _component(folder, components, 'AutoRecycleSelf')
+    push = bool(components.get('PushableRubble'))  # no serialized fields
+    timed = selfrec is not None and int(selfrec.get('afterEvent', 0)) == 0 and float(selfrec.get('timeToWait', 0)) > 0
+    flags = ((1 if play else 0) | (2 if recycle is not None else 0) | (4 if recycle and recycle.get('randomiseRotation') else 0) |
+             (8 if damage else 0) | (16 if wrap == 2 else 0) | (32 if rscale else 0) |
+             (64 if rscale and rscale.get('scaleOnEnable') else 0) | (128 if wave else 0) | (256 if auto else 0) |
+             (512 if wave and wave.get('doNotRecycle') else 0) | (1024 if wave and wave.get('isRealtime') else 0) |
+             (2048 if debris is not None else 0) | (4096 if finish is not None else 0) | (8192 if push else 0) |
+             (16384 if timed else 0))
+    out = dict(bank=stem, clip=name, seconds=frames / fps if fps > 0 else 0.0, flags=flags, enabled=enabled,
+               damage=int(damage.get('damageDealt', 0)) if damage else 0,
+               hazard=int(damage.get('hazardType', 1)) if damage else 0,
+               sx=float(scale.get('x', 1)), sy=float(scale.get('y', 1)),
+               scale_min=float(rscale.get('minScale', 1)) if rscale else 1.0,
+               scale_max=float(rscale.get('maxScale', 1)) if rscale else 1.0,
+               wave_accel=float(wave.get('accelStart', 5)) if wave else 0.0,
+               wave_scale=float(wave.get('scaleMultiplier', 1)) if wave else 1.0)
+    if debris is not None:
+        out.update(scale_min=float(debris.get('scaleMin', 1)), scale_max=float(debris.get('scaleMax', 1)))
+    bullet = _component(folder, components, 'EnemyBullet')
+    orb = _component(folder, components, 'SoulOrb')
+    if orb is not None:
+        rigid = _component(folder, components, 'Rigidbody2D')
+        if rigid is not None:
+            out['orb'] = (float(rigid['m_LinearDamping']), float(orb['stretchFactor']), float(orb['stretchMinY']),
+                          float(orb['stretchMaxX']), float(orb['scaleModifierMin']), float(orb['scaleModifierMax']),
+                          int(bool(orb['awardSoul'])) | (int(bool(orb['dontRecycle'])) << 1))
+    if bullet is not None and anim:
+        impact = next((clip for clip in clips if clip[0] == 'Impact'), None)
+        if impact and impact[2] > 0 and fsm_body_kinds.bank_has_clip(stem, lib_asset, int(lib['m_PathID']), 'Impact'):
+            audio = bullet['impactSound']['Clip']
+            out['bullet'] = (float(bullet['scaleMin']), float(bullet['scaleMax']), float(bullet['stretchFactor']),
+                             float(bullet['stretchMinX']), float(bullet['stretchMaxY']), (impact[1] - 1) / impact[2],
+                             _ref_asset(asset, audio), int(audio['m_PathID']))
+    if flags & (2048 | 4096 | 8192 | 16384):
+        # Body extras (room_spawns HRPD): DebrisParticle sprites, startZ, blackChance; FinishingRigidBody; AutoRecycleSelf
+        # TIME; the Rigidbody2D mass and angular drag and the BoxCollider2D (size, offset) for its rotational inertia.
+        body = _component(folder, components, 'Rigidbody2D') or {}
+        box = _component(folder, components, 'BoxCollider2D') or {}
+        size, off = box.get('m_Size') or {}, box.get('m_Offset') or {}
+        out['body'] = dict(
+            sprites=[str(n) for n in (debris or {}).get('randomSpriteIds') or ()],
+            start_z=float((debris or {}).get('startZ', 0)), black=float((debris or {}).get('blackChance', 0)),
+            wait=float((finish or {}).get('waitDuration', 0)), shrink=float((finish or {}).get('shrinkDuration', 0)),
+            conclusion=int((finish or {}).get('conclusion', 0)), persist=bool((finish or {}).get('persistOffScreen')),
+            auto_time=float(selfrec.get('timeToWait', 0)) if timed else 0.0,
+            mass=float(body.get('m_Mass', 1)), angular_drag=float(body.get('m_AngularDamping', body.get('m_AngularDrag', .05))),
+            box=(float(size.get('m_X', 0)), float(size.get('m_Y', 0)), float(off.get('m_X', 0)), float(off.get('m_Y', 0))))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _sprite_name(asset, obj):
+    """m_Name of a Unity Sprite in the original game files (the effect bank's clip name)."""
+    import transcode_room
+    return _original(str(transcode_room.source_root())).load(asset).objects[obj].read().m_Name
+
+
+def root_scale(folder, components):
+    transform = _component(folder, components, 'Transform') or {}
+    scale = transform.get('m_LocalScale') or {}
+    return float(scale.get('m_X', scale.get('x', 1))), float(scale.get('m_Y', scale.get('y', 1)))
+
+
+def scaled_visuals(manifests):
+    for path in manifests:
+        for ref, entry in json.loads(path.read_text(encoding='utf-8')).items():
+            components = entry['tree'][0]['components']
+            axes = root_scale(path.parent, components)
+            if max(map(abs, axes)) <= 1:
+                continue
+            look = visual(path.parent, ref.rsplit(':', 1)[0], components)
+            if look and look['bank']:
+                yield dict(look, root_scale=axes)
+
+
+def visual_rows(rows):
+    """Visual rows of the pooled instance roots (room_spawns.pack visuals)."""
+    return [dict(r['visual'], owner=r['owner']) for r in rows if r.get('visual')]
+
+
 def _remap(v, ids):
     if isinstance(v, dict):
         if isinstance(v.get('go'), int) and v['go'] in ids and len(v) <= 2:
@@ -52,9 +241,130 @@ def _remap(v, ids):
     return v
 
 
-def pool(visuals, templates, twins, count=COUNT, base=BASE):
+SPAWN_ACTIONS = ('CreateObject', 'SpawnObjectFromGlobalPool')
+
+
+def spawns_prefab(room, asset, pid):
+    from component_fields import TIMED_ROOM_SPAWNS
+
+    for _owner, _name, fsm, _source in room:
+        for _state, action in _actions(fsm):
+            if action['type'] not in SPAWN_ACTIONS and action['type'] not in TIMED_ROOM_SPAWNS:
+                continue
+            target = (action.get('params') or {}).get('gameObject') or {}
+            if isinstance(target, dict) and target.get('go') == pid and target.get('asset') == asset:
+                return True
+    return False
+
+
+def _actions(fsm):
+    for st in fsm.get('states') or ():
+        for a in st.get('actions') or ():
+            if isinstance(a, dict) and a.get('enabled', True):
+                yield st, a
+
+
+def _int_max(fsm, value):
+    """Largest value an int parameter can hold in this FSM: a constant, or a variable's initial value and every
+    constant SetIntValue / RandomInt (max, or its max variable) writes into it. None when unknown."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
+    if not (isinstance(value, dict) and isinstance(value.get('var'), str)):
+        return None
+    name = value['var']
+    var = (fsm.get('variables') or {}).get(name) or {}
+    best = int(var['value']) if var.get('type') == 'int' and isinstance(var.get('value'), (int, float)) else None
+    for _st, a in _actions(fsm):
+        p = a.get('params') or {}
+        got = None
+        if a['type'] == 'SetIntValue' and (p.get('intVariable') or {}).get('var') == name:
+            got = p.get('intValue') if isinstance(p.get('intValue'), (int, float)) else None
+        elif a['type'] == 'RandomInt' and (p.get('storeResult') or {}).get('var') == name:
+            hi = p.get('max')
+            if isinstance(hi, dict) and isinstance(hi.get('var'), str) and hi['var'] != name:
+                hi = _int_max(fsm, hi)
+            if isinstance(hi, (int, float)):
+                got = int(hi) - (0 if p.get('inclusiveMax') else 1)
+        if got is not None:
+            best = int(got) if best is None else max(best, int(got))
+    return best
+
+
+def _count_up(fsm, st):
+    """Spawns of a loop that counts up: the spawning state finishes into a state that adds 1 to an int variable and
+    leaves once it reaches a constant (FK Floor Control: Spawn Rubble, Loop Check IntAdd Counter 1, IntCompare
+    Counter 100 equal/greater END). The constant less the lowest start value; 0 when no such loop."""
+    nxt = {t.get('to') for t in st.get('transitions') or () if t.get('event') == 'FINISHED'}
+    best = 0
+    for other in fsm.get('states') or ():
+        if other.get('name') not in nxt:
+            continue
+        acts = [a for a in other.get('actions') or () if isinstance(a, dict) and a.get('enabled', True)]
+        added = {(a.get('params') or {}).get('intVariable', {}).get('var') for a in acts
+                 if a['type'] == 'IntAdd' and (a.get('params') or {}).get('add') == 1}
+        for a in acts:
+            p = a.get('params') or {}
+            var, top = (p.get('integer1') or {}).get('var'), p.get('integer2')
+            if a['type'] != 'IntCompare' or var not in added or not isinstance(top, (int, float)):
+                continue
+            if not (p.get('equal') or {}).get('event') or not (p.get('greaterThan') or {}).get('event'):
+                continue
+            exits = {(p.get('equal') or {}).get('event'), (p.get('greaterThan') or {}).get('event')}
+            if not any(t.get('event') in exits and t.get('to') not in (st.get('name'),) for t in other.get('transitions') or ()):
+                continue
+            starts = [v for v in (_int_value(fsm, var), *_int_writes(fsm, var)) if v is not None]
+            best = max(best, int(top) - min(starts or [0]))
+    return best
+
+
+def _int_value(fsm, name):
+    var = (fsm.get('variables') or {}).get(name) or {}
+    return int(var['value']) if var.get('type') == 'int' and isinstance(var.get('value'), (int, float)) else None
+
+
+def _int_writes(fsm, name):
+    """Constants SetIntValue writes into an int variable."""
+    return [int(p['intValue']) for _s, a in _actions(fsm) for p in [a.get('params') or {}]
+            if a['type'] == 'SetIntValue' and (p.get('intVariable') or {}).get('var') == name
+            and isinstance(p.get('intValue'), (int, float))]
+
+
+def series_bound(fsms, asset, pid):
+    """Copies one spawn loop can make: a state spawning (asset, pid) that counts an int variable down by one per
+    spawn (FK Barrel Summon: Spawn, IntOperator Spawns - 1, Check Spawns) makes as many as the largest value any FSM
+    puts in that variable (FalseyControl R Attack Antic: SetFsmInt summon Spawns 8); one that counts up to a constant
+    makes that many (_count_up: FK Floor Control rubble, 100 small and 50 large). 0 when no such loop."""
+    best = 0
+    for fsm in fsms:
+        for st, a in _actions(fsm):
+            g = (a.get('params') or {}).get('gameObject') or {}
+            if a['type'] not in SPAWN_ACTIONS or g.get('go') != pid or g.get('asset') != asset:
+                continue
+            best = max(best, _count_up(fsm, st))
+            for b in st.get('actions') or ():
+                p = b.get('params') or {}
+                if not (isinstance(b, dict) and b.get('enabled', True) and b['type'] == 'IntOperator'):
+                    continue
+                if p.get('operation') != 1 or p.get('integer2') != 1:
+                    continue
+                var = (p.get('integer1') or {}).get('var')
+                if not var or (p.get('storeResult') or {}).get('var') != var:
+                    continue
+                n = _int_max(fsm, {'var': var}) or 0
+                for other in fsms:
+                    for _s, c in _actions(other):
+                        q = c.get('params') or {}
+                        if c['type'] == 'SetFsmInt' and q.get('fsmName') == fsm.get('fsm') and q.get('variableName') == var:
+                            n = max(n, _int_max(other, q.get('setValue')) or 0)
+                best = max(best, n)
+    return best
+
+
+def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     """(fsms [(owner, name, fsm, source)], object rows, spawn rows [(asset, path id, instance root)]).
-    twins: spawn rows of prefabs the scene already holds (tools/psp/room_spawns.py), which are not pooled."""
+    twins: spawn rows of prefabs the scene already holds (tools/psp/room_spawns.py), which are not pooled.
+    room: the room's FSMs (export_room_fsms.room_fsms rows); a prefab a spawn loop makes in series gets as many copies
+    as the loop can make (series_bound)."""
     folder = Path(visuals) / 'prefabs'
     path = folder / 'manifest.json'
     if not path.is_file():
@@ -68,10 +378,53 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE):
         asset, pid = ref.rsplit(':', 1)
         pid = int(pid)
         tree = entry['tree']
-        # Only physical objects (a Rigidbody2D on the root: projectiles, thrown items). Messages, prompts and hit
-        # effects keep their native presentation code.
+        # Physical objects (a Rigidbody2D on the root: projectiles, thrown items), and objects that hurt the hero drawn
+        # from a converted tk2d library (False Knight Shockwave Spurt: DamageHero, no Rigidbody2D). Messages, prompts and
+        # hit effects keep their native presentation code.
         root = tree[0]['components']
-        if (asset, pid) in twinned or not root.get('PlayMakerFSM') or not root.get('Rigidbody2D'):
+        look = visual(folder, asset, root)
+        fade = _component(folder, root, 'SimpleSpriteFade')
+        if (look and fade and fade.get('fadeInOnStart') and fade.get('recycleOnFadeIn')
+                and fade['fadeInColor']['a'] == 0 and fade['fadeDuration'] > 0):
+            look = dict(look, flags=look['flags'] | 128, wave_accel=-1.0 / float(fade['fadeDuration']))
+        # 32768: the renderer sits on a sorting layer at or above the camera vignette's (13: False Knight Stun Effect).
+        # Unity draws a higher sorting layer over everything below it, whatever the z: the PSP draws such copies
+        # after the room foreground instead of among the enemies (psp/src/game_loop.cpp).
+        if look:
+            r = _component(folder, root, 'SpriteRenderer') or _component(folder, root, 'MeshRenderer') or {}
+            if int(r.get('m_SortingLayer') or 0) >= OVER_LAYER:
+                look = dict(look, flags=look['flags'] | 32768)
+            # The root's Transform.localScale (Stun Effect: 3.2): a pooled copy is the prefab's instance and keeps that
+            # scale until an FSM sets another (room_spawns HRPS; the copy's initial scale).
+            rx, ry = root_scale(folder, root)
+            if (rx, ry) != (1.0, 1.0):
+                look = dict(look, root_scale=(rx, ry))
+        # Without an FSM: presentation prefabs that end themselves (RecycleAfter2dtkAnimation: Slam Effect R;
+        # WaveEffectControl: Death Wave Infected R; ParticleSystemAutoRecycle: Dust Hit Plume R).
+        effect = not root.get('PlayMakerFSM') and look and look['flags'] & (2 | 128 | 256)
+        # DebrisParticle rocks (FK Floor rubble) when a room FSM spawns them one by one (CreateObject,
+        # SpawnObjectFromGlobalPool). FlingObjectsFromGlobalPool chips stay with the game's chip effect (Geo Rock).
+        if not root.get('PlayMakerFSM') and look and look['flags'] & 2048:
+            effect = spawns_prefab(room, asset, pid)
+        if look and look.get('bullet') and (asset, pid) == ('sharedassets32.assets', 223):
+            effect = spawns_prefab(room, asset, pid)
+        fling_copies = 0
+        if look and (look.get('orb') or (asset, pid) == ('resources.assets', 7254)):
+            for _owner, _name, fsm, _source in room:
+                for _state, action in _actions(fsm):
+                    if action['type'] not in ('FlingObjectsFromGlobalPool', 'SpawnRandomObjects'):
+                        continue
+                    params = action.get('params') or {}
+                    target = params.get('gameObject') or {}
+                    if isinstance(target, dict) and (target.get('asset'), target.get('go')) == (asset, pid):
+                        fling_copies += _int_max(fsm, params.get('spawnMax')) or 0
+            effect = effect or fling_copies > 0
+        # An FSM prefab drawn from a bank that a room FSM spawns runs its own FSM on the copy (False Knight Stun Effect:
+        # random rotation, AverageShake, GameManager.FreezeMoment, RecycleSelf). Without a copy the spawn did nothing.
+        emitter_fsm = (asset, pid) == ('sharedassets409.assets', 66)
+        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm)) and spawns_prefab(room, asset, pid)
+        if (asset, pid) in twinned or not (effect or (root.get('PlayMakerFSM') and (
+                root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned))):
             continue
         if asset not in decoded:
             # FileID 0 inside an asset file is that file: name its bare clip / snapshot refs (Room_Ouiji's pooled shade
@@ -80,9 +433,14 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE):
                               for g, n, f, s in erf.room_fsms(folder, asset, templates)[0]]
         gos = [_id(n['go']) for n in tree]
         own = [x for x in decoded[asset] if x[0] in gos]
-        if not own:
+        if not own and not effect:
             continue
-        for _ in range(count):
+        # A copy that recycles when its Once clip ends (RecycleAfter2dtkAnimation) lives that long; a spawner may make one
+        # every 60-Hz update (SpawnObjectFromGlobalPoolOverTimeV2), so the pool holds that many.
+        copies = max(count, fling_copies, series_bound([f for _g, _n, f, _s in room], asset, pid))
+        if look and look['flags'] & 2 and look['flags'] & 16 and look['seconds'] > 0:
+            copies = max(copies, math.ceil(look['seconds'] * 60 - 1e-6) + 1)
+        for _ in range(copies):
             ids = {g: nxt + i for i, g in enumerate(gos)}
             nxt += len(gos)
             stack = []
@@ -96,7 +454,14 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE):
                 if col:
                     flags |= 16 | (32 if col[1] else 0)
                 rows.append(dict(owner=ids[g], parent=parent, renderer=0, collider=0, x=0.0, y=0.0,
-                                 bounds=col[0] if col else [0.0] * 4, flags=flags, name=n['name'][:31]))
+                                 bounds=col[0] if col else [0.0] * 4, flags=flags, name=n['name'][:31],
+                                 source=(asset, g)))  # its GameObject in the prefab's asset file (particle emitters)
+                if look and not n['depth']:
+                    rows[-1]['visual'] = look
+                    # The root's renderer as serialized (tk2d meshes are enabled; a SpriteRenderer may start off):
+                    # the game draws the copy only while it is on (SetSpriteRenderer / SetMeshRenderer).
+                    if look['enabled']:
+                        rows[-1]['flags'] |= 4
             for g, name, fsm, src in own:
                 fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids), src))
             spawns.append((asset, pid, ids[gos[0]]))

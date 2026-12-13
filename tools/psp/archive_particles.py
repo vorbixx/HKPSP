@@ -2,6 +2,7 @@
 import math
 import struct
 import sys
+from ambient_prewarm import ticks
 
 SCENE = 'Fungus3_archive_02'
 BANK = 'archive-particles.bin'
@@ -86,6 +87,7 @@ def compile_archive(source, first_sprite):
         max_color = vec(start['maxColor'], 'rgba')
         min_color = vec(start['minColor'], 'rgba') if start['minMaxState'] == 2 else max_color
         flags = 8 | 128 | 256 | int(color['enabled']) | (int(size['enabled']) << 1)
+        flags |= ticks(system['looping'], system['prewarm'], system['lengthInSec']) << 16
         flags |= (4 if start['minMaxState'] == 2 else 0) | (64 if velocity['inWorldSpace'] else 0)
         count = init['maxNumParticles']
         position = [a+b for a, b in zip(tank_position, vec(transform['m_LocalPosition']))]

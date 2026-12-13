@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT/'tools/psp'))
 import animation_audit as audit
 from animation_library import event_bytes, complete_aliases
 import transcode_room as room
-from fsm_body_kinds import KINDS as FSM_BODY_KINDS
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS, EFFECT_BANKS
 
 CONVERTERS = {
     'greenpath-enemies': 'convert_greenpath_enemies.py',
@@ -279,6 +279,29 @@ def convert_bank(args, actors, scene_clips=None):
     emit_bank(args, source, family, filename, clips, sprites, scale, source_rows, scene_folder)
 
 
+def prefab_scales(family, clips, visuals):
+    scales = {}
+    for look in visuals:
+        if look['bank'] != family:
+            continue
+        rx, ry = look['root_scale']
+        for name in (look['clip'], *look.get('body', {}).get('sprites', ())):
+            if name not in clips:
+                continue
+            for key in clips[name][2]:
+                sx, sy = scales.get(key, (1., 1.))
+                scales[key] = max(sx, abs(rx * look['sx'])), max(sy, abs(ry * look['sy']))
+    return scales
+
+
+def prefab_manifests():
+    from eastern_rooms import SOURCE, scene_source
+    for scene in sorted((ROOT / SOURCE).iterdir()):
+        path = ROOT / scene_source(scene.name) / 'visuals/prefabs/manifest.json'
+        if path.is_file():
+            yield path
+
+
 def emit_bank(args, source, family, filename, clips, sprites, scale, source_rows, scene_folder=None):
     Image = room.import_pil()
     ppu = room.room_focal_length(480,272)/38.1*scale
@@ -288,7 +311,15 @@ def emit_bank(args, source, family, filename, clips, sprites, scale, source_rows
         extra = next((s for prefix, s in EFFECT_SCALES.items() if name.startswith(prefix.split('/', 1)[1] + '/')), 0)
         for key in ids:
             effect[key] = max(effect.get(key, 0), extra)
-    sprite_ppu = [ppu*max(1., effect.get(key, 0)/scale) for key in sprites]
+    scales = {}
+    if any(kind['stem'] == family for kind in FSM_BODY_KINDS + EFFECT_BANKS):
+        from room_prefab_pool import scaled_visuals
+        scales = prefab_scales(family, clips, scaled_visuals(prefab_manifests()))
+    sprite_ppu = []
+    for key in sprites:
+        base = max(scale, effect.get(key, 0))
+        sx, sy = scales.get(key, (base, base))
+        sprite_ppu.append((ppu * (max(base, sx) / scale), ppu * (max(base, sy) / scale)))
     host = (ROOT/'build/psp/scene-render-host'/family/Path(filename).stem if scene_folder
             else args.out/'host'/family/Path(filename).stem)
     host.mkdir(parents=True,exist_ok=True)
@@ -319,7 +350,8 @@ def emit_bank(args, source, family, filename, clips, sprites, scale, source_rows
            clip_bytes+struct.pack(f'<{len(frames)}I',*frames)+events)
     (host/filename).write_bytes(raw)
     room.AnimationTable(raw)  # Reject runtime-incompatible host counts/geometry.
-    factors = [(min(1.,(s[7]-s[5])*p/s[3]), min(1.,(s[8]-s[6])*p/s[4])) for s, p in zip(source_records, sprite_ppu)]
+    factors = [(min(1.,(s[7]-s[5])*px/s[3]), min(1.,(s[8]-s[6])*py/s[4]))
+               for s, (px, py) in zip(source_records, sprite_ppu)]
     out = args.out/family/(scene_folder or Path(filename).stem)
     if scene_folder:
         # Stale pages from an earlier, larger table would be counted as pages on disk.
@@ -342,7 +374,46 @@ def emit_bank(args, source, family, filename, clips, sprites, scale, source_rows
     print(json.dumps({k:manifest[k] for k in ('bank','clips','psp_pages','resident_bytes')}),flush=True)
 
 
-def emit_original_clips(args, source, family, filename, original_clips, extra_sprites=()):
+def sprite_track(clip):
+    """Expand a non-looping root SpriteRenderer PPtr track on the authored sample grid."""
+    from export_room_components import _streamed
+    bindings = clip['m_ClipBindingConstant']
+    indices = [index for index, binding in enumerate(bindings['genericBindings']) if
+               binding['path'] == 0 and binding['typeID'] == 212 and binding['isPPtrCurve']]
+    muscle = clip['m_MuscleClip']
+    data = muscle['m_Clip']['data']
+    fps = clip['m_SampleRate']
+    if (len(indices) != 1 or muscle['m_LoopTime'] or muscle['m_StartTime'] != 0 or fps <= 0 or
+            data['m_DenseClip']['m_CurveCount'] or data['m_ConstantClip']['data']):
+        raise ValueError(f"Unsupported sprite track in {clip['m_Name']}")
+    duration = muscle['m_StopTime'] * fps
+    count = round(duration)
+    if count <= 0 or abs(duration - count) > 1e-4:
+        raise ValueError(f"Off-grid sprite track end in {clip['m_Name']}")
+    keys = {}
+    for time, entries in _streamed(data['m_StreamedClip']['data']):
+        if time >= muscle['m_StopTime'] - 1e-5:
+            continue
+        for index, _, _, _, value in entries:
+            if index != indices[0]:
+                continue
+            sample = max(time, 0) * fps
+            tick, mapping = round(sample), round(value)
+            if (abs(tick - sample) > 1e-4 or value != mapping or
+                    not 0 <= mapping < len(bindings['pptrCurveMapping'])):
+                raise ValueError(f"Invalid sprite key in {clip['m_Name']}")
+            keys[tick] = bindings['pptrCurveMapping'][mapping]
+    if 0 not in keys:
+        raise ValueError(f"No sprite at the start of {clip['m_Name']}")
+    current = keys[0]
+    frames = []
+    for tick in range(count):
+        current = keys.get(tick, current)
+        frames.append(current)
+    return fps, frames
+
+
+def emit_original_clips(args, source, family, filename, original_clips, extra_sprites=(), sprite_clips=()):
     clips, sprites = {}, {}
     for library, clip in original_clips:
         if not clip['name'] or not clip['frames']:
@@ -355,11 +426,17 @@ def emit_original_clips(args, source, family, filename, original_clips, extra_sp
                 sprites[key] = source.sprite(library, frame)
             keys.append(key)
         clips[clip['name']] = (clip['name'], clip, keys)
-    if not clips:
-        raise ValueError(f'Empty {family} animation library')
     for name, image, geometry in extra_sprites:
+        if name in clips:
+            raise ValueError(f'{family}: sprite {name} has the name of a library clip')
         sprites[name] = (image, geometry)
         clips[name] = (name, dict(fps=1., wrapMode=1, frames=[{}]), [name])
+    for name, fps, frames in sprite_clips:
+        if name not in clips or frames[0] != name:
+            raise ValueError(f'{family}: sprite clip {name} has no matching default sprite')
+        clips[name] = (name, dict(fps=fps, wrapMode=2, frames=[{} for _ in frames]), frames)
+    if not clips:
+        raise ValueError(f'Empty {family} animation library')
     emit_bank(args, source, family, filename, clips, sprites, 1., [])
 
 
@@ -453,13 +530,60 @@ def convert_fung_crawler(args):
 
 
 def convert_fsm_body(args, kind):
-    # An enemy with no native code (tools/psp/fsm_body_kinds.py): its original tk2d library with its frame triggers.
+    # An enemy with no native code, or a pooled prefab's effect bank (tools/psp/fsm_body_kinds.py): its original tk2d
+    # library with its frame triggers, plus Unity Sprites of SpriteRenderer prefabs as single-frame clips (sprite name).
     source = Original(args.source_root)
-    library = source.load(kind['asset'])
-    clips = library.objects[kind['object']].read_typetree()['clips']
-    if not set(kind['clips']) <= {clip['name'] for clip in clips}:
-        raise ValueError(f"Unexpected {kind['stem']} animation library")
-    emit_original_clips(args, source, kind['stem'], kind['stem'] + '-anim.bin', [(library, clip) for clip in clips])
+    original = []
+    if kind['asset']:
+        library = source.load(kind['asset'])
+        clips = library.objects[kind['object']].read_typetree()['clips']
+        if not set(kind['clips']) <= {clip['name'] for clip in clips}:
+            raise ValueError(f"Unexpected {kind['stem']} animation library")
+        original = [(library, clip) for clip in clips if clip['name'] or not kind.get('skip_unnamed')]
+    for asset, path_id, names in kind.get('libraries', ()):
+        library = source.load(asset)
+        more = [c for c in library.objects[path_id].read_typetree()['clips'] if c['name'] in names]
+        if {c['name'] for c in more} != set(names):
+            raise ValueError(f"{kind['stem']}: {asset} {path_id} lacks clips {set(names) - {c['name'] for c in more}}")
+        if {c['name'] for c in more} & {c['name'] for _l, c in original}:
+            raise ValueError(f"{kind['stem']}: clip names repeat across libraries")
+        original += [(library, c) for c in more]
+    extra = []
+    sprite_clips = []
+    if kind.get('sprites'):
+        from convert_crossroads_bosses import unity_sprite_geometry
+        for asset, path_id in kind['sprites']:
+            sprite = source.load(asset).objects[path_id].read()
+            bitmap = sprite.image.convert('RGBA')
+            extra.append((sprite.m_Name, bitmap, unity_sprite_geometry(sprite, bitmap.size)))
+    for asset, sprite_id, controller_id in kind.get('sprite_controllers', ()):
+        file = source.load(asset)
+        controller = file.objects[controller_id].read_typetree()
+        if len(controller['m_AnimationClips']) != 1:
+            raise ValueError(f'{asset}:{controller_id}: expected a single default clip')
+        clip = source.resolve(file, controller['m_AnimationClips'][0])
+        fps, refs = sprite_track(clip.read_typetree())
+        names = {name for name, _, _ in extra}
+        frames = []
+        for ref in refs:
+            sprite = source.resolve(clip.assets_file, ref).read()
+            frames.append(sprite.m_Name)
+            if sprite.m_Name not in names:
+                bitmap = sprite.image.convert('RGBA')
+                extra.append((sprite.m_Name, bitmap, unity_sprite_geometry(sprite, bitmap.size)))
+                names.add(sprite.m_Name)
+        sprite_clips.append((file.objects[sprite_id].read().m_Name, fps, frames))
+    for asset, path_id, names in kind.get('collection_sprites', ()):
+        # tk2d collection sprites by name (DebrisParticle.randomSpriteIds), each a single-frame clip.
+        file = source.load(asset)
+        defs = [d['name'] for d in file.objects[path_id].read_typetree()['spriteDefinitions']]
+        for name in names:
+            if defs.count(name) != 1:
+                raise ValueError(f"{kind['stem']}: {asset} {path_id} has {defs.count(name)} sprites named {name}")
+            image, geometry = source.sprite(file, {'spriteCollection': {'m_FileID': 0, 'm_PathID': path_id},
+                                                   'spriteId': defs.index(name)})
+            extra.append((name, image, geometry))
+    emit_original_clips(args, source, kind['stem'], kind['stem'] + '-anim.bin', original, extra, sprite_clips)
 
 
 def main():
@@ -492,7 +616,7 @@ def main():
     if args.bank == 'fung-crawler-anim.bin':
         convert_fung_crawler(args)
         return
-    for kind in FSM_BODY_KINDS:
+    for kind in FSM_BODY_KINDS + EFFECT_BANKS:
         if args.bank == kind['stem'] + '-anim.bin':
             convert_fsm_body(args, kind)
             return
@@ -519,7 +643,7 @@ def main():
               'jellyfish-anim.bin', 'fungoon-baby-anim.bin', 'fung-crawler-anim.bin',
               # Shared FSM body kinds (tools/psp/fsm_body_kinds.py): route staging needs every bank; a clean
               # build had none of them (2026-12-08, acid-flyer-anim.bin missing at packaging).
-              *(kind['stem'] + '-anim.bin' for kind in FSM_BODY_KINDS)]
+              *(kind['stem'] + '-anim.bin' for kind in FSM_BODY_KINDS + EFFECT_BANKS)]
     if args.from_bank: selected=selected[selected.index(args.from_bank):]
     for bank in selected:
         base=[sys.executable,'-I',__file__,'--source-root',str(args.source_root),

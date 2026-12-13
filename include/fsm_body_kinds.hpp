@@ -71,8 +71,14 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"big-bee",{"Big Bee",nullptr},{"Big Bee",nullptr},{}},  // Hive_03
     {"lesser-mawlek",{"Lesser Mawlek",nullptr},{"Lesser Mawlek",nullptr},{1.f}},  // Abyss_17
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
+    // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
+    {"false-knight",{"False Knight New",nullptr},{"FalseyControl","Check Health"},{}},
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
+// Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same
+// order): <stem>-anim.bin. SceneEnemies slots 15 + fsmBodyKindCount on.
+inline constexpr const char* fsmEffectBanks[]={"enemy-hit-effects","false-knight-effects","hollow-knight-plume"};
+inline constexpr unsigned fsmEffectBankCount=sizeof(fsmEffectBanks)/sizeof(fsmEffectBanks[0]);
 // Walker component (decompiled Walker.cs) of the FsmBody kinds that have one, read from the original prefab in the
 // room named in fsmBodyKinds (every placement of a kind in that room had the same values).
 // sight: its lineOfSightDetector and alertRange are both set (UpdateWalking turns to face a hero it can see).
@@ -101,4 +107,15 @@ inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
 inline const WalkerConfig* fsmBodyWalker(const char* stem){
     for(const auto& k:fsmBodyWalkers)if(!std::strcmp(k.stem,stem))return &k.walker;
     return nullptr;}
+// Child parts drawn from the body's library (FsmBody::Part): their local scale and z, which the room table does not
+// carry. False Knight New prefab (Crossroads_10 level48 transforms 48 / 45): Head scale 1 z -0.001, Death Head scale
+// 0.75 z -0.0005 (both in front of the body). Other children: scale 1, z 0.
+struct FsmBodyPartShape{const char* root;const char* child;float scale,z;};
+inline constexpr FsmBodyPartShape fsmBodyPartShapes[]={
+    {"False Knight New","Head",1.f,-.001f},
+    {"False Knight New","Death Head",.75f,-.0005f},
+};
+inline FsmBodyPartShape fsmBodyPartShape(const char* root,const char* child){
+    for(const auto& k:fsmBodyPartShapes)if(!std::strcmp(k.root,root)&&!std::strcmp(k.child,child))return k;
+    return {root,child,1.f,0.f};}
 }

@@ -29,6 +29,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER I
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 import json
+import os
 import struct
 import sys
 import warnings
@@ -100,7 +101,7 @@ LISTS = {'FsmString': 'fsmStringParams', 'FsmGameObject': 'fsmGameObjectParams',
          'FsmEnum': 'fsmEnumParams', 'FsmArray': 'fsmArrayParams', 'FsmVar': 'fsmVarParams'}
 
 
-def decode_actions(ad):
+def decode_actions(ad, *, on_skip=None):
     names = ad.get('actionNames') or []
     if not names:
         return []
@@ -227,6 +228,14 @@ def decode_actions(ad):
         return {'unsupported': t}
 
     out = []
+    def decode_parameter(index, action, parameter):
+        try:
+            return one(index)
+        except Exception as error:
+            if on_skip is not None:
+                on_skip(action, parameter, error)
+            return {'error': str(error)}
+
     for ai, nm in enumerate(names):
         e = starts[ai + 1] if ai + 1 < len(names) else len(types)
         params, k = {}, starts[ai]
@@ -234,14 +243,18 @@ def decode_actions(ad):
             t = PT[types[k]] if 0 <= types[k] < len(PT) else str(types[k])
             pname = pnames[k] if k < len(pnames) else str(k)
             if t == 'Array':
-                n = arr_sizes[pos[k]] if pos[k] < len(arr_sizes) else 0
-                params[pname] = [one(k + 1 + j) for j in range(n)]
+                if not (k < len(pos) and 0 <= pos[k] < len(arr_sizes)
+                        and 0 <= arr_sizes[pos[k]] <= e - k - 1):
+                    error = ValueError('array parameter extends outside its action or has no size')
+                    if on_skip is not None:
+                        on_skip(nm, pname, error)
+                    params[pname] = {'error': str(error)}
+                    break
+                n = arr_sizes[pos[k]]
+                params[pname] = [decode_parameter(k + 1 + j, nm, f'{pname}[{j}]') for j in range(n)]
                 k += 1 + n
                 continue
-            try:
-                params[pname] = one(k)
-            except Exception as ex:  # one bad parameter must not drop the whole action
-                params[pname] = {'error': str(ex)}
+            params[pname] = decode_parameter(k, nm, pname)
             k += 1
         out.append({'type': nm.split('.')[-1], 'enabled': bool(en[ai]) if ai < len(en) else True, 'params': params})
     return out
@@ -253,7 +266,16 @@ VARIABLE_KINDS = (('floatVariables', 'float'), ('intVariables', 'int'), ('boolVa
                   ('enumVariables', 'enum'), ('arrayVariables', 'array'))
 
 
-def decode_fsm(f, owner):
+def decode_fsm(f, owner, *, scene=None):
+    skips = []
+
+    def report_skip(action, parameter, error):
+        reason = type(error).__name__
+        skips.append({'action': action, 'parameter': parameter, 'reason': reason})
+        if scene is not None:
+            print(f'{scene}: skipped {owner!r} {action}.{parameter} ({reason})', file=sys.stderr)
+            if os.environ.get('HKPSP_STRICT') == '1':
+                raise ValueError(f'{scene}: invalid FSM parameter {action}.{parameter}') from error
     vars_ = {}
     V = f.get('variables') or {}
     for key, kind in VARIABLE_KINDS:
@@ -273,13 +295,13 @@ def decode_fsm(f, owner):
     states = [{'name': st['name'],
                'transitions': [{'event': (t.get('fsmEvent') or {}).get('name'), 'to': t.get('toState')}
                                for t in st.get('transitions') or []],
-               'actions': decode_actions(st['actionData'])} for st in f.get('states') or []]
+               'actions': decode_actions(st['actionData'], on_skip=report_skip)} for st in f.get('states') or []]
     return {'fsm': f.get('name'), 'owner': owner, 'start': f.get('startState'),
             'restart': int(f.get('RestartOnEnable', 1) or 0),
             'events': [e.get('name') for e in f.get('events') or []],
             'global': [{'event': (t.get('fsmEvent') or {}).get('name'), 'to': t.get('toState')}
                        for t in f.get('globalTransitions') or []],
-            'variables': vars_, 'states': states}
+            'variables': vars_, 'states': states, **({'parameter_skips': skips} if skips else {})}
 
 
 def gate_fsms(scene_dir, tag='Battle Gate', owners=None):
@@ -302,7 +324,7 @@ def gate_fsms(scene_dir, tag='Battle Gate', owners=None):
         if objref(s.get('fsmTemplate')):
             warnings.warn(f'{p.name}: templated FSM on {gj.get("m_Name")} skipped (template not exported)')
             continue
-        found.append((go, gj.get('m_Name'), decode_fsm(f, gj.get('m_Name'))))
+        found.append((go, gj.get('m_Name'), decode_fsm(f, gj.get('m_Name'), scene=scene_dir.parent.name)))
     found.sort(key=lambda x: x[0])
     return found
 

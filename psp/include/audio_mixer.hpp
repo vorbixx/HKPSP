@@ -40,6 +40,7 @@ struct AudioClip {
 struct AudioVoice {
     unsigned clip=~0u,generation=0,step=65536;bool loop=false;
     int left=0,right=0;
+    std::uint64_t initialPosition=0;
 };
 using AudioState=std::array<AudioVoice,audioVoiceCount>;
 class AudioStream {

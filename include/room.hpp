@@ -28,10 +28,12 @@ struct RoomGate
     // Serialized TransitionPoint / Door Control properties (optional HKD1 bank).
     enum : unsigned { Door=1, Interact=2, FaceRight=4, FaceLeft=8, NoWalk=16, DownInteract=32, JustFade=64, CustomFade=128 };
     unsigned flags=0;
+    bool authoredPosition=false;
     Vec2 position{},promptPosition{};
     char prompt[32]{};
     RoomDoorStartup startup;
 };
+Vec2 roomEntryPosition(const RoomGate& gate,bool authoredPosition);
 // A door entered by Up/Interact (Door Control), not by walking into its trigger.
 bool interactiveDoorGate(const RoomGate& gate);
 struct RoomCameraLock
@@ -144,7 +146,7 @@ class RoomFlow
 {
     friend struct SimulationStateHash;
 public:
-    void begin(const RoomConfig& config,Simulation& simulation,const World& world,bool retry=false,bool visitedCrossroads=false);
+    void begin(const RoomConfig& config,Simulation& simulation,const World& world,bool retry=false,bool visitedCrossroads=false,bool preserveClock=false);
     // GameManager's completion event is separate from room phase / hero control.
     void finishedEnteringScene();
     void setVisitedCrossroads(bool visited) {visitedCrossroads_=visited;}
@@ -158,6 +160,9 @@ public:
     // Standalone controls may omit it and use seconds * hero.scale.
     // Arena locks suppress gate admission while retaining death and camera updates.
     void update(float seconds,Simulation& simulation,const World& world,TerrainBank* terrain=nullptr,float scaledSeconds=-1,bool allowTransitions=true,const AnimationBank* heroBank=nullptr);
+    // HeroController.TakeDamage: DamageHero hazardType 1 is ordinary damage;
+    // spikes, acid and pits (2, 3 and 5) use the room hazard respawn contract.
+    bool damageHero(Hero& hero,Simulation& simulation,int amount,unsigned hazardType,int sourceSide=0,bool acidArmour=false);
     bool retryRequested=false;
     RoomPhase phase=RoomPhase::Entering;
     const RoomGate* transition=nullptr;

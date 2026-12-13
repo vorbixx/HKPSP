@@ -420,7 +420,7 @@ bool TerrainBank::setEnabled(unsigned id,bool enabled)
     return false;
 }
 World TerrainBank::world() const
-{ World w; w.shapes=shapes.data(); w.shapeCount=shapes.size(); w.vertices=vertices.data(); w.contact.enabled=sourceContacts; return w; }
+{ World w; w.shapes=shapes.data(); w.shapeCount=shapes.size(); w.vertices=vertices.data(); w.contact.enabled=sourceContacts; w.vertexRevision=vertexRevision; return w; }
 void TerrainBank::fixedLeverMotion(float seconds,const Hero& hero,const NailBank* nails)
 {
     if(!std::isfinite(seconds)||seconds<=0)return;
@@ -674,6 +674,7 @@ void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time)
             draw.values[5]=authored.y+y-lift.initial;
             if(authored.chain){
                 if(lift.falling){draw.values[5]=authored.y;draw.values[10]=lift.cut?0:authored.alpha;continue;}
+                if(std::find(lift.fsmChains.begin(),lift.fsmChains.end(),draw.owner)!=lift.fsmChains.end())continue;
                 const auto rank=std::find(lift.chains.begin(),lift.chains.end(),draw.owner)-lift.chains.begin();
                 const auto hidden=static_cast<unsigned>(std::floor((y-lift.lower)/(lift.upper-lift.lower)*lift.chains.size()));
                 draw.values[10]=static_cast<unsigned>(rank)>=hidden?authored.alpha:0;

@@ -44,7 +44,7 @@ public:
     HeroAnimator animator;
     GameClock clock;
     FrameClock frameTime;
-    float scaledSeconds=0;
+    double scaledSeconds=0;
     std::uint64_t controlTicks = 0, physicsTicks = 0, overloads = 0;
     // Scene actors have a shorter lifetime than the engine's fixed schedule
     // and GameManager freeze coroutines. Every reload uses this boundary.
@@ -86,7 +86,7 @@ public:
     void updateFrame(double seconds, InputLatch& input, const World& world, const AnimationBank& bank, CombatScene* combat = nullptr, Crawler* crawler = nullptr, std::size_t crawlerCount = 1, RoomActors roomActors = {})
     {
             SimulationScope scheduleTiming(PerformanceSection::SimSchedule);
-            if(!std::isfinite(seconds)||seconds<0||seconds>tuning::controlStep*5){++overloads;return;}
+            if(!std::isfinite(seconds)||seconds<0){++overloads;return;}
             if (!crawler) crawlerCount=0;
             if (crawlerCount>CombatScene::capacity) { ++overloads; return; }
             if((roomActors.buzzerCount&&!roomActors.buzzers)||(roomActors.stalactiteCount&&!roomActors.stalactites)||
@@ -94,8 +94,8 @@ public:
             {++overloads;return;}
             clock.beginFrame();
             syncDamageFreeze();
-            const float scaled = frameTime.advance(static_cast<float>(seconds),clock.scale);
-            scaledSeconds=scaled;
+            scaledSeconds=frameTime.advance(seconds,clock.scale);
+            const float scaled=static_cast<float>(scaledSeconds);
             while (frameTime.nextFixed(tuning::physicsStep))
             {
                 if(roomActors.beforePhysics){SimulationScope timing(PerformanceSection::SimPhysicsCallbacks);roomActors.beforePhysics(roomActors.contactContext);}

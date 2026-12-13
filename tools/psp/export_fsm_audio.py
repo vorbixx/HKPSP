@@ -27,13 +27,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transcode_audio as ta  # noqa: E402
+import export_room_sources as sources  # noqa: E402
 
 RECORD = struct.Struct('<40sII')
 BANK = 256
 AUDIO_ACTIONS = ('Audio', 'ForceHeroFootstepSound')
 
 
-def parse_table(data):
+def parse_table(data, *, enabled_only=False):
     """(action type, params) of every action in an HRF1/HFT1 table (tools/psp/compile_fsm_table.py)."""
     if data[:4] == b'HRF1':
         n = struct.unpack_from('<I', data, 4)[0]
@@ -78,7 +79,8 @@ def parse_table(data):
                 out[key], p = value(p + 2)
             return out, p
         raise ValueError(f'value tag {tag}')
-    return [(strings[t], value(off)[0]) for t, _, off in actions]
+    return [(strings[kind], value(offset)[0]) for kind, enabled, offset in actions
+            if enabled or not enabled_only]
 
 
 def clip_refs(params):
@@ -124,18 +126,52 @@ def source_refs(path):
         return set()
     at, end, refs = 8 + 76 * struct.unpack_from('<I', blob, 4)[0], len(blob), set()
     i = blob.find(b'HRS1', at)
-    if i < 0:
-        return refs
-    for j in range(struct.unpack_from('<I', blob, i + 4)[0]):
-        _, asset, pid, _, _, _ = struct.unpack_from('<I32sIBBxxf', blob, i + 8 + 48 * j)
-        refs.add((asset.rstrip(b'\0').decode('ascii'), pid))
+    if i >= 0:
+        for j in range(struct.unpack_from('<I', blob, i + 4)[0]):
+            _, asset, pid, _, _, _ = struct.unpack_from('<I32sIBBxxf', blob, i + 8 + 48 * j)
+            refs.add((asset.rstrip(b'\0').decode('ascii'), pid))
+    i = blob.rfind(b'HRI2', at)
+    if i >= 0 and i + 8 <= end:
+        count = struct.unpack_from('<I', blob, i + 4)[0]
+        if count and i + 8 + count * 292 == end:
+            for j in range(count):
+                for offset in (16, 244):
+                    asset, pid = struct.unpack_from('<32sI', blob, i + 8 + 292 * j + offset)
+                    if pid:
+                        refs.add((asset.rstrip(b'\0').decode('ascii'), pid))
     return refs
 
 
-def write_records(path, refs, index):
+def pooled_impact_refs(path):
+    if not path.is_file():
+        return set()
+    data = path.read_bytes()
+    if data[:4] != b'HRS1':
+        raise ValueError(f'Invalid spawn table: {path}')
+    offset = 8 + 56 * struct.unpack_from('<I', data, 4)[0]
+    sizes = {b'HRPV': 88, b'HRPD': 148, b'HRPS': 12, b'HRPE': 80, b'HRPO': 32}
+    while offset < len(data):
+        tag, count = struct.unpack_from('<4sI', data, offset)
+        start = offset + 8
+        offset = start + sizes[tag] * count
+        if offset > len(data):
+            raise ValueError(f'Truncated spawn table: {path}')
+        if tag == b'HRPE':
+            refs = set()
+            for index in range(count):
+                asset, path_id = struct.unpack_from('<48sI', data, start + 80 * index + 28)
+                if path_id:
+                    refs.add((asset.split(b'\0', 1)[0].decode('ascii'), path_id))
+            return refs
+    return set()
+
+
+def write_records(path, refs, index, placed=()):
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = b''.join(RECORD.pack(a.encode('ascii'), pid, index[(a, pid)]) for a, pid in sorted(refs) if (a, pid) in index)
-    path.write_bytes(b'HRA1' + struct.pack('<I', len(body) // RECORD.size) + body)
+    slots = sorted(refs.intersection(index))
+    body = b''.join(RECORD.pack(a.encode('ascii'), pid, index[(a, pid)]) for a, pid in slots)
+    extra = sources.placed_section(placed, {ref: i for i, ref in enumerate(slots)})
+    path.write_bytes(b'HRA1' + struct.pack('<I', len(slots)) + body + extra)
 
 
 def main(argv=None):
@@ -159,8 +195,22 @@ def main(argv=None):
     rooms = {}
     for table in sorted((args.tables / 'scenes').glob('*/room-fsms.bin')):
         named, bad = table_refs(table)
-        rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin'), bad)
+        rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin') |
+                                    pooled_impact_refs(table.parent / 'room-spawns.bin'), bad)
     every = sorted(common | set().union(*(r for r, _ in rooms.values())))
+    levels = sources.scene_levels(args.game)
+    placed, added = {}, {}
+    for folder in sorted((args.tables / 'scenes').iterdir()):
+        scene = folder.name
+        if not folder.is_dir() or scene not in levels:
+            continue
+        entries = sources.placed_sources(levels[scene])
+        if entries:
+            refs, bad = rooms.setdefault(scene, (set(), 0))
+            placed[scene] = entries
+            added[scene] = {entry[0] for entry in entries} - refs
+            refs.update(added[scene])
+    every.extend(sorted(set().union(*added.values()) - set(every)))
     if args.limit:
         every = every[:args.limit]
 
@@ -204,12 +254,18 @@ def main(argv=None):
             (bank / name).unlink()
 
     resident = {(r['asset'], r['path_id']): r['resident_bytes'] for r in rows if 'clip' in r}
+    short_heads = {(row['asset'], row['path_id']): ta.resident_frames(row['frames'], 0, ta.RATE * 60 // 1000)
+                   * row['channels'] * 2 for row in rows if 'clip' in row}
     write_records(args.out / 'fsm-audio-common.bin', common, index)
     summary = {}
     for scene, (refs, bad) in rooms.items():
-        write_records(args.out / 'scenes' / scene / 'room-audio.bin', refs, index)
+        write_records(args.out / 'scenes' / scene / 'room-audio.bin', refs, index, placed.get(scene, ()))
+        sizes = {ref: short_heads[ref] for ref in refs if ref in short_heads}
         summary[scene] = dict(clips=sum(1 for r in refs if r in index), unresolved=bad,
-                              resident_bytes=sum(resident.get(r, 0) for r in refs))
+                              resident_bytes=sum(resident.get(r, 0) for r in refs),
+                              added_clips=len(added.get(scene, set()).intersection(index)),
+                              psp1000_before=sum(size for ref, size in sizes.items() if ref not in added.get(scene, ())),
+                              psp1000_after=sum(sizes.values()))
     manifest = dict(clips=len(index), errors=[r for r in rows if 'error' in r],
                     common=dict(clips=sum(1 for r in common if r in index), unresolved=common_unresolved,
                                 resident_bytes=sum(resident.get(r, 0) for r in common)),

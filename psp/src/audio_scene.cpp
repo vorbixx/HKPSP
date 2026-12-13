@@ -129,7 +129,7 @@ void AudioScene::capture(const TutorialSession& t,unsigned frame){
 void AudioScene::finish(){
     device_->finish();
     if(states_){
-        if(std::fprintf(states_.get(),"# fsm-audio plays=%u snapshots=%u misses=%u\n",fsmPlays_,fsmSnapshots_,fsmMisses_)<0||
+        if(std::fprintf(states_.get(),"# fsm-audio plays=%u snapshots=%u misses=%u silent=%u\n",fsmPlays_,fsmSnapshots_,fsmMisses_,fsmSilent_)<0||
            std::fprintf(states_.get(),"# audio-state-v1 rows=%u dropped=0\n",stateRows_)<0||
            std::fflush(states_.get())||std::fflush(gameplay_.get()))throw std::runtime_error("Audio evidence incomplete");
         states_.reset();gameplay_.reset();
@@ -270,6 +270,8 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
         cityTollPhase_={};cityLiftPhase_={};cityTransportPhase_={};jijiPhase_={};
         jijiDirtPlayed_=false;
         routeTollPurchase_=0;
+        placedStart_=~0u;
+        for(auto& group:groups_){group.started=false;group.index=AudioVoices::VoiceCount;}
         bossHit_=bossImpact_=bossPhase_=0;
         uumuuSerial_=0;
     }
@@ -392,6 +394,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     t.grass.dispatchAudio(pool,grass_,t.flow.camera);t.contactEffects.dispatchAudio(pool,contacts_,t.flow.camera);
     t.nailInteractions.dispatchAudio(pool,tinks_,t.flow.camera);
     // The shared pool is the original Actors mixer (3804): an FSM snapshot's Master (Off 3876) scales it.
+    if(roomReady_)mixPlaced(frame);
     const float actors=room_.actorsGain();
     for(unsigned i=0;i<generations_.size();++i){const auto& logical=pool.voices()[i];const auto voice=audioVoiceChannel(i);
         if(!logical.active){if(generations_[i])device_->stop(voice);generations_[i]=0;continue;}
@@ -402,6 +405,10 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
         if(generations_[i]!=logical.generation){
             device_->play(voice,logical.sourceId?fsmFirst+logical.sourceId-1:enemyId(logical.clip),
                           logical.loop,logical.gain*actors,logical.pitch,logical.pan);
+            if(logical.sourceId)for(const auto& group:groups_)
+                if(group.index==i&&group.generation==logical.generation){
+                    device_->advanceStart(voice,placedElapsed(placedStart_,frame));break;
+                }
             generations_[i]=logical.generation;
             const auto owner=logical.owner;
             if(states_&&owner>=uumuuOwner&&owner<uumuuOwner+UumuuAudioEvents::capacity&&
@@ -455,17 +462,17 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
     // A music cue skipped for lack of memory (slot prefix or stream rings): the area kept its music.
     if(states_&&room_.cueSkips()!=skipsBefore&&std::fprintf(states_.get(),"# fsm-music-cue-skipped epoch=%u frame=%u reason=memory\n",
         game.audioEpoch,frame)<0)throw std::runtime_error("FSM music cue evidence write");
-    enemies(game,frame);
     cameraX_=game.flow.camera.x;cameraY_=game.flow.camera.y;
     if(roomScene_!=game.sceneName()){roomScene_=game.sceneName();roomReady_=false;loadRoomClips(game.sceneName());}
     // Returns false while a voice still plays an old room clip; it stops them, the next frame reloads.
     if(!roomReady_)roomReady_=device_->reloadRoomClips(roomPaths_);
+    enemies(game,frame);
     device_->frame(frame);
 }
 AudioScene::~AudioScene(){if(&hk3ds::fsmAudio()==this)hk3ds::setFsmAudio(nullptr);}
 void AudioScene::loadRoomClips(const char* scene){
     // HRA1 (tools/psp/export_fsm_audio.py): <4s I> magic, count; count x <40s I I> asset, path id, clip index.
-    roomClips_.clear();roomPaths_.clear();
+    roomClips_.clear();roomPaths_.clear();placed_.clear();groups_.clear();placedStart_=~0u;
     FILE* f=std::fopen(platform_->path(std::string("scenes/")+scene+"/room-audio.bin").c_str(),"rb");
     if(!f)return;
     unsigned char header[8]{};unsigned count=0;
@@ -477,14 +484,90 @@ void AudioScene::loadRoomClips(const char* scene){
         char leaf[48];std::snprintf(leaf,sizeof leaf,"rooms/fsm-audio-%u/f%04u.pcm",unsigned(index/256),unsigned(index));
         roomClips_.push_back({reinterpret_cast<const char*>(record),pathId});roomPaths_.push_back(platform_->path(leaf));
     }
+    if(std::fread(header,1,8,f)==8&&!std::memcmp(header,"HRS2",4)){
+        std::memcpy(&count,header+4,4);
+        for(unsigned row=0;row<count;++row){
+            PlacedSource source{};
+            float values[8];unsigned char flags[4];
+            if(std::fread(&source.owner,4,1,f)!=1||std::fread(&source.slot,4,1,f)!=1||
+               std::fread(values,4,8,f)!=8||std::fread(flags,1,4,f)!=4||flags[2]>4)break;
+            source.x=values[0];source.y=values[1];source.z=values[2];source.volume=values[3];source.pitch=values[4];
+            auto& curve=source.rolloff;
+            curve.minDistance=values[5];curve.maxDistance=values[6];curve.spatialBlend=values[7];
+            source.loop=flags[0]!=0;curve.mode=flags[1];curve.keys=flags[2];
+            float keys[16];
+            if(std::fread(keys,16,curve.keys,f)!=curve.keys)break;
+            for(unsigned key=0;key<curve.keys;++key){
+                curve.time[key]=keys[4*key];curve.value[key]=keys[4*key+1];
+                curve.inSlope[key]=keys[4*key+2];curve.outSlope[key]=keys[4*key+3];
+            }
+            if(source.slot>=roomClips_.size())continue;
+            const auto match=std::find_if(groups_.begin(),groups_.end(),[&](const PlacedGroup& other){
+                return other.slot==source.slot&&other.pitch==source.pitch&&other.loop==source.loop;});
+            source.group=unsigned(match-groups_.begin());
+            if(match==groups_.end())groups_.push_back({source.owner,source.slot,source.pitch,source.loop});
+            placed_.push_back(source);
+        }
+    }
     std::fclose(f);
 }
+void AudioScene::mixPlaced(unsigned frame){
+    auto& pool=events_.voices();
+    if(groups_.empty())return;
+    if(placedStart_==~0u)placedStart_=frame;
+    unsigned available=0;
+    for(unsigned index=0;index<AudioVoices::EnemyLoopVoiceCount;++index)
+        if(!pool.voices()[index].active)++available;
+    for(auto& group:groups_){
+        group.left=group.right=0;
+        if(group.index==AudioVoices::VoiceCount)continue;
+        const auto& voice=pool.voices()[group.index];
+        if(!voice.active||voice.generation!=group.generation)group.index=AudioVoices::VoiceCount;
+        else if(group.loop)++available;
+    }
+    for(const auto& source:placed_){
+        const float dx=source.x-cameraX_,dy=source.y-cameraY_,depth=source.z+38.1f;
+        const float distance=std::sqrt(dx*dx+dy*dy+depth*depth);
+        const float gain=source.volume*source.rolloff.gainAtDistance(distance);
+        const float direction=distance>0?std::clamp(dx/distance,-1.f,1.f)*source.rolloff.spatialBlend:0;
+        const float left=std::sqrt(1-direction),right=std::sqrt(1+direction);
+        const float pan=(right-left)/(right+left);
+        auto& group=groups_[source.group];
+        group.left+=gain*(1-pan);group.right+=gain*(1+pan);
+        if(states_&&frame%5==0&&std::fprintf(states_.get(),"# placed-source frame=%u owner=%u path=%u loop=%u distance=%.5f gain=%.9g\n",
+            frame,source.owner,unsigned(roomClips_[source.slot].pathId),unsigned(source.loop),distance,gain)<0)
+            throw std::runtime_error("Placed source evidence write");
+    }
+    selectPlacedLoops(groups_,available);
+    for(auto& group:groups_)if(group.loop&&!group.selected&&group.index!=AudioVoices::VoiceCount){
+        pool.voices()[group.index].active=false;group.index=AudioVoices::VoiceCount;
+    }
+    for(auto& group:groups_){
+        if(group.loop&&!group.selected)continue;
+        const float sum=group.left+group.right;
+        const auto owner=fsmOwner(group.owner);
+        if(!group.loop&&group.started&&group.index==AudioVoices::VoiceCount)continue;
+        if(sum<=0){if(group.started)pool.voices()[group.index].gain=0;continue;}
+        const float gain=centeredAudioGain(device_->clip(fsmFirst+group.slot).channels,sum*.5f);
+        const auto index=group.index!=AudioVoices::VoiceCount?group.index:
+            pool.playCustom(group.slot+1,owner,gain,group.pitch,group.loop);
+        if(index==AudioVoices::VoiceCount)continue;
+        auto& voice=pool.voices()[index];voice.gain=gain;voice.pan=(group.right-group.left)/sum;
+        group.index=unsigned(index);group.generation=voice.generation;
+        if(states_&&(!group.started||frame%5==0)&&std::fprintf(states_.get(),"# placed-voice frame=%u voice=%u path=%u loop=%u gain=%.9g\n",
+            frame,unsigned(index),unsigned(roomClips_[group.slot].pathId),unsigned(group.loop),gain)<0)
+            throw std::runtime_error("Placed voice evidence write");
+        group.started=true;
+    }
+}
 bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
-                      float x,float y,bool positional){
+                      float x,float y,bool positional,const hk3ds::AudioRolloff* rolloff){
     // One-shots on the shared pool (custom sources); Play with loop (an AudioSource's own looping clip) takes a loop
     // voice. Positional sources pan with
     // the enemies' approximation (src/audio.cpp sourceSpatialMix: equal power, horizontal direction cosine,
-    // camera depth 38.1); the gain keeps the action volume because the sources' rolloff is not exported.
+    // camera depth 38.1). With a known rolloff (the Audio Player Actor of AudioPlayerOneShot) the gain follows its
+    // distance curve from the camera when the voice starts; sources without one keep the action volume [A: the
+    // gain is not updated while the camera moves during the clip].
     ++fsmPlays_;
     if(!roomReady_||!clip.valid()){++fsmMisses_;return false;}
     for(unsigned i=0;i<roomClips_.size();++i){
@@ -492,10 +575,19 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         const auto& c=device_->clip(fsmFirst+i);
         if(!c.frames||!std::isfinite(volume)||volume<0||!std::isfinite(pitch)||pitch<=0)return false;
         auto& pool=events_.voices();
-        const auto index=pool.playCustom(i+1,fsmOwner(owner),centeredAudioGain(c.channels,std::min(volume,4.f)),
+        const bool placed=positional&&std::isfinite(x)&&std::isfinite(y);
+        const float distanceGain=placed&&rolloff?rolloff->gain(x-cameraX_,y-cameraY_):1.f;
+        if(distanceGain<=0){
+            ++fsmSilent_;
+            if(states_&&std::fprintf(states_.get(),"# fsm-audio-silent epoch=%u owner=%u path=%u x=%.2f y=%.2f camera=%.2f,%.2f\n",
+                epoch_,unsigned(owner),unsigned(clip.pathId),double(x),double(y),double(cameraX_),double(cameraY_))<0)
+                throw std::runtime_error("FSM audio silent evidence write");
+            return true;
+        }
+        const auto index=pool.playCustom(i+1,fsmOwner(owner),centeredAudioGain(c.channels,std::min(volume,4.f)*distanceGain),
                                          std::min(pitch,4.f),loop&&!oneShot);
         if(index==hk3ds::AudioVoices::VoiceCount)return false;
-        if(positional&&std::isfinite(x)&&std::isfinite(y)){
+        if(placed){
             const float dx=x-cameraX_,dy=y-cameraY_,distance=std::sqrt(dx*dx+dy*dy+38.1f*38.1f);
             const float direction=std::clamp(dx/distance,-1.f,1.f);
             const float left=std::sqrt((1-direction)*.5f),right=std::sqrt((1+direction)*.5f);

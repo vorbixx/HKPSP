@@ -64,9 +64,10 @@ public:
     bool challenge(Hero&);
     float titleAlpha()const;
     float gateOffset()const;
+    static bool sceneryOwner(unsigned owner){return (owner&0xff000000u)==0x81000000u;}
     static bool gateOwner(unsigned owner){
         const auto source=owner&0x00ffffffu;
-        return (owner&0xff000000u)==0x81000000u&&source!=7&&source!=8&&source!=19&&source!=20;
+        return sceneryOwner(owner)&&source!=7&&source!=8&&source!=19&&source!=20;
     }
     unsigned remaining()const;
     Rect bounds(unsigned)const;

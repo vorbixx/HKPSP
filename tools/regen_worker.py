@@ -5,16 +5,16 @@ import os
 from pathlib import Path
 import runpy
 import sys
+import traceback
 import converted_files
 from regen_memory import process_peak_bytes
 
 
 def main():
-    root = Path(sys.argv[1]).absolute()
-    report = Path(sys.argv[2])
-    script, *arguments = sys.argv[3:]
+    scenes = sys.argv[1] == '--scenes' and os.environ.get('HKPSP_FAST_CHECKPOINT') == '1'
+    root = Path(sys.argv[2 if scenes else 1]).absolute()
     reads, writes = set(), set()
-    active = True
+    active = False
     sys.dont_write_bytecode = True
     # Worktrees share snapshots/tools via junctions. Attribute physical accesses
     # back to the checkout even if a compiler resolves one of those junctions.
@@ -50,6 +50,10 @@ def main():
 
     sys.meta_path.insert(0, SourceFinder())
 
+    checkout = str(root) + os.sep
+    direct = scenes and not any(prefix != root and prefix.is_relative_to(root / '_private')
+                                for prefix in interpreter)
+
     def audit(event, args):
         if not active or converted_files.is_internal_access():
             return
@@ -61,7 +65,13 @@ def main():
         if os.path.normcase(raw_path) == os.path.normcase(os.devnull):
             return
         # Normalize .. lexically, retaining checkout junction attribution.
-        path = Path(os.path.abspath(raw_path))
+        absolute = os.path.abspath(raw_path)
+        if (direct and absolute.startswith(checkout + '_private' + os.sep) and absolute.endswith('.json')
+                and not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)):
+            if os.path.isfile(absolute):
+                reads.add(absolute[len(checkout):].replace(os.sep, '/'))
+            return
+        path = Path(absolute)
         for resolved, lexical in aliases:
             if path.is_relative_to(resolved):
                 path = lexical / path.relative_to(resolved)
@@ -79,15 +89,47 @@ def main():
             reads.add(relative)
 
     sys.addaudithook(audit)
-    sys.argv = [script, *arguments]
-    sys.path.insert(0, str((root / script).parent))
-    try:
-        runpy.run_path(str(root / script), run_name='__main__')
-    finally:
-        active = False
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(dict(reads=sorted(reads), writes=sorted(writes),
-                                          peakMemoryBytes=process_peak_bytes()), indent=2), encoding='utf-8')
+    initial_path = sys.path.copy()
+
+    def convert(report, script, *arguments):
+        nonlocal active
+        report = Path(report)
+        reads.clear()
+        writes.clear()
+        sys.argv = [script, *arguments]
+        sys.path[:] = [str((root / script).parent), *initial_path]
+        active = True
+        try:
+            runpy.run_path(str(root / script), run_name='__main__')
+        finally:
+            active = False
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(json.dumps(dict(reads=sorted(reads), writes=sorted(writes),
+                                              peakMemoryBytes=process_peak_bytes()), indent=2), encoding='utf-8')
+
+    if not scenes:
+        return convert(*sys.argv[2:])
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    for request in sys.stdin:
+        try:
+            convert(*json.loads(request))
+        except BaseException:
+            traceback.print_exc()
+            print('\nHKPSP_SCENE_EXIT 1', flush=True)
+            return
+        if 'scene_activation' in sys.modules:
+            activation = sys.modules['scene_activation']
+            activation._player_record.cache_clear()
+            activation._VERIFIED_READS.clear()
+            activation._DIRECTORY_NAMES.clear()
+            activation.owner_id.cache_clear()
+        if 'export_room_objects' in sys.modules:
+            objects = sys.modules['export_room_objects']
+            objects._JSON.clear()
+            objects._PREFIXES.clear()
+            objects._SCANS.clear()
+        print('\nHKPSP_SCENE_EXIT 0', flush=True)
 
 
 if __name__ == '__main__':

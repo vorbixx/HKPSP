@@ -9,7 +9,8 @@ from pathlib import Path
 # The three temple Shamans (Meeting 1835, Trapped 2080, Killed Blocker 2861) are drawn the same way: their
 # room FSMs switch them on and off (SetMeshRenderer, DestroySelf); without them the PSP showed no Shaman before
 # the talk and never the second one (user 2026-11-30).
-FSM_GATES = {'Crossroads_ShamanTemple': frozenset({'level76-2144.json', 'level76-1835.json', 'level76-2080.json',
+FSM_GATES = {'Abyss_19': frozenset({'level343-2558.json'}),
+             'Crossroads_ShamanTemple': frozenset({'level76-2144.json', 'level76-1835.json', 'level76-2080.json',
                                                   'level76-2861.json'}),
              # Sly Dazed (Room_ruinhouse): his room FSMs run the rescue (Tk2dPlayAnimation, talk, SetScale).
              'Room_ruinhouse': frozenset({'level20-26.json'}),

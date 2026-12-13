@@ -67,6 +67,17 @@ float follow(float current,float target,float dt,float damp)
 {return target+(current-target)*std::exp(-dt/std::max(0.0001f,damp));}
 }
 bool interactiveDoorGate(const RoomGate& gate){return interactDoor(gate);}
+Vec2 roomEntryPosition(const RoomGate& gate,bool authoredPosition)
+{
+    Vec2 p=authoredPosition?gate.position:Vec2{(gate.trigger.left+gate.trigger.right)*.5f,
+                                               (gate.trigger.bottom+gate.trigger.top)*.5f};
+    p.x+=gate.offset.x;p.y+=gate.offset.y;
+    if(!std::strncmp(gate.name,"left",4))p.x+=2.8f;
+    else if(!std::strncmp(gate.name,"right",5))p.x-=2.8f;
+    else if(!std::strncmp(gate.name,"top",3))p.y-=1.5f;
+    else p.y+=1.5f;
+    return p;
+}
 bool heroCanInteract(const Hero& hero) {return canEnterDoor(hero);}
 bool roomOverlap(Rect a,Rect b)
 {return a.left<b.right&&a.right>b.left&&a.bottom<b.top&&a.top>b.bottom;}
@@ -335,7 +346,22 @@ void RoomFlow::groundHero(Hero& hero,const World& world) const
     if(rayTerrain(hero.position,{0,-1},config_->groundProbe,world,distance))
         hero.position.y-=distance+bodyBounds({}).bottom-0.01f;
 }
-void RoomFlow::begin(const RoomConfig& config,Simulation& simulation,const World& world,bool retry,bool visitedCrossroads)
+bool RoomFlow::damageHero(Hero& h,Simulation& simulation,int amount,unsigned type,int sourceSide,bool acidArmour)
+{
+    if(type==1)return h.takeDamage(amount,sourceSide);
+    if((type<2||type>5)||!amount||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible)return false;
+    if(type==3&&acidArmour)return false;
+    h.vitals.takeHealth(h.charms.overcharmed?amount*2:amount);
+    if(type==4){if(h.vitals.health==0){h.actor=Actor::Dead;simulation.syncDeathFreeze();phase=RoomPhase::Dead;deathStage_=0;++progress.deaths;}return true;}
+    h.cancelSurfaceWater();h.cancelSuperDash();h.stopAttack();h.stopJump();h.stopDash();h.velocity={};h.damageVelocity={};
+    h.focus=FocusPhase::None;h.recoilDirection=0;h.freezePhase=0;h.freezeTime=0;
+    h.wallSliding=h.wallLocked=h.doubleJumping=h.bouncing=h.mushroomBouncing=false;
+    h.fallTime=0;h.willHardLand=false;h.controlEnabled=false;h.gravityEnabled=false;timer_=0;
+    if(h.vitals.health==0){h.actor=Actor::Dead;simulation.syncDeathFreeze();phase=RoomPhase::Dead;deathStage_=0;++progress.deaths;}
+    else{h.actor=Actor::Idle;phase=RoomPhase::HazardDeath;hazardYield_=true;}
+    return true;
+}
+void RoomFlow::begin(const RoomConfig& config,Simulation& simulation,const World& world,bool retry,bool visitedCrossroads,bool preserveClock)
 {
     respawnFade_=retry&&phase==RoomPhase::Dead?1.f:0.f;
     config_=&config;entryGate_=nullptr;prompt_=nullptr;upHeld_=downHeld_=false;transitionTime_=arrivalFade_=0;deathStage_=0;wakeYield_=retry;
@@ -343,7 +369,7 @@ void RoomFlow::begin(const RoomConfig& config,Simulation& simulation,const World
     arrivalDelay_=0;arrivalFadeDelay_=false;
     holdArrivalBlanker_=false;doorArrivalTime_=doorEntryPause_=departureEntryPause_=0;
     doorArrivalStage_=DoorArrivalStage::EndOfFrame;
-    if(retry)simulation.resetScene();else simulation={};
+    if(retry||preserveClock)simulation.resetScene();else simulation={};
     retryRequested=false;transition=nullptr;timer_=0;look_=0;fsmFade_=fsmPrompt_=-1;
     crumbling_=false;hardLandingPending_=false;collapseTimer_=0;hazardYield_=false;
     checkpointInside_.assign(config.checkpoints.size(),false);checkpointFired_.assign(config.checkpoints.size(),false);
@@ -495,7 +521,9 @@ void RoomFlow::snapCameraToHero(const Hero& hero)
 }
 void RoomFlow::groundArrival(Hero& hero,const World& world)
 {
-    groundHero(hero,world);
+    const bool sideEntry=entryGate_&&(!std::strncmp(entryGate_->name,"left",4)||!std::strncmp(entryGate_->name,"right",5));
+    if(entryGate_&&((sideEntry&&!(entryGate_->flags&RoomGate::Door))||(entryGate_->flags&RoomGate::Door)))
+        groundHero(hero,world);
     camera={std::clamp(hero.position.x,config_->cameraLimits.left,config_->cameraLimits.right),
             std::clamp(hero.position.y,config_->cameraLimits.bottom,config_->cameraLimits.top)};
     cameraHistory_.reset(camera);
@@ -614,19 +642,12 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
             // Spikes and acid bypass ordinary enemy-hit invulnerability. They do
             // not start the enemy recoil/freeze coroutine or reset HP/soul.
             const unsigned type=hazard.hazardType();
-            if((type!=2&&type!=3)||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible)continue;
+            if((type!=2&&type!=3&&type!=5)||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible)continue;
             // HeroBox checks this component flag before TakeDamage. Ordinary
             // spikes remain harmful during Shade Cloak; only authored ones pass.
             if(h.shadeDashing&&(hazard.type&RoomHazard::ShadeDashPassable))continue;
             // Source Acid Armour Check sets only DamageHero's acid damage to zero.
-            if(type==3&&h.abilities.acidArmour)continue;
-            h.vitals.takeHealth(static_cast<int>(hazard.damage)*(h.charms.overcharmed?2:1));
-            h.cancelSurfaceWater();h.cancelSuperDash();h.stopAttack();h.stopJump();h.stopDash();h.velocity={};h.damageVelocity={};
-            h.focus=FocusPhase::None;h.recoilDirection=0;h.freezePhase=0;h.freezeTime=0;
-            h.wallSliding=h.wallLocked=h.doubleJumping=h.bouncing=h.mushroomBouncing=false;
-            h.fallTime=0;h.willHardLand=false;h.controlEnabled=false;h.gravityEnabled=false;timer_=0;
-            if(h.vitals.health==0){h.actor=Actor::Dead;simulation.syncDeathFreeze();phase=RoomPhase::Dead;deathStage_=0;++progress.deaths;}
-            else{h.actor=Actor::Idle;phase=RoomPhase::HazardDeath;hazardYield_=true;}
+            damageHero(h,simulation,static_cast<int>(hazard.damage),type,0,type==3&&h.abilities.acidArmour);
             return;
         }
         if(!progress.collapsed&&!config_->collapseShapes.empty())

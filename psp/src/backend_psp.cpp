@@ -155,7 +155,7 @@ void drawGradeStrips(){
 unsigned color(const Quad& q,bool premultiply){
     unsigned packed=0;
     for(unsigned c=0;c<4;++c){
-        const float value=q.rgba[c]*(premultiply&&c<3?q.rgba[3]:1.f)*(c<3&&q.whiteFlash>0?q.whiteFlash:1.f);
+        const float value=q.rgba[c]*(premultiply&&c<3?q.rgba[3]:1.f)*(c<3&&q.whiteFlash>0?q.whiteFlash*(q.flashRgb[c]/255.f):1.f);
         packed|=unsigned(lookByte(value))<<(8*c);
     }
     return packed;
@@ -164,7 +164,7 @@ unsigned color(const Quad& q,bool premultiply){
 bool sameEmissionState(const Quad& a,const Quad& b){
     const bool tintState=a.material==hk3ds::RoomMaterial::LinearLight||a.whiteFlash>0;
     return a.page==b.page&&a.clut==b.clut&&a.material==b.material&&a.blend==b.blend&&
-        a.whiteFlash==b.whiteFlash&&(!tintState||a.rgba==b.rgba);
+        a.whiteFlash==b.whiteFlash&&(!tintState||(a.rgba==b.rgba&&a.flashRgb==b.flashRgb));
 }
 #endif
 struct ClipVertex {float x,y,iz,uz,vz;};
@@ -776,6 +776,10 @@ public:
         if(frames)if(auto* f=std::fopen("ms0:/PSP/GAME/HKPSP/data/look-pose.cfg","rb")){
             char word[8]{};
             const int fields=std::fscanf(f,"hero=%f,%f camera=%f,%f %7s",&pose.heroX,&pose.heroY,&pose.cameraX,&pose.cameraY,word);
+            // Optional " watch=x,y@frame": draw from that camera from that frame on, to see an event away from the hero.
+            pose.watch=fields==5&&std::fscanf(f," watch=%f,%f@%u",&pose.watchX,&pose.watchY,&pose.watchFrom)==3;
+            // Optional " place=x,y" after watch: hold the hero there from the watch frame on.
+            pose.place=pose.watch&&std::fscanf(f," place=%f,%f",&pose.placeX,&pose.placeY)==2;
             std::fclose(f);
             // "mortal": a start pose where the hero can take damage (charm checks against live enemies).
             const bool start=fields==5&&(!std::strcmp(word,"start")||!std::strcmp(word,"mortal"));
@@ -814,7 +818,7 @@ public:
         if(frames){
             readback=aligned(bufferBytes);
             metrics=output("metrics.csv");
-            std::fprintf(metrics,"frame,hero_x,hero_y,draws,quads,camera_x,camera_y,control_steps,velocity_x,velocity_y,actor,phase,health,soul,geo,scene,simulation_x,simulation_y,ability_phase,transition_fade\n");
+            std::fprintf(metrics,"frame,hero_x,hero_y,draws,quads,camera_x,camera_y,control_steps,velocity_x,velocity_y,actor,phase,health,soul,geo,scene,simulation_x,simulation_y,ability_phase,transition_fade,heap_bytes\n");
             pageMetrics=output("page-residency.csv");
             frameTimes=output("frame-time.csv");
             std::fprintf(frameTimes,"frame,scene,work_us,ge_wait_us,vblanks\n");
@@ -1594,11 +1598,12 @@ public:
                 screen||q.material==hk3ds::RoomMaterial::Additive||q.material==hk3ds::RoomMaterial::LinearDodge?GU_FIX:GU_ONE_MINUS_SRC_ALPHA,0,0xffffff);
             HKPSP_PROFILE(++perf::current[perf::BlendChanges];)
             const auto tint=linear&&!foldedLight?0xffffffff:color(q,premultiplyScreen||cutout);
-            // GE BLEND: Cs*(1-Ct)+Cc*Ct. Cs=tint*flash, Cc=tint
-            // gives tint*(Ct*(1-flash)+flash), retaining texture alpha.
+            // GE BLEND: Cs*(1-Ct)+Cc*Ct. Cs=tint*flash*F, Cc=tint*((1-flash)+flash*F)
+            // gives tint*(Ct*(1-flash)+flash*F): SpriteFlash's lerp toward its colour F, retaining texture alpha.
             if(q.whiteFlash>0){
                 unsigned environment=0;
-                for(unsigned c=0;c<3;++c)environment|=unsigned(std::clamp(std::lround(q.rgba[c]*255),0l,255l))<<(c*8);
+                for(unsigned c=0;c<3;++c)environment|=unsigned(std::clamp(std::lround(
+                    q.rgba[c]*((1-q.whiteFlash)+q.whiteFlash*(q.flashRgb[c]/255.f))*255),0l,255l))<<(c*8);
                 texEnvironment(environment);texFunc(GU_TFX_BLEND,GU_TCC_RGBA);
             }
             if(q.blend==Blend::ClampedAdd){
@@ -1760,10 +1765,10 @@ public:
             sceGuTexSync();
         }
         const auto& i=frameInfo;
-        if(metrics&&std::fprintf(metrics,"%u,%.9g,%.9g,%u,%u,%.9g,%.9g,%u,%.9g,%.9g,%u,%u,%u,%u,%u,%s,%.9g,%.9g,%u,%.9g\n",i.frame,double(i.heroX),double(i.heroY),
+        if(metrics&&std::fprintf(metrics,"%u,%.9g,%.9g,%u,%u,%.9g,%.9g,%u,%.9g,%.9g,%u,%u,%u,%u,%u,%s,%.9g,%.9g,%u,%.9g,%u\n",i.frame,double(i.heroX),double(i.heroY),
             submittedQuads,submittedQuads,double(i.cameraX),double(i.cameraY),i.controlSteps,
             double(i.velocityX),double(i.velocityY),i.actor,i.phase,i.health,i.soul,i.geo,i.scene,double(i.simulationX),double(i.simulationY),
-            i.abilityPhase,double(i.transitionFade))<0)
+            i.abilityPhase,double(i.transitionFade),interactiveMenus?unsigned(mallinfo().uordblks):0u)<0)
             throw std::runtime_error("Metrics write failed");
         const bool save=frames&&(frame%every==0||frame+1==frames);
         HKPSP_DIAG_ONLY(diag::readback(drawOffset);)

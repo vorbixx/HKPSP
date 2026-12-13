@@ -17,6 +17,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from regen_cache import OutputCache, graph_lock, relative_file
@@ -88,8 +89,15 @@ INFRASTRUCTURE_MODULES = frozenset('tools/' + name for name in (
     'export_pack.py'))
 
 
+@lru_cache(maxsize=256)
+def _player_modules(root: Path, scripts: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(local_modules(root, scripts))
+
+
 def compiler_modules(root: Path, scripts: tuple[str, ...]) -> set[str]:
     """Local modules that can change a converter's output: its imports minus the infrastructure."""
+    if PLAYER_BUILD:
+        return set(_player_modules(root, tuple(scripts)) - INFRASTRUCTURE_MODULES)
     return local_modules(root, scripts) - INFRASTRUCTURE_MODULES
 
 
@@ -838,8 +846,57 @@ def cache_eligible(rule):
     return all(command and command[0] == '{python}' for command in rule.commands)
 
 
+class SceneWorkers:
+    """One lazy child per converter thread; recycle to bound Unity and module caches."""
+
+    def __init__(self):
+        self.local = threading.local()
+        self.children = []
+
+    def run(self, args, *, cwd, stdout, stderr, env):
+        child = getattr(self.local, 'child', None)
+        if child is None or child.stdin.closed or child.poll() is not None:
+            child = subprocess.Popen([*args[:3], '--scenes', str(cwd)], cwd=cwd, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+            self.children.append(child)
+            self.local.child = child
+            self.local.rooms = 0
+        self.local.rooms += 1
+        code = 1
+        try:
+            child.stdin.write(json.dumps(args[4:]) + '\n')
+            child.stdin.flush()
+            for line in child.stdout:
+                if line.startswith('HKPSP_SCENE_EXIT '):
+                    code = int(line.split()[1])
+                    break
+                stdout.write(line)
+            else:
+                code = child.wait() or 1
+        finally:
+            if code or self.local.rooms >= 6:
+                self.local.child = None
+                self.close(child)
+        return subprocess.CompletedProcess(args, code)
+
+    @staticmethod
+    def close(child):
+        try:
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
+        child.stdout.close()
+        child.wait()
+
+    def shutdown(self):
+        for child in self.children:
+            if not child.stdin.closed:
+                self.close(child)
+
+
 def execute_rule(root, rule, stamp, entry, code, identity, previous, cache, digest_cache, messages,
-                 restore_only=False):
+                 restore_only=False, scene_workers=None):
     """Workers touch only their declared files and return a record to the coordinator."""
     inputs = identity['inputs']
     missing = [k[8:] for k in inputs if k.startswith('missing:') and k[8:] not in rule.optional_inputs]
@@ -903,7 +960,11 @@ def execute_rule(root, rule, stamp, entry, code, identity, previous, cache, dige
                     offset = source.tell()
                 return retryable_worker_log(result, text)
 
-            completed = run_with_retries(subprocess.run, args, cwd=root, stdout=stream,
+            runner = subprocess.run
+            if (scene_workers and tuple(command[:3]) == ('{python}', '-E', 'tools/convert_scenes.py')
+                    and '--scene' in command):
+                runner = scene_workers.run
+            completed = run_with_retries(runner, args, cwd=root, stdout=stream,
                                          stderr=subprocess.STDOUT, env=environment,
                                          should_retry_result=retry_worker_failure)
             elapsed = time.perf_counter() - started
@@ -960,9 +1021,11 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                no_cache=False, cache_dir=None, verify_digests=False, jobs=None, only=None):
     """Schedule ready rules concurrently; only this coordinator commits atomic stamps."""
     started = time.perf_counter()
+    _player_modules.cache_clear()
     full_graph = ordered(rules)
     graph = selected_rules(full_graph, only)
     workers = regen_jobs(jobs)
+    scene_workers = SceneWorkers() if PLAYER_BUILD else None
     # Fingerprinting is read-only and must not collapse to the converter job
     # limit (usually two on developer worktrees). Keep a bounded separate pool.
     prepare_workers = max(HASH_WORKERS, workers)
@@ -1183,7 +1246,8 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                                 messages[rule.name].append(f"REGEN {rule.name}: {entry['reason']}")
                                 submitted_at[rule.name] = time.perf_counter()
                                 running[rule.name] = pool.submit(execute_rule, root, plan[4], stamp, *plan[:4],
-                                                                 cache, digest_cache, messages[rule.name])
+                                                                 cache, digest_cache, messages[rule.name],
+                                                                 False, scene_workers)
                                 pending.remove(rule.name)
                                 continue
                     except InputsChanged:
@@ -1200,6 +1264,9 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                     wait((*running.values(), *preparing.values()), timeout=10 if memory_blocked else None,
                          return_when=FIRST_COMPLETED)
                 elif memory_blocked:
+                    if scene_workers and any(not child.stdin.closed for child in scene_workers.children):
+                        scene_workers.shutdown()
+                        continue
                     # 2026-11-27: a test PC waited here for an hour with no output.
                     if time.perf_counter() - waiting_said.get('at', -1e9) >= 60:
                         waiting_said['at'] = time.perf_counter()
@@ -1208,6 +1275,8 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                               'Close other programs or set HK3DS_WRITE_MIN_FREE_GB lower.', flush=True)
                     time.sleep(10)
     finally:
+        if scene_workers:
+            scene_workers.shutdown()
         if not dry_run:
             stamps.save(force=True)
         # Workers write per-rule logs; console output and reports have stable graph order.

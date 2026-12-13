@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from convert_terrain import paths, transform_point  # noqa: E402
+from scene_activation import source_bytes, SHARE_VERIFIED_READS  # noqa: E402
 
 
 def ident(key):
@@ -66,11 +67,22 @@ def read_json(scene, key):
     value = None
     for sub in ('visuals', 'terrain', ''):
         p = scene / sub / key if sub else scene / key
-        if p.is_file():
-            value = json.loads(p.read_text(encoding='utf-8'))
-            break
+        if not SHARE_VERIFIED_READS and not p.is_file():
+            continue
+        try:
+            value = json.loads(source_bytes(p).decode('utf-8'))
+        except (FileNotFoundError, IsADirectoryError):
+            continue
+        break
     _JSON[(str(scene), key)] = value
     return value
+
+
+def export_parts(scene):
+    """The export folders of a room ([visuals, terrain]), or the folder itself for an additive level's flat export
+    (tools/psp/additive_levels.py: Crossroads_10's visuals/level48)."""
+    scene = Path(scene)
+    return [scene / 'visuals', scene / 'terrain'] if (scene / 'visuals').is_dir() else [scene]
 
 
 _PREFIXES = {}
@@ -101,7 +113,7 @@ def scan(folder):
     if key not in _SCANS:
         tele, rem = [], []
         for q in sorted(Path(folder).glob('*-*.json')):
-            text = q.read_text(encoding='utf-8', errors='replace')
+            text = source_bytes(q).decode('utf-8', errors='replace')
             if '"m_Tag": 20045' in text and '"m_Name"' in text:
                 tele.append(q.name)
             if '"remnantParts"' in text:
@@ -144,10 +156,21 @@ def deactivated_by_component(scene, *maps):
     return out
 
 
-def objects(scene, owners_with_fsm):
+def objects(scene, owners_with_fsm, maps=None, *, parents_only=False):
+    """Object rows of a room export; maps=(visuals map, terrain map) reads an additive level's flat export instead
+    (tools/psp/additive_levels.py), whose ids the caller moves."""
     scene = Path(scene)
-    vis = json.loads((scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
-    ter = json.loads((scene / 'terrain/terrain-map.json').read_text(encoding='utf-8'))
+    if maps is None:
+        joined = _additive_objects(scene, owners_with_fsm, parents_only=parents_only)
+        # Owners of additive levels are rows of their own level only.
+        first = min((b for _l, _f, b in __import__('additive_levels').levels(scene / 'visuals')), default=None)
+        if first is not None:
+            owners_with_fsm = [o for o in owners_with_fsm if o < first]
+        vis = json.loads((scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
+        ter = json.loads((scene / 'terrain/terrain-map.json').read_text(encoding='utf-8'))
+    else:
+        joined = []
+        vis, ter = maps
     rows = {}
 
     def row(go, chain, owners):
@@ -160,6 +183,8 @@ def objects(scene, owners_with_fsm):
 
     for item in vis['inventory'] + vis.get('mesh_renderer_audit', []):
         r = row(item['go'], item.get('chain'), item.get('owners'))
+        if parents_only:
+            continue
         r['renderer'] = r['renderer'] or ident(item['renderer'])
         # A renderer switched off in the scene file starts hidden; an FSM turns it on (Mines_35 Crystal Shaman's
         # Control enables Sprite Base with SetSpriteRenderer only in Broken, quakeLevel >= 2). The table showed it.
@@ -188,16 +213,23 @@ def objects(scene, owners_with_fsm):
                     marks[ident(owner)] = marks.get(ident(owner), 0) | bits
     # Bit 16: the GameObject's tag is Teleplane (m_Tag 20045), the one tag enemy FSMs look objects up by
     # (GetRandomObject withTag: Baby Centipede and other burrowers' dig points, 11 rooms).
-    for part in ('visuals', 'terrain'):
-        for name in scan(scene / part)['teleplane']:
+    for part in (() if parents_only else export_parts(scene)):
+        for name in scan(part)['teleplane']:
             marks[ident(name)] = marks.get(ident(name), 0) | 16
     for item in ter['inventory']:
         r = row(item['go'], item.get('chain'), item.get('owners'))
-        if not r['collider']:
+        if not parents_only and not r['collider']:
             r['collider'] = ident(item['collider'])
             c = read_json(scene, item['collider']) or {}
             r['flags'] |= 16 | (32 if c.get('m_IsTrigger') else 0)
             r['shape'] = (c, item.get('type') or 'BoxCollider2D', item.get('chain'))
+        elif ident(item['collider']) != r['collider']:
+            # More solid colliders on the same GameObject (Break Floor: a box and the 55-unit floor strip). Deactivating
+            # the GameObject switches all of them off, so they follow the object (HRX1); the row keeps the first one,
+            # the collider SetCollider and the trigger checks act on.
+            c = read_json(scene, item['collider']) or {}
+            if c.get('m_Enabled', 1) and not c.get('m_IsTrigger'):
+                r.setdefault('extra', []).append(ident(item['collider']))
     for go in owners_with_fsm:
         rows.setdefault(go, dict(owner=go, chain=None, owners=None, renderer=0, collider=0, flags=0))['flags'] |= 2
     # Every GameObject below an FSM owner gets a row, renderer or collider or not: FSMs find them by name (FindChild)
@@ -226,23 +258,34 @@ def objects(scene, owners_with_fsm):
         for i, key in enumerate((r['owners'] or [])[1:], 1):
             rows.setdefault(ident(key), dict(owner=ident(key), chain=None, owners=r['owners'][i:], renderer=0,
                                              collider=0, flags=0))
-    remnants = breakable_remnants(scene, scene_level(vis))
-    switched = deactivated_by_component(scene, vis, ter)
+    remnants = set() if parents_only else breakable_remnants(scene, lvl)
+    switched = set() if parents_only else deactivated_by_component(scene, vis, ter)
     out = []
     for r in sorted(rows.values(), key=lambda r: r['owner']):
-        g = read_json(scene, f"level{scene_level(vis)}-{r['owner']}.json") or {}
+        if parents_only and r['owners'] and len(r['owners']) > 1 and ident(r['owners'][1]):
+            out.append(dict(owner=r['owner'], parent=ident(r['owners'][1])))
+            continue
+        g = read_json(scene, f"level{lvl}-{r['owner']}.json") or {}
         name = g.get('m_Name', '')
         x = y = angle = 0.0
         chain = r['chain'] or transform_chain(scene, g)
-        if chain:
+        if chain and not parents_only:
             ts = [read_json(scene, k) for k in chain]
             if all(ts):
                 try:
                     x, y = transform_point([0, 0], ts)
                     angle = world_z_angle(ts)
                 except ValueError:
-                    pass
-        owners = r['owners'] or chain_owners(scene, chain, scene_level(vis))
+                    # The object's own rotation is out of the plane (particle systems turned about x): its origin is
+                    # still its localPosition through the parents, which its own rotation and scale do not move.
+                    # Without this every such emitter sat at (0, 0) (Crossroads_10 Destroy Dust, the gate dust).
+                    lp = ts[0].get('m_LocalPosition') or {}
+                    try:
+                        own = [float(lp.get('m_X', 0)), float(lp.get('m_Y', 0))]
+                        x, y = transform_point(own, ts[1:]) if len(ts) > 1 else own
+                    except ValueError:
+                        pass
+        owners = r['owners'] or chain_owners(scene, chain, lvl)
         # The object's own active flag (activeSelf); the runtime walks the parents, so a child under an inactive
         # parent starts when the parent is activated (Knight Cutscene Animator under Knight Get Fireball).
         active = (read_json(scene, owners[0]) or {}).get('m_IsActive', True) if owners else g.get('m_IsActive', True)
@@ -256,13 +299,18 @@ def objects(scene, owners_with_fsm):
             if fa:
                 ft = read_json(scene, f"{chain[0].rsplit('-', 1)[0]}-{fa}.json") or {}
                 parent = int((ft.get('m_GameObject') or {}).get('m_PathID') or 0)
+        if parents_only:
+            out.append(dict(owner=r['owner'], parent=parent))
+            continue
         if r['owner'] in remnants:
             active = False
         bounds = collider_bounds(scene, r.get('shape'), chain)
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), angle=float(angle), bounds=bounds, flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
-                        component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0)))
+                        component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     out = reachable(out, set(owners_with_fsm)) if owners_with_fsm else out
+    if parents_only:
+        return out + joined
     mark_probes(out)
     # After the probes: a probe is a renderer the scene hides, whatever its own enabled flag.
     off = {o for o, r in rows.items() if r.get('renderer_off')}
@@ -298,6 +346,19 @@ def objects(scene, owners_with_fsm):
             continue
         if 3 <= len(pts) <= 1024:
             o['outline'] = [(float(x), float(y)) for x, y in pts]
+    return out + joined
+
+
+def _additive_objects(scene, owners_with_fsm, *, parents_only=False):
+    """Rows of the additive levels joined into this room (tools/psp/additive_levels.py), moved to their bases: the
+    FSM owners at or above a level's base are its own, read from its flat export."""
+    import additive_levels
+    out = []
+    for lvl, folder, base in additive_levels.levels(scene / 'visuals'):
+        top = additive_levels.end(folder, base)
+        own = [o - base for o in owners_with_fsm if base <= o < top]
+        for o in objects(folder, own, additive_levels.maps(folder, lvl[len('level'):]), parents_only=parents_only):
+            out.append(additive_levels.shift_row(o, base))
     return out
 
 
@@ -430,8 +491,8 @@ def breakable_remnants(scene, level):
     as they are (Breakable.Start, decompiled). Deepnest_34: the egg sets' d_break remnants were drawn hidden by the
     native breakable but counted shown by the room table."""
     out = set()
-    for sub in ('terrain', 'visuals'):
-        for f in scan(Path(scene) / sub)['remnants']:
+    for sub in reversed(export_parts(scene)):
+        for f in scan(sub)['remnants']:
             if not f.name.startswith(f'level{level}-'):
                 continue
             d = json.loads(f.read_text(encoding='utf-8', errors='replace'))
@@ -526,8 +587,8 @@ def transform_chain(scene, go):
     for c in comps:
         pid = int(c.get('m_PathID') or 0) if isinstance(c, dict) else 0
         prefix = None
-        for k in ('visuals', 'terrain'):
-            prefix = path_prefixes(scene / k).get(pid) if pid else None
+        for k in export_parts(scene):
+            prefix = path_prefixes(k).get(pid) if pid else None
             if prefix:
                 break
         if prefix:
@@ -576,6 +637,12 @@ def pack(objs, emitters=b''):
             data += struct.pack('<IH2x', o['owner'], len(o['outline']))
             for x, y in o['outline']:
                 data += struct.pack('<ff', x, y)
+    # HRX1: (owner, collider) of each further enabled solid collider on a table object, beside its row collider.
+    extras = [(o['owner'], c) for o in objs for c in o.get('extra') or ()]
+    if extras:
+        data += b'HRX1' + struct.pack('<I', len(extras))
+        for owner, c in extras:
+            data += struct.pack('<II', owner, c)
     # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
     data += emitters
     return bytes(data)
@@ -587,31 +654,131 @@ def uses_spawn_blood(rf):
                for st in fsm.get('states', ()) for a in st.get('actions') or () if isinstance(a, dict))
 
 
-def tail_sections(level, objs, rf, work):
+def pooled_candidates(objs):
+    """Every object of the pooled prefab copies, grouped by asset file: [(asset, [(path id, owner)])] (room_prefab_pool
+    rows carry source = (asset, path id of the GameObject)). A copy's emitter may be its root (Dust Hit Plume R, no
+    FSM) or any child; objects without a ParticleSystem are skipped when read."""
+    out = {}
+    for o in objs:
+        if o.get('source'):
+            asset, local = o['source']
+            out.setdefault(asset, []).append((local, o['owner']))
+    return sorted(out.items())
+
+
+def _pooled_records(records, pooled):
+    """HRC1 / HRG1 / HRR1 records of pooled prefab copies (tag and collider offset, Rigidbody2D, Recoil), read from
+    each prefab's asset file; after the level's, in owner order (pooled ids are above every level id)."""
+    out = []
+    for asset, pairs in pooled:
+        out += records(asset, pairs)
+    return sorted(out, key=lambda r: r[0])
+
+
+def tail_sections(level, objs, rf, work, joined=()):
     """(bytes after the object records, particle bank {file: bytes}) of a room-FSM room's room-objects.bin, read from
     the original level: HRE1 particle emitters below FSM objects (plus the blood splatter when its FSMs run SpawnBlood,
     tools/psp/export_enemy_particles.py), then HRC1 / HRG1 / HRR1 / HRA1 (tools/psp/export_room_components.py), then HRT1 / HRS1.
-    Pooled prefab copies (ids from room_prefab_pool.BASE) are not in the level file and are left out. The builder
-    (tools/convert_scenes.py) and tools/psp/regen_room_tables.py both write it, so both give the same table."""
+    Pooled prefab copies (ids from room_prefab_pool.BASE) are not in the level file: their emitters (False Knight
+    barrel Dust Trail / Bits) are read from the prefab's asset file. The builder
+    (tools/convert_scenes.py) and tools/psp/regen_room_tables.py both write it, so both give the same table.
+    joined: the room's additive levels [(level, base, end)] (tools/psp/additive_levels.py); owners in [base, end) are
+    read from that level and their records moved by base."""
     import room_prefab_pool as rpp
     import export_enemy_particles as eep
     import export_room_components as erc
+    import export_room_health as erh
+    if joined:
+        return _joined_tail(level, objs, rf, work, joined)
     emitters, bank = b'', {}
-    candidates = [o for o in particle_candidates(objs) if o < rpp.BASE]
-    blood = uses_spawn_blood(rf)
-    if candidates or blood:
-        section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood)
+    every = particle_candidates(objs)
+    candidates = [o for o in every if o < rpp.BASE]
+    pooled = pooled_candidates(objs)
+    level_owners = [o['owner'] for o in objs if o['owner'] < rpp.BASE]
+    infected = erh.infected_effects(level, [(owner, owner) for owner in level_owners])
+    for asset, pairs in pooled:
+        infected += erh.infected_effects(asset, pairs)
+    blood = uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
+    if candidates or blood or pooled:
+        section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood, pooled=pooled)
         if mats:
             emitters = section
             bank = eep.bank_files(mats, sizes, work)
-    level_owners = [o['owner'] for o in objs if o['owner'] < rpp.BASE]
-    comps = (erc.section(level, level_owners) + erc.fall_section(level, level_owners) +
-             erc.recoil_section(level, level_owners) + erc.anim_section(level, level_owners))
+
+    def packed(tag, struct_, records):
+        recs = list(records(level, level_owners)) + _pooled_records(records, pooled)
+        return tag + struct.pack('<I', len(recs)) + b''.join(struct_.pack(*r) for r in recs) if recs else b''
+    comps = (packed(b'HRC1', erc.RECORD, erc.records) + packed(b'HRG1', erc.FALL, erc.fall_records) +
+             packed(b'HRR1', erc.RECOIL, erc.recoil_records) + erc.anim_section(level, level_owners))
     # HRT1 / HRS1 (tools/psp/export_room_sources.py): track triggers and AudioSource clips, after the other sections as
     # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
     import export_room_sources as ers
     sources = b''.join(ers.sections(level, level_owners))
-    return emitters + comps + sources, bank
+    return emitters + comps + sources + erh.pack_infected_effects(infected), bank
+
+
+def _joined_tail(level, objs, rf, work, joined):
+    """tail_sections() for a room with additive levels: each section holds the primary level's records, then each
+    additive level's, read from that level with its own ids and moved by its base."""
+    import room_prefab_pool as rpp
+    import export_enemy_particles as eep
+    import export_room_components as erc
+    import export_room_sources as ers
+    import export_room_health as erh
+
+    def split(owners):
+        own = [o for o in owners if o < rpp.BASE and not any(b <= o < e for _l, b, e in joined)]
+        more = [(lvl, [o - b for o in owners if b <= o < e], b) for lvl, b, e in joined]
+        return own, more
+    emitters, bank = b'', {}
+    cand, cmore = split(particle_candidates(objs))
+    pooled = pooled_candidates(objs)
+    own, more = split([o['owner'] for o in objs])
+    infected = erh.infected_effects(level, [(owner, owner) for owner in own])
+    for lvl, owners, base in more:
+        infected += erh.infected_effects(lvl, [(owner, owner + base) for owner in owners])
+    for asset, pairs in pooled:
+        infected += erh.infected_effects(asset, pairs)
+    blood = uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
+    if cand or blood or pooled or any(o for _l, o, _b in cmore):
+        section, mats, _live, sizes = eep.section_sizes(level, cand, blood=blood, joined=cmore, pooled=pooled)
+        if mats:
+            emitters = section
+            bank = eep.bank_files(mats, sizes, work)
+
+    def gather(records, move):
+        out = list(records(level, own))
+        for lvl, o, b in more:
+            out += [move(r, b) for r in records(lvl, o)]
+        return out
+    first = lambda r, b: (r[0] + b,) + tuple(r[1:])  # noqa: E731
+    comps = b''
+    recs = gather(erc.records, first) + _pooled_records(erc.records, pooled)
+    if recs:
+        comps += b'HRC1' + struct.pack('<I', len(recs)) + b''.join(erc.RECORD.pack(*r) for r in recs)
+    recs = gather(erc.fall_records, first) + _pooled_records(erc.fall_records, pooled)
+    if recs:
+        comps += b'HRG1' + struct.pack('<I', len(recs)) + b''.join(erc.FALL.pack(*r) for r in recs)
+    recs = gather(erc.recoil_records, first) + _pooled_records(erc.recoil_records, pooled)
+    if recs:
+        comps += b'HRR1' + struct.pack('<I', len(recs)) + b''.join(erc.RECOIL.pack(*r) for r in recs)
+    recs = gather(erc.anim_records, lambda r, b: (r[0] + b, r[1], r[2], [(t + b, k, s) for t, k, s in r[3]]))
+    if recs:
+        data = bytearray(b'HRA1' + struct.pack('<I', len(recs)))
+        for owner, state, length, curves in recs:
+            data += erc.ANIM_HEAD.pack(owner, state.encode('utf-8')[:31], length, len(curves))
+            for target, kind, segs in curves:
+                data += erc.ANIM_CURVE.pack(target, kind, len(segs))
+                for seg in segs:
+                    data += erc.ANIM_SEGMENT.pack(*seg)
+        comps += bytes(data)
+    tracks, sources = ers.records(level, own)
+    for lvl, o, b in more:
+        t, s = ers.records(lvl, o)
+        tracks += [(x[0] + b,) + tuple(x[1:]) for x in t]
+        sources += [(x[0] + b,) + tuple(x[1:]) for x in s]
+    srcs = b''.join(ers.pack_sections(tracks, sources))
+    return emitters + comps + srcs + erh.pack_infected_effects(infected), bank
 
 
 def particle_candidates(objs):

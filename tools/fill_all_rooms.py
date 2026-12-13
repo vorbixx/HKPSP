@@ -9,6 +9,7 @@ lacked, so the walker turned on the spot (2026-12-06).
 Rooms that already convert from a private copy (hand-mapped supplements, earlier fills) are left alone: refilling
 would replace the copy and drop its supplements. --dry lists what would be filled.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -42,10 +43,16 @@ def main(argv):
             print(scene, level); continue
         try:
             fill_room_export.main([scene, level, eastern_rooms.filled_name(scene)])
-        except Exception as e:  # one broken room must not stop the batch
-            print(scene, 'FAILED', type(e).__name__, e, flush=True); failed.append(scene)
+        except (Exception, SystemExit) as error:  # one broken room must not stop the batch
+            print(scene, 'FAILED', type(error).__name__, error, flush=True)
+            failed.append({'room': scene, 'reason': 'room_copy_failed',
+                           'detail': f'{type(error).__name__}: {error}'})
         sys.stdout.flush()
-    print('===', len(rooms), 'rooms,', len(failed), 'failed', failed)
+    if not dry:
+        audit = ROOT / 'build/psp/logs/room-copy-skips.json'
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        audit.write_text(json.dumps({'exporter': 'room_copies', 'skips': failed}, indent=2) + '\n', encoding='utf-8')
+    print('===', len(rooms), 'rooms,', len(failed), 'failed', [entry['room'] for entry in failed])
     return 1 if failed else 0
 
 

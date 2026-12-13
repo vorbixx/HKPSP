@@ -124,6 +124,7 @@ public:
     bool loadScene(const char* path,std::uint32_t flags=0);
     bool restartScene(std::uint32_t flags=0);
     void setLifecycle(EnemyLifeState*,const char* scene,const std::vector<SceneSpawn>&);
+    void bindFsmOwner(std::uint32_t owner);
     std::uint32_t owner(unsigned slot)const{return owners_[slot];}
     // The live actor slot of a scene object (-1: none, or gone).
     int slotOf(std::uint32_t object)const{
@@ -197,7 +198,7 @@ private:
     EnemyLifeState* life_=nullptr;
     char scene_[32]{};
     char roomPath_[256]{};
-    struct Identity {GreenpathKind kind{};Vec2 position{};std::uint32_t owner=0;EnemyRewardConfig reward{};Vec2 scale{1,1};};
+    struct Identity {GreenpathKind kind{};Vec2 position{};std::uint32_t owner=0;EnemyRewardConfig reward{};Vec2 scale{1,1};bool ignoreAcid=false,fsmDriven=false;};
     std::array<Identity,capacity> identities_{};
     unsigned identityCount_=0;
     std::array<std::uint32_t,capacity> owners_{};

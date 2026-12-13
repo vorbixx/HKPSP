@@ -24,6 +24,8 @@ int main(int argc,char** argv){
             if(arg=="--menus"){options.menus=true;continue;}
             if(arg=="--room-ge"){options.roomGe=true;continue;}
             if(arg=="--no-raster"){options.raster=false;continue;}
+            if(arg=="--wait-for-replay-control"){options.waitForReplayControl=true;continue;}
+            if(arg=="--replay-spirit-fixture"){options.replaySpiritFixture=true;continue;}
             if(arg=="--captures-only"){options.capturesOnly=true;continue;}
             if(arg=="--pose"){
                 if(i+4>=argc||std::string(argv[i+1])!="hero"||std::string(argv[i+3])!="camera")
@@ -48,13 +50,27 @@ int main(int argc,char** argv){
             else if(arg=="--replay")options.replay=value;
             else if(arg=="--ui-replay"){options.uiReplay=value;options.menus=true;}
             else if(arg=="--save")options.save=value;
-            else if(arg=="--frames"||arg=="--every"){
+            else if(arg=="--replay-start")options.replayStart=value;
+            else if(arg=="--replay-clock-phase")options.replayPhase=value;
+            else if(arg=="--frames"||arg=="--every"||arg=="--state-interval"){
                 std::size_t end=0;const auto number=std::stoul(value,&end);
                 if(end!=value.size()||!number||number>1000000)throw std::runtime_error("Invalid number: "+value);
-                if(arg=="--frames")options.frames=static_cast<unsigned>(number);else options.every=static_cast<unsigned>(number);
+                if(arg=="--frames")options.frames=static_cast<unsigned>(number);
+                else if(arg=="--every")options.every=static_cast<unsigned>(number);
+                else options.stateInterval=static_cast<unsigned>(number);
             }else throw std::runtime_error("Unknown option: "+arg);
         }
         if(options.assets.empty()||options.source.empty()||options.output.empty())throw std::runtime_error("Required: --assets DIR --source HK3DS --output DIR [--frames N] [--every N] [--fast]");
+        if(options.stateInterval&&(options.replay.empty()||options.menus||options.fixedPose))
+            throw std::runtime_error("--state-interval requires a gameplay replay without menus or a fixed pose");
+        if(options.waitForReplayControl&&(!options.stateInterval||options.save.empty()))
+            throw std::runtime_error("--wait-for-replay-control requires --state-interval and --save");
+        if(options.replaySpiritFixture&&!options.waitForReplayControl)
+            throw std::runtime_error("--replay-spirit-fixture requires --wait-for-replay-control");
+        if(!options.replayStart.empty()&&!options.waitForReplayControl)
+            throw std::runtime_error("--replay-start requires --wait-for-replay-control");
+        if(!options.replayPhase.empty()&&!options.waitForReplayControl)
+            throw std::runtime_error("--replay-clock-phase requires --wait-for-replay-control");
         const auto platform=hkpsp::makeHost(options);hkpsp::runGame(*platform,options.frames);return 0;
     }catch(const std::exception& error){std::cerr<<"hkpsp-host: "<<error.what()<<'\n';return 1;}
 }

@@ -216,16 +216,16 @@ bool GreenpathEncounter::loadScene(const char* path,std::uint32_t flags)
         ok=std::fread(&k,4,1,f)==1&&std::fread(p,4,3,f)==3;
         if(ok){
             std::uint32_t owner=0;auto reward=enemyRewardConfig(EnemyRewardKind(unsigned(EnemyRewardKind::Mosscreep)+k));
-            float scaleY=0;
+            float scaleY=0;bool fsmDriven=false,ignoreAcid=false;
             for(unsigned j=0;j<identityCount_;++j){const auto& id=identities_[j];
-                if(!matched[j]&&unsigned(id.kind)==k&&std::abs(id.position.x-p[0])<.0001f&&std::abs(id.position.y-p[1])<.0001f){owner=id.owner;reward=id.reward;scaleY=id.scale.y;matched[j]=true;break;}}
+                if(!matched[j]&&unsigned(id.kind)==k&&std::abs(id.position.x-p[0])<.0001f&&std::abs(id.position.y-p[1])<.0001f){owner=id.owner;reward=id.reward;scaleY=id.scale.y;fsmDriven=id.fsmDriven;ignoreAcid=id.ignoreAcid;matched[j]=true;break;}}
             if(reward.persistent&&life_&&owner&&life_->dead(scene_,owner))continue;
             unsigned slot=0;while(slot<capacity&&actors[slot].visible())++slot;
             ok=spawn(static_cast<GreenpathKind>(k),{p[0],p[1]},p[2],scaleY);
             if(ok&&k==unsigned(GreenpathKind::Hornet)&&authoredIntro_&&slot<capacity){
                 actors[slot].position=introPosition_;actors[slot].presentation.reset(introPosition_);
             }
-            if(ok&&slot<capacity){owners_[slot]=owner;actorRewards_[slot]=reward;actors[slot].flightDistance=lazyFlyerDistance(scene_,owner);}
+            if(ok&&slot<capacity){owners_[slot]=owner;actorRewards_[slot]=reward;objects[slot].health.ignoreAcid=ignoreAcid;actors[slot].flightDistance=lazyFlyerDistance(scene_,owner);actors[slot].fsmDriven=fsmDriven;}
             hornetArena_|=k==unsigned(GreenpathKind::Hornet);
         }
     }}
@@ -244,8 +244,13 @@ void GreenpathEncounter::setLifecycle(EnemyLifeState* life,const char* scene,con
         if(entry->kind==GreenpathKind::Hornet)continue;
         auto reward=e.hasReward?e.reward:enemyRewardConfig(EnemyRewardKind(unsigned(EnemyRewardKind::Mosscreep)+unsigned(entry->kind)));
         reward.origin.x*=std::abs(e.scale.x);reward.origin.y*=e.scale.y;
-        if(identityCount_<capacity)identities_[identityCount_++]={entry->kind,e.position,e.owner,reward,e.scale};
+        if(identityCount_<capacity)identities_[identityCount_++]={entry->kind,e.position,e.owner,reward,e.scale,e.ignoreAcid};
     }
+}
+void GreenpathEncounter::bindFsmOwner(std::uint32_t owner)
+{
+    for(unsigned i=0;i<identityCount_;++i)if(identities_[i].owner==owner)identities_[i].fsmDriven=true;
+    const int slot=slotOf(owner);if(slot>=0)actors[unsigned(slot)].fsmDriven=true;
 }
 void GreenpathEncounter::receive(void* context,const NailHit& hit,HitOutcome result)
 {auto& r=*static_cast<Receiver*>(context);r.owner->hit(r.index,hit,result);}
@@ -259,19 +264,19 @@ void GreenpathEncounter::hit(unsigned i,const NailHit& hit,HitOutcome result)
     if(!a.alive()||(result!=HitOutcome::Damaged&&result!=HitOutcome::Killed))return;
     if(a.kind==GreenpathKind::Hornet&&(a.phase==GreenpathPhase::Dormant||a.phase==GreenpathPhase::Intro||a.phase==GreenpathPhase::Dead||a.phase==GreenpathPhase::Escape))return;
     a.flash=.12f;++a.hits;
-    if(a.kind==GreenpathKind::Squit&&a.phase==GreenpathPhase::Attack&&result==HitOutcome::Damaged){
+    if(!a.fsmDriven&&a.kind==GreenpathKind::Squit&&a.phase==GreenpathPhase::Attack&&result==HitOutcome::Damaged){
         // Lunging: HIT RIGHT/LEFT/UP/DOWN re-aims the lunge (+-5 degrees) for Lunge Wait 0.5; recoil speed is 0.
         const float base=hit.direction==Strike::Right?0.f:hit.direction==Strike::Left?180.f:hit.direction==Strike::Up?90.f:270.f;
         const float angle=random(base-5,base+5)*3.14159265f/180;
         a.velocity={18*std::cos(angle),18*std::sin(angle)};a.facing=a.velocity.x<0?-1.f:1.f;a.timer=.5f;
-    }else if(a.kind==GreenpathKind::MossCharger&&result==HitOutcome::Damaged&&
+    }else if(!a.fsmDriven&&a.kind==GreenpathKind::MossCharger&&result==HitOutcome::Damaged&&
              (a.phase==GreenpathPhase::Antic||a.phase==GreenpathPhase::Attack)){
         // TAKE DAMAGE in Charge -> Line Loop -> Burst: Fly Right/Left 18 at 70/110 degrees, Up 20, Down 10.
         const float angle=hit.direction==Strike::Right?70.f:hit.direction==Strike::Left?110.f:hit.direction==Strike::Up?90.f:270.f;
         const float speed=hit.direction==Strike::Up?20.f:hit.direction==Strike::Down?10.f:18.f;
         a.velocity={speed*std::cos(angle*3.14159265f/180),speed*std::sin(angle*3.14159265f/180)};
         enter(i,GreenpathPhase::Stagger,.1f,"Stun");
-    }else a.velocity.x=(hit.direction==Strike::Right?6:hit.direction==Strike::Left?-6:0)*hit.recoilMultiplier;
+    }else if(!a.fsmDriven)a.velocity.x=(hit.direction==Strike::Right?6:hit.direction==Strike::Left?-6:0)*hit.recoilMultiplier;
     if(a.kind==GreenpathKind::Hornet&&!phaseTwo_&&objects[i].health.hp<=90){
         phaseTwo_=true;
     }

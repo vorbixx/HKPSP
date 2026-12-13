@@ -18,13 +18,37 @@
 
 namespace hk3ds {class TutorialSession;struct Hero;}
 namespace hkpsp {
+struct PlacedGroup {
+    unsigned owner,slot;
+    float pitch;
+    bool loop,started=false,selected=false;
+    float left=0,right=0;
+    unsigned index=hk3ds::AudioVoices::VoiceCount,generation=0;
+};
+inline void selectPlacedLoops(std::vector<PlacedGroup>& groups,unsigned available){
+    std::array<PlacedGroup*,hk3ds::AudioVoices::EnemyLoopVoiceCount> best{};
+    for(auto& group:groups){
+        group.selected=false;
+        if(!group.loop||group.left+group.right<=0)continue;
+        auto* candidate=&group;
+        for(unsigned rank=0;rank<available&&candidate;++rank){
+            auto*& current=best[rank];
+            if(!current||candidate->left+candidate->right>current->left+current->right)
+                std::swap(candidate,current);
+        }
+    }
+    for(auto* group:best)if(group)group->selected=true;
+}
+inline std::uint64_t placedElapsed(unsigned start,unsigned frame){
+    return std::uint64_t(frame)*audioRate/30-std::uint64_t(start)*audioRate/30;
+}
 class AudioScene final:public hk3ds::FsmAudio {
 public:
     AudioScene(Platform& platform,bool diagnostic);
     ~AudioScene()override;
     // hk3ds::FsmAudio: the original PlayMaker audio actions (room clips of scenes/<Scene>/room-audio.bin).
     bool play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float pitch,bool loop,bool oneShot,
-              float x,float y,bool positional)override;
+              float x,float y,bool positional,const hk3ds::AudioRolloff* rolloff=nullptr)override;
     void stop(std::uint32_t owner)override;
     bool playing(std::uint32_t owner)override;
     bool snapshot(hk3ds::FsmAudioClip snapshot,float seconds)override;
@@ -74,9 +98,20 @@ private:
     int health_=5;
     // FSM room clips: device slots fsmFirst.. hold this room's clips once reloadRoomClips succeeded.
     struct RoomClip {std::string asset;std::uint32_t pathId=0;};
+    struct PlacedSource {
+        unsigned owner,slot;
+        float x,y,z,volume,pitch;
+        hk3ds::AudioRolloff rolloff;
+        bool loop;
+        unsigned group;
+    };
+    std::vector<PlacedSource> placed_;
+    std::vector<PlacedGroup> groups_;
+    unsigned placedStart_=~0u;
+    void mixPlaced(unsigned frame);
     Platform* platform_=nullptr;
     std::vector<RoomClip> roomClips_;std::vector<std::string> roomPaths_;
-    std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0,fsmPlays_=0,fsmSnapshots_=0;
+    std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0,fsmPlays_=0,fsmSnapshots_=0,fsmSilent_=0;
     unsigned surface_=0; // SceneManager.environmentType of the current scene (footstep clip).
     float cameraX_=0,cameraY_=0; // Last presented camera: FSM sounds start during the next simulation step.
     void loadRoomClips(const char* scene);

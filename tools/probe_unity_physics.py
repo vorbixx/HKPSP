@@ -7,8 +7,10 @@ only. Requires an installed .NET SDK and private ILSpy's Mono.Cecil.
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from assetripper_client import ROOT
 
@@ -80,9 +82,13 @@ def private_roots():
     return roots
 
 
-def resolve_private_player_paths(original, output):
+def resolve_private_player_paths(original, output, private_output_root=None):
     original=original.absolute();output=output.absolute()
     allowed_roots=private_roots()
+    if private_output_root is not None:
+        private_output_root = private_output_root.resolve()
+        if not private_output_root.is_relative_to((ROOT / 'build/psp').resolve()):
+            raise ValueError('Private output root must be in build/psp')
     archive=(ROOT / '_private/original/Hollow Knight').absolute()
     archive_root=(ROOT / '_private/original').resolve()
     for is_source,path in ((True,original),(False,output)):
@@ -96,7 +102,8 @@ def resolve_private_player_paths(original, output):
             raise ValueError('Both player paths must be private')
         archive_input=is_source and (path==archive or
             (resolved != archive_root and resolved.is_relative_to(archive_root)))
-        if not archive_input and not any(resolved != root and resolved.is_relative_to(root) for root in allowed_roots):
+        roots = allowed_roots if is_source or private_output_root is None else [*allowed_roots, private_output_root]
+        if not archive_input and not any(resolved != root and resolved.is_relative_to(root) for root in roots):
             raise ValueError('Both player paths must be private')
     original=original.resolve();output=output.resolve()
     if original==output or original.is_relative_to(output) or output.is_relative_to(original):
@@ -116,7 +123,7 @@ def gameplay_shared_assets(source, graphics=False):
                               if p.is_file() and p.name.startswith(('sharedassets1.', 'sharedassets4.', 'sharedassets6.'))})
 
 
-def run(original, output, dotnet_root, template=None, gameplay=False, patch_template=None, extra_args=(), timeout=60, graphics=False, extra_libraries=(), offline=False, extra_assets=(), converted_inputs=True, cecil=None):
+def run(original, output, dotnet_root, template=None, gameplay=False, patch_template=None, extra_args=(), timeout=60, graphics=False, extra_libraries=(), offline=False, extra_assets=(), converted_inputs=True, cecil=None, shared_data=None, private_output_root=None, check_storage=None):
     if any(Path(name).name != name for name in extra_assets):
         raise ValueError('Extra probe assets must be basenames')
     if any(Path(name).name != name or not name.endswith('.dll') for name in extra_libraries):
@@ -124,17 +131,25 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
     template=template or ROOT/"tools/unity_physics_probe.cs.txt"
     template=template.resolve()
     original_requested=original.absolute()
-    original,output=resolve_private_player_paths(original,output)
+    original,output=resolve_private_player_paths(original,output,private_output_root)
     # prune_stale_player_copies(output)  # disabled by the orchestrator 2026-10-27: it stripped shared probe players (reverted in main 1d616a5)
     output.mkdir(parents=True,exist_ok=True)
     data=output/'hollow_knight_Data';data.mkdir(exist_ok=True)
     source=original/'hollow_knight_Data'
-    # Exact selected assets plus native built-in resources. No hard links.
+    def stage_file(source_file, target_file):
+        if shared_data is None:
+            return shutil.copyfile(source_file, target_file)
+        relative = Path(source_file).relative_to(original)
+        if relative.name in ('Assembly-CSharp.dll', 'Config.ini'):
+            return shutil.copyfile(shared_data / relative, target_file)
+        os.link(shared_data / relative, target_file)
+        return target_file
+
     for name in ('hollow_knight.exe','UnityPlayer.dll'):
-        shutil.copyfile(original/name,output/name)
-    shutil.copytree(original/'MonoBleedingEdge',output/'MonoBleedingEdge',dirs_exist_ok=True)
+        stage_file(original/name,output/name)
+    shutil.copytree(original/'MonoBleedingEdge',output/'MonoBleedingEdge',dirs_exist_ok=True,copy_function=stage_file)
     for name in ('Managed','Resources','Plugins','StreamingAssets'):
-        shutil.copytree(source/name,data/name,dirs_exist_ok=True)
+        shutil.copytree(source/name,data/name,dirs_exist_ok=True,copy_function=stage_file)
     names=['app.info','boot.config','Config.ini','globalgamemanagers','globalgamemanagers.assets','globalgamemanagers.assets.resS',
            'ScriptingAssemblies.json','RuntimeInitializeOnLoads.json','resources.assets','resources.assets.resS','level0','sharedassets0.assets','sharedassets0.assets.resS','sharedassets0.resource']
     if gameplay:
@@ -142,7 +157,7 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
         names += gameplay_shared_assets(source, graphics=graphics)
     names += list(extra_assets)
     names = list(dict.fromkeys(names))
-    for name in names: shutil.copyfile(source/name,data/name)
+    for name in names: stage_file(source/name,data/name)
     if gameplay or offline:
         (data/"Plugins/x86_64/steam_api64.dll").unlink(missing_ok=True)
     managed=data/'Managed';build=output/'patcher';build.mkdir(exist_ok=True)
@@ -163,6 +178,9 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
     compile(['-target:library','-nostdlib','-out:'+str(managed/'HK3DSPhysicsProbe.dll'),*['-r:'+str(managed/n) for n in libraries],output/'Probe.cs'])
     subprocess.run([str(dotnet),str(build/'patcher.dll'),str(managed)],check=True,cwd=ROOT)
     shutil.copyfile(managed/'Assembly-CSharp.patched.dll',managed/'Assembly-CSharp.dll')
+    playmaker_patch=managed/'PlayMaker.patched.dll'
+    if playmaker_patch.is_file():
+        playmaker_patch.replace(managed/'PlayMaker.dll')
     results=output/'results';results.mkdir(exist_ok=True)
     for name in ('complete.txt','error.txt','unity-body-trace.csv','unity-contact-trace.csv','crawler-events.csv','runtime-errors.txt','stage.txt','contact-gap.csv','solver-controls.csv','observer-preservation.json'):
         (results/name).unlink(missing_ok=True)
@@ -171,8 +189,27 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
     with (output/'stdout.log').open('w') as stdout:
         graphics_args=['-force-d3d11','-screen-width','640','-screen-height','360','-screen-fullscreen','0'] if graphics else ['-nographics']
         mode_args=[] if graphics else ['-batchmode']
-        process=subprocess.run([str(output/'hollow_knight.exe'),*mode_args,*graphics_args,'-logFile',str(output/'player.log'),
-                                '-hk3ds-pack',str(pack),'-hk3ds-output',str(results),*map(str,extra_args)],cwd=output,stdout=stdout,stderr=subprocess.STDOUT,timeout=timeout)
+        args = [str(output/'hollow_knight.exe'),*mode_args,*graphics_args,'-logFile',str(output/'player.log'),
+                '-hk3ds-pack',str(pack),'-hk3ds-output',str(results),*map(str,extra_args)]
+        with subprocess.Popen(args, cwd=output, stdout=stdout, stderr=subprocess.STDOUT) as process:
+            try:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    if check_storage is not None:
+                        check_storage()
+                    try:
+                        process.wait(timeout=remaining if check_storage is None else min(1, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if check_storage is None:
+                            raise
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
     if process.returncode or not (results/'complete.txt').exists():
         raise RuntimeError('Unity probe failed; inspect private player.log/results/error.txt')
     inputs=[original/'hollow_knight.exe',original/'UnityPlayer.dll',source/'Managed/Assembly-CSharp.dll',source/'Managed/UnityEngine.Physics2DModule.dll',source/'globalgamemanagers',template,patch,ROOT/'tools/probe_unity_physics.py']
@@ -198,6 +235,8 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
                 source_sha256={input_key(p):digest(p) for p in inputs},
                 patched_sha256=digest(managed/'Assembly-CSharp.dll'),
                 outputs={p.name:digest(p) for p in results.iterdir() if p.is_file() and p.name!='provenance.json'},exit_code=process.returncode)
+    if (results/'fsm-dispatch.jsonl').is_file():
+        report['patched_playmaker_sha256']=digest(managed/'PlayMaker.dll')
     (results/'provenance.json').write_text(json.dumps(report,indent=2))
     print(json.dumps(dict(result=str(results),exit_code=process.returncode)))
 

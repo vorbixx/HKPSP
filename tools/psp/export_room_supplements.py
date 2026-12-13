@@ -34,7 +34,8 @@ def tk2d():
 
 def prefabs():
     import export_room_prefabs
-    return ['prefabs'] if export_room_prefabs.main(LIST['prefabs']) else []
+    audit = ROOT / 'build/psp/logs/room-prefab-skips.json'
+    return ['prefabs'] if export_room_prefabs.main(['--audit', str(audit), *LIST['prefabs']]) else []
 
 
 if __name__ == '__main__':

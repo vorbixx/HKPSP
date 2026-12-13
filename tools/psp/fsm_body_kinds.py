@@ -137,4 +137,82 @@ KINDS = (
     dict(stem='mawlek-turret', prefabs=('Mawlek Turret', 'Mawlek Turret Ceiling'), fsms=('Mawlek Turret',),
          asset='sharedassets344.assets', object=120,
          clips=('Death', 'Death Stun', 'Death Chunk 01', 'Death Chunk 02', 'Sleep', 'Death Chunk 03', 'Death Chunk 04', 'Active', 'Death Instant')),
+    # False Knight (Crossroads_10, level48): FalseyControl and Check Health on the body; Head, Death Head and Hitter use
+    # the same library (sharedassets47 path 9). The library holds three unnamed clips no FSM plays.
+    dict(stem='false-knight', prefabs=('False Knight New',), fsms=('FalseyControl', 'Check Health'),
+         asset='sharedassets47.assets', object=9, skip_unnamed=True,
+         clips=('Idle', 'Jump Antic', 'Land', 'Jump', 'Attack Antic', 'Turn', 'Jump Attack Up', 'Jump Attack Hit 1',
+                'Jump Attack Hit 2', 'Jump Attack Hit 3', 'Attack', 'Attack Recover', 'Blank', 'Run Antic', 'Run',
+                'Stun Roll', 'Stun Roll End', 'Stun Open', 'Stun Hit', 'Stun Recover', 'Rage', 'Death Fall',
+                'Head Idle', 'Death Land', 'Head Hit', 'Death Head 1', 'Death Head 2', 'Death Spaz', 'Body',
+                'Mace Emerge', 'Mace Leave', 'Stun Opened', 'Head Spaz', 'Mace Roll')),
 )
+
+# tk2d libraries of pooled prefabs that are not an enemy kind's (tools/psp/room_prefab_pool.py visual rows): one bank
+# each, converted like a kind's (transcode_anim_libraries.py --bank <stem>-anim.bin) and staged for rooms whose
+# room-spawns.bin names it. Same order as fsmEffectBanks in include/fsm_body_kinds.hpp.
+# A pooled prefab whose library is in neither table gets no visual row (room_prefab_pool reports it).
+# sprites: Unity Sprites (asset file, path id) of SpriteRenderer prefabs, one single-frame clip each named by the sprite.
+# libraries: further tk2d libraries (asset file, path id, clip names) of which only the named clips go into the bank
+# (the shared effects library resources.assets 21298 holds dozens of clips; a room uses one or two).
+# One bank per room's effects where they share a room: every bank costs at least one PSP texture page (~257 KB).
+EFFECT_BANKS = (
+    dict(stem='enemy-hit-effects', asset=None, object=0, clips=(), sprites=(('resources.assets', 3613),),
+         libraries=(('resources.assets', 21298, ('Slash Ghost 1', 'Slash Ghost 2', 'Slash Shade')),)),
+    # False Knight (Crossroads_10): Shockwave Spurt / Spurt L (sharedassets48 68 / 67, library sharedassets32 path 745),
+    # the Falling Barrel's SpriteRenderer sprite barrel_fall0000 (sharedassets48 61, sprite 51), Slam Effect R
+    # (resources 5386: clip Slam of the effects library resources 21298) and Death Wave Infected R (resources 4676:
+    # sprite item_get_ball_o0001, resources 2860), the rubble rocks.
+    dict(stem='false-knight-effects', asset='sharedassets32.assets', object=745,
+         clips=('Idle', 'Impact', 'Shockwave', 'Shockwave Spurt'),
+         # Stun Effect (resources 4091, FalseyControl Stun Start): SpriteRenderer stun_impact_effect0000 (resources 2248).
+         sprites=(('sharedassets48.assets', 51), ('resources.assets', 2860), ('resources.assets', 2248)),
+         sprite_controllers=(('resources.assets', 2248, 1389),),
+         libraries=(('resources.assets', 21298, ('Slam',)),),
+         # DebrisParticle rocks (Particle Rock Small / Large, resources 4328 / 7254, FK Floor rubble): their
+         # randomSpriteIds, sprites of the tk2d collection Debris (resources 22286), each a single-frame clip named
+         # after the sprite. On this bank's page: a PSP page is 512x512 whatever it holds.
+         collection_sprites=(('resources.assets', 22286, ('rock_01', 'rock_02', 'rock_03', 'rock_04', 'rock_01_b',
+                                                          'rock_02_b', 'rock_03_b', 'rock_04_b')),)),
+    dict(stem='hollow-knight-plume', asset=None, object=0, clips=(), sprites=(),
+         libraries=(('sharedassets409.assets', 106, ('Plume Antic', 'Plume Burst')),)),
+    dict(stem='soul-orb', asset=None, object=0, clips=(), sprites=(('resources.assets', 2760),)),
+)
+
+
+def bank_stem(asset, obj, clip=None):
+    """Bank stem of a tk2d library (asset file, path id): an enemy kind's or an effect bank's, else None."""
+    for k in KINDS + EFFECT_BANKS:
+        if k['asset'] and k['asset'] == asset and k['object'] == obj:
+            return k['stem']
+        if any(a == asset and o == obj and (clip is None or clip in clips) for a, o, clips in k.get('libraries', ())):
+            return k['stem']
+    return None
+
+
+def bank_has_clip(stem, asset, obj, clip):
+    """True when the bank holds this clip of the library: all of its own library's clips, only the named ones of a
+    further library (libraries)."""
+    for k in KINDS + EFFECT_BANKS:
+        if k['stem'] != stem:
+            continue
+        if k['asset'] == asset and k['object'] == obj:
+            return True
+        return any(a == asset and o == obj and clip in c for a, o, c in k.get('libraries', ()))
+    return False
+
+
+def collection_bank(asset, collection, name):
+    """Bank stem holding a tk2d collection sprite (asset file, collection path id, sprite name), else None."""
+    for k in EFFECT_BANKS:
+        if any(a == asset and c == collection and name in n for a, c, n in k.get('collection_sprites', ())):
+            return k['stem']
+    return None
+
+
+def sprite_bank(asset, obj):
+    """Bank stem holding a Unity Sprite (asset file, path id) as a single-frame clip, else None."""
+    for k in EFFECT_BANKS:
+        if (asset, obj) in k.get('sprites', ()):
+            return k['stem']
+    return None

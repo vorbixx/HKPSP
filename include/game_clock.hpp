@@ -8,10 +8,11 @@ namespace hk3ds
 {
 struct FrameClock
 {
+    static constexpr double maximumDeltaTime=0.333333313465118408203125;
     double remainder=0;
-    float advance(float unscaled,float scale)
+    double advance(double unscaled,float scale)
     {
-        const float scaled=unscaled*scale;
+        const double scaled=std::min(unscaled*scale,maximumDeltaTime);
         remainder+=scaled;
         return scaled;
     }

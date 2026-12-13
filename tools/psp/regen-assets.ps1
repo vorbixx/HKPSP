@@ -53,14 +53,14 @@ $steps = [ordered]@{
     fonts    = @('tools/psp/transcode_fonts.py')
     # Lore tablet / conversation text (room FSM strings) as a converter fragment; pack_text.py needs it,
     # so it runs right before text. 2026-12-08: a clean v0.3.1 build failed at 'regen text' without it.
-    conversations = @('tools/psp/export_conversation_text.py')
+    conversations = @('tools/psp/export_conversation_text.py', '--audit', (Join-Path $repo 'build/psp/logs/conversation-skips.json'))
     # Original text pack (data/text.bin) and data format (data/format.txt).
     text     = @('tools/psp/pack_text.py')
     menus    = @('tools/psp/transcode_menus.py')
     # Includes movement, room music and room atmosphere extraction before conversion.
     audio    = @('tools/psp/transcode_audio.py')
     # map-zones.bin (2026-12-09): SceneManager.mapZone of every converted room, for shadeMapZone (game_loop.cpp).
-    mapzones = @('tools/psp/export_map_zones.py', '--data', (Join-Path $repo '_private/converted/hero/romfs'), '--out', (Join-Path $repo '_private/converted/hero/romfs/map-zones.bin'))
+    mapzones = @('tools/psp/export_map_zones.py', '--data', (Join-Path $repo '_private/converted/hero/romfs'), '--out', (Join-Path $repo '_private/converted/hero/romfs/map-zones.bin'), '--audit', (Join-Path $repo 'build/psp/logs/map-zone-skips.json'))
 }
 # 2026-11-19 (recurring): merges changed converters and their output stayed old until someone
 # remembered the group. Every run stamps its group (tools/psp/regen_stamp.py); `-Only stale`

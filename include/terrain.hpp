@@ -47,6 +47,7 @@ struct TerrainWall {
 };
 struct TerrainLift {
     std::vector<unsigned> shapes,owners,chains;
+    std::vector<unsigned> fsmChains;
     float lower=0,upper=0,speed=0,initial=0,target=0,wait=0;
     Vec2 position{},upperControl{},lowerControl{};
     PresentationPosition presentation;
@@ -103,6 +104,7 @@ public:
     bool sourceContacts=false;
     std::vector<TerrainShape> shapes;
     std::vector<Vec2> vertices;
+    std::uint32_t vertexRevision=0;  // bumped when shapes move with their room FSM object
 private:
     SceneBoolSave* motionSave_=nullptr;
     SavedPlayerData* motionPlayerData_=nullptr;

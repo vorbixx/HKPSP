@@ -30,11 +30,11 @@ def compare(package, reference, ratio, scenes=None):
         pkg, ref = package / 'scenes' / scene, reference / 'scenes' / scene
         if not ref.is_dir():
             continue
-        if not pkg.is_dir():
+        if not pkg.is_dir() and ratio != 1:
             rows.append((scene, 'scene', 'missing', '')); continue
         for table in TABLES:
             r, p = ref / table, pkg / table
-            if not r.is_file() or r.stat().st_size <= 64:
+            if not r.is_file() or (ratio != 1 and r.stat().st_size <= 64):
                 continue
             if not p.is_file():
                 rows.append((scene, table, 'missing', r.stat().st_size)); continue

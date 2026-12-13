@@ -14,6 +14,7 @@ struct SceneSpawn {
     // Optional source placement overrides; older room banks use species defaults.
     EnemyRewardConfig reward{};
     bool hasReward=false;
+    bool ignoreAcid=false;
 };
 struct SceneBossRoom {
     struct Gate {unsigned collider=0;Rect bounds{};std::vector<unsigned> owners;};
