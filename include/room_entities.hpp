@@ -73,6 +73,7 @@ public:
  void fixedUpdate(float dt,const World&);
  // Bounds are broadphase only: hero/enemy contacts use the rotated polygon.
  void contactHero(Hero&) const;
+ void contactEnemies(CombatObject*,std::size_t) const;
  // Callback adapter may send a layer-8 trigger enter independently of sweep.
  void terrainEnter();
  bool active() const { return object_ && state!=StalactiteState::Broken; }

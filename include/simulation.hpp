@@ -105,7 +105,10 @@ public:
                 {PerformanceScope timing(PerformanceSection::SimEnemies);
                 for (std::size_t i=0;i<crawlerCount;++i) crawler[i].fixedUpdate(static_cast<float>(tuning::physicsStep),world,false);
                 for(std::size_t i=0;i<roomActors.buzzerCount;++i)roomActors.buzzers[i].fixedUpdate(static_cast<float>(tuning::physicsStep),hero,world);
-                for(std::size_t i=0;i<roomActors.stalactiteCount;++i)roomActors.stalactites[i].fixedUpdate(static_cast<float>(tuning::physicsStep),world);
+                for(std::size_t i=0;i<roomActors.stalactiteCount;++i){
+                    roomActors.stalactites[i].fixedUpdate(static_cast<float>(tuning::physicsStep),world);
+                    if(combat)combat->contactFallingHazard(roomActors.stalactites[i]);
+                }
                 }
                 if(roomActors.afterPhysics){SimulationScope timing(PerformanceSection::SimPhysicsCallbacks);roomActors.afterPhysics(roomActors.contactContext);}
                 {SimulationScope timing(PerformanceSection::SimContacts);

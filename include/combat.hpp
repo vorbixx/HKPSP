@@ -6,6 +6,7 @@
 
 namespace hk3ds
 {
+class Stalactite;
 constexpr std::size_t nailVariantCount = 5;
 constexpr std::size_t maxNailVertices = 16;
 struct NailShape
@@ -146,6 +147,7 @@ public:
     bool bind(CombatObject* objects, std::size_t count, const NailBank* bank);
     void update(const Hero& hero, float dt);
     void fixedUpdate(Hero& hero);
+    void contactFallingHazard(Stalactite&);
     void charmEffects(Hero& hero,float dt);
     // Glowing Womb: Charm Effects / Hatchling Spawn (every 4 s, 8 Soul, at most 4) and each Knight Hatchling's
     // KnightHatchling (C#, decompiled 2026-12-02): hatch fling, Follow (DoChase + DoBuzz), Tele, Attack within the

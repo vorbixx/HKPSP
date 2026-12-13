@@ -1,4 +1,5 @@
 #include "combat.hpp"
+#include "room_entities.hpp"
 #include "hero_tuning.hpp"
 #include "performance_sections.hpp"
 #include <algorithm>
@@ -765,6 +766,10 @@ void CombatScene::damageCallback(const NailContact& contact,Hero& hero)
     ++events.damageCallbacks;
     mark(CombatPhase::DamageCallback,contact,contact.object);
     sendDamage(contact,hero);
+}
+void CombatScene::contactFallingHazard(Stalactite& hazard)
+{
+    hazard.contactEnemies(objects_,count_);
 }
 void CombatScene::fixedUpdate(Hero& hero)
 {

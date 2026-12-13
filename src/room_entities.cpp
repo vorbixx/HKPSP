@@ -160,6 +160,18 @@ void Stalactite::fixedUpdate(float dt,const World&w){
 }
 void Stalactite::terrainEnter(){if(state==StalactiteState::Falling){state=StalactiteState::Embedded;++cues[unsigned(StalactiteCue::Land)];velocity={};damagesHero=false;damagesEnemies=false;sync();}}
 void Stalactite::contactHero(Hero&h)const{if(active()&&damagesHero&&overlapsBody(boxBounds(h.position,config_.heroHurtbox)))h.takeDamage(1,h.position.x<position.x?1:-1);}
+void Stalactite::contactEnemies(CombatObject*objects,std::size_t count)const
+{
+ if(!active()||!damagesEnemies||!objects)return;
+ Vec2 points[16];const auto pointCount=polygon(points);
+ for(std::size_t i=0;i<count;++i){auto&target=objects[i];
+  if(&target==object_||!target.colliderEnabled||!target.hasHealth||target.health.dead)continue;
+  if(!polygonOverlapsBox(points,pointCount,target.bounds))continue;
+  const NailHit hit{Strike::Down,static_cast<int>(config_.enemyDamage),1,false,AttackType::Generic};
+  const auto outcome=target.health.extraDamage(hit.damage);
+  if(outcome!=HitOutcome::Ignored&&target.onHit)target.onHit(target.receiver,hit,outcome);
+ }
+}
 void Stalactite::receive(void*self,const NailHit&h,HitOutcome){static_cast<Stalactite*>(self)->nail(h);}
 void Stalactite::nail(const NailHit&h){if(!active())return;if(state==StalactiteState::Embedded){++cues[unsigned(StalactiteCue::Break)];lastStrike=h.direction;state=StalactiteState::Broken;sync();return;}if(state==StalactiteState::Hanging)fall(0);heroDamageRemoved_=true;damagesHero=false;lastStrike=h.direction;if(h.direction==Strike::Up){++cues[unsigned(StalactiteCue::UpBreak)];state=StalactiteState::Broken;damagesEnemies=false;sync();return;}++cues[unsigned(StalactiteCue::Hit)];rotation=h.direction==Strike::Right?45:h.direction==Strike::Left?-45:0;float r=rotation*0.017453292519943295f;velocity={std::sin(r)*config_.hitSpeed,-std::cos(r)*config_.hitSpeed};gravity_=false;sync();}
 }
