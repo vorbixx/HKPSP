@@ -35,6 +35,7 @@
 #include "performance_sections.hpp"
 #include "simulation_state_hash.hpp"
 #include "menu_runtime.hpp"
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <iostream>
@@ -91,6 +92,8 @@ class RoomIndex {
     std::vector<hk3ds::RoomCameraBounds> bounds;
     std::vector<unsigned> moving;
     std::vector<std::pair<unsigned,float>> mantisGates;
+    struct StalactiteDraw { unsigned index, slot; hk3ds::RoomDraw authored; };
+    std::vector<StalactiteDraw> stalactiteDraws;
     RoomGeCounts geCounts;
     bool worldGeometry=false;
     RoomGeScene geScene;
@@ -236,7 +239,7 @@ public:
               const hk3ds::RoomAmbient& ambientState,
               const hk3ds::RoomVisualBank* ambient=nullptr,
               const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false,
-              const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr):
+              const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr,bool greenpathHazards=false):
               worldGeometry(ge),particles(ambient){
 #ifdef HKPSP_ROOM_GE_OFF
         worldGeometry=false;
@@ -265,6 +268,14 @@ public:
             // Room-FSM clips swap the sprite and flip/move the draw every frame; the static and GE caches would
             // keep the authored pose (user 2026-12-02: the Shamans did not animate on the PSP).
             if(fsmAnimation&&fsmAnimation->animates(room.draws[i].owner))dynamic[i]=true;
+            if(greenpathHazards){
+                const auto& owners=hk3ds::TutorialSession::greenpathStalactiteOwners;
+                const auto owner=std::find(owners.begin(),owners.end(),room.draws[i].owner);
+                if(owner!=owners.end()){
+                    dynamic[i]=true;
+                    stalactiteDraws.push_back({i,unsigned(owner-owners.begin()),room.draws[i]});
+                }
+            }
             if(hk3ds::MantisLords::gateOwner(room.draws[i].owner)){
                 dynamic[i]=true;
                 mantisGates.emplace_back(i,room.draws[i].values[5]);
@@ -409,6 +420,18 @@ public:
             room.draws[index].values[5]=authoredY+game.sceneEnemies.mantis.gateOffset();
         // Mutable records are few. Recompute using the PSP viewport, without
         // changing the shared controllers' simulation/admission bounds.
+        for(const auto& record:stalactiteDraws){
+            const auto& hazard=game.stalactites[record.slot];
+            const auto offset=hazard.visualOffset(game.presentationTime());
+            const float angle=hazard.rotation*0.017453292519943295f;
+            const float cosine=std::cos(angle),sine=std::sin(angle);
+            const auto& base=record.authored.values;
+            auto& draw=room.draws[record.index].values;
+            draw[0]=cosine*base[0]-sine*base[3];draw[1]=cosine*base[1]-sine*base[4];
+            draw[3]=sine*base[0]+cosine*base[3];draw[4]=sine*base[1]+cosine*base[4];
+            draw[2]=base[2]+offset.x;draw[5]=base[5]+offset.y;
+            draw[10]=hazard.active()?base[10]:0;
+        }
         movingVisible.clear();
         for(const auto index:moving){
             HKPSP_PROFILE(++perf::current[perf::Draws];)
@@ -979,6 +1002,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
             if(!game.bindSceneEnemies(activeScene,platform.sceneEnemyRoot().c_str(),dreamArrival.get(),!sourceCityGate))
                 throw std::runtime_error("Scene enemies failed: "+std::string(gate.scene)+" ("+game.sceneBindFailure+")");
+            if(!std::strcmp(gate.scene,"Fungus1_28")&&
+               !game.bindGreenpathStalactites(platform.path(art+"stalactites.bin").c_str()))
+                throw std::runtime_error("Fungus1_28 stalactite bank missing or invalid");
             // The room FSM table holds its own copy of room-fsms.bin and nothing reads the scene's bytes again:
             // keeping both cost ~200 KB of the PSP-1000 heap in the Shaman temple (peak 16.74 of 16.78 MB).
             std::vector<std::uint8_t>().swap(activeScene.roomFsms);
@@ -1094,7 +1120,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         },worldActorRemap?&*worldActorRemap:nullptr);
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
             roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation());
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"));
         platform.preloadRoomPages(textures,gate.scene,false);
         std::cout<<"Entered "<<gate.scene<<" / "<<gate.entry<<"; room pages="<<room.atlas.pageCount<<std::endl;
     };
@@ -1180,7 +1206,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         std::fclose(csv);
     };
     const auto recordSaveState=[&](const char* name){
-        if(!frames||!saveWriter||platform.audioOutput().empty())return;
+        if(!frames||(!saveWriter&&platform.inputReplay().empty())||platform.audioOutput().empty())return;
         const auto saved=std::make_unique<hk3ds::TutorialSave>(game.saved());
         const auto path=platform.audioOutput()+"/"+name;
         FILE* file=std::fopen(path.c_str(),"w");
@@ -1192,10 +1218,19 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             restoredSave?"true":"false",saved->scene,saved->gate,unsigned(saved->broken),unsigned(saved->flags),unsigned(saved->geo),
             unsigned(saved->shadePresent),unsigned(saved->shadeGeo),unsigned(game.simulation.hero.vitals.health),
             acceptanceDeaths,acceptanceRetries,acceptanceTownExits,
-            saveWriter->writes(),saveWriter->workerWrites(),saveWriter->syncs(),
+            saveWriter?saveWriter->writes():0,saveWriter?saveWriter->workerWrites():0,saveWriter?saveWriter->syncs():0,
             game.monomon.maskEnters(),double(game.monomon.maskEnterTimer()),double(game.monomon.maskTimer()));
         const int closed=std::fclose(file);
         if(result<0||closed)throw std::runtime_error("Tutorial state write failed");
+        const auto gameplayPath=platform.audioOutput()+"/"+std::string(name).substr(0,std::string(name).find('.'))+"-gameplay.txt";
+        std::ofstream gameplay(gameplayPath);
+        const auto prompt=game.gameplayPrompt();
+        const auto& hero=game.simulation.hero;
+        gameplay<<"prompt="<<(prompt.label?prompt.label:"")<<"\nflame="<<game.conditionalEvents.flameVisible()
+                <<"\ngrimm_phase="<<unsigned(game.conditionalEvents.grimmkin)<<"\nbaked_flame="
+                <<game.visualAlpha(3714)<<','<<game.visualAlpha(3744)<<"\nhero="<<hero.position.x<<','<<hero.position.y
+                <<"\nrecoil="<<hero.recoilStep<<"\nbounce="<<hero.bounceTime<<'\n';
+        if(!gameplay.flush())throw std::runtime_error("Gameplay state write failed");
         // Room FSM state for automatic checks against the original (tests/psp/room_fsm_ppsspp_check.py): every
         // table object with a renderer or collider, plus the prompt and the PlayerData the temple rows read.
         if(game.roomFsms.empty())return;
@@ -1604,7 +1639,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 if(!hasMaskBody)throw std::runtime_error("Room survey mask body is missing");
                 roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation());
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"));
             }
             // Diagnostic walk or placement (survey only): same control step as the entry loop; normal play never reaches here.
             if(surveyPose){
@@ -1688,7 +1723,27 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         surveyState<<"}";
                         separator=",";
                     }
-                    surveyState<<"},\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}}\n";
+                    surveyState<<"},\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}";
+                    if(!std::strcmp(game.sceneName(),"Fungus1_28")){
+                        surveyState<<",\"stalactites\":[";
+                        for(unsigned slot=0;slot<game.stalactiteCount;++slot){
+                            const auto& hazard=game.stalactites[slot];
+                            if(slot)surveyState<<',';
+                            surveyState<<"{\"owner\":"<<hk3ds::TutorialSession::greenpathStalactiteOwners[slot]
+                                <<",\"state\":"<<unsigned(hazard.state)<<",\"y\":"<<hazard.position.y<<'}';
+                        }
+                        surveyState<<"],\"combat_health\":{";
+                        const char* delimiter="";
+                        for(const auto& object:game.roomFsms.objects()){
+                            const auto* body=game.sceneEnemies.combatObject(object.owner);
+                            if(!body||!body->hasHealth)continue;
+                            surveyState<<delimiter<<std::quoted(std::to_string(object.owner))
+                                <<":{\"hp\":"<<body->health.hp<<",\"dead\":"<<body->health.dead<<'}';
+                            delimiter=",";
+                        }
+                        surveyState<<'}';
+                    }
+                    surveyState<<"}\n";
                     if(!surveyState)throw std::runtime_error("Survey state report write failed");
                 }
             }

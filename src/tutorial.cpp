@@ -651,8 +651,11 @@ bool TutorialSession::restart(bool retry)
         if(!greenpath.restartScene(sceneSave_.flags)||!checkGreenpathOwnership())return false;
         if(!uumuu.enter(sceneAssetRoot_,sceneName(),*nails_,random_,uumuuProgress))return false;
         if(!monomon.enter(sceneAssetRoot_,sceneName(),*nails_,playerData_))return false;
-        if(!roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding)||
-           !combat.bind(objects.data(),1+roomBreakables.count(),nails_))return false;
+        if(!roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding))return false;
+        const unsigned hazardOffset=1+roomBreakables.count();
+        for(unsigned index=0;index<stalactiteCount;++index)
+            if(!stalactites[index].restart(objects[hazardOffset+index]))return false;
+        if(!combat.bind(objects.data(),hazardOffset+stalactiteCount,nails_))return false;
         decorEffects.reset();
         if(crossroadsBoss.active())crossroadsBoss.bindArt(bossBank_);
         collectibles.restore(collectibles.saved(),simulation.hero.vitals);
@@ -1060,6 +1063,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             actors.geo=geoConfig_?&coins:nullptr;actors.heroBox=rules_->heroHurtbox;
             actors.spellTargets=&sceneEnemies.combat();actors.encounterCombat=monomon.guardian()?&monomon.combat():(uumuu.active()?&uumuu.combat():&greenpath.combat());
             actors.heroSimulated=!testHeroPinned_;
+            actors.stalactites=stalactites.data();actors.stalactiteCount=testFreezeEnemies?0:stalactiteCount;
             actors.beforePhysics=[](void* context){auto& s=*static_cast<TutorialSession*>(context);
                 if(!s.testHeroPinned_)s.terrain_->fixedMotion(float(tuning::physicsStep),s.simulation.hero,s.nails_);
                 // Pinning the capture body leaves autonomous gate clocks running.
@@ -1530,7 +1534,7 @@ void TutorialSession::bindSceneShade(){
     if(shadePresent_&&shadeConfig_&&!std::strcmp(resting.saved.shadeScene,sceneName()))
         shade.bind(*shadeConfig_,shadeBank_,objects[0],shadeSpawn_,int(shadeHealth_)*simulation.hero.nailDamage,random_);
     roomBreakables.bind(roomBreakables.bank(),*terrain_,objects.data()+1,unsigned(objects.size()-1),this,roomBreakableHit,roomBreakableLanding);
-    combat.bind(objects.data(),1+roomBreakables.count(),nails_);
+    combat.bind(objects.data(),1+roomBreakables.count()+stalactiteCount,nails_);
 }
 bool TutorialSession::bindSceneBreakables(const char* root)
 {
@@ -1553,6 +1557,19 @@ bool TutorialSession::bindSceneBreakables(const char* root)
         if(!valid||!decorEffects.loadRoomEffects(path,header[1]))return false;
     }
     return combat.bind(objects.data(),1+roomBreakables.count(),nails_);
+}
+bool TutorialSession::bindGreenpathStalactites(const char* path)
+{
+    RoomEntityBank bank;
+    if(std::strcmp(sceneName(),"Fungus1_28")||!bank.load(path)||bank.buzzerCount||
+       bank.stalactiteCount!=greenpathStalactiteOwners.size())return false;
+    for(const auto owner:greenpathStalactiteOwners)if(!checkNativeRoomOwner(owner))return false;
+    const unsigned offset=1+roomBreakables.count();
+    if(offset+bank.stalactiteCount>objects.size())return false;
+    for(unsigned index=0;index<bank.stalactiteCount;++index)
+        if(!stalactites[index].bind(bank.stalactites[index],objects[offset+index]))return false;
+    stalactiteCount=bank.stalactiteCount;
+    return combat.bind(objects.data(),offset+stalactiteCount,nails_);
 }
 void TutorialSession::roomBreakableHit(void* context,const RoomBreakableConfig& config,unsigned slot,const NailHit& hit)
 {
@@ -4164,6 +4181,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     // The loader may already have released the departing SceneBank's gates.
     const float entryPause=flow.departureEntryPause();
     roomBreakables.clear();
+    stalactiteCount=0;
     worldSwitch.clear();worldSwitchVisuals.clear();shamanPillar.clear();mantisGates.clear();townLift.clear();jijiDoor.clear();cityCrest.clear();cityCrestDust.clear();waterways.clear();cityToll.clear();stagToll.clear();cityLift.clear();cityTransport.clear();flow.setGateFilter(nullptr,nullptr);
     slyShop.reset();
     routeTolls={};cityGate={};
@@ -4516,6 +4534,7 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     if(!sceneActive_&&flow.progress.collapsed&&roomDynamics.collapseOwner(owner))return 0;
     if(!sceneActive_&&floorBroken&&rules_&&
        std::find(rules_->breakFloorOwners.begin(),rules_->breakFloorOwners.end(),owner)!=rules_->breakFloorOwners.end())return 0;
+    if(!sceneActive_&&(owner==3714||owner==3744))return 0;
     if(!sceneActive_&&contactEffects.owns(owner))return 0;
     if(!sceneActive_&&stalactiteVisuals.hides(owner))return 0;
     const float ambientAlpha=sceneActive_?1:roomAmbient.alpha(owner);
@@ -4587,10 +4606,9 @@ ArrowPromptRequest TutorialSession::gameplayPrompt() const
     // Stag toll and station prompts: the original Arrow Prompt replaces the port "UP: Inspect" / "UP: Listen" text.
     if(resting.tollPrompt||(worldQuestDialogue.prompt&&(!std::strcmp(worldQuestDialogue.promptLabel,"Inspect")||!std::strcmp(worldQuestDialogue.promptLabel,"INSPECT"))))return {"INSPECT",at};
     if(resting.talkPrompt)return {"LISTEN",at};
+    if(cartographer.prompt&&cartographer.card&&!cartographer.present)return {"READ",{36.31f,37.9078f},true};
     if(conditionalEvents.listenPrompt||worldQuestDialogue.prompt)return {"LISTEN",at};
-    // Cornifer's card (Crossroads_33 level64 Cornifer Card npc_control 'Prompt Name' = Inspect) once he has left;
-    // Cornifer himself is Listen (user issue #11: the card still said Listen).
-    if(cartographer.prompt)return {cartographer.card&&!cartographer.present?"INSPECT":"LISTEN",{36.31f,37.9078f},true};
+    if(cartographer.prompt)return {"LISTEN",{36.31f,37.9078f},true};
     if(abilityPickup.near)return {abilityPickup.kind==AbilityPickup::Kind::Spirit?"LISTEN":"INSPECT",at};
     return {};
 }

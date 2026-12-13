@@ -6,6 +6,7 @@ presentation uses the separately converted rooms/ namespace. No 3DS texels ship.
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -375,6 +376,82 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
 OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'rooms/music-cues/music-cues.bin'))
 
 
+def stage_greenpath_stalactites(source: Path, destination: Path) -> Path:
+    research = source / '_private/research'
+    terrain = research / 'crossroads-scenes/Fungus1_28/terrain'
+    mapping = json.loads((terrain / 'terrain-map.json').read_bytes())
+    rows = mapping['inventory']
+
+    def read(key):
+        raw = (terrain / key).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != mapping['source_sha256'][key]:
+            raise ValueError(f'Changed Fungus1_28 source: {key}')
+        return json.loads(raw)
+
+    def component(row, name):
+        return read(row['components'][0][name][0])
+
+    def xy(point):
+        return [point['m_X'], point['m_Y']]
+
+    def box(collider, transform=None):
+        x, y = xy(transform['m_LocalPosition']) if transform else (0, 0)
+        sx, sy = xy(transform['m_LocalScale']) if transform else (1, 1)
+        ox, oy = xy(collider['m_Offset'])
+        w, h = xy(collider['m_Size'])
+        return [x+(ox-w/2)*sx, y+(oy-h/2)*sy, x+(ox+w/2)*sx, y+(oy+h/2)*sy]
+
+    def polygon(row):
+        collider = read(row['collider'])
+        ox, oy = xy(collider['m_Offset'])
+        points, = collider['m_Points']['m_Paths']
+        if not 3 <= len(points) <= 16:
+            raise ValueError('Unsupported Fungus1_28 stalactite polygon')
+        return [(x+ox, y+oy) for x, y in map(xy, points)]
+
+    hero_root = research / 'enemy'
+    hero_mapping = json.loads((hero_root / 'crawler-map.json').read_bytes())
+    hero_key = hero_mapping['hero_box']['BoxCollider2D'][0]
+    hero_raw = (hero_root / hero_key).read_bytes()
+    if hashlib.sha256(hero_raw).hexdigest() != hero_mapping['source_sha256'][hero_key]:
+        raise ValueError('Changed HeroBox')
+    hero = box(json.loads(hero_raw))
+    gravity = json.loads((research / 'assets/Physics2DSettings.json').read_bytes())['m_Gravity']['m_Y']
+    hazards = {int(row['go'].split('-')[1].split('.')[0]): row for row in rows
+               if row['type'] == 'PolygonCollider2D' and 'StalactiteControl' in row['components'][0]}
+    owners = (591, 749, 1638, 1672, 2213)
+    if set(hazards) != set(owners):
+        raise ValueError('Fungus1_28 stalactite inventory changed')
+    data = bytearray(struct.pack('<4sII', b'RME1', 0, len(owners)))
+    for owner in owners:
+        row = hazards[owner]
+        control = component(row, 'StalactiteControl')['m_Structure']
+        ref = control['embeddedVersion']
+        embedded, = (child for child in rows if child['type'] == 'PolygonCollider2D'
+                     and child['go'] == f"level155-{ref['m_PathID']}.json" and child['chain'][1:] == row['chain'])
+        trigger, = (child for child in rows if child['type'] == 'BoxCollider2D'
+                    and child['chain'][1:] == row['chain'] and read(child['go'])['m_Name'] == 'Alert Range New')
+        transform = read(row['chain'][0])
+        embedded_transform = read(embedded['chain'][0])
+        if (ref['m_FileID'] or len(row['chain']) != 1 or xy(transform['m_LocalScale']) != [1, 1]
+                or xy(embedded_transform['m_LocalScale']) != [1, 1]
+                or component(row, 'SpriteRenderer')['m_Sprite'] != component(embedded, 'SpriteRenderer')['m_Sprite']):
+            raise ValueError('Unsupported Fungus1_28 stalactite transform or embedded art')
+        damage = component(row, 'DamageEnemies')['m_Structure']['damageDealt']
+        falling_points, embedded_points = polygon(row), polygon(embedded)
+        values = (xy(transform['m_LocalPosition']) + box(read(trigger['collider']), read(trigger['chain'][0])) + hero
+                  + [control['startFallOffset'], control['fallDelay'], control['hitVelocity'],
+                     gravity * component(row, 'Rigidbody2D')['m_GravityScale']]
+                  + xy(embedded_transform['m_LocalPosition']))
+        data += struct.pack('<16f5I', *values, read(row['go'])['m_Layer'], len(falling_points),
+                            damage, read(embedded['go'])['m_Layer'], len(embedded_points))
+        for point in falling_points + embedded_points:
+            data += struct.pack('<2f', *point)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+    return destination
+
+
 def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=()):
     files = {}
     aliases = {}
@@ -460,6 +537,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             add(f'rooms/{scene}/{prefix}-page-{page}.hpt', art / f'page-{page}.hpt')
     for scene in scenes:
         package = assets / scene
+        if scene == 'Fungus1_28':
+            add(f'rooms/{scene}/stalactites.bin', stage_greenpath_stalactites(source, stage / 'Fungus1_28-stalactites.bin'))
         if scene == 'Dream_Guardian_Monomon':
             film = source / '_private/converted/monomon-presentation/mask-shatter.bin'
             with film.open('rb') as stream:

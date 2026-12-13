@@ -184,6 +184,8 @@ public:
         if(!bindSceneBreakables(root)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"breakables, breakable.cpp:%d id %u",breakableFailLine,breakableFailId);return fail(enemyFailure_);}
         return true;
     }
+    bool bindGreenpathStalactites(const char* path);
+    static constexpr std::array<unsigned,5> greenpathStalactiteOwners{591,749,1638,1672,2213};
     const char* sceneBindFailure="";
     unsigned dualEnemyOwners=0;
     bool checkGreenpathOwnership();

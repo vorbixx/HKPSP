@@ -107,7 +107,13 @@ public:
                 for(std::size_t i=0;i<roomActors.buzzerCount;++i)roomActors.buzzers[i].fixedUpdate(static_cast<float>(tuning::physicsStep),hero,world);
                 for(std::size_t i=0;i<roomActors.stalactiteCount;++i){
                     roomActors.stalactites[i].fixedUpdate(static_cast<float>(tuning::physicsStep),world);
-                    if(combat)combat->contactFallingHazard(roomActors.stalactites[i]);
+                    auto& hazard=roomActors.stalactites[i];
+                    if(!hazard.damagesEnemies)continue;
+                    if(combat)combat->contactFallingHazard(hazard);
+                    if(roomActors.encounterCombat&&roomActors.encounterCombat!=combat)
+                        roomActors.encounterCombat->contactFallingHazard(hazard);
+                    if(roomActors.spellTargets&&roomActors.spellTargets!=combat&&roomActors.spellTargets!=roomActors.encounterCombat)
+                        roomActors.spellTargets->contactFallingHazard(hazard);
                 }
                 }
                 if(roomActors.afterPhysics){SimulationScope timing(PerformanceSection::SimPhysicsCallbacks);roomActors.afterPhysics(roomActors.contactContext);}

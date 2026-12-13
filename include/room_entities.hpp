@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "build_config.hpp"
 #include "enemy.hpp"
 #include <cstdint>
@@ -71,6 +72,7 @@ public:
  bool bind(const StalactiteConfig&,CombatObject&);
  void update(float dt,const Hero&,const World&);
  void fixedUpdate(float dt,const World&);
+ bool restart(CombatObject& object) { const auto config=config_; return bind(config,object); }
  // Bounds are broadphase only: hero/enemy contacts use the rotated polygon.
  void contactHero(Hero&) const;
  void contactEnemies(CombatObject*,std::size_t) const;
@@ -85,6 +87,13 @@ public:
  std::array<unsigned,static_cast<unsigned>(StalactiteCue::Count)> cues{};
  Strike lastStrike=Strike::Down;
  unsigned enemyDamage() const { return config_.enemyDamage; }
+ Vec2 visualOffset(PresentationTime time) const {
+  const auto current=renderPosition(time);
+  const auto offset=state==StalactiteState::Embedded?config_.embeddedOffset:Vec2{};
+  const float angle=rotation*0.017453292519943295f;
+  return {current.x-config_.spawn.x+offset.x*std::cos(angle)-offset.y*std::sin(angle),
+          current.y-config_.spawn.y+offset.x*std::sin(angle)+offset.y*std::cos(angle)};
+ }
 private:
  static void receive(void*,const NailHit&,HitOutcome);
  void nail(const NailHit&); void fall(float); void sync();
