@@ -256,17 +256,36 @@ public:
                p.get("fixedUpdate").boolean();
     }
     const char* state() const { return t_.string(t_.state(f_.firstState + cur_).name); }
-    float stateTimeout() const {
-        float timeout = -1.f;
+    bool stateSetsHorizontalVelocity() const {
         const auto& st = t_.state(f_.firstState + cur_);
         for (unsigned i = 0; i < st.acts; ++i) {
             const auto& action = t_.action(st.firstAct + i);
             if (!action.enabled) continue;
             const char* type = t_.string(action.type);
+            if (std::strcmp(type, "SetVelocity2d") && std::strcmp(type, "SetVelocity")) continue;
+            const auto p = t_.value(action.params);
+            if (object(p.get("gameObject")) == owner_ && (given(p.get("x")) || given(p.get("vector")))) return true;
+        }
+        return false;
+    }
+    float stateTimeout() const {
+        float timeout = -1.f;
+        const auto& st = t_.state(f_.firstState + cur_);
+        // Only a sole FINISHED transition and a sole wait action give a
+        // bound without assuming how other actions or external events finish.
+        if (f_.globals || st.trs != 1 || t_.transition(st.firstTr).event != t_.finished()) return -1.f;
+        unsigned enabled = 0;
+        for (unsigned i = 0; i < st.acts; ++i) {
+            const auto& action = t_.action(st.firstAct + i);
+            if (!action.enabled) continue;
+            if (++enabled > 1) return -1.f;
+            const char* type = t_.string(action.type);
             const auto params = t_.value(action.params);
             float bound = -1.f;
             if (!std::strcmp(type, "Wait")) bound = num(params.get("time"));
             else if (!std::strcmp(type, "RandomWait")) bound = num(params.get("max"));
+            const int event = eventId(params.get("finishEvent"));
+            if (event >= 0 && event != t_.finished()) return -1.f;
             if (bound >= 0.f && bound > timeout) timeout = bound;
         }
         return timeout;

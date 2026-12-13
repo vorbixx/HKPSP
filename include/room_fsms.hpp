@@ -1575,6 +1575,11 @@ public:
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.stateTimeout();
         return -1.f;
     }
+    bool stateSetsHorizontalVelocity(std::uint32_t owner) const {
+        for (const auto& s : slots_)
+            if (s->fsm.owner() == owner) return s->fsm.stateSetsHorizontalVelocity();
+        return false;
+    }
     FsmInstance* fsm(std::uint32_t owner, const char* fsmName) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
         return nullptr;

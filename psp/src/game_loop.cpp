@@ -1638,6 +1638,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 const unsigned ticks=walk.stimulus?900:walk.ticks+walk.wait;
                 for(unsigned tick=0;tick<ticks;++tick){
+                    if(walk.stimulus){
+                        auto safeBounds=hk3ds::bodyBounds(game.simulation.hero.position);
+                        // Stop the room stimulus before a gate can consume the next control tick.
+                        safeBounds.left-=1.f;safeBounds.right+=1.f;
+                        safeBounds.bottom-=1.f;safeBounds.top+=1.f;
+                        bool nearGate=false;
+                        for(const auto& gate:rules.gates)
+                            if(gate.scene[0]&&hk3ds::roomOverlap(safeBounds,gate.trigger)){nearGate=true;break;}
+                        if(nearGate){
+                            surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
+                                       <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
+                            if(!surveyState)throw std::runtime_error("Survey state report write failed");
+                            break;
+                        }
+                    }
                     float axis=walk.stimulus?(tick<180?-1.f:tick<360?1.f:0.f)
                                              :(tick<walk.ticks?float(walk.side):0.f);
                     std::uint16_t held=walk.stimulus&&tick>=360&&tick<420?hk3ds::Jump:
@@ -1645,7 +1660,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
                     if(game.flow.transition)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
-                    surveyState<<"{\"frame\":"<<source.steps<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
+                    surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
                     std::string separator;
                     for(const auto& object:game.roomFsms.objects()){
                         const auto* state=game.roomFsms.state(object.owner);
@@ -1660,7 +1675,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                             <<"],\"facing\":"<<(object.scaleX>=0)<<",\"velocity\":["<<object.vx<<","<<object.vy
                             <<"],\"collider_enabled\":"<<object.colliderOn<<",\"renderer_visible\":"<<object.shown()
                             <<",\"animation\":"<<std::quoted(object.clip)<<",\"fsm_states\":["<<std::quoted(state?state:"")
-                            <<"],\"fsm_events\":[],\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero
+                            <<"],\"sets_velocity_x\":"<<game.roomFsms.stateSetsHorizontalVelocity(object.owner)
+                            <<",\"fsm_events\":[],\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero
                             <<",\"damage_active\":"<<(object.damageHero>=0)
                             <<",\"parent\":"<<object.parent<<",\"spawner\":"<<(history.spawned?std::to_string(history.spawner):"null")
                             <<",\"spawn_ordinal\":"<<(history.spawned?std::to_string(history.ordinal):"null")
