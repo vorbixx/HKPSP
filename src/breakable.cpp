@@ -1693,15 +1693,26 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
                     }
                 }
             }
+            // Keep collision-free motion in scalars, preserving the operation order of decorMotionStep.
+            if(freeFlight){
+                const float damp=step==seconds?retention[p.emitter]:decorRetention(v[18],step);
+                float x=((p.velocity.x+force[0]*step)+0.f)+p.moduleVelocity.x;
+                float y=((p.velocity.y+force[1]*step)+(gravity*p.gravity)*step)+p.moduleVelocity.y;
+                float z=((p.velocityZ+force[2]*step)+0.f)+p.moduleZ;
+                const float speed=std::sqrt((x*x+y*y)+z*z);
+                if(speed>v[19]){
+                    const float scale=(v[19]+(speed-v[19])*damp)/speed;
+                    x*=scale;y*=scale;z*=scale;
+                }
+                p.velocity={x-p.moduleVelocity.x,y-p.moduleVelocity.y};p.velocityZ=z-p.moduleZ;
+                p.position.x+=x*step;p.position.y+=y*step;p.z+=z*step;
+                p.rotation+=fxSample(v,38,p.age/p.life)*step;
+                p.history.finish(p.position);++i;continue;
+            }
             job.total=decorMotionStep(job.position,base,{p.moduleVelocity.x,p.moduleVelocity.y,p.moduleZ},
                 {force[0]*step,force[1]*step,force[2]*step},{0,(gravity*p.gravity)*step,0},step,v[19],step==seconds?retention[p.emitter]:decorRetention(v[18],step));
             p.position={job.position[0],job.position[1]};p.z=job.position[2];
             p.velocity={base[0],base[1]};p.velocityZ=base[2];
-            if(freeFlight){
-                p.rotation+=fxSample(v,38,p.age/p.life)*step;
-                p.history.finish(p.position);
-                ++i;continue;
-            }
             job.contactPosition=before;job.contactVelocity={job.total[0],job.total[1]};
             job.destination=p.position;job.collide=v[59]>0;job.bounce=v[20];job.retention=1-v[58];
             if(decorTerrain::clock&&v[59]>0&&doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||

@@ -123,6 +123,30 @@ def gameplay_shared_assets(source, graphics=False):
                               if p.is_file() and p.name.startswith(('sharedassets1.', 'sharedassets4.', 'sharedassets6.'))})
 
 
+
+def shared_player_copy(original, output):
+    """One read-only copy of the original player on the output's drive, made once, for hard links.
+
+    Never links to the original itself. Files a probe patches (Assembly-CSharp.dll, Config.ini) are still copied
+    by stage_file. Returns None (full copies) when linking is not possible."""
+    root = Path(os.environ.get('HKPSP_PROBE_SHARED') or Path(Path(output).resolve().anchor) / 'HKPSP-builds' / 'probe-player-shared')
+    done = root / '.complete'
+    try:
+        if not done.is_file():
+            staging = root.with_name(root.name + '.partial')
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(original, staging)
+            shutil.rmtree(root, ignore_errors=True)
+            os.replace(staging, root)
+            done.write_text(str(original), encoding='utf-8')
+        probe = Path(output) / '.link-probe'
+        probe.unlink(missing_ok=True)
+        os.link(done, probe)
+        probe.unlink()
+        return root
+    except OSError:
+        return None
+
 def run(original, output, dotnet_root, template=None, gameplay=False, patch_template=None, extra_args=(), timeout=60, graphics=False, extra_libraries=(), offline=False, extra_assets=(), converted_inputs=True, cecil=None, shared_data=None, private_output_root=None, check_storage=None):
     if any(Path(name).name != name for name in extra_assets):
         raise ValueError('Extra probe assets must be basenames')
@@ -136,6 +160,10 @@ def run(original, output, dotnet_root, template=None, gameplay=False, patch_temp
     output.mkdir(parents=True,exist_ok=True)
     data=output/'hollow_knight_Data';data.mkdir(exist_ok=True)
     source=original/'hollow_knight_Data'
+    if shared_data is None and os.environ.get('HKPSP_PROBE_FULL_COPY') != '1':
+        # Each probe player used to be a full 1.2 GB copy (2026-12-14: 13 copies filled C:). Link the unchanged
+        # files to one read-only staging copy on the output's volume instead; patched files are still copied.
+        shared_data=shared_player_copy(original,output)
     def stage_file(source_file, target_file):
         if shared_data is None:
             return shutil.copyfile(source_file, target_file)

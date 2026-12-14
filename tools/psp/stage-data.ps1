@@ -106,6 +106,10 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'page_demand.py')) {
     & $python -I (Join-Path $PSScriptRoot 'page_demand.py') --manifests $destination
     if ($LASTEXITCODE) { throw 'page_demand.py failed' }
 }
+# Room sprites regrouped onto pages by draw order (tools/psp/regroup_pages.py): PSP-1000 stock King's Pass
+# 166 -> 83 late frames of 3302, same play (2026-12-14). Before the pack, which it rebuilds from the new pages.
+& $python -I (Join-Path $PSScriptRoot 'regroup_pages.py') $destination --in-place
+if ($LASTEXITCODE) { throw 'regroup_pages.py failed' }
 # textures.pak packs the top-level data/*.hpt only (measured 13.5 ms saving per page-file open);
 # the PSP reader uses it only for pages of that directory, so room subfolders (which reuse page
 # names) always load their own loose files (2026-11-17 route test: a basename lookup read the
