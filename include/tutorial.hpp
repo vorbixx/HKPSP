@@ -481,6 +481,7 @@ private:
         void setPlayerFloat(const char* name,float value) override;
         void cameraFade(std::uint32_t owner,bool out) override;
         void cameraParentEvent(const char* event) override;
+        void bridgeRumble(bool enabled) override;
         void enemyDeathFreeze() override;
         void cameraToHero() override;
         void hudBlankerEvent(const char* event) override;

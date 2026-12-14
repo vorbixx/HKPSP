@@ -1,5 +1,6 @@
 #include "health_cocoon_fx.hpp"
 #include "cosmetic_terrain.hpp"
+#include "combat.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -193,9 +194,11 @@ void HealthCocoonFx::breakCallback(void* context,Vec2 origin,Strike,Vec2 nailPos
     }
 }
 
-void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
+void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* heroBox,
+                                 const Hero* hero,const NailBank* nails) {
     if(!std::isfinite(seconds)||seconds<=0)return;
     if(!activeCount_)return;
+    const NailShape* nail=hero&&nails&&hero->nail.hitbox?&nails->shapes[nailVariant(hero->nail)]:nullptr;
     for(unsigned i=0;i<capacity;++i) {
         auto& p=particles_[i];
         PresentationPosition::Step step(p.history,p.position);
@@ -218,16 +221,24 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
             else p.draw.player.play(spatterClip_,0,true);
             continue;
         }
+        if(i>=50&&i<particleCapacity&&(!globBreakClip_||p.draw.player.clip!=globBreakClip_)) {
+            const float centerX=p.position.x+.00815737f*p.scaleModifier;
+            const float halfWidth=.40502933f*p.scaleModifier;
+            const Rect trigger{centerX-halfWidth,p.position.y,centerX+halfWidth,
+                               p.position.y+.3473301f*p.scaleModifier};
+            const bool touchesHero=heroBox&&overlaps(trigger,*heroBox);
+            const bool touchesNail=nail&&nailOverlaps(*hero,*nail,trigger);
+            if(p.landed) {
+                if(touchesNail&&!p.nailTouching&&globBreakClip_)p.draw.player.play(globBreakClip_,0,true);
+                else if(touchesHero&&!p.heroTouching&&globWobbleClip_)p.draw.player.play(globWobbleClip_,0,true);
+            }
+            p.heroTouching=touchesHero;p.nailTouching=touchesNail;
+        }
         if(i>=50&&i<particleCapacity&&p.landed) {
-            p.phaseElapsed+=seconds;
             if(globBreakClip_&&p.draw.player.clip==globBreakClip_){
                 p.draw.player.advance(seconds);
                 if(p.draw.player.complete){p.active=false;p.draw.visible=false;--activeCount_;}
                 continue;
-            }
-            if(p.draw.player.clip==globLandClip_&&globWobbleClip_&&
-               p.phaseElapsed>=static_cast<float>(globLandClip_->count)/globLandClip_->fps) {
-                p.draw.player.play(globWobbleClip_,0,true);p.phaseElapsed=0;
             }
             p.draw.player.advance(seconds);continue;
         }
@@ -276,7 +287,6 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
                     rayTerrain({centerX+halfWidth-.1f,rayY},{0,-1},rayLength,world,distance,TerrainShape::terrainQueryExcluded);
                 if(!supported&&globBreakClip_)p.draw.player.play(globBreakClip_,0,true);
                 else if(globLandClip_)p.draw.player.play(globLandClip_,0,true);
-                else if(globWobbleClip_)p.draw.player.play(globWobbleClip_,0,true);
             } else if(cap) {
                 // ObjectBounce reflects the whole velocity and scales its speed,
                 // rather than applying restitution only along the contact normal.

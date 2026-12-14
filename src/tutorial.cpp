@@ -872,14 +872,15 @@ void TutorialSession::presentationPhysics(void* context)
     // this callback directly; dispatching both advances room bosses twice.
     if(!session.sceneActive_&&session.crossroadsBoss.active())session.crossroadsBoss.fixedUpdate(float(tuning::physicsStep),session.simulation.hero);
     session.decorEffects.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
-    session.healthCocoonFx.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
+    const Rect heroBox=boxBounds(session.simulation.hero.position,session.rules_->heroHurtbox);
+    session.healthCocoonFx.fixedUpdate(float(tuning::physicsStep),session.terrain_->world(),
+        &heroBox,&session.simulation.hero,session.nails_);
     session.death.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     session.shade.presentationFixedUpdate(float(tuning::physicsStep));
     session.healthScuttlers.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     if(!session.sceneActive_)session.contactEffects.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     session.roomDynamics.fixedUpdate(float(tuning::physicsStep),session.terrain_->world(),
-        boxBounds(session.simulation.hero.position,session.rules_->heroHurtbox),
-        session.objects.data(),session.crawlerCount+session.doorCount+session.buzzerCount+session.stalactiteCount);
+        heroBox,session.objects.data(),session.crawlerCount+session.doorCount+session.buzzerCount+session.stalactiteCount);
     session.roomAmbient.fixedUpdate(float(tuning::physicsStep),session.simulation.hero.position);
     if(!session.testFreezeEnemies)activationPhysics(context);
 }
@@ -2175,6 +2176,12 @@ void TutorialSession::sendCameraParent(const char* event)
     if(cameraParent_)globalFsms.sendToFsm(cameraParent_,"CameraShake",event);
 }
 void TutorialSession::RoomFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::RoomFsmBridge::bridgeRumble(bool enabled)
+{
+    if(!s->cameraParent_)return;
+    s->globalFsms.setFsmFloat(s->cameraParent_,"CameraShake","RumblingMed",enabled?1.f:0.f);
+    if(!enabled)s->sendCameraParent("StopRumble");
+}
 void TutorialSession::RoomFsmBridge::enemyDeathFreeze(){s->simulation.clock.enemyKill();}
 void TutorialSession::RoomFsmBridge::cameraToHero(){s->flow.snapCameraToHero(s->simulation.hero);}
 void TutorialSession::RoomFsmBridge::hudBlankerEvent(const char* event)
@@ -3233,6 +3240,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
+    if(roomFsms.bridgeRoarLocked())roomFsmBridge_.bridgeRumble(false);
     if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
     simulation.hero.walkZone=false;
     simulation.hero.inConveyorZone=false;
@@ -3667,9 +3675,10 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
     const int doorPrompt=fsmDoorGate(roomFsms.prompt());
     flow.setFsmDoorPrompt(doorPrompt);
     if(nativeInteraction)return;
-    ui.prompt=available&&doorPrompt<0&&!ui.locked()&&b.control&&roomFsms.prompt()!=0&&h.controlEnabled&&h.contacts.ground&&
+    const bool bridgeRoar=roomFsms.bridgeRoarLocked();
+    ui.prompt=available&&doorPrompt<0&&!ui.locked()&&b.control&&!bridgeRoar&&roomFsms.prompt()!=0&&h.controlEnabled&&h.contacts.ground&&
         !inspection.locked()&&!abilityPickup.locked();
-    const bool held=available&&(!b.control||roomFsms.talking()||ui.locked());
+    const bool held=available&&(!b.control||bridgeRoar||roomFsms.talking()||ui.locked());
     if(held){
         h.controlEnabled=false;h.velocity={b.vx,0};
         if(b.vx!=0)h.facingRight=b.vx>0;

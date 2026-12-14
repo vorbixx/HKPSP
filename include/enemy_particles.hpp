@@ -86,11 +86,13 @@ public:
         for (const auto& emitter : emitters_) if (emitter.owner == owner && emitter.trigger == 2) return true;
         return false;
     }
-    bool playDeath(std::uint32_t owner, float x, float y) {
+    bool playDeath(std::uint32_t owner, float x, float y, bool* started = nullptr) {
+        if (started) *started = false;
         for (auto& e : emitters_) {
             if (!e.trigger || e.trigger >= 3 || e.owner != owner || e.playing) continue;
             e.x = x; e.y = y; e.time = e.carry = 0;
             e.playing = true;
+            if (started) *started = true;
             return e.trigger == 1;
         }
         return false;

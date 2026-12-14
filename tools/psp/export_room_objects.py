@@ -213,6 +213,33 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         centipede_marker_positions[owner] = transform_point([0, 0], chain)
         return owner
 
+    def particle_owner(ref, level_number):
+        path_id = ref.get('m_PathID', 0)
+        if not path_id:
+            return 0
+        level = f'level{level_number}'
+        if ref.get('m_FileID'):
+            raise ValueError(f'{level}: nonlocal particle system {path_id}')
+        from export_enemy_particles import room_level, tree
+        env, _ = room_level(level)
+        asset = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+        return tree(asset.objects[path_id])['m_GameObject']['m_PathID']
+
+    def centipede_dust(ref, level_number):
+        owner = particle_owner(ref, level_number)
+        if not owner:
+            return 0
+        level = f'level{level_number}'
+        from export_enemy_particles import room_level, tree
+        env, _ = room_level(level)
+        asset = next(file for file in env.files.values() if getattr(file, 'name', '') == level)
+        for item in tree(asset.objects[owner])['m_Component']:
+            link = item['component']
+            target = asset.objects.get(link['m_PathID'])
+            if target and target.type.name == 'Transform':
+                return centipede_marker(link, level_number)
+        raise ValueError(f'{level}: missing centipede dust transform for owner {owner}')
+
     def row(go, chain, owners):
         r = rows.setdefault(ident(go), dict(owner=ident(go), chain=None, owners=None, renderer=0, collider=0,
                                             flags=0))
@@ -356,7 +383,10 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                     if animator and rows.get(owner, {}).get('collider'):
                                         data = component.get('m_Structure', component)
                                         links = (data.get(field) or {} for field in ('strikeEffect', 'topSpikes', 'bottomSpikes'))
-                                        flip_platforms[owner] = (animator, *(0 if ref.get('m_FileID') else ref.get('m_PathID', 0) for ref in links))
+                                        flip_platforms[owner] = (animator,
+                                                                 *(0 if ref.get('m_FileID') else ref.get('m_PathID', 0) for ref in links),
+                                                                 *(particle_owner(data.get(field) or {}, lvl)
+                                                                   for field in ('crystalParticles', 'crystalHitParticles')))
                                 elif kind == 'BigCentipede':
                                     data = component['m_Structure']
                                     damage = next((item['m_Structure'] for key in components.get('DamageHero', ())
@@ -365,7 +395,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                                            for field in ('entry', 'exit')),
                                                          data['moveSpeed'], data['burrowTime'],
                                                          int(damage.get('damageDealt', 0)), int(damage.get('hazardType', 0)),
-                                                         bool(damage.get('shadowDashHazard')))
+                                                         bool(damage.get('shadowDashHazard')),
+                                                         *(centipede_dust(data.get(field) or {}, lvl)
+                                                           for field in ('entryDust', 'exitDust')))
                                 elif kind == 'BigCentipedeSection':
                                     centipede_sections.add(owner)
                                 elif kind == 'BridgeLever':
@@ -418,8 +450,8 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         for collider, _, sections in bridge_levers.values():
             gameplay_targets.add(collider)
             gameplay_targets.update(owner for links in sections for owner in links)
-        for entry, exit_, *_ in centipedes.values():
-            gameplay_targets.update(target for target in (entry, exit_) if target)
+        for entry, exit_, _, _, _, _, _, entry_dust, exit_dust in centipedes.values():
+            gameplay_targets.update(target for target in (entry, exit_, entry_dust, exit_dust) if target)
         for links in flip_platforms.values():
             gameplay_targets.update(link for link in links if link)
         for animator, collider, strike, *_ in drop_platforms.values():
@@ -956,14 +988,15 @@ def pack(objs, emitters=b'', *, gameplay=b''):
             data += struct.pack('<III', *lift)
     flips = [(row['owner'], *row['flip_platform']) for row in objs if row.get('flip_platform')]
     if flips:
-        data += b'HFL1' + struct.pack('<I', len(flips))
+        data += b'HFL2' + struct.pack('<I', len(flips))
         for flip in flips:
-            data += struct.pack('<5I', *flip)
+            data += struct.pack('<7I', *flip)
     centipedes = [(row['owner'], *row['centipede']) for row in objs if 'centipede' in row]
     if centipedes:
-        data += struct.pack('<4sI', b'HBC2', len(centipedes))
-        for owner, entry, exit_, speed, wait, damage, hazard, shadow, sections in centipedes:
-            data += struct.pack('<IIIffIiBB2x', owner, entry, exit_, speed, wait, len(sections), damage, hazard, shadow)
+        data += struct.pack('<4sI', b'HBC3', len(centipedes))
+        for owner, entry, exit_, speed, wait, damage, hazard, shadow, entry_dust, exit_dust, sections in centipedes:
+            data += struct.pack('<IIIffIiBB2xII', owner, entry, exit_, speed, wait, len(sections),
+                                damage, hazard, shadow, entry_dust, exit_dust)
             data += struct.pack(f'<{len(sections)}I', *sections)
     bridges = [(row['owner'], *row['bridge_lever']) for row in objs if 'bridge_lever' in row]
     if bridges:
@@ -1232,9 +1265,11 @@ def particle_candidates(objs):
     parent = {o['owner']: o['parent'] for o in objs}
     fsm = {o['owner'] for o in objs if o['flags'] & 2}
     cleanup = {o['owner'] for o in objs if o.get('gameplay', (0,))[0] & 48}
+    dust = {emitter for o in objs if 'centipede' in o for emitter in o['centipede'][-3:-1]}
+    dust.update(emitter for o in objs if o.get('flip_platform') for emitter in o['flip_platform'][-2:])
     out = []
     for o in objs:
-        if o['owner'] in cleanup or o.get('touch_emitter'):
+        if o['owner'] in cleanup or o['owner'] in dust or o.get('touch_emitter'):
             out.append(o['owner']); continue
         p, seen = o['parent'], set()
         while p and p not in seen:

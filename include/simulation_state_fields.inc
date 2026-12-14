@@ -4799,6 +4799,8 @@
         add(v.active);
         add(v.landed);
         add(v.collisionInitialized);
+        add(v.heroTouching);
+        add(v.nailTouching);
         add(v.history);
         add(v.draw);
     }

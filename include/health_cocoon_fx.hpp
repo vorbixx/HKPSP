@@ -7,6 +7,8 @@
 #include <cstdio>
 
 namespace hk3ds {
+struct Hero;
+class NailBank;
 
 // HCC3 stores the source prefab values alongside the cocoon transform.
 struct HealthCocoonFxConfig {
@@ -47,7 +49,8 @@ public:
     void breakAt(Vec2 origin,float depth,Vec2 nailPosition);
     void burstAt(Vec2 origin,float depth);
     static void breakCallback(void* context,Vec2 origin,Strike direction,Vec2 nailPosition);
-    void fixedUpdate(float seconds,const World&);
+    void fixedUpdate(float seconds,const World&,const Rect* heroBox=nullptr,
+                     const Hero* hero=nullptr,const NailBank* nails=nullptr);
     const std::array<GeoVisualDraw,capacity>& draws(PresentationTime) const;
     unsigned activeCount() const { return activeCount_; }
     bool invariant() const;
@@ -59,6 +62,7 @@ private:
         float angularVelocity=0;
         unsigned physicsSteps=0;
         bool active=false,landed=false,collisionInitialized=false;
+        bool heroTouching=false,nailTouching=false;
         PresentationPosition history;
         GeoVisualDraw draw;
     };
