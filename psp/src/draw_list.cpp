@@ -524,7 +524,8 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
         q.order=list.nextOrder()-1;
         reorderRoomTail(list,groupFirst);
     };
-#ifdef HKPSP_RENDER_PROBE
+// Separate filter and projection only when collecting phase timings.
+#if defined(HKPSP_RENDER_PROBE) && defined(HKPSP_PERF)
     // Split the coarse filter and projection phases without per-record clocks.
     // Pointers stay valid until this append returns; scratch retains its capacity.
     struct Candidate {const hk3ds::RoomDraw* draw;hk3ds::RoomSpriteClip clip;const hk3ds::SpriteFrame* sprite;float alpha;const RoomQuadCache* cached;std::uint32_t tint;};
@@ -587,6 +588,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
         const auto ref=particle?RoomDrawRef{}:roomRef();
         const auto& d=particle?particles->draws[takeParticle()]:bank.draws[ref.index];
         if(!particle)++roomIndex;
+        if(!ref.cached&&!hk3ds::roomDrawHasOpacity(d))continue;
         HKPSP_PROFILE(++perf::current[perf::Draws];)
         if(!ref.cached&&hk3ds::roomDrawBehindHero(d)!=behindHero)continue;
         if(split&&(!selection||!selection->splitSelected||particle)&&
@@ -601,8 +603,8 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
             if(clip.homogeneousClip)throw std::runtime_error("Diagonal split-plane clipping is unsupported");
             q.u0=sprite.x+clip.left*sprite.width;q.u1=sprite.x+clip.right*sprite.width;
             q.v0=sprite.y+clip.top*sprite.height;q.v1=sprite.y+clip.bottom*sprite.height;
-            q.rgba[3]*=alpha;applyRoomTint(q,tint);
             applyRoomAmbient(list,q,d.owner);
+            q.rgba[3]*=alpha;applyRoomTint(q,tint);
             emit(q,d);
         }
         });
