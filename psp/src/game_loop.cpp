@@ -45,10 +45,56 @@
 #include <new>
 #include <optional>
 #include <stdexcept>
+#ifdef __PSP__
+#include <zlib.h>
+#endif
 #include "boot_steps.hpp"
 
 namespace hkpsp {
 namespace {
+// Survey-only compression bounds temporary disk use without discarding frames.
+#ifdef __PSP__
+class SurveyStateBuffer : public std::streambuf {
+    gzFile file_=nullptr;
+    char buffer_[8192];
+    int flushBuffer(){
+        const auto count=unsigned(pptr()-pbase());
+        if(count&&gzwrite(file_,pbase(),count)!=int(count))return -1;
+        setp(buffer_,buffer_+sizeof(buffer_));
+        return 0;
+    }
+    int sync() override {return file_?flushBuffer():-1;}
+    int_type overflow(int_type ch) override {
+        if(sync()<0)return traits_type::eof();
+        if(!traits_type::eq_int_type(ch,traits_type::eof())){*pptr()=traits_type::to_char_type(ch);pbump(1);}
+        return traits_type::not_eof(ch);
+    }
+public:
+    SurveyStateBuffer(){setp(buffer_,buffer_+sizeof(buffer_));}
+    bool open(const std::string& path){file_=gzopen(path.c_str(),"wb6");return file_!=nullptr;}
+    bool atLimit(){return sync()<0||gzoffset(file_)>=32*1024*1024;}
+    bool close(){
+        if(!file_)return true;
+        const bool ok=sync()==0;
+        const int result=gzclose(file_);file_=nullptr;
+        return ok&&result==Z_OK;
+    }
+    ~SurveyStateBuffer() override {close();}
+};
+#else
+// The host toolchain has no zlib; its bounded survey uses the supported plain JSONL format.
+class SurveyStateBuffer : public std::filebuf {
+public:
+    bool open(const std::string& path){
+        return std::filebuf::open(path.substr(0,path.size()-3),std::ios::out|std::ios::binary)!=nullptr;
+    }
+    bool atLimit(){
+        const auto position=pubseekoff(0,std::ios::cur,std::ios::out);
+        return position==pos_type(off_type(-1))||position>=pos_type(32*1024*1024);
+    }
+    bool close(){return !is_open()||std::filebuf::close()!=nullptr;}
+};
+#endif
 // Room-alpha cache entries found stale by the renderer (test dump; see updateAlphaInputs).
 unsigned staleAlphaCount=0,staleAlphaOwner=0;
 template<class T> void load(T& bank,Platform& platform,const std::string& name){
@@ -808,7 +854,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     const bool surveying=!roomSurvey.empty();
     std::unique_ptr<FILE,decltype(&std::fclose)> surveyLog(nullptr,&std::fclose);
     std::unique_ptr<FILE,decltype(&std::fclose)> enemySurvey(nullptr,&std::fclose);
-    std::ofstream surveyState;
+    SurveyStateBuffer surveyBuffer;
+    std::ostream surveyState(&surveyBuffer);
+    bool surveyStorageLimit=false;
     struct SurveyObjectState { unsigned spawnFrame=0, despawnFrame=0, ordinal=0; std::uint32_t spawner=0; bool spawned=false, despawned=false; };
     std::map<std::pair<std::string,std::uint32_t>,SurveyObjectState> surveyObjectState;
     if(surveying){
@@ -816,8 +864,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(!surveyLog||std::fprintf(surveyLog.get(),"frame,scene,animation_missing_plays,entry_ticks,hero_x,hero_y,camera_x,camera_y,boss_phase,boss_x,boss_y,dual_enemy_owners\n")<0)
             throw std::runtime_error("Cannot open room survey report");
         enemySurvey.reset(std::fopen((platform.audioOutput()+"/enemy-survey.csv").c_str(),"wb"));
-        surveyState.open(platform.audioOutput()+"/survey-state.jsonl",std::ios::binary);
-        if(!surveyState)throw std::runtime_error("Cannot open survey state report");
+        if(!surveyBuffer.open(platform.audioOutput()+"/survey-state.jsonl.gz"))
+            throw std::runtime_error("Cannot open survey state report");
         if(!enemySurvey||std::fputs("scene,owner,bank,bound,quads,x,y,path\n",enemySurvey.get())<0)
             throw std::runtime_error("Cannot open enemy survey report");
     }
@@ -1470,6 +1518,20 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
     }
 #endif
+#ifndef __PSP__
+    std::vector<float> unscaledDeltas;
+    if(const auto path=platform.replayUnscaledDeltas();!path.empty()){
+        std::ifstream values(path);
+        float value;
+        while(values>>value){
+            if(!std::isfinite(value)||value<0||unscaledDeltas.size()==replay.total())
+                throw std::runtime_error("Invalid replay unscaled delta or excess samples");
+            unscaledDeltas.push_back(value);
+        }
+        if(!values.eof()||unscaledDeltas.size()!=replay.total()||unscaledDeltas.empty())
+            throw std::runtime_error("Replay needs one unscaled delta per tape Update");
+    }
+#endif
     HKPSP_DIAG_ONLY(diag::start(game);)
     struct Source {hk3ds::InputReplay* replay;Platform* platform;hk3ds::TutorialSession* game;
         GameplayMenuGuard* guard;bool neutral;unsigned steps=0;};
@@ -1674,14 +1736,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 const unsigned ticks=walk.stimulus?900:walk.ticks+walk.wait;
                 for(unsigned tick=0;tick<ticks;++tick){
+                    if(surveyStorageLimit){
+                        surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
+                                   <<",\"objects\":{},\"coverage\":{\"storage_limit\":true}}\n";
+                        if(!surveyState)throw std::runtime_error("Survey state report write failed");
+                        break;
+                    }
                     if(walk.stimulus){
                         auto safeBounds=hk3ds::bodyBounds(game.simulation.hero.position);
                         // Stop the room stimulus before a gate can consume the next control tick.
                         safeBounds.left-=1.f;safeBounds.right+=1.f;
                         safeBounds.bottom-=1.f;safeBounds.top+=1.f;
                         bool nearGate=false;
-                        for(const auto& gate:rules.gates)
-                            if(gate.scene[0]&&hk3ds::roomOverlap(safeBounds,gate.trigger)){nearGate=true;break;}
+                        const auto& surveyRules=!std::strcmp(game.sceneName(),"Tutorial_01")?rules:activeScene.rules;
+                        for(const auto& gate:surveyRules.gates)
+                            if(&gate!=game.flow.entryGate()&&gate.scene[0]&&hk3ds::roomOverlap(safeBounds,gate.trigger)){nearGate=true;break;}
                         if(nearGate){
                             surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
                                        <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
@@ -1707,15 +1776,18 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     for(const auto& object:game.roomFsms.objects()){
                         const auto* state=game.roomFsms.state(object.owner);
                         const float timeout=game.roomFsms.stateTimeout(object.owner);
+                        const bool active=game.roomFsms.surveyActive(object.owner);
                         const float elapsed=game.roomFsms.stateElapsed(object.owner);
                         const auto key=std::make_pair(std::string(game.sceneName()),object.owner);
                         auto& history=surveyObjectState[key];
+
                         surveyState<<separator<<std::quoted(std::to_string(object.owner))<<":{\"kind\":"<<std::quoted(object.name)
-                            <<",\"active\":"<<object.active<<",\"position\":["<<object.x<<","<<object.y
+                            <<",\"active\":"<<active<<",\"position\":["<<object.x<<","<<object.y
                             <<"],\"facing\":"<<(object.scaleX>=0)<<",\"velocity\":["<<object.vx<<","<<object.vy
                             <<"],\"collider_enabled\":"<<object.colliderOn<<",\"renderer_visible\":"<<object.shown()
                             <<",\"animation\":"<<std::quoted(object.clip)<<",\"fsm_states\":["<<std::quoted(state?state:"")
-                            <<"],\"sets_velocity_x\":"<<game.roomFsms.stateSetsHorizontalVelocity(object.owner)
+                            <<"],\"sets_velocity_x\":"<<(game.roomFsms.stateSetsHorizontalVelocity(object.owner) || game.roomFsms.stateWalkFacingConvention(object.owner)!=0)
+                            <<",\"facing_convention\":"<<game.roomFsms.stateWalkFacingConvention(object.owner)
                             <<",\"fsm_events\":[],\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero
                             <<",\"damage_active\":"<<(object.damageHero>=0)
                             <<",\"parent\":"<<object.parent<<",\"spawner\":"<<(history.spawned?std::to_string(history.spawner):"null")
@@ -1753,6 +1825,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     }
                     surveyState<<"}\n";
                     if(!surveyState)throw std::runtime_error("Survey state report write failed");
+                    if(surveyBuffer.atLimit())surveyStorageLimit=true;
                 }
             }
         }
@@ -2105,8 +2178,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifndef __PSP__
             const auto physicsBefore=stateInterval?game.simulation.physicsTicks:0;
             const auto controlBefore=stateInterval?game.simulation.controlTicks:0;
-#endif
+            const float coroutineDelta=source.steps<unscaledDeltas.size()?unscaledDeltas[source.steps]:-1;
+            game.advance(hk3ds::tuning::controlStep,input,nullptr,coroutineDelta);
+#else
             game.advance(hk3ds::tuning::controlStep,input);
+#endif
 #ifndef __PSP__
             const auto fixedSteps=stateInterval?game.simulation.physicsTicks-physicsBefore:0;
             if(stateInterval&&game.simulation.controlTicks!=controlBefore)scaledGameTime+=game.simulation.scaledSeconds;
@@ -2144,12 +2220,14 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     <<",\"objects\":{";
                 const char* separator="";
                 for(const auto& object:game.roomFsms.objects()){
+                    const auto* body=game.sceneEnemies.fsmBodyObject(object.owner);
                     stateTrace<<separator<<'"'<<object.owner<<"\":{\"parent\":"<<object.parent
                         <<",\"active\":"<<object.active<<",\"destroyed\":"<<object.destroyed
                         <<",\"position\":["<<object.x<<','<<object.y<<"],\"velocity\":["<<object.vx<<','<<object.vy
                         <<"],\"scale_sign\":["<<(object.scaleX>0)-(object.scaleX<0)<<','<<(object.scaleY>0)-(object.scaleY<0)
-                        <<"],\"collider\":"<<object.colliderOn<<",\"renderer\":"<<object.visible
-                        <<",\"hp\":"<<object.hp<<",\"damage\":"<<object.damageHero<<'}';
+                        <<"],\"collider\":"<<object.colliderOn<<",\"collider_id\":"<<object.collider<<",\"renderer\":"<<object.visible
+                        <<",\"animation\":"<<std::quoted(object.clip)
+                        <<",\"hp\":"<<(body&&body->hasHealth?body->health.hp:object.hp)<<",\"damage\":"<<object.damageHero<<'}';
                     separator=",";
                 }
                 stateTrace<<"},\"fsm_states\":[";
@@ -2256,6 +2334,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         cpu::records[cpu::configIndex][frame].calls=cpu::drawCalls;
 #endif
     }
+    if(surveying&&!surveyBuffer.close())throw std::runtime_error("Survey state report close failed");
     writeSave(true);
 #ifndef __PSP__
     game.roomFsms.observeDispatch(nullptr,nullptr);

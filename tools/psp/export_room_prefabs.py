@@ -163,13 +163,16 @@ def main(argv=None):
                 skips.extend(dict(room=scene, reason=f'{stage}:{reason}') for _ in range(count))
             for template in missing:
                 skips.append(dict(room=scene, reason='missing-fsm-template', owner=template['owner']))
-            if not found:
-                raise ValueError(f'no FSMs decoded from {vis} {level!r}')
+            if not vis.is_dir():
+                raise ValueError(f'missing room visuals: {vis}')
             stage = 'prefab-discovery'
             refs = set(spawn_refs(found))
             refs.update(hit_prefab_refs(assets, level))
             for name in additive_levels.ADDITIVE.get(scene, ()):
                 refs.update(hit_prefab_refs(assets, name))
+            if not found and not refs:
+                stage = 'room-fsm-input'
+                raise ValueError(f'no FSMs or hit prefabs decoded from {vis} {level!r}')
             out = (args.out / scene) if args.out else vis / 'prefabs'
             out.mkdir(parents=True, exist_ok=True)
             manifest = {}

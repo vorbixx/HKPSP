@@ -134,7 +134,7 @@ public:
     const TerrainBank* terrainBank() const {return terrain_;}
     void rememberTutorialGate(const char* gate);
     // A fixed view override also moves the emitters, never existing world motes.
-    void advance(double seconds,InputLatch& input,const Vec2* emitterCamera=nullptr);
+    void advance(double seconds,InputLatch& input,const Vec2* emitterCamera=nullptr,float coroutineDelta=-1);
     // Only the explicitly enabled test-command adapter writes these controls.
     // A frozen Rigidbody2D can still deliver trigger callbacks in source fixtures.
     bool testPinnedHeroTriggers=false;

@@ -278,17 +278,20 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     for(unsigned i=0;i<generations_.size();++i){const auto& logical=pool.voices()[i];
         if(generations_[i]&&logical.active&&!logical.loop&&!device_->active(audioVoiceChannel(i)))pool.finish(i,generations_[i]);
     }
-    events_.observeFury(t.furyChest.openSerial(),t.furyChest.pickupSerial(),
-        t.furyChest.pickup()==FuryPickupPhase::Idle||t.furyChest.pickup()==FuryPickupPhase::Lowering,t.audioEpoch,t.furyChest.tinkSerial());
-    const auto& shiny=t.furyChest.draws()[unsigned(FuryPart::Shiny)];const auto pos=t.furyChest.shinyPosition();
-    pool.updateLoopMix(37,shinyLoopMix(pos.x-t.flow.camera.x,pos.y-t.flow.camera.y,shiny.depth+38.1f));
-    events_.observeTablets(t.roomAmbient,t.audioEpoch,t.flow.camera.x,t.flow.camera.y);
-    events_.observeInitialFall(t.initialFall,t.audioEpoch);
-    events_.observeSecrets(t.secretCues,t.audioEpoch);
+    if(!t.sceneActive()){
+        events_.observeFury(t.furyChest.openSerial(),t.furyChest.pickupSerial(),
+            t.furyChest.pickup()==FuryPickupPhase::Idle||t.furyChest.pickup()==FuryPickupPhase::Lowering,t.audioEpoch,t.furyChest.tinkSerial());
+        const auto& shiny=t.furyChest.draws()[unsigned(FuryPart::Shiny)];const auto pos=t.furyChest.shinyPosition();
+        pool.updateLoopMix(37,shinyLoopMix(pos.x-t.flow.camera.x,pos.y-t.flow.camera.y,shiny.depth+38.1f));
+        events_.observeTablets(t.roomAmbient,t.audioEpoch,t.flow.camera.x,t.flow.camera.y);
+        events_.observeInitialFall(t.initialFall,t.audioEpoch);
+        events_.observeSecrets(t.secretCues,t.audioEpoch);
+        events_.observeFloor(t.floorHits,t.audioEpoch);
+        events_.observeCollapse(t.flow.crumbling(),t.flow.progress.collapsed,t.audioEpoch);
+        events_.observeGreatDoor(t.greatDoor,t.audioEpoch);
+        pool.updateOwnerMix(33,linearSpatialMix(190.48000015f-t.flow.camera.x,68.42000008f-t.flow.camera.y,38.71f,39,50));
+    }
     events_.observeRoomMasks(t.roomMasks.discoveries(),t.audioEpoch);
-    events_.observeFloor(t.floorHits,t.audioEpoch);
-    events_.observeCollapse(t.flow.crumbling(),t.flow.progress.collapsed,t.audioEpoch);
-    events_.observeGreatDoor(t.greatDoor,t.audioEpoch);
     worldObjects(t);
     const auto& boss=t.crossroadsBoss;
     if(boss.active()){
@@ -333,11 +336,12 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
         uumuuSerial_=0;
     }
     events_.observeSceneWalls(t.sceneWalls.cues(),t.audioEpoch);
-    pool.updateOwnerMix(33,linearSpatialMix(190.48000015f-t.flow.camera.x,68.42000008f-t.flow.camera.y,38.71f,39,50));
-    const auto cocoon=t.healthCocoon.visual();
-    events_.observeCocoon(t.healthCocoon.moveSerial(),t.healthCocoon.breakSerial(),t.audioEpoch,
-        cocoon.position.x-t.flow.camera.x,cocoon.position.y-t.flow.camera.y,cocoon.depth);
-    events_.observeScuttlers(t.healthScuttlers.bounceSerial(),t.healthScuttlers.deathSerial(),t.audioEpoch);
+    if(!t.sceneActive()){
+        const auto cocoon=t.healthCocoon.visual();
+        events_.observeCocoon(t.healthCocoon.moveSerial(),t.healthCocoon.breakSerial(),t.audioEpoch,
+            cocoon.position.x-t.flow.camera.x,cocoon.position.y-t.flow.camera.y,cocoon.depth);
+        events_.observeScuttlers(t.healthScuttlers.bounceSerial(),t.healthScuttlers.deathSerial(),t.audioEpoch);
+    }
     for(unsigned i=0;i<t.stalactiteCount;++i)events_.observeStalactite(t.stalactites[i],i,t.audioEpoch,t.flow.camera.x,t.flow.camera.y);
     events_.observeShade(t.shade,t.audioEpoch);
     pool.updateLoopMix(39,shadeLoopMix(t.shade.position.x-t.flow.camera.x,t.shade.position.y-t.flow.camera.y));

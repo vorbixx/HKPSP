@@ -15,6 +15,7 @@ Job kinds:
 """
 import argparse
 from dataclasses import dataclass, field
+from hashlib import sha256
 import os
 import re
 import tempfile
@@ -357,6 +358,17 @@ def run_job(job, python, environment, log):
                               stderr=subprocess.STDOUT).returncode
 
 
+def export_stamp(job_name, build_id, root):
+    stamp = f'build {build_id}\n'
+    if job_name != 'room-prefabs':
+        return stamp
+    digest = sha256()
+    for name in ('export_room_supplements.py', 'room_supplements.json', 'export_room_prefabs.py',
+                 'export_room_fsms.py', 'export_room_health.py'):
+        digest.update(sha256((root / 'tools/psp' / name).read_bytes()).digest())
+    return stamp + f'prefab exporter {digest.hexdigest()}\n'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--assetripper', type=Path, required=True)
@@ -387,11 +399,12 @@ def main(argv=None):
     manifest = ROOT / '_private/original/appmanifest_367520.acf'
     found = (re.search(r'"buildid"\s+"(\d+)"', manifest.read_text(encoding='utf-8', errors='replace'))
              if manifest.is_file() else None)
-    stamp_text = f'build {found.group(1) if found else "unknown"}\n'
+    stamp_texts = {job.name: export_stamp(job.name, found.group(1) if found else 'unknown', ROOT)
+                   for job in selected}
 
     def done(job):
         path = stamps / f'{job.name}.ok'
-        return path.is_file() and path.read_text(encoding='utf-8', errors='replace') == stamp_text
+        return path.is_file() and path.read_text(encoding='utf-8', errors='replace') == stamp_texts[job.name]
     pending = [job for job in selected if not done(job)]
     finished = []
     # Group session jobs so each set of scenes is loaded once.
@@ -404,7 +417,7 @@ def main(argv=None):
             if code:
                 failed.append(job.name)
             else:
-                (stamps / f'{job.name}.ok').write_text(stamp_text, encoding='utf-8')
+                (stamps / f'{job.name}.ok').write_text(stamp_texts[job.name], encoding='utf-8')
             finished.append(job.name)
             print(f'[{len(finished)}/{len(pending)}] {job.name}: {"failed" if code else "finished"}', flush=True)
         if kind == 'session':

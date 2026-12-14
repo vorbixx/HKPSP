@@ -395,6 +395,7 @@ public:
     bool replaySpiritFixture()const override{return options.replaySpiritFixture;}
     std::string replayStartPath()const override{return options.replayStart;}
     std::string replayClockPhase()const override{return options.replayPhase;}
+    std::string replayUnscaledDeltas()const override{return options.replayDeltas;}
     std::string uiReplay()const override{return options.uiReplay;}
     std::string savePath()const override{return options.save;}
 #ifdef HKPSP_PAGE_TRACE

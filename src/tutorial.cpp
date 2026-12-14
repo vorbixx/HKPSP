@@ -876,7 +876,7 @@ void TutorialSession::presentationPhysics(void* context)
     session.death.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     session.shade.presentationFixedUpdate(float(tuning::physicsStep));
     session.healthScuttlers.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
-    session.contactEffects.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
+    if(!session.sceneActive_)session.contactEffects.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     session.roomDynamics.fixedUpdate(float(tuning::physicsStep),session.terrain_->world(),
         boxBounds(session.simulation.hero.position,session.rules_->heroHurtbox),
         session.objects.data(),session.crawlerCount+session.doorCount+session.buzzerCount+session.stalactiteCount);
@@ -965,7 +965,7 @@ void TutorialSession::updateLighting()
     heroLight.step(simulation.scaledSeconds,lightDamage,simulation.hero.actor==Actor::Dead);
     darkness.step(bodyBounds(simulation.hero.position),float(tuning::controlStep)*simulation.clock.scale,lightDamage,hasLantern());
 }
-void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitterCamera)
+void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitterCamera,float coroutineDelta)
 {
     SimulationScope sessionTiming(PerformanceSection::SimSession);
     // HealthManager checks equipped and unbroken Greed before its lethal-hit payout.
@@ -1086,7 +1086,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
                 s.townLift.afterPhysics(s.simulation.hero);
                 ++s.physicsSteps_;greenpathPhysics(context);s.sceneEnemies.fixedUpdate(float(tuning::physicsStep),s.simulation.hero,s.terrain_->world(),s.testFreezeEnemies);s.uumuu.fixedUpdate(float(tuning::physicsStep),s.simulation.hero,s.testFreezeEnemies);
                 s.monomon.fixedUpdate(s.simulation.hero);s.decorEffects.fixedUpdate(float(tuning::physicsStep),s.terrain_->world());};
-            simulation.updateFrame(tuning::controlStep,input,world,*heroBank_,&combat,nullptr,0,actors);
+            simulation.updateFrame(tuning::controlStep,input,world,*heroBank_,&combat,nullptr,0,actors,coroutineDelta);
             sessionTiming.next(PerformanceSection::SimInteractions);
             if(nails_){worldSwitch.update(simulation.scaledSeconds,simulation.hero,*nails_,simulation.clock);if(shamanPillar.update(simulation.scaledSeconds,simulation.hero,*nails_,simulation.clock))decorEffects.enemyKillShake();
             if(mantisGates.update(simulation.scaledSeconds,simulation.hero,*nails_,simulation.clock))decorEffects.enemyKillShake();}
@@ -1254,7 +1254,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
         const auto previousSoulGain=simulation.hero.vitals.soulGainSerial;
         const auto previousFocus=simulation.hero.focus;
         simulation.updateFrame(tuning::controlStep,input,world,*heroBank_,&combat,crawlers.data(),testFreezeEnemies?0:crawlerCount,
-                               {buzzers.data(),testFreezeEnemies?0:buzzerCount,stalactites.data(),testFreezeEnemies?0:stalactiteCount,geoConfig_?&coins:nullptr,rules_->heroHurtbox,this,presentationPhysics,testFreezeEnemies?nullptr:&shade,!testHeroPinned_,&greenpath.combat()});
+                               {buzzers.data(),testFreezeEnemies?0:buzzerCount,stalactites.data(),testFreezeEnemies?0:stalactiteCount,geoConfig_?&coins:nullptr,rules_->heroHurtbox,this,presentationPhysics,testFreezeEnemies?nullptr:&shade,!testHeroPinned_,&greenpath.combat()},coroutineDelta);
         sessionTiming.next(PerformanceSection::SimInteractions);
         if(nails_){
             if(worldSwitch.update(simulation.scaledSeconds,simulation.hero,*nails_,simulation.clock))++saveRevision;
@@ -1307,7 +1307,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
         {PerformanceScope timing(PerformanceSection::SimParticles);heroEffects.update(simulation.scaledSeconds,simulation.hero);}
         {PerformanceScope timing(PerformanceSection::SimParticles);focusEffects.update(simulation.scaledSeconds,simulation.hero);}
         grass.update(simulation.scaledSeconds,simulation.hero,*nails_,decorEffects,world);
-        {PerformanceScope timing(PerformanceSection::SimParticles);contactEffects.update(simulation.scaledSeconds,simulation.hero.contacts,decorEffects,world);}
+        if(!sceneActive_){PerformanceScope timing(PerformanceSection::SimParticles);contactEffects.update(simulation.scaledSeconds,simulation.hero.contacts,decorEffects,world);}
         {PerformanceScope timing(PerformanceSection::SimParticles);stalactiteVisuals.advance(simulation.scaledSeconds,stalactites.data(),stalactiteCount,&decorEffects,world,presentationTime());}
         decorEffects.setView({flow.camera.x,flow.camera.y},viewportAspect_);
         {PerformanceScope timing(PerformanceSection::DecorUpdate);decorEffects.visualUpdate(simulation.scaledSeconds,world);}
@@ -4208,6 +4208,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     routeTolls={};cityGate={};
     doorPromptPresentation.reset();arrowPrompt.reset();
     decorEffects.reset();
+    contactEffects.reset();
     const int superDashDirection=simulation.hero.superDash.flying()?simulation.hero.superDash.direction:0;
     const auto keep=saved();const SceneHeroState entryState(simulation.hero);
     if(keep.flags&FuryChest::gotCharm6Flag)resting.saved.ownedCharms|=1u<<12;

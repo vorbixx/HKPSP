@@ -83,7 +83,7 @@ public:
     }
     // One Update/continuation cycle; the adapter above supplies bounded 60 Hz
     // frames. Reference controls can supply measured Update intervals directly.
-    void updateFrame(double seconds, InputLatch& input, const World& world, const AnimationBank& bank, CombatScene* combat = nullptr, Crawler* crawler = nullptr, std::size_t crawlerCount = 1, RoomActors roomActors = {})
+    void updateFrame(double seconds, InputLatch& input, const World& world, const AnimationBank& bank, CombatScene* combat = nullptr, Crawler* crawler = nullptr, std::size_t crawlerCount = 1, RoomActors roomActors = {}, float coroutineDelta = -1)
     {
             SimulationScope scheduleTiming(PerformanceSection::SimSchedule);
             if(!std::isfinite(seconds)||seconds<0){++overloads;return;}
@@ -181,7 +181,7 @@ public:
             }
             {PerformanceScope timing(PerformanceSection::SimHero);animator.update(hero, bank, static_cast<float>(scaled), combat ? combat->bank() : nullptr);}
             syncDamageFreeze();
-            clock.afterUpdate(static_cast<float>(seconds));
+            clock.afterUpdate(coroutineDelta < 0 ? static_cast<float>(seconds) : coroutineDelta);
             if(roomActors.heroSimulated){PerformanceScope timing(PerformanceSection::SimHero);hero.resumeCoroutines(static_cast<float>(scaled));}
             if(damageFreeze_&&!clock.active(damageFreeze_)){hero.freezePhase=0;damageFreeze_=0;}
             hero.scale=clock.scale;

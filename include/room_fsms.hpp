@@ -2119,6 +2119,7 @@ public:
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.stateTimeout();
         return -1.f;
     }
+    bool surveyActive(std::uint32_t owner) { return activeInHierarchy(owner); }
     float stateElapsed(std::uint32_t owner) const {
         for (const auto& slot : slots_)
             if (slot->fsm.owner() == owner) return slot->started ? slot->fsm.stateElapsed() : -1.f;
@@ -2128,6 +2129,11 @@ public:
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner) return s->fsm.stateSetsHorizontalVelocity();
         return false;
+    }
+    int stateWalkFacingConvention(std::uint32_t owner) const {
+        for (const auto& s : slots_)
+            if (s->fsm.owner() == owner) return s->fsm.stateWalkFacingConvention();
+        return 0;
     }
     FsmInstance* fsm(std::uint32_t owner, const char* fsmName) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
@@ -2727,18 +2733,6 @@ private:
                 if (given(p.get("size"))) f.vec(p.get("size"), w, h, z);
                 if (given(p.get("offset"))) f.vec(p.get("offset"), cx, cy, z);
                 o->box = {cx - w * .5f, cy - h * .5f, cx + w * .5f, cy + h * .5f}; o->changed = true; ++revision_;
-            }
-            return true;
-        }
-        // AudioPlayV2 (decompiled): AudioPlay with a oneShotClip; the finishedEvent when the source stops is not known
-        // here, so it finishes at once [A]. LimitBehaviour (BehaviourListAdd / Remove) and GameObject.layer (SetLayer)
-        // have no PSP counterpart yet [A].
-        if (!std::strcmp(type, "AudioPlayV2")) {
-            const auto clip = audioClip(p.get("oneShotClip"));
-            if (const auto o = obj("gameObject"); o && clip.valid()) {
-                float x = 0, y = 0; const bool at = position(o, x, y);
-                const float v = given(p.get("volume")) ? f.num(p.get("volume")) : 1.f;
-                if (!fsmAudio().play(clip, o, v, 1.f, false, true, x, y, at)) ++audioMisses_;
             }
             return true;
         }
@@ -5240,8 +5234,7 @@ private:
         }
         // Audio actions (decompiled, build/psp/audio-actions-decomp.txt) call the platform through hk3ds::fsmAudio().
         // A clip is the table's {go, asset} reference; a bare {go} (not yet named by the exporter) plays nothing.
-        // AudioPlay / AudioPlaySimple without a oneShotClip and AudioPlayInState play the AudioSource's own clip,
-        // which the tables do not carry: silent [A]. Delays of AudioPlayerOneShot(Single) are not waited for [A].
+        // Delays of AudioPlayerOneShot(Single) and AudioPlay/V2 completion events are not waited for [A].
         // TransitionToAudioSnapshot (decompiled): snapshot.TransitionTo(transitionTime) and Finish. The snapshot is a
         // direct {go, asset} or an Object variable (Door Control's Music / Atmos / Enviro Snapshot, Snapshot On Death)
         // whose table default names it.
@@ -5268,8 +5261,29 @@ private:
             }
             return false;
         }
+        if (!std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioPlaySimple") || !std::strcmp(type, "AudioPlayV2")) {
+            const auto owner = obj("gameObject");
+            if (!owner) return true;
+            const auto ref = f.assetRef(p.get("oneShotClip"));
+            const auto clip = audioClip(ref);
+            const bool overrideVolume = given(p.get("volume"));
+            float x = 0, y = 0; const bool at = position(owner, x, y);
+            if (ref.get("go").number() != 0) {
+                if (!clip.valid() || !fsmAudio().play(clip, owner, overrideVolume ? f.num(p.get("volume")) : 1.f,
+                                                      1.f, false, true, x, y, at)) ++audioMisses_;
+            } else if (const Source* src = source(owner)) {
+                const bool restart = !std::strcmp(type, "AudioPlay");
+                const bool playing = fsmAudio().playing(owner);
+                const float volume = overrideVolume ? f.num(p.get("volume")) : src->volume;
+                if (!playing || restart) {
+                    if (playing) fsmAudio().stop(owner);
+                    if (!fsmAudio().play({src->asset, src->pathId}, owner, volume, 1.f, src->loop, false, x, y, at)) ++audioMisses_;
+                } else if (overrideVolume) fsmAudio().setVolume(owner, volume);
+            }
+            return true;
+        }
         if (!std::strcmp(type, "AudioPlayerOneShot") || !std::strcmp(type, "AudioPlayerOneShotSingle") ||
-            !std::strcmp(type, "AudioPlayRandom") || !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioPlaySimple")) {
+            !std::strcmp(type, "AudioPlayRandom")) {
             const bool player = !std::strncmp(type, "AudioPlayerOneShot", 18);
             // AudioPlayerOneShot*: a spawned Audio Player at spawnPoint plays it; the others use the object's AudioSource.
             const std::uint32_t owner = player ? f.object(p.get("spawnPoint")) : obj("gameObject");
@@ -5289,9 +5303,6 @@ private:
                 }
                 pitch = range(f.num(p.get("pitchMin")), f.num(p.get("pitchMax")));
                 if (player && given(p.get("volume"))) volume = f.num(p.get("volume"));
-            } else {
-                clip = audioClip(p.get("oneShotClip"));
-                if (given(p.get("volume"))) volume = f.num(p.get("volume"));
             }
             if (owner && clip.valid()) {
                 float x = 0, y = 0;
@@ -5324,7 +5335,8 @@ private:
         }
         // Presentation the FSM's state does not depend on: sound, particles, colours, spawned effects, text meshes.
         if (!std::strcmp(type, "AudioPlayerOneShot") || !std::strcmp(type, "AudioPlayerOneShotSingle") ||
-            !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioStop") || !std::strcmp(type, "AudioPlaySimple") ||
+            !std::strcmp(type, "AudioPlay") || !std::strcmp(type, "AudioPlayV2") || !std::strcmp(type, "AudioPlaySimple") ||
+            !std::strcmp(type, "AudioStop") ||
             !std::strcmp(type, "SetAudioPitch") ||
             // Colours, text meshes, audio variants, rumble and jitter: drawn or heard, never read back by logic.
             

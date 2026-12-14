@@ -117,15 +117,24 @@ def table_refs(path, home=None):
     return named, unresolved
 
 
+def room_object_sections_offset(blob):
+    record_size = {b'HRO2': 76, b'HRO3': 84}.get(blob[:4])
+    if len(blob) < 8 or record_size is None:
+        return None
+    offset = 8 + record_size * struct.unpack_from('<I', blob, 4)[0]
+    return offset if offset <= len(blob) else None
+
+
 def source_refs(path):
     """(asset, path id) of the AudioSource clips in a room-objects.bin 'HRS1' section (tools/psp/export_room_sources.py):
     AudioPlayInState plays them, so they belong to the room's clips."""
     if not path.is_file():
         return set()
     blob = path.read_bytes()
-    if len(blob) < 8 or blob[:4] != b'HRO2':
+    at = room_object_sections_offset(blob)
+    if at is None:
         return set()
-    at, end, refs = 8 + 76 * struct.unpack_from('<I', blob, 4)[0], len(blob), set()
+    end, refs = len(blob), set()
     i = blob.find(b'HRS1', at)
     if i >= 0:
         for j in range(struct.unpack_from('<I', blob, i + 4)[0]):
@@ -134,7 +143,8 @@ def source_refs(path):
     i = blob.rfind(b'HRI2', at)
     if i >= 0 and i + 8 <= end:
         count = struct.unpack_from('<I', blob, i + 4)[0]
-        if count and i + 8 + count * 292 == end:
+        section_end = i + 8 + count * 292
+        if count and (section_end == end or blob[section_end:section_end + 4] == b'HSM2'):
             for j in range(count):
                 for offset in (16, 244):
                     asset, pid = struct.unpack_from('<32sI', blob, i + 8 + 292 * j + offset)
@@ -144,9 +154,9 @@ def source_refs(path):
 
 
 def dream_audio_refs(blob):
-    if len(blob) < 8 or blob[:4] != b'HRO2':
+    start = room_object_sections_offset(blob)
+    if start is None:
         return set()
-    start = 8 + 76 * struct.unpack_from('<I', blob, 4)[0]
     offset = blob.find(b'HDQ1', start)
     if offset < 0 or offset + 8 > len(blob):
         return set()

@@ -332,6 +332,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
             object.health.ignoreAcid=e.ignoreAcid;
+            if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
@@ -460,6 +461,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
+        if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -1197,6 +1199,16 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
         if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     object.bounds=boxBounds(position,local,1);
+    if(frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
+        const auto index=animation.clip->first+std::min(animation.frame,animation.clip->count-1);
+        if(index<frameBodies->size()){
+            const auto body=(*frameBodies)[index];
+            if(body.left<body.right&&body.bottom<body.top){
+                const float bottom=body.bottom*scale.y,top=body.top*scale.y;
+                object.bounds=boxBounds(position,{body.left,std::min(bottom,top),body.right,std::max(bottom,top)},scale.x);
+            }
+        }
+    }
     // HealthManager.TakeDamage: the FSM hears TOOK DAMAGE (Ceiling Dropper Dive -> Explode).
     if(lastHp>=0&&object.health.hp<lastHp){++injurySerial;startFlash();}
     stepFlash(dt);

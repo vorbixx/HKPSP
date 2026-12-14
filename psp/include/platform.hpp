@@ -53,6 +53,7 @@ public:
     virtual bool replaySpiritFixture()const{return false;}
     virtual std::string replayStartPath()const{return {};}
     virtual std::string replayClockPhase()const{return {};}
+    virtual std::string replayUnscaledDeltas()const{return {};}
 #endif
     // Empty for deterministic capture/performance runs; ordinary play persists.
     virtual std::string savePath()const{return {};}
@@ -84,7 +85,7 @@ struct HostOptions {
     bool waitForReplayControl=false;
     bool replaySpiritFixture=false;
     std::string replayStart;
-    std::string replayPhase;
+    std::string replayPhase,replayDeltas;
     bool realtime=true,raster=true,capturesOnly=false;
     bool fixedPose=false;
     bool roomGe=false;

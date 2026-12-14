@@ -312,7 +312,9 @@ try {
         }
         $key=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text.ToString()))) -replace '-','').Substring(0,16).ToLowerInvariant()
         $toWsl={ param($path) $full=[IO.Path]::GetFullPath($path); '/mnt/' + $full.Substring(0,1).ToLowerInvariant() + ($full.Substring(2) -replace '\\','/') }
-        $worker = if ($SurveyWorker) { $SurveyWorker } else { 'w' + ($lockKey -replace '[^0-9A-Za-z]','').Substring(0,[Math]::Min(12,($lockKey -replace '[^0-9A-Za-z]','').Length)) }
+        # The WSL worker directory is machine-wide; namespace it by the same
+        # worktree-specific memstick key used by the Windows mutex.
+        $worker = 'w' + $lockKey.ToLowerInvariant()
         $script = & $toWsl (Join-Path $PSScriptRoot 'ppsspp-headless.sh')
         & wsl.exe -e bash $script (& $toWsl $source) $key (& $toWsl $game) $worker (& $toWsl $run) $TimeoutSec ($(if ($Psp1000) { '1' } else { '0' }))
         if (Test-Path (Join-Path $run 'done.txt')) { 'done marker seen' }

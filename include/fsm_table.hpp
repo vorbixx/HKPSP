@@ -270,6 +270,20 @@ public:
         }
         return false;
     }
+    int stateWalkFacingConvention() const {
+        const auto& st = t_.state(f_.firstState + cur_);
+        int convention = 0;
+        for (unsigned i = 0; i < st.acts; ++i) {
+            const auto& action = t_.action(st.firstAct + i);
+            if (!action.enabled || std::strcmp(t_.string(action.type), "WalkLeftRight")) continue;
+            const auto p = t_.value(action.params);
+            if (object(p.get("gameObject")) != owner_) continue;
+            const int next = p.get("spriteFacesLeft").boolean() ? -1 : 1;
+            if (convention && convention != next) return 0;
+            convention = next;
+        }
+        return convention;
+    }
     float stateTimeout() const {
         float timeout = -1.f;
         const auto& st = t_.state(f_.firstState + cur_);

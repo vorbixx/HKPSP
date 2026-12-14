@@ -449,6 +449,7 @@ private:
         bool dead=false,gone=false;
         int contactDamage=-1;
         FsmBodyConfig config{};
+        const std::vector<Rect>* frameBodies=nullptr;
         void initWalker(SceneEnemyKind kind,bool startInactive);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);

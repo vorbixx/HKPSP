@@ -52,6 +52,7 @@ int main(int argc,char** argv){
             else if(arg=="--save")options.save=value;
             else if(arg=="--replay-start")options.replayStart=value;
             else if(arg=="--replay-clock-phase")options.replayPhase=value;
+            else if(arg=="--replay-unscaled-deltas")options.replayDeltas=value;
             else if(arg=="--frames"||arg=="--every"||arg=="--state-interval"){
                 std::size_t end=0;const auto number=std::stoul(value,&end);
                 if(end!=value.size()||!number||number>1000000)throw std::runtime_error("Invalid number: "+value);
@@ -69,6 +70,8 @@ int main(int argc,char** argv){
             throw std::runtime_error("--replay-spirit-fixture requires --wait-for-replay-control");
         if(!options.replayStart.empty()&&!options.waitForReplayControl)
             throw std::runtime_error("--replay-start requires --wait-for-replay-control");
+        if(!options.replayDeltas.empty()&&!options.stateInterval)
+            throw std::runtime_error("--replay-unscaled-deltas requires --state-interval");
         if(!options.replayPhase.empty()&&!options.waitForReplayControl)
             throw std::runtime_error("--replay-clock-phase requires --wait-for-replay-control");
         const auto platform=hkpsp::makeHost(options);hkpsp::runGame(*platform,options.frames);return 0;
