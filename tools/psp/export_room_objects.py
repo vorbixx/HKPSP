@@ -1145,6 +1145,21 @@ def _pooled_records(records, pooled):
     return sorted(out, key=lambda r: r[0])
 
 
+def activator_section(fsms):
+    groups = {}
+    for slot, (owner, _, fsm, _) in enumerate(fsms):
+        if 'fsm_activator' in fsm:
+            staggered, order = fsm['fsm_activator']
+            groups.setdefault(owner, (staggered, []))[1].append((order, slot))
+    if not groups:
+        return b''
+    data = bytearray(struct.pack('<4sI', b'HFA1', len(groups)))
+    for owner, (staggered, targets) in groups.items():
+        data += struct.pack('<IB3xI', owner, staggered, len(targets))
+        data += struct.pack(f'<{len(targets)}I', *(slot for _, slot in sorted(targets)))
+    return bytes(data)
+
+
 def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     """(bytes after the object records, particle bank {file: bytes}) of a room-FSM room's room-objects.bin, read from
     the original level: HRE1 particle emitters below FSM objects (plus the blood splatter when its FSMs run SpawnBlood,
@@ -1159,7 +1174,8 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     import export_room_components as erc
     import export_room_health as erh
     if joined:
-        return _joined_tail(level, objs, rf, work, joined, burst_blood)
+        tail, bank = _joined_tail(level, objs, rf, work, joined, burst_blood)
+        return activator_section(rf) + tail, bank
     emitters, bank = b'', {}
     deaths = eep.death_prefabs(level)
     hits = eep.hit_prefabs(level)
@@ -1189,7 +1205,7 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
     import export_room_sources as ers
     sources = b''.join(ers.sections(level, level_owners))
-    return emitters + comps + sources + erh.pack_infected_effects(infected) + shop_stock_section(level, objs, rf), bank
+    return activator_section(rf) + emitters + comps + sources + erh.pack_infected_effects(infected) + shop_stock_section(level, objs, rf), bank
 
 
 def touch_bursts(objs):

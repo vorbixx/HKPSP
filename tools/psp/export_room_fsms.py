@@ -107,7 +107,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     def sibling(name):
         return seen.get(name)
     parents = {}  # GameObject path id -> (its Transform file, the father Transform path id)
-    triggers, controllers = [], {}
+    triggers, controllers, activators = [], {}, {}
     for p in sorted(seen.values(), key=lambda q: q.name):
         try:
             raw = read_bytes(p)
@@ -126,6 +126,13 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
         if isinstance(j, dict) and 'm_Father' in j and 'm_GameObject' in j:
             parents[int(j['m_GameObject'].get('m_PathID') or 0)] = (p, int(j['m_Father'].get('m_PathID') or 0))
         s = j.get('m_Structure') if isinstance(j, dict) else None
+        if isinstance(s, dict) and 'activateStaggered' in s and j.get('m_Enabled', 1):
+            owner = j['m_GameObject']['m_PathID']
+            obj = sibling(f"{p.name.rsplit('-', 1)[0]}-{owner}.json")
+            if obj:
+                components = json.loads(read_bytes(obj))['m_Components']
+                activators[owner] = (bool(s['activateStaggered']),
+                                     [item['m_Component']['m_PathID'] for item in components])
         f = s.get('fsm') if isinstance(s, dict) else None
         if (isinstance(f, dict) and 'm_PathID' in f and j.get('m_Enabled')
                 and all(isinstance(s.get(key), str) for key in ('enterEvent', 'exitEvent'))):
@@ -169,8 +176,14 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
         else:
             decoded = name_assets(decoded, externals)
         decoded['component_id'] = int(p.stem.split('-', 1)[1])
+        if not j.get('m_Enabled', 1):
+            decoded['component_disabled'] = True
         found.append((go, name, decoded, source))
         controllers[p.name] = (go, decoded['fsm'])
+    for owner, _, decoded, _ in found:
+        if decoded.pop('component_disabled', False) and owner in activators:
+            staggered, order = activators[owner]
+            decoded['fsm_activator'] = (staggered, order.index(decoded['component_id']))
     for path, owner, reference, component in triggers:
         prefix = path.name.rsplit('-', 1)[0]
         if reference.get('m_FileID', 0):

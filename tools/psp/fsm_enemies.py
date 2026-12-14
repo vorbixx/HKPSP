@@ -61,9 +61,11 @@ def takes_direction(fsm):
 
 def run(found, native, scene, under, parent):
     """Table entries left in: not on or below a native enemy, a kept enemy FSM, an enemy-message receiver on a kept
-    enemy, or an FSM below a kept enemy."""
+    enemy, a Heavy Sentry entry-position helper, or an FSM below a kept enemy."""
     roots = {x[0] for x in found if keep(x, native, scene)}
-    receivers = {id(x) for x in found if x[0] in roots and not keep(x, native, scene) and takes_direction(x[2])}
+    heavy_sentries = {x[0] for x in found if x[0] in roots and x[2].get('fsm') == 'Ruins Sentry Fat'}
+    helpers = {id(x) for x in found if x[0] in roots and (
+        takes_direction(x[2]) or (x[0] in heavy_sentries and x[2].get('fsm') == 'Shift Based On Hero Pos'))}
 
     def below_root(go):
         go = parent.get(go, 0)
@@ -74,7 +76,7 @@ def run(found, native, scene, under, parent):
                 return True
             go = parent.get(go, 0)
         return False
-    return [x for x in found if not under(x[0]) or keep(x, native, scene) or id(x) in receivers or below_root(x[0])]
+    return [x for x in found if not under(x[0]) or keep(x, native, scene) or id(x) in helpers or below_root(x[0])]
 
 
 def keep(entry, native, scene=None):

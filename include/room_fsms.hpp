@@ -349,7 +349,7 @@ public:
             bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
             bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
-            bool haveDreamDetectors = false;
+            bool haveDreamDetectors = false, haveActivators = false;
             bool haveDreamPlatforms = false;
             bool haveDreamAudio = false;
             bool haveDropPlatforms = false;
@@ -440,6 +440,30 @@ public:
                         at += 8 * std::size_t(n);
                     }
                     std::sort(outlines_.begin(), outlines_.end(), [](const Outline& a, const Outline& b) { return a.owner < b.owner; });
+                } else if (!std::memcmp(tag, "HFA1", 4) && !haveActivators) {
+                    haveActivators = true;
+                    const unsigned k = u32(objects, at + 4);
+                    at += 8;
+                    for (unsigned i = 0; i < k; ++i) {
+                        if (objects.size() < at + 12) { clear(); return fail("activator header"); }
+                        FsmActivator activator{};
+                        activator.owner = u32(objects, at);
+                        activator.staggered = objects[at + 4] != 0;
+                        const unsigned nslots = u32(objects, at + 8);
+                        at += 12;
+                        if (!activator.owner || objects[at - 8] > 1 || !nslots || nslots > n || nslots > (objects.size() - at) / 4) {
+                            clear(); return fail("activator record");
+                        }
+                        activator.slots.reserve(nslots);
+                        for (unsigned j = 0; j < nslots; ++j, at += 4) {
+                            const unsigned slot = u32(objects, at);
+                            if (slot >= n || std::find(activator.slots.begin(), activator.slots.end(), slot) != activator.slots.end()) {
+                                clear(); return fail("activator slot");
+                            }
+                            activator.slots.push_back(slot);
+                        }
+                        fsmActivators_.push_back(std::move(activator));
+                    }
                 } else if (!std::memcmp(tag, "HRX1", 4) && extraColliders_.empty()) {
                     // 'HRX1': owner, collider of each further solid collider on a table object; they follow the
                     // object's activity (an inactive GameObject has no live colliders), sorted by owner.
@@ -805,6 +829,11 @@ public:
             }
             std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });
             for (auto& x : initial_) x.parentIndex = indexOf(initial_, x.parent);
+            for (const auto& activator : fsmActivators_) {
+                if (indexOf(initial_, activator.owner) < 0) { clear(); return fail("activator owner"); }
+                for (const auto slot : activator.slots)
+                    if (owners[slot] != activator.owner) { clear(); return fail("activator owner slot"); }
+            }
             for (const auto& link : dreamDetectors_) {
                 const int detector = indexOf(initial_, link.detector);
                 if (!link.owner || indexOf(initial_, link.owner) < 0 || !link.detector || detector < 0 ||
@@ -1219,6 +1248,7 @@ public:
     void clear() {
         shopBindings_.clear(); masterStock_.clear();
         lifecycle_.clear();
+        fsmActivators_.clear();
         dreamDetectors_.clear();
         dreamPlatforms_.clear();
         dreamAudio_.clear();
@@ -1402,7 +1432,16 @@ public:
         }
         // An FSM stopped by DestroySelf in an earlier visit runs again: the room starts from its saved state.
         itemMsg_.tute = false; itemMsg_.started = -1;  // a message of the room left behind is gone with it
-        for (auto& s : slots_) { s->started = s->saved = false; s->fsm.resetVariables(); }
+        for (auto& s : slots_) {
+            s->started = s->saved = false;
+            s->activatorBlocked = false;
+            s->fsm.resetVariables();
+        }
+        for (auto& activator : fsmActivators_) {
+            activator.active = false;
+            activator.next = 0;
+            for (const auto slot : activator.slots) slots_[slot]->activatorBlocked = true;
+        }
         std::vector<std::uint32_t> awakened;
         for (const auto& entry : lifecycle_) {
             if (!entry.targets || !activeInHierarchy(entry.owner)) continue;
@@ -1428,6 +1467,26 @@ public:
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
         for (const auto target : awakened) deactivateLifecycle(target);
     }
+    bool inActiveRegion(std::uint32_t owner) {
+        float cameraX, cameraY;
+        const auto* object = find(owner);
+        return object && activeInHierarchy(owner) && object->colliderOn && game_ && game_->cameraCenter(cameraX, cameraY) &&
+               overlap(worldBox(*object), {cameraX - 25.f, cameraY - 17.5f, cameraX + 25.f, cameraY + 17.5f});
+    }
+    void activateFsmActivators() {
+        for (auto& activator : fsmActivators_) {
+            if (activator.next == activator.slots.size()) continue;
+            if (!activator.active && inActiveRegion(activator.owner)) activator.active = true;
+            if (!activator.active) continue;
+            const unsigned count = activator.staggered ? std::min(activator.next + 1, unsigned(activator.slots.size()))
+                                                       : unsigned(activator.slots.size());
+            while (activator.next < count) {
+                auto& slot = *slots_[activator.slots[activator.next++]];
+                slot.activatorBlocked = false;
+                if (!slot.started && runnable(slot)) begin(slot);
+            }
+        }
+    }
     void update(float dt) {
         if (!game_) return;
         clock_ += dt;
@@ -1437,6 +1496,7 @@ public:
         }
         pressed_ = game_->pressed();
         { unsigned h = 0; const bool known = game_->heldButtons(h); released_ = known ? (held_ & ~h) : 0u; held_ = h; }
+        activateFsmActivators();
         auto& listening = inputScratch_; listening.clear(); listening.swap(inputs_);
         for (auto& in : listening) {
             if (in.gen != in.slot->fsm.generation() || !runnable(*in.slot)) continue;
@@ -2478,6 +2538,7 @@ private:
         FsmInstance fsm;
         int activatedId = -2;
         int objectIndex = -1;  // the owner in objects_ (-1: not in the table)
+        bool activatorBlocked = false;
         bool blocked = false;  // the owner or an ancestor is disabled (run natively)
         bool started = false, saved = false;
         unsigned traceState = ~0u;  // last state the test trace recorded
@@ -2560,12 +2621,13 @@ private:
         return false;
     }
     bool runnable(Slot& s) {
-        return !s.fsm.stopped() && !s.blocked &&
+        return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked &&
                (s.objectIndex >= 0 ? activeAt(s.objectIndex) : activeInHierarchy(s.fsm.owner()));
     }
     const char* ownerName(Slot& s) { const Object* o = find(s.fsm.owner()); return o && o->name[0] ? o->name : nullptr; }
     // Start one FSM with its saved "Activated" value (PersistentBoolItem restores it before the FSM runs).
     void begin(Slot& s) {
+        if (s.activatorBlocked) return;
         s.started = true;
         s.fsm.resetVariables();
         auto* v = s.activated();
@@ -6018,7 +6080,14 @@ private:
     struct Comp { std::uint32_t owner = 0; std::uint16_t tag = 0; std::uint8_t flags = 0; float ox = 0, oy = 0; };
     std::vector<Comp> comps_;
     struct Lifecycle { std::uint32_t owner, animator; unsigned firstTarget, targets; std::uint16_t flags; };
+    struct FsmActivator {
+        std::uint32_t owner = 0;
+        bool staggered = false, active = false;
+        unsigned next = 0;
+        std::vector<unsigned> slots;
+    };
     std::vector<Lifecycle> lifecycle_;
+    std::vector<FsmActivator> fsmActivators_;
     std::vector<std::uint32_t> awakenTargets_;
     struct ParticleLifecycle {
         std::uint32_t owner;

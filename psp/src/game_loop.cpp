@@ -138,6 +138,7 @@ class RoomIndex {
     std::array<Pass,4> passes;
     std::vector<hk3ds::RoomCameraBounds> bounds;
     std::vector<unsigned> moving;
+    std::vector<std::pair<unsigned,std::array<float,9>>> debrisDraws;
     std::vector<std::pair<unsigned,float>> mantisGates;
     struct StalactiteDraw { unsigned index, slot; hk3ds::RoomDraw authored; };
     std::vector<StalactiteDraw> stalactiteDraws;
@@ -286,7 +287,8 @@ public:
               const hk3ds::RoomAmbient& ambientState,
               const hk3ds::RoomVisualBank* ambient=nullptr,
               const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false,
-              const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr,bool greenpathHazards=false):
+              const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr,bool greenpathHazards=false,
+              const hk3ds::RoomBreakables* breakables=nullptr):
               worldGeometry(ge),particles(ambient){
 #ifdef HKPSP_ROOM_GE_OFF
         worldGeometry=false;
@@ -312,6 +314,11 @@ public:
         for(unsigned i=0;i<room.draws.size();++i){
             include(i,room.draws[i],false);
             if(actors&&actors->dynamic(i))dynamic[i]=true;
+            if(breakables&&breakables->isDebris(room.draws[i].owner)){
+                dynamic[i]=true;
+                const auto& pose=room.draws[i].values;
+                debrisDraws.push_back({i,{pose[0],pose[1],pose[2],pose[3],pose[4],pose[5],pose[6],pose[13],pose[14]}});
+            }
             // Room-FSM clips swap the sprite and flip/move the draw every frame; the static and GE caches would
             // keep the authored pose (user 2026-12-02: the Shamans did not animate on the PSP).
             if(fsmAnimation&&fsmAnimation->animates(room.draws[i].owner))dynamic[i]=true;
@@ -463,6 +470,12 @@ public:
         if(worldGeometry)geScene.clear(list,room);
     }
     void prepare(hk3ds::RoomVisualBank& room,hk3ds::Vec2 camera,const hk3ds::TutorialSession& game){
+        for(const auto& [index,base]:debrisDraws){
+            auto& draw=room.draws[index];
+            std::copy_n(base.begin(),7,draw.values.begin());
+            draw.values[13]=base[7];draw.values[14]=base[8];
+            game.roomBreakables.transform(draw,game.presentationTime());
+        }
         for(const auto& [index,authoredY]:mantisGates)
             room.draws[index].values[5]=authoredY+game.sceneEnemies.mantis.gateOffset();
         // Mutable records are few. Recompute using the PSP viewport, without
@@ -1169,7 +1182,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         },worldActorRemap?&*worldActorRemap:nullptr);
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
             roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"));
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables);
         platform.preloadRoomPages(textures,gate.scene,false);
         std::cout<<"Entered "<<gate.scene<<" / "<<gate.entry<<"; room pages="<<room.atlas.pageCount<<std::endl;
     };
@@ -1717,7 +1730,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 if(!hasMaskBody)throw std::runtime_error("Room survey mask body is missing");
                 roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"));
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables);
             }
             // Diagnostic walk or placement (survey only): same control step as the entry loop; normal play never reaches here.
             if(surveyPose){
