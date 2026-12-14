@@ -1639,6 +1639,29 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
         p.history.begin(p.position);
         if(!(!p.flash&&step>0&&!(ownerShapes_[p.emitter]==13&&p.floor>=0))){p.history.finish(p.position);++i;continue;}
         const auto& v=emitters_[p.emitter].v;
+        if(doorReady_&&p.sleep>0&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1])){
+            p.velocity={};p.spin=0;p.sleep+=step;
+            constexpr float restWait=3,restShrink=1;
+            if(p.sleep>=restWait){
+                p.scaleX=p.scaleY=std::max(0.0f,restWait+restShrink-p.sleep);
+                if(p.sleep>=restWait+restShrink)p.age=p.life;
+            }
+            if(viewAspect_>0){
+                const auto& sprite=visuals.atlas.sprites[p.sprite];
+                const float radius=std::hypot(std::max(std::abs(sprite.left),std::abs(sprite.right)),
+                    std::max(std::abs(sprite.bottom),std::abs(sprite.top)))*p.size;
+                const float halfHeight=120*(38.1f+p.z)/viewFocal;
+                const bool visible=std::abs(p.position.x-viewCamera_.x)<=halfHeight*viewAspect_+radius&&
+                                   std::abs(p.position.y-viewCamera_.y)<=halfHeight+radius;
+                p.offscreen=visible?0:p.offscreen+seconds;
+                // Approximation: ten 60 Hz render periods stand in for ten invisible Updates.
+                if(p.offscreen>=10.0f/60)p.age=p.life;
+            }
+            p.rotation+=p.spin*step;
+            p.spin/=1+.05f*step;
+            p.rotation+=fxSample(v,38,p.age/p.life)*step;
+            p.history.finish(p.position);++i;continue;
+        }
         if(!computed[p.emitter]){retention[p.emitter]=decorRetention(v[18],seconds);computed[p.emitter]=true;}
         MoveJob job;job.index=i;job.step=step;
         const Vec2 before=p.position;
