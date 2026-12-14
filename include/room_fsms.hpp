@@ -2189,8 +2189,11 @@ public:
     void visitNamedRoomWrites(Report report) const {
         // Load-time may-write analysis: keep the union across states, not the last assignment.
         struct Binding { const char* variable; std::uint32_t object; };
+        struct StringBinding { const char* variable; std::string value; };
         using Bindings = std::vector<Binding>;
+        using StringBindings = std::vector<StringBinding>;
         std::vector<Bindings> allBindings(slots_.size());
+        std::vector<StringBindings> allStrings(slots_.size());
         const auto actions = [](const FsmInstance& fsm, auto visit) {
             const auto& definition = fsm.definition();
             const auto& table = fsm.table();
@@ -2205,7 +2208,23 @@ public:
         const auto variable = [](FsmTable::Value value, const char* key) {
             return value.get(key).get("var").string();
         };
-        std::size_t bindingCount = 0;
+        std::size_t bindingCount = 0, stringBindingCount = 0;
+        const auto addString = [&](StringBindings& bindings, const char* name, const char* value) {
+            if (!name || !*name || !value) return;
+            if (std::none_of(bindings.begin(), bindings.end(), [name, value](const StringBinding& b) {
+                return !std::strcmp(name, b.variable) && b.value == value;
+            })) { bindings.push_back({name, value}); ++stringBindingCount; }
+        };
+        const auto visitStrings = [](const FsmInstance& fsm, const StringBindings& bindings, FsmTable::Value operand, auto visit) {
+            const char* source = operand.get("var").string();
+            if (source && *source) {
+                const auto count = bindings.size();
+                for (std::size_t i = 0; i < count; ++i)
+                    if (!std::strcmp(source, bindings[i].variable)) visit(bindings[i].value.c_str());
+                return;
+            }
+            if (const char* literal = fsm.text(operand)) visit(literal);
+        };
         const auto add = [&](Bindings& bindings, const char* name, std::uint32_t object) {
             if (!name || !*name || !object) return;
             if (std::none_of(bindings.begin(), bindings.end(), [name, object](const Binding& b) {
@@ -2231,10 +2250,12 @@ public:
                 if (type && (!std::strcmp(type, "gameobject") || !std::strcmp(type, "object")) &&
                     !value.get("file").valid() && !value.get("asset").valid())
                     add(allBindings[index], table.string(defaults.keyId(i)), std::uint32_t(value.get("go").number()));
+                else if (type && !std::strcmp(type, "string"))
+                    addString(allStrings[index], table.string(defaults.keyId(i)), fsm.text(value));
             }
         }
-        for (std::size_t previous = ~std::size_t(0); previous != bindingCount;) {
-            previous = bindingCount;
+        for (std::size_t previous = ~std::size_t(0); previous != bindingCount + stringBindingCount;) {
+            previous = bindingCount + stringBindingCount;
             for (std::size_t index = 0; index < slots_.size(); ++index) {
                 if (slots_[index]->blocked) continue;
                 const auto& fsm = slots_[index]->fsm;
@@ -2243,10 +2264,11 @@ public:
                     if (!std::strcmp(type, "GetOwner")) {
                         add(bindings, variable(params, "storeGameObject"), fsm.owner());
                     } else if (!std::strcmp(type, "FindGameObject")) {
-                        const char* name = fsm.text(params.get("objectName"));
                         const char* store = variable(params, "store");
-                        if (name && *name && store) for (const auto& object : initial_)
-                            if (!std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                        visitStrings(fsm, allStrings[index], params.get("objectName"), [&](const char* name) {
+                            if (name && *name && store) for (const auto& object : initial_)
+                                if (!std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                        });
                     } else if (!std::strcmp(type, "GetParent") || !std::strcmp(type, "GetGrandparent")) {
                         const char* store = variable(params, "storeResult");
                         visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) {
@@ -2260,11 +2282,12 @@ public:
                             const char* tag = fsm.text(params.get("withTag"));
                             if (tag && *tag && std::strcmp(tag, "Untagged")) return;
                         }
-                        const char* name = fsm.text(params.get("childName"));
                         const char* store = variable(params, "storeResult");
-                        if (name && *name && store) visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t parent) {
-                            for (const auto& object : initial_)
-                                if (object.parent == parent && !std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                        visitStrings(fsm, allStrings[index], params.get("childName"), [&](const char* name) {
+                            if (name && *name && store) visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t parent) {
+                                for (const auto& object : initial_)
+                                    if (object.parent == parent && !std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                            });
                         });
                     } else if (!std::strcmp(type, "SetGameObject") || !std::strcmp(type, "SetGameObjectSelf")) {
                         const char* store = variable(params, "variable");
@@ -2289,6 +2312,41 @@ public:
                                         add(remoteBindings, remoteVar, value);
                                     });
                                 }
+                                break;
+                            }
+                        });
+                    } else if (!std::strcmp(type, "SetStringValue")) {
+                        const char* store = variable(params, "stringVariable");
+                        visitStrings(fsm, allStrings[index], params.get("stringValue"), [&](const char* value) {
+                            addString(allStrings[index], store, value);
+                        });
+                    } else if (!std::strcmp(type, "SetFsmString")) {
+                        const char* name = fsm.text(params.get("fsmName"));
+                        const char* remoteVar = fsm.text(params.get("variableName"));
+                        if (!remoteVar || !*remoteVar) return;
+                        visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) {
+                            for (std::size_t remoteIndex = 0; remoteIndex < slots_.size(); ++remoteIndex) {
+                                const auto& remoteFsm = slots_[remoteIndex]->fsm;
+                                if (remoteFsm.owner() != object || (name && *name && std::strcmp(name, remoteFsm.name())) ||
+                                    !remoteFsm.variable(remoteVar)) continue;
+                                visitStrings(fsm, allStrings[index], params.get("setValue"), [&](const char* value) {
+                                    addString(allStrings[remoteIndex], remoteVar, value);
+                                });
+                                break;
+                            }
+                        });
+                    } else if (!std::strcmp(type, "GetFsmString")) {
+                        const char* name = fsm.text(params.get("fsmName"));
+                        const char* remoteVar = fsm.text(params.get("variableName"));
+                        const char* store = variable(params, "storeValue");
+                        if (!remoteVar || !*remoteVar || !store) return;
+                        visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) {
+                            for (std::size_t remoteIndex = 0; remoteIndex < slots_.size(); ++remoteIndex) {
+                                const auto& remoteFsm = slots_[remoteIndex]->fsm;
+                                if (remoteFsm.owner() != object || (name && *name && std::strcmp(name, remoteFsm.name())) ||
+                                    !remoteFsm.variable(remoteVar)) continue;
+                                for (const auto& value : allStrings[remoteIndex])
+                                    if (!std::strcmp(value.variable, remoteVar)) addString(allStrings[index], store, value.value.c_str());
                                 break;
                             }
                         });
