@@ -1644,7 +1644,9 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
         const Vec2 before=p.position;
         // CircleCollider2D follows the largest axis of the flight squash.
         const float collisionScale=ownerShapes_[p.emitter]==13?std::max(std::abs(p.scaleX),std::abs(p.scaleY)):1;
-        job.radius=.5f*v[59]*p.size*collisionScale*fxSample(v,22,(p.age-step)/p.life);
+        const bool freeFlight=v[59]==0&&ownerShapes_[p.emitter]!=13&&
+            !(doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||p.emitter==doorEmitters_[2]||p.emitter==doorEmitters_[3]));
+        if(!freeFlight)job.radius=.5f*v[59]*p.size*collisionScale*fxSample(v,22,(p.age-step)/p.life);
         // Great Door shards are Rigidbody2D bodies: once supported and quiet they sleep, and a
         // sleeping body is not integrated until something wakes it (nothing here does). The
         // shard keeps its pose; sleep time, shrink-out and offscreen removal still run below.
@@ -1672,6 +1674,11 @@ void DecorEffects::update(float seconds,bool visual,const World& world)
                 {force[0]*step,force[1]*step,force[2]*step},{0,(gravity*p.gravity)*step,0},step,v[19],step==seconds?retention[p.emitter]:decorRetention(v[18],step));
             p.position={job.position[0],job.position[1]};p.z=job.position[2];
             p.velocity={base[0],base[1]};p.velocityZ=base[2];
+            if(freeFlight){
+                p.rotation+=fxSample(v,38,p.age/p.life)*step;
+                p.history.finish(p.position);
+                ++i;continue;
+            }
             job.contactPosition=before;job.contactVelocity={job.total[0],job.total[1]};
             job.destination=p.position;job.collide=v[59]>0;job.bounce=v[20];job.retention=1-v[58];
             if(decorTerrain::clock&&v[59]>0&&doorReady_&&(p.emitter==doorEmitters_[0]||p.emitter==doorEmitters_[1]||
