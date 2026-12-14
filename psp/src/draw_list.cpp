@@ -538,6 +538,8 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
             const auto ref=particle?RoomDrawRef{}:roomRef();
             const auto& source=particle?particles->draws[takeParticle()]:bank.draws[ref.index];
             if(!particle)++roomIndex;
+            // roomQuad rejects these before projection; cached records keep their own opacity.
+            if(!ref.cached&&!hk3ds::roomDrawHasOpacity(source))continue;
             const auto admit=[&](const hk3ds::RoomDraw& d){
                 HKPSP_PROFILE(++perf::current[perf::Draws];)
                 HKPSP_PROFILE(++perf::current[perf::RoomTests];)
