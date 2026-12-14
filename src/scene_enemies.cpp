@@ -50,6 +50,8 @@ bool isJellyfish(SceneEnemyKind kind){
     return kind>=SceneEnemyKind::Jellyfish&&kind<=SceneEnemyKind::JellyfishInert;
 }
 unsigned asset(SceneEnemyKind k){
+    if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead)return 5;
+    if(k==SceneEnemyKind::Bully)return 6;
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
     if(isFsmBodyKind(k))return 15+fsmBodyIndex(k);
@@ -65,7 +67,6 @@ unsigned asset(SceneEnemyKind k){
 }
 EnemyCKind cKind(SceneEnemyKind k){
     switch(k){
-    case SceneEnemyKind::Bully:return EnemyCKind::HuskBully;
     case SceneEnemyKind::Baldur:return EnemyCKind::Baldur;
     case SceneEnemyKind::Mother:return EnemyCKind::AspidMother;
     case SceneEnemyKind::Brawler:return EnemyCKind::MushroomBrawler;
@@ -116,7 +117,7 @@ SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
     return k;
 }
 bool usesEnemyB(SceneEnemyKind kind){
-    return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam)||kind==SceneEnemyKind::FungCrawler;
+    return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam&&kind!=SceneEnemyKind::Wandering&&kind!=SceneEnemyKind::Hornhead)||kind==SceneEnemyKind::FungCrawler;
 }
 EnemyBConfig fungCrawlerConfig(){
     EnemyBConfig config{};
@@ -331,7 +332,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
             object.health.ignoreAcid=e.ignoreAcid;
-            fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
+            fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -459,7 +460,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
-        fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].walkerInit(fsmBodyKinds[fsmBodyIndex(k)].stem);
+        fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
@@ -533,7 +534,7 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
             e.saveActive=e.active=false;changed=true;
             for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn&&slots_[i].active){
                 auto& slot=slots_[i];slot.active=false;
-                if(slot.kind>=SceneEnemyKind::Bully&&slot.kind<=SceneEnemyKind::FlyingSentry){
+                if(slot.kind>=SceneEnemyKind::Baldur&&slot.kind<=SceneEnemyKind::FlyingSentry){
                     c_.actors[slot.actor].phase=EnemyCPhase::Gone;
                     if(slot.kind==SceneEnemyKind::Mawlek&&mawlek_==slot.actor){
                         mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;mawlekArena_={};
@@ -1158,6 +1159,21 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
     object.colliderEnabled=true;object.bounds=boxBounds(position,local,1);
     return true;
 }
+void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
+    static constexpr WalkerConfig wandering{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
+    static constexpr WalkerConfig hornhead{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
+    static constexpr WalkerConfig bully{"Idle","Turn","Walk",0,false,false,1,1.5f,1.5f,4,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
+    const WalkerConfig* settings=nullptr;
+    switch(kind){
+    case SceneEnemyKind::Wandering:clipPrefix="wandering";settings=&wandering;break;
+    case SceneEnemyKind::Hornhead:clipPrefix="hornhead";settings=&hornhead;break;
+    case SceneEnemyKind::Bully:clipPrefix="bully";settings=&bully;break;
+    default:settings=hk3ds::fsmBodyWalker(fsmBodyKinds[fsmBodyIndex(kind)].stem);break;
+    }
+    walkerInit(settings);
+    if(startInactive)inactive=true;
+    if(clipPrefix)walkerPlay("Idle");
+}
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
@@ -1188,7 +1204,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     animation.advance(dt);
     for(auto& part:parts)if(part.owner&&part.animation.clip)part.animation.advance(dt);
     if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
-        hero.takeDamage(1,position.x<hero.position.x?1:-1);
+        hero.takeDamage(1,position.x<hero.position.x?-1:1);
 }
 // Walker (decompiled Walker.cs, Assembly-CSharp). Start: currentFacing from localScale.x * rightScale, then
 // WaitingForConditions. Update runs from step() once per frame before the body moves.
@@ -1200,16 +1216,19 @@ void SceneEnemies::WalkerDrive::walkerInit(const WalkerConfig* config){
     wstate=WalkerState::Waiting;camOk=heroXOk=false;
 }
 // tk2dSpriteAnimator.Play(clip): a clip already playing is not restarted; a missing clip plays nothing.
-void SceneEnemies::WalkerDrive::walkerPlay(const char* name){
-    if(!bank||!name||!*name)return;
+const Clip* SceneEnemies::WalkerDrive::findClip(const char* name)const{
+    if(!bank||!name||!*name)return nullptr;
     char key[64];
     if(clipPrefix){
         std::snprintf(key,sizeof(key),"%s/%s",clipPrefix,name);
         name=key;
     }
-    const Clip* c=bank->find(name);if(!c)return;
+    return bank->find(name);
+}
+void SceneEnemies::WalkerDrive::walkerPlay(const char* name){
+    const Clip* clip=findClip(name);if(!clip)return;
     auto& player=walkerPlayer();
-    if(player.clip!=c||player.complete)player.play(c,0,true);
+    if(player.clip!=clip||player.complete)player.play(clip,0,true);
 }
 // Sweep(collider, cardinal, 3).Check(offset, distance, terrain): three rays from the collider's side (skin 0.1 inside,
 // spread over the side), true when one hits terrain within distance.
@@ -1445,7 +1464,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
     if(!frozen)battle.step(dt,hero.position,[&](unsigned owner)->int{
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner){
             const auto& slot=slots_[i];
-            return std::max(0,slot.kind>=SceneEnemyKind::Bully&&slot.kind<=SceneEnemyKind::FlyingSentry?
+            return std::max(0,slot.kind>=SceneEnemyKind::Baldur&&slot.kind<=SceneEnemyKind::FlyingSentry?
                 c_.objects[slot.actor].health.hp:objects_[i].health.hp);
         }
         if(life_&&life_->dead(scene_,owner))return 0;
@@ -1618,6 +1637,11 @@ SceneEnemyMovementAudio SceneEnemies::movementAudio(unsigned i)const{
             audioDepths_[i].value(audioSeconds_),1,0,profile};
     }
     if(s.kind>=SceneEnemyKind::Wandering&&s.kind<=SceneEnemyKind::Leaping){
+        if(isFsmBodyKind(s.kind)){
+            const auto& actor=fsmBodies_[s.actor];
+            if(actor.gone||objects_[i].health.dead||!actor.walking)return {};
+            return {audioSerials_[i],EnemyClip::HuskFootstep,actor.position,audioDepths_[i].value(audioSeconds_)};
+        }
         const auto& actor=b_[s.actor];
         // Walker.BeginWalking plays; BeginStopped stops. BeginTurning keeps phase.
         // The attack FSM stops Walker before Anticipate and starts it in Reset.

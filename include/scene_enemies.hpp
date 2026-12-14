@@ -19,11 +19,14 @@ enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hat
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
     Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
-inline bool isFsmBodyKind(SceneEnemyKind k){return k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother;}
+inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Bully;}
 static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)==fsmBodyKindCount,
               "One SceneEnemyKind per fsmBodyKinds row, in the same order");
 inline unsigned fsmBodyIndex(SceneEnemyKind k){return unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
-inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};}
+inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
+    if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Bully)return {1,0,0,nullptr,nullptr};
+    return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};
+}
 SceneEnemyKind sceneEnemyKind(const char* prefab);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
@@ -108,6 +111,7 @@ public:
             const auto motion=[&](const auto& actor){position=&actor.position;velocity=&actor.velocity;};
             if(slot.kind==SceneEnemyKind::Crawler)motion(crawlers_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
+            else if(isFsmBodyKind(slot.kind))motion(fsmBodies_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Wandering&&slot.kind<=SceneEnemyKind::Goam)motion(b_[slot.actor]);
             visit(slot.owner,slot.active,objects_[index],position,velocity);
         }
@@ -121,7 +125,7 @@ public:
         for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::Gruzzer)f(slots_[i].owner,a_[slots_[i].actor]);}
     // The native Wandering Husk / Hornhead on `owner` (nullptr for other enemies).
     EnemyB* husk(std::uint32_t owner){
-        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&(slots_[i].kind==SceneEnemyKind::Wandering||slots_[i].kind==SceneEnemyKind::Hornhead))
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&!isFsmBodyKind(slots_[i].kind)&&(slots_[i].kind==SceneEnemyKind::Wandering||slots_[i].kind==SceneEnemyKind::Hornhead))
             return b_[slots_[i].actor].active()?&b_[slots_[i].actor]:nullptr;
         return nullptr;}
     // A scene Spitter run on its FSM, by owner: body state in, FSM drive out.
@@ -424,6 +428,7 @@ public:
         World world{};bool hasWorld=false;
         float rand01(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
         float range(float a,float b){return a+(b-a)*rand01();}
+        const Clip* findClip(const char* name)const;
         void walkerInit(const WalkerConfig* config);void walkerUpdate(float dt);void walkerPlay(const char* name);
         bool sweep(int dir,Vec2 off,float dist)const;
         void beginStopped(bool controlledStop);void endStopping();void beginWalkingOrTurning(int f);
@@ -444,7 +449,7 @@ private:
         bool dead=false,gone=false;
         int contactDamage=-1;
         FsmBodyConfig config{};
-        void walkerInit(const char* stem){WalkerDrive::walkerInit(hk3ds::fsmBodyWalker(stem));}
+        void initWalker(SceneEnemyKind kind,bool startInactive);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
     };
@@ -456,14 +461,15 @@ public:
     CombatObject* fsmBodyObject(std::uint32_t owner){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &objects_[i];
         return nullptr;}
+    const FsmBody* fsmBody(std::uint32_t owner)const{return const_cast<SceneEnemies*>(this)->fsmBody(owner);}
     const AnimationBank* fsmBodyBank(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind)&&slots_[i].bank)return &banks_[slots_[i].bank-1];
         return nullptr;}
     float fsmBodyFrameSeconds(std::uint32_t owner,const char* name,std::uint32_t frame)const{
-        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;
+        const auto* body=fsmBody(owner);const auto* c=body?body->findClip(name):nullptr;
         return c&&c->fps>0&&c->count?float(std::min<std::uint32_t>(frame,c->count-1))/float(c->fps):-1.f;}
     float fsmBodyClipSeconds(std::uint32_t owner,const char* name)const{
-        const auto* b=fsmBodyBank(owner);const auto* c=b?b->find(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+        const auto* body=fsmBody(owner);const auto* c=body?body->findClip(name):nullptr;return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
     // A child part of an FSM body (FsmBody::Part): its world position, mirror, renderer state and the clip the FSM
     // played on it (plays: the table's Tk2dPlayAnimation count, a new count restarts the clip). False when the bank has
     // no such clip or the four part slots are full.
@@ -490,11 +496,17 @@ public:
         return part->animation.clip!=nullptr;}
     // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there; 0 for a plain play.
     void fsmBodyClip(std::uint32_t owner,const char* clip,std::uint32_t frame=0){
-        if(auto* f=fsmBody(owner))if(const auto* b=fsmBodyBank(owner))if(const auto* c=b->find(clip))f->animation.play(c,frame,true);}
+        if(auto* f=fsmBody(owner))if(const auto* c=f->findClip(clip))f->animation.play(c,frame,true);}
     // The FSM ended the enemy (InstaDeath, deactivated): the body dies once, as a nail kill would.
     // tk2d frame triggers of the body's clip: seconds from the clip start of its first trigger frame after `after`.
     float fsmBodyTriggerSeconds(std::uint32_t owner,const char* name,float after)const{
-        return bankTriggerSeconds(fsmBodyBank(owner),name,after);}
+        const auto* b=fsmBodyBank(owner);const auto* body=fsmBody(owner);const auto* c=body?body->findClip(name):nullptr;
+        if(!c||c->fps<=0)return -1;
+        const long from=after<0?-1:long(after*c->fps+1e-3f);
+        for(const auto& e:b->events.entries()){
+            if(e.frame<c->first||e.frame>=c->first+c->count)continue;
+            const long f=long(e.frame-c->first);if(f>from)return float(f)/c->fps;}
+        return -1;}
     void fsmBodyWalker(std::uint32_t owner,bool walk,int facing){
         auto* f=fsmBody(owner);if(!f||!f->config.walkClip)return;
         if(facing)f->scale.x=facing>0?std::fabs(f->scale.x):-std::fabs(f->scale.x);

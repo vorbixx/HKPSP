@@ -2768,7 +2768,7 @@ void TutorialSession::bindFsmEnemies()
         // A Ruins Sentry: its "Ruins Sentry" FSM drives the native C-encounter body (Walker, velocity, Slash1 / Slash2).
         // An enemy with no native code (Ceiling Dropper): the shared FsmBody carries it. Its collider is the FSM object's
         // table box around the placement; its HP the room's HealthManager HP.
-        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&sceneEnemies.fsmBody(e.owner)){
+        if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.fsmBody(e.owner)){
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;

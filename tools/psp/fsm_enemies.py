@@ -73,4 +73,8 @@ def run(found, native, scene, under, parent):
 
 def keep(entry, native, scene=None):
     """True for a (go, name, fsm, source) table entry the game runs on a natively run enemy."""
-    return scene not in NATIVE_ROOMS and entry[0] in native and entry[2].get('fsm') in FSM_RUN
+    owner, _, fsm, _ = entry
+    name = fsm.get('fsm')
+    if scene in NATIVE_ROOMS:
+        return scene == 'Crossroads_ShamanTemple' and owner == 933 and owner in native and name == 'Zombie Swipe'
+    return owner in native and name in FSM_RUN
