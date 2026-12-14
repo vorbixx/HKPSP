@@ -10,17 +10,20 @@ Input: <room visuals>/prefabs/manifest.json and the prefab component JSON next t
 """
 import copy
 import functools
+import heapq
 import json
 import math
 from pathlib import Path
 
 import export_room_fsms as erf
 import fsm_body_kinds
+from compile_fsm_table import Table
 
 TEMPLATES = Path(__file__).resolve().parents[2] / '_private/fsm-templates'
 
 BASE = 60000      # object ids of pooled instances; scene path ids of shipped rooms stay far below
 COUNT = 6         # live copies per prefab (Fungus2_04: 3 turrets, a spore lives up to 4.8 s, one shot per ~4 s)
+TIMED_POOL_BUDGET = 512 * 1024
 POOLED = 128      # HRO2 flag: pooled prefab instance
 
 
@@ -310,10 +313,12 @@ def _count_up(fsm, st):
             var, top = (p.get('integer1') or {}).get('var'), p.get('integer2')
             if a['type'] != 'IntCompare' or var not in added or not isinstance(top, (int, float)):
                 continue
-            if not (p.get('equal') or {}).get('event') or not (p.get('greaterThan') or {}).get('event'):
-                continue
-            exits = {(p.get('equal') or {}).get('event'), (p.get('greaterThan') or {}).get('event')}
-            if not any(t.get('event') in exits and t.get('to') not in (st.get('name'),) for t in other.get('transitions') or ()):
+            transitions = {t['event']: t['to'] for t in other.get('transitions') or ()}
+            below, equal, above = (transitions.get((p.get(k) or {}).get('event'))
+                                   for k in ('lessThan', 'equal', 'greaterThan'))
+            spawn = st.get('name')
+            if not ((equal and equal != spawn and above and above != spawn)
+                    or (below == spawn and equal != spawn and above != spawn)):
                 continue
             starts = [v for v in (_int_value(fsm, var), *_int_writes(fsm, var)) if v is not None]
             best = max(best, int(top) - min(starts or [0]))
@@ -363,6 +368,96 @@ def series_bound(fsms, asset, pid):
     return best
 
 
+def _event(value):
+    return value.get('event') if isinstance(value, dict) else value
+
+
+def _time(fsm, value):
+    if isinstance(value, dict):
+        value = (fsm.get('variables', {}).get(value.get('var')) or {}).get('value')
+    return max(0, value) if isinstance(value, (int, float)) and math.isfinite(value) else 0
+
+
+def _timed_graph(fsm, longest=False):
+    graph = {state['name']: [] for state in fsm.get('states') or () if 'name' in state}
+    waits = {}
+    for state, action in _actions(fsm):
+        params = action.get('params') or {}
+        keys = {'Wait': ('time', 'time'), 'WaitRandom': ('timeMin', 'timeMax'),
+                'RandomWait': ('min', 'max')}.get(action['type'])
+        if keys:
+            ends = [_time(fsm, params.get(key)) for key in keys]
+            waits.setdefault((state.get('name'), _event(params.get('finishEvent')) or 'FINISHED'), []).append(
+                (max if longest else min)(ends))
+        else:
+            for value in params.values():
+                if isinstance(value, dict) and value.get('event'):
+                    waits.setdefault((state.get('name'), value['event']), []).append(0)
+    for state in fsm.get('states') or ():
+        for transition in state.get('transitions') or ():
+            target = transition.get('to')
+            if target in graph:
+                durations = waits.get((state['name'], transition.get('event')), [0])
+                graph[state['name']].append((target, (max if longest else min)(durations)))
+    return graph
+
+
+def _spawn_interval(fsm, targets):
+    graph = _timed_graph(fsm)
+    queue = [(delay, target) for source in targets for target, delay in graph.get(source, ())]
+    heapq.heapify(queue)
+    seen = set()
+    while queue:
+        elapsed, state = heapq.heappop(queue)
+        if state in targets:
+            return elapsed
+        if state not in seen:
+            seen.add(state)
+            for target, delay in graph[state]:
+                heapq.heappush(queue, (elapsed + delay, target))
+    return 0
+
+
+def _recycle_lifetime(fsm):
+    graph = _timed_graph(fsm, longest=True)
+    exits = {state['name'] for state, action in _actions(fsm)
+             if action['type'] in ('RecycleSelf', 'DestroySelf')}
+    if not graph or not exits:
+        return 0
+
+    def walk(state, path):
+        if state in exits:
+            return 0
+        if state in path:
+            return -math.inf
+        return max((delay + walk(target, path | {state}) for target, delay in graph[state]), default=-math.inf)
+
+    start = fsm.get('start')
+    return max(0, walk(start if start in graph else next(iter(graph)), set()))
+
+
+def timed_copies(room, own, asset, pid):
+    """Timed path estimate; untimed/cyclic residency still uses the normal burst/fallback pool."""
+    lifetime = max((_recycle_lifetime(fsm) for _, _, fsm, _ in own), default=0)
+    if not lifetime:
+        return 0
+    copies = 0
+    for _, _, fsm, _ in room:
+        targets = set()
+        for state, action in _actions(fsm):
+            prefab = (action.get('params') or {}).get('gameObject')
+            if (action['type'] in SPAWN_ACTIONS and isinstance(prefab, dict)
+                    and (prefab.get('asset'), prefab.get('go')) == (asset, pid)):
+                if state['name'] in targets:
+                    targets.clear()
+                    break
+                targets.add(state['name'])
+        interval = _spawn_interval(fsm, targets) if targets else 0
+        if interval:
+            copies += math.ceil(lifetime / interval) + 1
+    return copies
+
+
 def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     """(fsms [(owner, name, fsm, source)], object rows, spawn rows [(asset, path id, instance root)]).
     twins: spawn rows of prefabs the scene already holds (tools/psp/room_spawns.py), which are not pooled.
@@ -407,6 +502,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                 if isinstance(child[0], str) and isinstance(child[1], int):
                     pending.append(child)
     nxt = base
+    timed_budget = TIMED_POOL_BUDGET
     for ref, entry in sorted(manifest.items()):
         asset, pid = ref.rsplit(':', 1)
         pid = int(pid)
@@ -439,8 +535,8 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         # SpawnObjectFromGlobalPool). FlingObjectsFromGlobalPool chips stay with the game's chip effect (Geo Rock).
         if not root.get('PlayMakerFSM') and look and look['flags'] & 2048:
             effect = spawns_prefab(room, asset, pid)
-        if look and look.get('bullet') and (asset, pid) == ('sharedassets32.assets', 223):
-            effect = spawns_prefab(room, asset, pid)
+        if look and look.get('bullet'):
+            effect = effect or (asset, pid) in nested_spawned
         fling_copies = 0
         if look and (look.get('orb') or (asset, pid) == ('resources.assets', 7254)):
             for _owner, _name, fsm, _source in room:
@@ -470,10 +566,19 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             continue
         # A copy that recycles when its Once clip ends (RecycleAfter2dtkAnimation) lives that long; a spawner may make one
         # every 60-Hz update (SpawnObjectFromGlobalPoolOverTimeV2), so the pool holds that many.
-        copies = max(count, fling_copies, series_bound([f for _g, _n, f, _s in room], asset, pid))
+        copies = max(count, fling_copies,
+                     series_bound([f for _g, _n, f, _s in room], asset, pid))
         if look and look['flags'] & 2 and look['flags'] & 16 and look['seconds'] > 0:
             copies = max(copies, math.ceil(look['seconds'] * 60 - 1e-6) + 1)
-        for _ in range(copies):
+        extra = max(0, timed_copies(room, [row for row in own if row[0] == pid], asset, pid) - copies)
+        if extra:
+            table = Table()
+            for _, _, fsm, _ in own:
+                table.add_fsm(fsm)
+            copy_bytes = len(table.pack()) + 256 * len(gos) + 256 * len(own)
+            extra = min(extra, timed_budget // copy_bytes)
+            timed_budget -= extra * copy_bytes
+        for _ in range(copies + extra):
             ids = {g: nxt + i for i, g in enumerate(gos)}
             nxt += len(gos)
             stack = []
