@@ -1882,18 +1882,20 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_PHASE(Ambient,if(!game.sceneActive())game.roomAmbient.present(game.presentationTime(),game.levelSeconds());game.presentAmbient());
         HKPSP_PHASE(Decor,appendDecor(game));
         HKPSP_PROFILE(cpu::change(cpu::Particles);)
-        particles.draws=game.decorEffects.visuals.draws;
         HKPSP_PROFILE(perf::current[perf::SrcDecorParticles]=unsigned(game.decorEffects.visuals.draws.size());
             perf::current[perf::SrcAmbientParticles]=unsigned(game.ambientParticles.visuals.draws.size());)
-        for(auto& draw:particles.draws)draw.sprite+=particleSprite;
-        for(auto draw:game.ambientParticles.visuals.draws){
-            if(game.ambientParticles.visuals.usesRoomTextures){
-                if(draw.sprite>=particleSprite)throw std::runtime_error("Room particle sprite outside room atlas");
-            }else{
-                draw.sprite+=particleSprite;
-                if(!activeScene.defaultAmbient||activeScene.ambientZone==5)draw.sprite+=decorSprites;
+        if(worldActorsAdmitted){
+            particles.draws=game.decorEffects.visuals.draws;
+            for(auto& draw:particles.draws)draw.sprite+=particleSprite;
+            for(auto draw:game.ambientParticles.visuals.draws){
+                if(game.ambientParticles.visuals.usesRoomTextures){
+                    if(draw.sprite>=particleSprite)throw std::runtime_error("Room particle sprite outside room atlas");
+                }else{
+                    draw.sprite+=particleSprite;
+                    if(!activeScene.defaultAmbient||activeScene.ambientZone==5)draw.sprite+=decorSprites;
+                }
+                particles.draws.push_back(draw);
             }
-            particles.draws.push_back(draw);
         }
         HKPSP_PROFILE(cpu::change(cpu::Prepare);)
         HKPSP_PHASE(Motion,terrain.presentMotion(room,game.presentationTime(),&game.roomFsms);
@@ -1910,25 +1912,73 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 });
             });
         HKPSP_PROFILE(cpu::change(cpu::Particles);)
-        for(unsigned i=0;i<particles.draws.size();++i)particles.draws[i].owner=i;
-        // room_renderer.cpp:390-408: stable bank rank (decor, ambient, actors),
-        // then original index for identical authored layer/order/depth.
-        // King's Pass PSP (2026-12-03): sort compact keys, then move each draw once. The owner
-        // tie-break makes the order total, so the result equals sorting the draws themselves.
-        {
+        if(!worldActorsAdmitted){
+            const auto& decorBank=game.decorEffects.visuals.draws;
+            const auto& ambientBank=game.ambientParticles.visuals.draws;
+            const unsigned cut=unsigned(decorBank.size());
             struct ParticleKey {float layer,order,z;std::uint32_t owner;};
-            static std::vector<ParticleKey> keys;static std::remove_reference_t<decltype(particles.draws)> sorted;
-            keys.clear();
-            for(const auto& d:particles.draws)keys.push_back({d.values[11],d.values[12],d.values[6],d.owner});
-            std::sort(keys.begin(),keys.end(),[](const ParticleKey& a,const ParticleKey& b){
+            static std::vector<ParticleKey> keys;
+            keys.clear();keys.reserve(cut+ambientBank.size());
+            const auto less=[](const ParticleKey& a,const ParticleKey& b){
                 if(a.layer!=b.layer)return a.layer<b.layer;
                 if(a.order!=b.order)return a.order<b.order;
                 if(a.z!=b.z)return a.z>b.z;
                 return a.owner<b.owner;
-            });
-            sorted.clear();sorted.reserve(particles.draws.size());
-            for(const auto& k:keys)sorted.push_back(particles.draws[k.owner]);
-            particles.draws.swap(sorted);
+            };
+            // Reuse only the permutation. Recheck every key by source index before merging.
+            static std::vector<ParticleKey> ambientOrder;
+            bool valid=ambientOrder.size()==ambientBank.size();
+            if(valid)for(const auto& key:ambientOrder){
+                const auto& v=ambientBank[key.owner].values;
+                if(key.layer!=v[11]||key.order!=v[12]||key.z!=v[6]){valid=false;break;}
+            }
+            if(!valid){
+                ambientOrder.clear();ambientOrder.reserve(ambientBank.size());unsigned rank=0;
+                for(const auto& d:ambientBank)ambientOrder.push_back({d.values[11],d.values[12],d.values[6],rank++});
+                std::sort(ambientOrder.begin(),ambientOrder.end(),less);
+            }
+            unsigned rank=0;
+            for(const auto& d:decorBank)keys.push_back({d.values[11],d.values[12],d.values[6],rank++});
+            std::sort(keys.begin(),keys.end(),less);
+            // Merge backwards; owner breaks ties in original emission order.
+            keys.resize(cut+ambientOrder.size());
+            unsigned left=cut,right=unsigned(ambientOrder.size());
+            while(right){
+                auto next=ambientOrder[right-1];next.owner+=cut;
+                if(left&&less(next,keys[left-1])){keys[left+right-1]=keys[left-1];--left;}
+                else{keys[left+right-1]=next;--right;}
+            }
+            particles.draws.clear();particles.draws.reserve(keys.size());
+            const bool roomTextures=game.ambientParticles.visuals.usesRoomTextures;
+            const unsigned ambientOffset=roomTextures?0:particleSprite+((!activeScene.defaultAmbient||activeScene.ambientZone==5)?decorSprites:0);
+            for(const auto& key:keys){
+                const bool local=key.owner<cut;
+                particles.draws.push_back(local?decorBank[key.owner]:ambientBank[key.owner-cut]);
+                auto& draw=particles.draws.back();draw.owner=key.owner;
+                if(!local&&roomTextures&&draw.sprite>=particleSprite)throw std::runtime_error("Room particle sprite outside room atlas");
+                draw.sprite+=local?particleSprite:ambientOffset;
+            }
+        }else{
+            for(unsigned i=0;i<particles.draws.size();++i)particles.draws[i].owner=i;
+            // room_renderer.cpp:390-408: stable bank rank (decor, ambient, actors),
+            // then original index for identical authored layer/order/depth.
+            // King's Pass PSP (2026-12-03): sort compact keys, then move each draw once. The owner
+            // tie-break makes the order total, so the result equals sorting the draws themselves.
+            {
+                struct ParticleKey {float layer,order,z;std::uint32_t owner;};
+                static std::vector<ParticleKey> keys;static std::remove_reference_t<decltype(particles.draws)> sorted;
+                keys.clear();
+                for(const auto& d:particles.draws)keys.push_back({d.values[11],d.values[12],d.values[6],d.owner});
+                std::sort(keys.begin(),keys.end(),[](const ParticleKey& a,const ParticleKey& b){
+                    if(a.layer!=b.layer)return a.layer<b.layer;
+                    if(a.order!=b.order)return a.order<b.order;
+                    if(a.z!=b.z)return a.z>b.z;
+                    return a.owner<b.owner;
+                });
+                sorted.clear();sorted.reserve(particles.draws.size());
+                for(const auto& k:keys)sorted.push_back(particles.draws[k.owner]);
+                particles.draws.swap(sorted);
+            }
         }
         HKPSP_PROFILE(perf::current[perf::SrcParticleDraws]=unsigned(particles.draws.size());)
         HKPSP_PROFILE(cpu::change(cpu::Prepare);)
