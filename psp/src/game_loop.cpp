@@ -1,5 +1,6 @@
 #include "terrain.hpp"
 #include "../include/platform.hpp"
+#include "../include/test_mode.hpp"
 #include "draw_list.hpp"
 #include "hud_draw.hpp"
 #include "text_draw.hpp"
@@ -1661,7 +1662,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
     };
     applyMenuVolumes();
+    const auto eventCounter=[&]()->unsigned{
+        const auto& heroState=game.simulation.hero;
+        switch(captureEvent){
+            case CaptureEvent::Break: return game.roomBreakables.brokenCount();
+            case CaptureEvent::Damage: return heroState.redDamageSerial;
+            case CaptureEvent::Cast: return heroState.spellSerial;
+            default: return 0;
+        }
+    };
+    bool capturedEvent=false,pendingEvent=false;
     for(unsigned frame=0;(!frames||frame<frames)&&(!menus||menus->available(frames));++frame){
+        captureEventThisFrame=pendingEvent;
+        pendingEvent=false;
+        const bool watchEvent=!capturedEvent&&captureEvent!=CaptureEvent::None;
+        const unsigned beforeEvent=watchEvent?eventCounter():0;
         if(surveying&&frame)loadScene(roomSurvey[frame],true);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
         unsigned surveyEntryTicks=0;
@@ -2349,6 +2364,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             for(unsigned i=0;i<=unsigned(hk3ds::SimulationWork::DecorEmissionSlots);++i)perf::current[perf::SimBodies+i]=simulationWork[i];
             perf::current[perf::SimDecorTerrainTests]=simulationWork[unsigned(hk3ds::SimulationWork::DecorTerrainTests)];
             perf::current[perf::SimDecorTerrainQueries]=simulationWork[unsigned(hk3ds::SimulationWork::DecorTerrainQueries)];)
+        if(watchEvent&&eventCounter()>beforeEvent){
+            pendingEvent=true;
+            capturedEvent=true;
+        }
         HKPSP_PROFILE(perf::current[perf::Simulation]=perf::now()-simulationStart-perf::current[perf::Input];
             perf::current[perf::SimulationRun]=perf::runClock(perf::gameThread)-simulationRun-perf::inputRun;
             const auto bookkeepingStart=perf::now();

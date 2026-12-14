@@ -27,6 +27,7 @@ param(
     [string]$Eboot,
     [string]$Data,
     [ValidateRange(1,100000)][int]$TestFrames,
+    [ValidateSet('break','damage','cast')][string]$CaptureEvent,
     [string]$RoomSurvey,
     [ValidatePattern('^survey-[0-9]+$')][string]$SurveyWorker,
     [string]$RouteTape,
@@ -47,6 +48,9 @@ if ($Diag -and ($Gpu -or $Perf -or $Play)) { throw '-Diag cannot be combined wit
 if ($DiagConfig -and -not $Diag) { throw '-DiagConfig requires -Diag' }
 if ($TestFrames -and (-not $Data -or $Play -or $Check -or $Diag -or $Perf -or $Gpu)) {
     throw '-TestFrames requires -Data and a regular game run.'
+}
+if ($CaptureEvent -and (-not $TestFrames -or $RoomSurvey -or $MenuTape)) {
+    throw '-CaptureEvent requires -TestFrames without -RoomSurvey or -MenuTape.'
 }
 if ($RoomSurvey -and (-not $TestFrames -or -not $Psp1000 -or -not (Test-Path -LiteralPath $RoomSurvey -PathType Leaf))) {
     throw '-RoomSurvey requires a survey file, -TestFrames and -Psp1000.'
@@ -267,8 +271,9 @@ try {
             if (Test-Path -LiteralPath $own) { $bytes=[IO.File]::ReadAllBytes($own); [IO.File]::Delete($own); [IO.File]::WriteAllBytes($own,$bytes) }
         }
         if ($TestFrames) {
-            $interval = if ($RoomSurvey -or $RouteFixtureSave -or $MenuTape) { $TestFrames } else { 0 }
-            [IO.File]::WriteAllText((Join-Path $targetData 'test-mode.cfg'), "frames=$TestFrames capture_interval=$interval`n")
+            $interval = if ($CaptureEvent) { 1 } elseif ($RoomSurvey -or $RouteFixtureSave -or $MenuTape) { $TestFrames } else { 0 }
+            $eventToken = if ($CaptureEvent) { " capture_event=$($CaptureEvent.ToLowerInvariant())" } else { '' }
+            [IO.File]::WriteAllText((Join-Path $targetData 'test-mode.cfg'), "frames=$TestFrames capture_interval=$interval$eventToken`n")
         }
         if ($RoomSurvey) {
             Copy-Item -LiteralPath $RoomSurvey -Destination (Join-Path $targetData 'room-survey.txt') -Force

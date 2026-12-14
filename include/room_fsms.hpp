@@ -179,6 +179,7 @@ struct RoomFsmGame {
                  multiplier = 1; bool ignoreInvulnerable = false; };
     virtual bool hitObject(std::uint32_t /*target*/, const Hit& /*hit*/) { return false; }
     virtual int* sharedEnemyHp(std::uint32_t /*owner*/) { return nullptr; }
+    virtual bool sharedEnemyPosition(std::uint32_t, Vec2&) { return false; }
     virtual void nailImpact(Vec2, Vec2, Strike) {}
     // LimitSendEvents.Add on `owner` for `target`: 1 newly added, 0 already sent, -1 the owner has no LimitSendEvents.
     virtual int limitSendEvents(std::uint32_t /*owner*/, std::uint32_t /*target*/) { return -1; }
@@ -6966,6 +6967,7 @@ private:
     static void acceptedReceiverHit(void* context, const NailHit& hit, const NailContact* contact) {
         auto& receiver = *static_cast<InfectedHit*>(context);
         auto& room = *receiver.room;
+        if (contact) room.syncHitPosition(receiver.owner);
         if (contact && hit.type == AttackType::Nail && room.game_) {
             if (const auto* object = room.find(receiver.owner))
                 room.game_->nailImpact({object->x, object->y}, {receiver.x, receiver.y}, hit.direction);
@@ -7442,8 +7444,19 @@ private:
     }
     // Recoil.UpdatePhysics for one fixed step: Frozen holds the body still; Recoiling sweeps it along the attack
     // direction at recoilSpeed against terrain (Sweep, layer 8), stopping the sweep at the first hit.
-    static void acceptedRecoilHit(void* context, const NailHit& hit, const NailContact*) {
+    void syncHitPosition(std::uint32_t owner) {
+        auto* object = find(owner);
+        Vec2 position;
+        if (!object || !object->external || !game_ || !game_->sharedEnemyPosition(owner, position)) return;
+        const float dx = position.x - object->x, dy = position.y - object->y;
+        object->x = position.x; object->y = position.y;
+        object->box.left += dx; object->box.right += dx;
+        object->box.bottom += dy; object->box.top += dy;
+        syncRecoilBounds(owner, position.x, position.y);
+    }
+    static void acceptedRecoilHit(void* context, const NailHit& hit, const NailContact* contact) {
         const auto& recoil = *static_cast<const RecoilComp*>(context);
+        if (contact) recoil.room->syncHitPosition(recoil.owner);
         recoil.room->recoilFromHit(recoil.owner, hit);
     }
     void recoilFromHit(std::uint32_t owner, const NailHit& hit) {

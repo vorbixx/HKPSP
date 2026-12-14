@@ -502,6 +502,7 @@ private:
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;
         int* sharedEnemyHp(std::uint32_t owner) override;
+        bool sharedEnemyPosition(std::uint32_t owner,Vec2& position) override;
         void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
         void heroMessage(const char* function,float value) override;
         void contactDamage(int damage,unsigned hazard,float originX,bool shadow) override;

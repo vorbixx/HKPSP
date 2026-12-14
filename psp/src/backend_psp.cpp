@@ -1776,7 +1776,8 @@ public:
             double(i.velocityX),double(i.velocityY),i.actor,i.phase,i.health,i.soul,i.geo,i.scene,double(i.simulationX),double(i.simulationY),
             i.abilityPhase,double(i.transitionFade),interactiveMenus?unsigned(mallinfo().uordblks):0u)<0)
             throw std::runtime_error("Metrics write failed");
-        const bool save=frames&&(frame%every==0||frame+1==frames);
+        const bool save=frames&&(captureEvent!=CaptureEvent::None?captureEventThisFrame:
+                                 every&&(frame%every==0||frame+1==frames));
         HKPSP_DIAG_ONLY(diag::readback(drawOffset);)
         if(save){
             // A GE transfer to RAM is also an explicit GPU readback in PPSSPP.

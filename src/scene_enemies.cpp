@@ -1407,6 +1407,8 @@ void SceneEnemies::FungoonBaby::step(CombatObject& object,const AnimationBank& b
         hero.takeDamage(1,position.x<hero.position.x?1:-1);
 }
 void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool frozen){
+    // Native NailSlash precedes HeroBox on the shared physics contact; the latter cancels the slash.
+    hero.beginEnemyContacts();
     if(!frozen)for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
         if(!s.active)continue;
         if(s.kind==SceneEnemyKind::ElderBaldur)elders_[s.actor].fixedUpdate(dt,hero,terrain);
@@ -1428,6 +1430,7 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
     if(!frozen&&mantis.active())mantis.fixedUpdate(dt,hero);
     if(!frozen&&brokenVessel.active())brokenVessel.fixedUpdate(dt,hero,world(terrain,*boss_));
     combat_.fixedUpdate(hero);
+    hero.resolveEnemyContacts();
 }
 bool SceneEnemies::bindPoolEffect(const char* root,std::uint32_t owner,const char* stem,const char* clip){
     unsigned slot=0;

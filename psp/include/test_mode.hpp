@@ -4,6 +4,9 @@ namespace hkpsp {
 // start a capture in its room (original | PSP comparisons; user 2026-11-18 "compare before merging").
 // Shipped play (no test-mode.cfg) is unaffected.
 inline bool captureRestoresSave=false;
+enum class CaptureEvent { None, Break, Damage, Cast };
+inline CaptureEvent captureEvent=CaptureEvent::None;
+inline bool captureEventThisFrame=false;
 // test-mode.cfg token "music_cue=<asset>:<path id>": at frame testMusicCueFrame the room audio applies that MusicCue
 // through the same path as a room FSM ApplyMusicCue (AudioScene::musicCue). It skips the FSM trigger itself, which
 // only a real walk-in checks (Room_Queen Music Region). Empty asset: no forced cue.

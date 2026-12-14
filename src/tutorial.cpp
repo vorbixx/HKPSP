@@ -1808,6 +1808,13 @@ int* TutorialSession::RoomFsmBridge::sharedEnemyHp(std::uint32_t owner)
     auto* body=s->sceneEnemies.fsmBodyObject(owner);
     return body&&body->hasHealth?&body->health.hp:nullptr;
 }
+bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec2& position)
+{
+    const auto* body=s->sceneEnemies.fsmBody(owner);
+    if(!body||body->gone)return false;
+    position=body->position;
+    return true;
+}
 // PreventInvincibleEffect on an enemy the game runs: its HealthManager flag, read by the blocked-hit clink
 // (CombatScene::hitResponders).
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)

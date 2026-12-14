@@ -566,10 +566,28 @@ void Hero::checkTerrainThunk(float dt,const World& world)
     else terrainNailTime-=dt;
 }
 
+void Hero::beginEnemyContacts()
+{
+    collectingEnemyContacts = true;
+    contactDamage = 0;
+}
+void Hero::resolveEnemyContacts()
+{
+    collectingEnemyContacts = false;
+    if (contactDamage > 0) takeDamage(contactDamage, contactDamageSide);
+    contactDamage = 0;
+}
 bool Hero::takeDamage(int amount, int sourceSide)
 {
     if(testInvulnerable||transitionInvincible)return false;
     if (amount <= 0 || invulnerableTime > 0 || actor == Actor::Damage || actor == Actor::Dead || shadeDashing) return false;
+    if (collectingEnemyContacts)
+    {
+        if (contactDamage > 0) return false;
+        contactDamage = amount;
+        contactDamageSide = sourceSide;
+        return true;
+    }
     // HeroController.TakeDamage: with Baldur Shell, blockerHits > 0 and focusing, the hit sends
     // HeroCtrl-TookBlockerHit (ProxyFSM: BLOCKER HIT to the Blocker Control FSM, which spends one of
     // blockerHits, then the usual Damaged state with HERO DAMAGED) and continues with damageAmount 0 and no

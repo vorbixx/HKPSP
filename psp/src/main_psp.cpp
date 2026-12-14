@@ -259,12 +259,15 @@ int main(int argc,char** argv){
             char frameText[32]{},intervalText[32]{},token[80]{};
             bool ok=std::fscanf(f,"frames=%31s capture_interval=%31s",frameText,intervalText)==2;
             // Optional tokens, any order: inventory=items|charms, restore=save, music_cue=<asset>:<path>,
-            // pcm_dump=<seconds>.
+            // pcm_dump=<seconds>, capture_event=break|damage|cast.
             while(ok&&std::fscanf(f,"%79s",token)==1){
                 unsigned path=0,seconds=0;char asset[48]{};
                 if(std::strcmp(token,"inventory=items")==0)hkpsp::inventoryPreview=hkpsp::InventoryPreview::Items;
                 else if(std::strcmp(token,"inventory=charms")==0)hkpsp::inventoryPreview=hkpsp::InventoryPreview::Charms;
                 else if(std::strcmp(token,"restore=save")==0)hkpsp::captureRestoresSave=true;
+                else if(std::strcmp(token,"capture_event=break")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Break;
+                else if(std::strcmp(token,"capture_event=damage")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Damage;
+                else if(std::strcmp(token,"capture_event=cast")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Cast;
                 else if(std::strcmp(token,"cue_alloc_fail")==0)hkpsp::testCueAllocFail=true;
                 else if(std::sscanf(token,"music_cue=%47[^:]:%u",asset,&path)==2){
                     std::memcpy(hkpsp::testMusicCueAsset,asset,sizeof asset);hkpsp::testMusicCuePath=path;
@@ -313,7 +316,7 @@ int main(int argc,char** argv){
         // capture_interval=0: bounded ordinary-input replay on the shipped
         // backend, with M1 reports but no readback buffer or audio log queues.
         hkpsp::bootStep(test?"test mode":"play mode");
-        {auto platform=hkpsp::makePsp(test&&every?frames:0,every,!test);
+        {auto platform=hkpsp::makePsp(test&&(every||hkpsp::captureEvent!=hkpsp::CaptureEvent::None)?frames:0,every,!test);
             hkpsp::bootStep("platform");
             auto reported=hkpsp::memory_report::instrument(*platform,out,test);
             result=hkpsp::runGame(*reported,test?frames:0);}

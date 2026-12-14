@@ -138,6 +138,10 @@ struct Hero
     void startInvulnerability();
     void resumeCoroutines(float scaled);
     bool takeDamage(int amount, int sourceSide); // Ordinary enemy damage; side -1 left, +1 right.
+    void beginEnemyContacts();
+    void resolveEnemyContacts();
+    bool collectingEnemyContacts = false;
+    int contactDamage = 0, contactDamageSide = 0;
     void nailContact(bool bounceable = true, bool large = false, bool mushroom = false);
     void reactToNailContact(Strike direction, bool large = false, bool mushroom = false);
     void checkTerrainThunk(float dt, const World& world);
