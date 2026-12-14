@@ -1080,6 +1080,7 @@ public:
     // manifest's pages are read into FREE slots and VRAM at the end of the room's first frame,
     // which is already the loading frame. Nothing resident is evicted; never-used fill pages are
     // the first eviction victims (see the order below). A stale or unreadable manifest skips the fill.
+    bool startupFill=false;
     std::vector<unsigned> fillIds;const std::vector<Texture>* fillTextures=nullptr;
     void preloadRoomPages(const std::vector<Texture>& textures,const char* scene,bool startup)override{
         fillIds.clear();fillTextures=nullptr;
@@ -1105,7 +1106,7 @@ public:
             if(id<textures.size()&&std::find(ids.begin(),ids.end(),id)==ids.end())ids.push_back(id);
         }
         if(std::ferror(input.get()))return;
-        fillIds.swap(ids);fillTextures=&textures;
+        startupFill=startup;fillIds.swap(ids);fillTextures=&textures;
     }
     void fillFreePages(){
         if(!fillTextures)return;
@@ -1122,6 +1123,10 @@ public:
         const auto priority=[&](unsigned id){
             const char* path=memory_report::texturePath(id);
             const char* slash=std::strrchr(path,'/');const char* base=slash?slash+1:path;
+            if(!startupFill){
+                if(!std::strncmp(base,"region-title-page-",18))return 2u;
+                if(std::strstr(path,"/rooms/scene-enemy/")&&std::strstr(base,"-page-0.hpt"))return 1u;
+            }
             if(!std::strncmp(base,"static-room-page-",17))return 3u;
             if(!std::strncmp(base,"page-",5))return 2u;
             if(!std::strncmp(base,"shared-page-",12))return 1u;
