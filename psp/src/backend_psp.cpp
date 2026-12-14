@@ -1010,10 +1010,11 @@ public:
 #endif
         return {};
     }
-    void releaseRoomAssets(unsigned retainedPages)override{
+    void releaseRoomAssets(unsigned)override{
         // The previous endFrame synchronized the GE. No Page may retain a
         // palette/texel pointer or VRAM address belonging to the replaced room.
-        residency.closeFiles();pages.clear();residency.reset(retainedPages!=0);
+        residency.closeFiles();pages.clear();residency.reset(true);
+        roomBanksReleased();
         linearKeys={};nextLinear=usedLinear=0;
 #ifdef HKPSP_GPU_ATTRIB
         activeClut=nullptr;activeClutBlocks=0;vramNext=2*bufferBytes;
