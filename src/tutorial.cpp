@@ -17,15 +17,15 @@ constexpr unsigned cityCrestOwner=1466, waterwaysMachineOwner=238, waterwaysManh
 constexpr unsigned crossroadsSwitchOwners[]={611,809,1180};
 constexpr unsigned crossroadsStagTollOwners[]={206,209,205,17};
 }
-bool TutorialSession::checkNativeRoomOwner(unsigned owner)
+bool TutorialSession::checkNativeRoomOwners(const unsigned* first,const unsigned* end)
 {
-    for(std::size_t index=0;index<roomFsms.count();++index){
-        if(roomFsms.at(index).owner()!=owner||roomFsms.blocked(index))continue;
-        std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u\n",
-                     ++dualEnemyOwners,sceneName(),owner);
-        return false;
-    }
-    return true;
+    bool exclusive=true;
+    roomFsms.visitNativeOwnerConflicts(first,end,[&](unsigned target,unsigned writer,const char* fsm,const char* action){
+        exclusive=false;
+        std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u writer=%u fsm=%s action=%s\n",
+                     ++dualEnemyOwners,sceneName(),target,writer,fsm,action);
+    });
+    return exclusive;
 }
 bool TutorialSession::bindSavedCityCrest(const char* directory)
 {
@@ -69,19 +69,10 @@ bool TutorialSession::bindSavedCityToll(const char* directory,const CityLiftArtA
     else if(!cityLiftArt_.load(directory))return false;
     const auto save=worldTollSaveHooks();
     if(lower&&(!data.load(directory)||!cityToll.bind(data,save)))return false;
-    std::array<unsigned,97> conflicts{};
-    unsigned conflictCount=0;
-    for(std::size_t index=0;index<roomFsms.count();++index){
-        const auto owner=roomFsms.at(index).owner();
-        if(roomFsms.blocked(index)||
-           (std::find(lift.owners.begin(),lift.owners.begin()+lift.ownerCount,owner)==lift.owners.begin()+lift.ownerCount&&
-            (!lower||owner!=data.owner)))continue;
-        if(std::find(conflicts.begin(),conflicts.begin()+conflictCount,owner)!=conflicts.begin()+conflictCount)continue;
-        conflicts[conflictCount++]=owner;
-        std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u\n",
-                     ++dualEnemyOwners,sceneName(),unsigned(owner));
-    }
-    if(conflictCount){cityToll.clear();return false;}
+    std::array<unsigned,97> owners{};
+    auto end=std::copy_n(lift.owners.begin(),lift.ownerCount,owners.begin());
+    if(lower)*end++=data.owner;
+    if(!checkNativeRoomOwners(owners.begin(),end)){cityToll.clear();return false;}
     if(!cityLift.bind(lift,*terrain_,save.opened(save.context,"cityLift1"),simulation.hero)||!cityLift.bindArt(cityLiftArt_)||
        !cityTransport.bind(travel)){
         cityToll.clear();cityLift.clear();cityTransport.clear();return false;}
@@ -110,9 +101,7 @@ bool TutorialSession::bindSavedCityToll(const char* directory,const CityLiftArtA
 bool TutorialSession::bindSavedStagStation(const char* directory)
 {
     if(!rules_||!terrain_||std::strcmp(sceneName(),"Crossroads_47"))return false;
-    bool exclusive=true;
-    for(const auto owner:crossroadsStagTollOwners)if(!checkNativeRoomOwner(owner))exclusive=false;
-    if(!exclusive)return false;
+    if(!checkNativeRoomOwners(std::begin(crossroadsStagTollOwners),std::end(crossroadsStagTollOwners)))return false;
     if(!stagToll.bind(worldTollSaveHooks(),&resting.saved)||!stagToll.loadArt(directory)){
         stagToll.clear();return false;
     }
@@ -164,10 +153,8 @@ bool TutorialSession::bindSavedMantisGates(const char* directory)
     // The room's own Switch Control / Mantis Gate FSMs run the levers and doors once Fungus2_04 is on room FSMs
     // (docs/tasks/fsm-spawned-prefabs.md, ownership): the native copy stays unbound so the gates are not run twice.
     if(roomFsms.hasFsmNamed("Mantis Gate")){mantisGates.clear();return true;}
-    bool exclusive=true;
-    for(const unsigned owner:{143u,149u,215u,1157u})
-        if(!checkNativeRoomOwner(owner))exclusive=false;
-    if(!exclusive)return false;
+    constexpr unsigned owners[]={143,149,215,1157};
+    if(!checkNativeRoomOwners(std::begin(owners),std::end(owners)))return false;
     return mantisGates.load(directory,*terrain_,worldSceneBoolSaveHooks());
 }
 void TutorialSession::cityLiftPhysics(float seconds)
@@ -183,9 +170,10 @@ void TutorialSession::cityLiftPhysics(float seconds)
 bool TutorialSession::bindWorldSwitch(const WorldSwitchRoomData& data,const AnimationBank& artwork,SceneBoolHooks save)
 {
     if(!terrain_||!data.valid()||std::strcmp(data.scene,sceneName()))return false;
-    bool exclusive=true;
-    for(const auto& draw:data.draws)if(!checkNativeRoomOwner(draw.owner))exclusive=false;
-    if(!exclusive)return false;
+    std::vector<unsigned> owners;
+    owners.reserve(data.draws.size());
+    for(const auto& draw:data.draws)owners.push_back(draw.owner);
+    if(!owners.empty()&&!checkNativeRoomOwners(owners.data(),owners.data()+owners.size()))return false;
     WorldSwitchVisuals visuals;
     if(!visuals.prepare(data,artwork)||!worldSwitch.bind(data.binding(),save,*terrain_,artwork))return false;
     worldSwitchVisuals=std::move(visuals);worldSwitchVisuals.update(worldSwitch);return true;
@@ -197,12 +185,7 @@ bool TutorialSession::bindSavedTownLift(const TownLiftRoomData& data,const Anima
     auto end=std::copy_n(data.owners.begin(),data.ownerCount,owners.begin());
     for(const auto& draw:data.draws)*end++=draw.owner;
     *end++=data.closedOwner;*end++=data.openOwner;
-    std::sort(owners.begin(),end);
-    end=std::unique(owners.begin(),end);
-    bool exclusive=true;
-    for(auto owner=owners.begin();owner!=end;++owner)
-        if(!checkNativeRoomOwner(*owner))exclusive=false;
-    return exclusive&&townLift.bind(data,art,*terrain_,worldLiftSaveHooks(),
+    return checkNativeRoomOwners(owners.begin(),end)&&townLift.bind(data,art,*terrain_,worldLiftSaveHooks(),
                                    worldSceneBoolSaveHooks(),simulation.hero.position.y);
 }
 bool TutorialSession::bindSavedWaterways(const char* directory)
@@ -213,9 +196,8 @@ bool TutorialSession::bindSavedWaterways(const char* directory)
 bool TutorialSession::bindSavedWaterways(const WaterwaysRoomData& data)
 {
     if(!terrain_||!rules_||std::strcmp(sceneName(),"Ruins1_05b"))return false;
-    const bool machine=checkNativeRoomOwner(data.machineOwner);
-    const bool manhole=checkNativeRoomOwner(data.manholeOwner);
-    return machine&&manhole&&waterways.bind(data,worldKeyDoorSaveHooks(),*terrain_);
+    const unsigned owners[]={data.machineOwner,data.manholeOwner};
+    return checkNativeRoomOwners(std::begin(owners),std::end(owners))&&waterways.bind(data,worldKeyDoorSaveHooks(),*terrain_);
 }
 bool TutorialSession::bindSavedJijiDoor(const char* directory)
 {
@@ -1569,7 +1551,7 @@ bool TutorialSession::bindGreenpathStalactites(const char* path)
     RoomEntityBank bank;
     if(std::strcmp(sceneName(),"Fungus1_28")||!bank.load(path)||bank.buzzerCount||
        bank.stalactiteCount!=greenpathStalactiteOwners.size())return false;
-    for(const auto owner:greenpathStalactiteOwners)if(!checkNativeRoomOwner(owner))return false;
+    if(!checkNativeRoomOwners(greenpathStalactiteOwners.begin(),greenpathStalactiteOwners.end()))return false;
     const unsigned offset=1+roomBreakables.count();
     if(offset+bank.stalactiteCount>objects.size())return false;
     for(unsigned index=0;index<bank.stalactiteCount;++index)
@@ -3273,8 +3255,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     dreamPlatformsAuthored_=abilityPickup.kind==AbilityPickup::Kind::DreamNail&&roomFsms.fsm(546,"Control");
     bool exclusive=true;
     if(abilityPickup.kind==AbilityPickup::Kind::DreamNail&&!dreamPlatformsAuthored_){
-        for(const auto owner:{763u,538u,646u,765u,539u,648u})
-            if(!checkNativeRoomOwner(owner))exclusive=false;
+        constexpr unsigned owners[]={763,538,646,765,539,648};
+        if(!checkNativeRoomOwners(std::begin(owners),std::end(owners)))exclusive=false;
     }
     if(!std::strcmp(sceneName(),"Town")&&tiso.definition().owner){
         const auto& definition=tiso.definition();
@@ -3356,6 +3338,11 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     for(const auto owner:roomFsms.damageOwners())if(!roomFsms.disabledInHierarchy(owner))roomFsmTargets_.push_back({owner,0});
     roomFsmBridge_.battleDone=roomBattleDone();
     if(roomFsmBridge_.battleDone)roomBattleWon();
+    const auto dungeonGateOwner=[&](unsigned owner){
+        return nativeDungGates&&std::any_of(scene.bossRoom.gates.begin(),scene.bossRoom.gates.end(),[owner](const auto& gate){
+            return std::find(gate.owners.begin(),gate.owners.end(),owner)!=gate.owners.end();
+        });
+    };
     std::vector<unsigned> conflictingOwners;
     for(std::size_t i=0;i<roomFsms.count();++i){
         const auto& fsm=roomFsms.at(i);
@@ -3394,21 +3381,30 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         }
         if(nativeBasinGate&&(broken_vessel_data::contains(broken_vessel_data::gateOwners,owner)||
                             broken_vessel_data::contains(broken_vessel_data::doorOwners,owner)))continue;
-        if(nativeDungGates&&std::any_of(scene.bossRoom.gates.begin(),scene.bossRoom.gates.end(),[owner](const auto& gate){
-            return std::find(gate.owners.begin(),gate.owners.end(),owner)!=gate.owners.end();
-        }))continue;
+        if(dungeonGateOwner(owner))continue;
         if(owner<(1u<<16)){if(owner>=roomFsmOwnerBits_.size())roomFsmOwnerBits_.resize(owner+1,0);roomFsmOwnerBits_[owner]=1;}
     }
     roomFsms.visitNamedRoomWrites([&](unsigned target,unsigned writer,const char* fsm,const char* action){
-        bool native=MantisLords::sceneryOwner(target)&&!std::strcmp(sceneName(),"Fungus2_15");
-        if(terrain_)for(const auto& lift:terrain_->lifts){
+        bool native=(MantisLords::sceneryOwner(target)&&!std::strcmp(sceneName(),"Fungus2_15"))||dungeonGateOwner(target)||
+            (nativeBasinGate&&(broken_vessel_data::contains(broken_vessel_data::gateOwners,target)||
+                               broken_vessel_data::contains(broken_vessel_data::bossOwners,target)||
+                               broken_vessel_data::contains(broken_vessel_data::doorOwners,target)));
+        if(terrain_)for(auto& lift:terrain_->lifts){
             const bool chain=std::find(lift.chains.begin(),lift.chains.end(),target)!=lift.chains.end();
             const bool writesNativePosition=!std::strcmp(action,"SetPosition")||!std::strcmp(action,"SetPositionToObject")||
-                !std::strcmp(action,"iTweenMoveTo")||!std::strcmp(action,"iTweenShakePosition");
+                !std::strcmp(action,"iTweenMoveTo")||!std::strcmp(action,"iTweenMoveBy")||!std::strcmp(action,"iTweenShakePosition");
             const bool writesNativeVisibility=chain&&(!std::strcmp(action,"SetSpriteRenderer")||!std::strcmp(action,"SetMeshRenderer"))&&
                 std::find(lift.fsmChains.begin(),lift.fsmChains.end(),target)==lift.fsmChains.end();
-            native|=writesNativeVisibility||(writesNativePosition&&(chain||
-                std::find(lift.owners.begin(),lift.owners.end(),target)!=lift.owners.end()));
+            const bool moving=std::find(lift.owners.begin(),lift.owners.end(),target)!=lift.owners.end();
+            const auto* sprite=moving?roomFsms.loadedObject(target):nullptr;
+            const auto* trigger=sprite?roomFsms.loadedObject(writer):nullptr;
+            const bool landingOffset=moving&&!chain&&lift.falling&&sprite&&trigger&&sprite->renderer&&
+                !sprite->collider&&trigger->trigger&&sprite->parent&&sprite->parent==trigger->parent&&
+                !roomFsms.hasFall(target)&&!roomFsmAnimation.animates(target)&&
+                (!std::strcmp(action,"SetPosition")||!std::strcmp(action,"iTweenMoveBy"));
+            if(landingOffset&&std::find(lift.fsmLiftOffsets.begin(),lift.fsmLiftOffsets.end(),target)==lift.fsmLiftOffsets.end())
+                lift.fsmLiftOffsets.push_back(target);
+            native|=writesNativeVisibility||(writesNativePosition&&(chain||moving)&&!landingOffset);
         }
         if(!native||std::find(conflictingOwners.begin(),conflictingOwners.end(),target)!=conflictingOwners.end())return;
         conflictingOwners.push_back(target);

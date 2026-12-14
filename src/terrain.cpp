@@ -1,4 +1,5 @@
 #include "terrain.hpp"
+#include "room_fsms.hpp"
 #include <cassert>
 #include "hero.hpp"
 #include "combat.hpp"
@@ -690,7 +691,7 @@ float TerrainBank::leverAlpha(unsigned owner) const
     for(const auto& lever:levers)if(lever.gate==owner&&!lever.state.visible())return 0;
     return 1;
 }
-void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time)
+void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time,const RoomFsms* fsms)
 {
     const auto present=[&](unsigned index,unsigned sprite){
         auto& draw=room.draws[index];
@@ -725,7 +726,11 @@ void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time)
         const float y=lift.presentation.sample(lift.position,time).y;
         for(const auto& authored:lift.draws){
             auto& draw=room.draws[authored.index];
-            draw.values[5]=authored.y+y-lift.initial;
+            float landingOffset=0;
+            if(fsms&&!lift.fsmLiftOffsets.empty()&&
+               std::find(lift.fsmLiftOffsets.begin(),lift.fsmLiftOffsets.end(),draw.owner)!=lift.fsmLiftOffsets.end())
+                if(const auto* sprite=fsms->object(draw.owner))landingOffset=sprite->y-sprite->initialY;
+            draw.values[5]=authored.y+y-lift.initial+landingOffset;
             if(authored.chain){
                 if(lift.falling){draw.values[5]=authored.y;draw.values[10]=lift.cut?0:authored.alpha;continue;}
                 if(std::find(lift.fsmChains.begin(),lift.fsmChains.end(),draw.owner)!=lift.fsmChains.end())continue;

@@ -11,6 +11,7 @@ namespace hk3ds
 constexpr std::size_t terrainShapeCapacity=256;
 constexpr std::size_t terrainVertexCapacity=8192;
 struct Hero;
+class RoomFsms;
 struct TerrainShroom {
     unsigned owner=0,collider=0,attackSerial=0;
     Vec2 center{};
@@ -48,6 +49,7 @@ struct TerrainWall {
 struct TerrainLift {
     std::vector<unsigned> shapes,owners,chains;
     std::vector<unsigned> fsmChains;
+    std::vector<unsigned> fsmLiftOffsets;
     float lower=0,upper=0,speed=0,initial=0,target=0,wait=0;
     Vec2 position{},upperControl{},lowerControl{};
     PresentationPosition presentation;
@@ -89,7 +91,7 @@ public:
     void shroomContacts(Hero&);
     void fixedLeverMotion(float seconds,const Hero&,const NailBank* nails=nullptr);
     void bindMotionVisuals(RoomVisualBank&);
-    void presentMotion(RoomVisualBank&,PresentationTime);
+    void presentMotion(RoomVisualBank&,PresentationTime,const RoomFsms* = nullptr);
     void bindMotionSave(SceneBoolSave&,SavedPlayerData* playerData=nullptr);
     void applyLeverCollision();
     float leverAlpha(unsigned owner) const;

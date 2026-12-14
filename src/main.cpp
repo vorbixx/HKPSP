@@ -2123,7 +2123,7 @@ static int runGameSession(int argc,char** argv)
             tutorial.stalactiteVisuals.present(tutorial.stalactites.data(),tutorial.stalactiteCount,tutorial.presentationTime(),tutorial.decorEffects.visuals);}}
         else simulation.advance(elapsed,input,world,bank,&combat,&crawler);
         }
-        if(roomVisuals)fullTerrain.presentMotion(residentVisuals,tutorial.presentationTime());
+        if(roomVisuals)fullTerrain.presentMotion(residentVisuals,tutorial.presentationTime(),&tutorial.roomFsms);
         if(roomVisuals)tutorial.sceneWalls.presentVisuals(residentVisuals,tutorial.presentationTime());
         frame.logicTicks=profile.tick()-logicStart;
         const auto snapshotStart=profile.tick();

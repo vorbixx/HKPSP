@@ -1896,7 +1896,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             particles.draws.push_back(draw);
         }
         HKPSP_PROFILE(cpu::change(cpu::Prepare);)
-        HKPSP_PHASE(Motion,terrain.presentMotion(room,game.presentationTime());
+        HKPSP_PHASE(Motion,terrain.presentMotion(room,game.presentationTime(),&game.roomFsms);
             if(room.switchAnimations)game.sceneWalls.presentVisuals(room,game.presentationTime());
             if(worldActorsAdmitted){
                 const auto time=game.presentationTime();

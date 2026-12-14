@@ -2111,6 +2111,10 @@ public:
     }
     // The loaded table before start() copies it into objects(): for setup the game does before the room starts.
     const std::vector<Object>& loadedObjects() const { return initial_; }
+    const Object* loadedObject(std::uint32_t owner) const {
+        const int index = indexOf(initial_, owner);
+        return index < 0 ? nullptr : &initial_[std::size_t(index)];
+    }
     const Object* object(std::uint32_t owner) const { return const_cast<RoomFsms*>(this)->find(owner); }
     bool touchShakeActive(std::uint32_t owner) {
         return find(owner) && activeInHierarchy(owner);
@@ -2180,55 +2184,162 @@ public:
 #endif
     const FsmInstance& at(std::size_t i) const { return slots_.at(i)->fsm; }
     bool blocked(std::size_t i) const { return slots_.at(i)->blocked; }
+
     template<class Report>
     void visitNamedRoomWrites(Report report) const {
-        struct Binding { const char* variable; const Object* object; };
-        std::vector<Binding> bindings;
-        for (const auto& slot : slots_) {
-            if (slot->blocked) continue;
-            const auto& fsm = slot->fsm;
+        // Load-time may-write analysis: keep the union across states, not the last assignment.
+        struct Binding { const char* variable; std::uint32_t object; };
+        using Bindings = std::vector<Binding>;
+        std::vector<Bindings> allBindings(slots_.size());
+        const auto actions = [](const FsmInstance& fsm, auto visit) {
             const auto& definition = fsm.definition();
             const auto& table = fsm.table();
-            const auto actions = [&](auto visit) {
-                for (unsigned si = 0; si < definition.states; ++si) {
-                    const auto& state = table.state(definition.firstState + si);
-                    for (unsigned ai = 0; ai < state.acts; ++ai) {
-                        const auto& action = table.action(state.firstAct + ai);
-                        if (action.enabled) visit(table.string(action.type), table.value(action.params));
+            for (unsigned si = 0; si < definition.states; ++si) {
+                const auto& state = table.state(definition.firstState + si);
+                for (unsigned ai = 0; ai < state.acts; ++ai) {
+                    const auto& action = table.action(state.firstAct + ai);
+                    if (action.enabled) visit(table.string(action.type), table.value(action.params));
+                }
+            }
+        };
+        const auto variable = [](FsmTable::Value value, const char* key) {
+            return value.get(key).get("var").string();
+        };
+        std::size_t bindingCount = 0;
+        const auto add = [&](Bindings& bindings, const char* name, std::uint32_t object) {
+            if (!name || !*name || !object) return;
+            if (std::none_of(bindings.begin(), bindings.end(), [name, object](const Binding& b) {
+                return !std::strcmp(name, b.variable) && b.object == object;
+            })) { bindings.push_back({name, object}); ++bindingCount; }
+        };
+        const auto visitTargets = [](const FsmInstance& fsm, const Bindings& bindings, FsmTable::Value operand, auto visit) {
+            if (operand.get("owner").boolean()) { visit(fsm.owner()); return; }
+            const char* source = operand.get("var").string();
+            if (!source) return;
+            const auto count = bindings.size();
+            for (std::size_t i = 0; i < count; ++i)
+                if (!std::strcmp(source, bindings[i].variable)) visit(bindings[i].object);
+        };
+        for (std::size_t index = 0; index < slots_.size(); ++index) {
+            const auto& fsm = slots_[index]->fsm;
+            const auto& definition = fsm.definition();
+            const auto& table = fsm.table();
+            const auto defaults = table.value(definition.vars);
+            for (unsigned i = 0; i < defaults.size(); ++i) {
+                const auto item = defaults.item(i), value = item.get("value");
+                const char* type = item.get("type").string();
+                if (type && (!std::strcmp(type, "gameobject") || !std::strcmp(type, "object")) &&
+                    !value.get("file").valid() && !value.get("asset").valid())
+                    add(allBindings[index], table.string(defaults.keyId(i)), std::uint32_t(value.get("go").number()));
+            }
+        }
+        for (std::size_t previous = ~std::size_t(0); previous != bindingCount;) {
+            previous = bindingCount;
+            for (std::size_t index = 0; index < slots_.size(); ++index) {
+                if (slots_[index]->blocked) continue;
+                const auto& fsm = slots_[index]->fsm;
+                auto& bindings = allBindings[index];
+                actions(fsm, [&](const char* type, FsmTable::Value params) {
+                    if (!std::strcmp(type, "GetOwner")) {
+                        add(bindings, variable(params, "storeGameObject"), fsm.owner());
+                    } else if (!std::strcmp(type, "FindGameObject")) {
+                        const char* name = fsm.text(params.get("objectName"));
+                        const char* store = variable(params, "store");
+                        if (name && *name && store) for (const auto& object : initial_)
+                            if (!std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                    } else if (!std::strcmp(type, "GetParent") || !std::strcmp(type, "GetGrandparent")) {
+                        const char* store = variable(params, "storeResult");
+                        visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) {
+                            int parentOf = indexOf(initial_, object);
+                            if (parentOf >= 0 && !std::strcmp(type, "GetGrandparent"))
+                                parentOf = indexOf(initial_, initial_[std::size_t(parentOf)].parent);
+                            if (parentOf >= 0) add(bindings, store, initial_[std::size_t(parentOf)].parent);
+                        });
+                    } else if (!std::strcmp(type, "FindChild") || !std::strcmp(type, "GetChild")) {
+                        if (!std::strcmp(type, "GetChild")) {
+                            const char* tag = fsm.text(params.get("withTag"));
+                            if (tag && *tag && std::strcmp(tag, "Untagged")) return;
+                        }
+                        const char* name = fsm.text(params.get("childName"));
+                        const char* store = variable(params, "storeResult");
+                        if (name && *name && store) visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t parent) {
+                            for (const auto& object : initial_)
+                                if (object.parent == parent && !std::strcmp(object.name, name)) add(bindings, store, object.owner);
+                        });
+                    } else if (!std::strcmp(type, "SetGameObject") || !std::strcmp(type, "SetGameObjectSelf")) {
+                        const char* store = variable(params, "variable");
+                        visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) { add(bindings, store, object); });
+                    } else if (!std::strcmp(type, "GetFsmGameObject") || !std::strcmp(type, "SetFsmGameObject")) {
+                        const char* name = fsm.text(params.get("fsmName"));
+                        const char* remoteVar = fsm.text(params.get("variableName"));
+                        if (!remoteVar || !*remoteVar) return;
+                        visitTargets(fsm, bindings, params.get("gameObject"), [&](std::uint32_t object) {
+                            for (std::size_t remoteIndex = 0; remoteIndex < slots_.size(); ++remoteIndex) {
+                                const auto& remoteFsm = slots_[remoteIndex]->fsm;
+                                if (remoteFsm.owner() != object || (name && *name && std::strcmp(name, remoteFsm.name())) ||
+                                    !remoteFsm.variable(remoteVar)) continue;
+                                auto& remoteBindings = allBindings[remoteIndex];
+                                if (type[0] == 'G') {
+                                    const auto count = remoteBindings.size();
+                                    for (std::size_t entry = 0; entry < count; ++entry)
+                                        if (!std::strcmp(remoteVar, remoteBindings[entry].variable))
+                                            add(bindings, variable(params, "storeValue"), remoteBindings[entry].object);
+                                } else {
+                                    visitTargets(fsm, bindings, params.get("setValue"), [&](std::uint32_t value) {
+                                        add(remoteBindings, remoteVar, value);
+                                    });
+                                }
+                                break;
+                            }
+                        });
+                    } else if (!std::strcmp(type, "SetObjectValue")) {
+                        const char* store = variable(params, "objectVariable");
+                        const auto source = params.get("objectValue");
+                        if (!source.get("file").valid() && !source.get("asset").valid()) {
+                            add(bindings, store, std::uint32_t(source.get("go").number()));
+                            visitTargets(fsm, bindings, source, [&](std::uint32_t object) { add(bindings, store, object); });
+                        }
                     }
-                }
-            };
-            bindings.clear();
-            actions([&](const char* type, FsmTable::Value params) {
-                const bool child = !std::strcmp(type, "FindChild");
-                if (!child && std::strcmp(type, "FindGameObject")) return;
-                if (child && !params.get("gameObject").get("owner").boolean()) return;
-                const char* name = params.get(child ? "childName" : "objectName").string();
-                const char* variable = params.get(child ? "storeResult" : "store").get("var").string();
-                if (!name || !*name || !variable) return;
-                for (const auto& object : initial_) {
-                    if (child && object.parent != fsm.owner()) continue;
-                    if (!std::strcmp(object.name, name)) { bindings.push_back({variable, &object}); break; }
-                }
-            });
-            if (bindings.empty()) continue;
-            actions([&](const char* type, FsmTable::Value params) {
+                });
+            }
+        }
+        for (std::size_t index = 0; index < slots_.size(); ++index) {
+            const auto& bindings = allBindings[index];
+            if (slots_[index]->blocked || bindings.empty()) continue;
+            const auto& fsm = slots_[index]->fsm;
+            actions(fsm, [&](const char* type, FsmTable::Value params) {
                 static constexpr const char* writes[] = {
                     "SetPosition", "SetPositionToObject", "SetRotation", "SetRandomRotation", "SetScale", "FlipScale",
                     "SetVelocity", "SetVelocity2d", "SetVelocityAsAngle", "SetAngularVelocity2d", "SetGravity2dScale",
                     "Tk2dPlayAnimation", "Tk2dPlayAnimationWithEvents", "Tk2dPlayAnimationV2", "SetSpriteRenderer",
                     "SetMeshRenderer", "SetCollider", "ActivateGameObject", "DestroyObject",
-                    "iTweenMoveTo", "iTweenRotateTo", "iTweenScaleTo", "iTweenShakePosition"
+                    "iTweenMoveTo", "iTweenMoveBy", "iTweenRotateTo", "iTweenScaleTo", "iTweenShakePosition"
                 };
                 const bool hp = !std::strcmp(type, "SetHP");
-                const char* variable = params.get(hp ? "target" : "gameObject").get("var").string();
-                if (!variable || (!hp && std::none_of(std::begin(writes), std::end(writes),
-                    [type](const char* name) { return !std::strcmp(name, type); }))) return;
+                const char* name = variable(params, hp ? "target" : "gameObject");
+                if (!name || (!hp && std::none_of(std::begin(writes), std::end(writes),
+                    [type](const char* candidate) { return !std::strcmp(candidate, type); }))) return;
                 for (const auto& binding : bindings)
-                    if (binding.object->owner != fsm.owner() && !std::strcmp(variable, binding.variable))
-                        report(binding.object->owner, fsm.owner(), table.string(definition.name), type);
+                    if (binding.object != fsm.owner() && !std::strcmp(name, binding.variable))
+                        report(binding.object, fsm.owner(), fsm.name(), type);
             });
         }
+    }
+    template<class Report>
+    void visitNativeOwnerConflicts(const unsigned* first, const unsigned* end, Report report) const {
+        if (first == end) return;
+        std::vector<unsigned> reported;
+        const auto candidate = [&](unsigned target, unsigned writer, const char* fsm, const char* action) {
+            if (std::find(first, end, target) == end ||
+                std::find(reported.begin(), reported.end(), target) != reported.end()) return;
+            reported.push_back(target);
+            report(target, writer, fsm, action);
+        };
+        for (const auto& slot : slots_) if (!slot->blocked) {
+            const auto& fsm = slot->fsm;
+            candidate(fsm.owner(), fsm.owner(), fsm.table().string(fsm.definition().name), "direct");
+        }
+        visitNamedRoomWrites(candidate);
     }
     bool running(std::size_t i) { return slots_.at(i)->started && runnable(*slots_.at(i)); }
     std::uint32_t prompt() const { return prompt_; }
