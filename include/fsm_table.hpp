@@ -214,6 +214,7 @@ public:
     }
     void update(float dt) {
         dt_ = dt;
+        stateElapsed_ += dt;
         const unsigned gen = gen_;
         if (next_ != -1) {
             const int e = next_; next_ = -1; if (pending_) --pending_;
@@ -296,6 +297,7 @@ public:
     bool stopped() const { return stopped_; }
     // Bumped on every state entry: hosts drop listeners an older state registered.
     unsigned generation() const { return gen_; }
+    float stateElapsed() const { return stateElapsed_; }
     unsigned stateIndex() const { return cur_; }
     // How many times the named state was entered since the FSM was created (every entry, also one that leaves the
     // state again in the same step: actions, then FINISHED). Native bridges compare it with the count they last saw,
@@ -400,6 +402,7 @@ private:
     const Var* var(int id) const { if (id >= 0) for (const auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     Var* var(int id) { if (id >= 0) for (auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     void reset() {
+        stateElapsed_ = 0;
         vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
         const auto v = t_.value(f_.vars);
         for (unsigned k = 0; k < v.size(); ++k) {
@@ -456,6 +459,7 @@ private:
         cur_ = s; waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1;
         if (entries_.size() < f_.states) entries_.resize(f_.states, 0u);
         if (s < entries_.size()) ++entries_[s];
+        stateElapsed_ = 0;
         const unsigned gen = ++gen_;
         const auto& st = t_.state(f_.firstState + s);
         for (unsigned i = 0; i < st.acts; ++i) {
@@ -857,7 +861,7 @@ private:
     static constexpr int kNextFinish = -2;  // NextFrameEvent with no event: finish only
     int next_ = -1, lastEvent_ = -1;
     bool stopped_ = false;
-    float dt_ = 0;
+    float dt_ = 0, stateElapsed_ = 0;
     std::uint32_t owner_ = 0, rng_ = 0x2545f491u;
     std::vector<std::pair<float, int>> waits_;
     std::vector<unsigned> repeat_, fixed_;  // everyFrame actions run in OnUpdate / OnFixedUpdate

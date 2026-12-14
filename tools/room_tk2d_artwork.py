@@ -80,7 +80,11 @@ def merge(mapping, source):
     # Enemies the room's own FSMs run (tools/export_room_fsm_actor_art.py): their hierarchy is FSM art, not native.
     actors = set(supplement.get('fsm_actors', []))
     lifecycle = {entry['owner'] for entry in supplement.get('lifecycle_animators', ())}
-    for row in supplement['inventory']:
+    from room_fsm_scenes import ROOM_FSM_SCENES
+    recovered = set(supplement.get('recovered_owners', ()))
+    rows = [row for row in supplement['inventory']
+            if row['go'] not in recovered or mapping['scene'] in ROOM_FSM_SCENES]
+    for row in rows:
         if row['go'] in lifecycle:
             row['_include_inactive'] = True
         if actors & set(row['owners']) or row['go'] in lifecycle:
@@ -94,10 +98,10 @@ def merge(mapping, source):
         if Path(name).is_absolute() or '..' in Path(name).parts:
             raise ValueError('Invalid tk2d dependency path')
         mapping['source_sha256']['tk2d/' + name] = sha
-    mapping['inventory'].extend(supplement['inventory'])
+    mapping['inventory'].extend(rows)
     mapping['sprites'].update(supplement['sprites'])
     mapping.setdefault('owner_components', {}).update(supplement['owner_components'])
-    return supplement['inventory']
+    return rows
 
 
 def decode(atlas, sprite):

@@ -431,6 +431,8 @@ private:
         bool heroOnTerrain(std::uint32_t collider) override;
         bool heroHitsLift(std::uint32_t collider) override;
         std::uint32_t nailOverlapSerial(const Box& box) override;
+        std::uint32_t downwardNailOverlapSerial(const Box& box) override;
+        void highNailBounce() override;
         int bindSlopeCollider(std::uint32_t collider) override;
         void moveSlopeCollider(unsigned fixture,float delta) override;
         bool cameraCenter(float& x,float& y) override;
@@ -501,6 +503,7 @@ private:
         int* sharedEnemyHp(std::uint32_t owner) override;
         void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
         void heroMessage(const char* function,float value) override;
+        void contactDamage(int damage,unsigned hazard,float originX,bool shadow) override;
         void managerMessage(ManagerMessage message) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
     };

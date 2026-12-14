@@ -146,17 +146,20 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             # damages_enemy templates in resources.assets).
             key = (f'{externals[fid - 1]}-{pid}' if 0 < fid <= len(externals) else
                    f'{level}-{pid}' if fid == 0 and level else None)
-            if key not in templates:
+            local_template = sibling(f'{level}-{pid}.json') if prefab_asset and fid == 0 else None
+            template_path = local_template or templates.get(key)
+            if template_path is None:
                 missing.append(dict(owner=go, name=name, template=[fid, pid]))
                 if os.environ.get('HKPSP_STRICT') == '1':
                     raise MissingFsmTemplate(room_name, go, name, fid, pid)
                 continue
-            tj = json.loads(templates[key].read_text(encoding='utf-8'))
+            tj = json.loads(template_path.read_text(encoding='utf-8'))
             # A template exported as a whole FsmTemplate asset keeps its FSM under m_Structure.
             tf = tj['fsm'] if 'fsm' in tj else tj['m_Structure']['fsm']
             # Template states/events/start with this component's variable values (HK3DS fsm_extract).
             f = dict(tf, name=f.get('name') or tf.get('name'), variables=f.get('variables') or tf.get('variables'))
-            source = 'template'
+            if local_template is None:
+                source = 'template'
         decoded = decode_fsm(f, name, scene=scene_dir.parent.name if scene_dir.name == 'visuals' else scene_dir.name)
         if source == 'template':
             # States and actions come from the template's asset file; variables from this level's component.

@@ -31,6 +31,7 @@ struct RoomFsmGame {
     enum Button : unsigned { Up = 1, Down = 2, Left = 4, Right = 8, Jump = 16, Attack = 32, Cast = 64, Inventory = 128 };
     virtual ~RoomFsmGame() = default;
     virtual Box heroBox() { return {}; }
+    virtual void contactDamage(int, unsigned, float, bool) {}
     virtual Box heroTriggerBox() { return heroBox(); }
     virtual void stepTouchShakes(float) {}
     virtual void setHeroWalkZone(bool) {}
@@ -41,6 +42,8 @@ struct RoomFsmGame {
     virtual bool heroOnTerrain(std::uint32_t) { return false; }
     virtual bool heroHitsLift(std::uint32_t) { return false; }
     virtual std::uint32_t nailOverlapSerial(const Box&) { return 0; }
+    virtual std::uint32_t downwardNailOverlapSerial(const Box&) { return 0; }
+    virtual void highNailBounce() {}
     virtual int bindSlopeCollider(std::uint32_t) { return -1; }
     virtual void moveSlopeCollider(unsigned, float) {}
     virtual float nativePositionOffsetY(std::uint32_t) { return 0; }
@@ -668,13 +671,14 @@ public:
                                                        u32(objects, at + 8), u32(objects, at + 12)});
                         bridges_.push_back(std::move(bridge));
                     }
-                } else if (!std::memcmp(tag, "HBC1", 4) && !haveCentipedes) {
+                } else if ((!std::memcmp(tag, "HBC1", 4) || !std::memcmp(tag, "HBC2", 4)) && !haveCentipedes) {
+                    const unsigned header = tag[3] == '2' ? 32 : 24;
                     haveCentipedes = true;
                     const unsigned count = u32(objects, at + 4);
                     at += 8;
-                    if (count > (objects.size() - at) / 24) { clear(); return fail("centipede size"); }
+                    if (count > (objects.size() - at) / header) { clear(); return fail("centipede size"); }
                     for (unsigned index = 0; index < count; ++index) {
-                        if (objects.size() - at < 24) { clear(); return fail("centipede header"); }
+                        if (objects.size() - at < header) { clear(); return fail("centipede header"); }
                         Centipede actor{};
                         actor.owner = u32(objects, at);
                         actor.entry = u32(objects, at + 4);
@@ -682,7 +686,15 @@ public:
                         std::memcpy(&actor.speed, objects.data() + at + 12, 4);
                         std::memcpy(&actor.wait, objects.data() + at + 16, 4);
                         const unsigned sections = u32(objects, at + 20);
-                        at += 24;
+                        if (header == 32) {
+                            std::memcpy(&actor.damage, objects.data() + at + 24, 4);
+                            actor.hazard = objects[at + 28];
+                            actor.shadow = objects[at + 29] != 0;
+                            if (actor.hazard > 5 || (actor.damage > 0 && !actor.hazard)) {
+                                clear(); return fail("centipede damage");
+                            }
+                        }
+                        at += header;
                         if (sections > (objects.size() - at) / 4 || !std::isfinite(actor.speed) ||
                             !std::isfinite(actor.wait) || actor.wait < 0.f) { clear(); return fail("centipede profile"); }
                         for (unsigned section = 0; section < sections; ++section, at += 4)
@@ -1278,6 +1290,8 @@ public:
         for (auto& actor : centipedes_) {
             actor.started = actor.burrowing = false;
             actor.elapsed = 0.f;
+            actor.pogoSerial = 0;
+            actor.highBounce = bigBouncer(actor.owner);
             for (auto& section : actor.sections) section.left = false;
         }
         for (auto& link : dreamDetectors_) { link.inside = false; link.started = false; link.subscribed = false; }
@@ -2102,6 +2116,11 @@ public:
     float stateTimeout(std::uint32_t owner, const char* fsmName = nullptr) const {
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.stateTimeout();
+        return -1.f;
+    }
+    float stateElapsed(std::uint32_t owner) const {
+        for (const auto& slot : slots_)
+            if (slot->fsm.owner() == owner) return slot->started ? slot->fsm.stateElapsed() : -1.f;
         return -1.f;
     }
     bool stateSetsHorizontalVelocity(std::uint32_t owner) const {
@@ -5869,6 +5888,10 @@ private:
         std::uint32_t owner, entry, exit;
         float speed, wait, dx, dy, entryX, entryY, exitDot, elapsed;
         bool started, burrowing;
+        std::int32_t damage;
+        unsigned hazard;
+        bool shadow, highBounce;
+        std::uint32_t pogoSerial;
         std::vector<CentipedeSection> sections;
     };
     std::vector<Centipede> centipedes_;
@@ -5906,6 +5929,24 @@ private:
                 head.x = actor.entryX - actor.dx * 2.6f;
                 head.y = actor.entryY - actor.dy * 2.6f;
                 visibility(head, true);
+            }
+            if (head.collider && !(head.flags & 128)) {
+                const float dx = head.x - oldX, dy = head.y - oldY;
+                head.box.left += dx; head.box.right += dx;
+                head.box.bottom += dy; head.box.top += dy;
+            }
+            if (actor.highBounce && head.colliderOn && head.collider) {
+                const auto serial = game_->downwardNailOverlapSerial(worldBox(head));
+                if (serial && serial != actor.pogoSerial) {
+                    actor.pogoSerial = serial;
+                    game_->highNailBounce();
+                }
+            }
+            const int damage = head.damageHero >= 0 ? head.damageHero : actor.damage;
+            if (actor.hazard && damage > 0 && head.colliderOn && head.collider) {
+                const auto hero = game_->heroBox();
+                if (overlap(hero, worldBox(head)) && outlineTouches(head, hero))
+                    game_->contactDamage(damage, actor.hazard, head.x, actor.shadow);
             }
             const float entryDot = project(actor.entryX, actor.entryY);
             for (auto& section : actor.sections) {

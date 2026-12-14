@@ -521,7 +521,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         for y in range(0,image.height,512):
             for x in range(0,image.width,512):
                 bitmap=image.crop((x,y,min(x+512,image.width),min(y+512,image.height)))
-                if not bitmap.getchannel('A').getbbox() and key not in component_frames:continue
+                if not bitmap.getchannel('A').getbbox() and key not in component_frames and key not in fsm_frame_keys:continue
                 index=len(tiles);by_sprite[key].append(index)
                 bounds=(left+x*(right-left)/image.width,top-(y+bitmap.height)*(top-bottom)/image.height,
                         left+(x+bitmap.width)*(right-left)/image.width,top-y*(top-bottom)/image.height)

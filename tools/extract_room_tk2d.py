@@ -103,8 +103,19 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
         raise ValueError('Expected a saved private scene visual export')
     raw = (source / 'room-visuals-map.json').read_bytes()
     mapping = json.loads(raw)
+    output = Path(out) if out else source / 'tk2d'
+    output.mkdir(parents=True, exist_ok=True)
+    recovered, recovered_owners = {}, set()
+    if fsm_actors and hasattr(client, 'mesh_rows'):
+        known = {row['go'] for row in mapping.get('mesh_renderer_audit', ())}
+        rows, recovered = client.mesh_rows(set(fsm_actors) - known, output)
+        mapping.setdefault('mesh_renderer_audit', []).extend(rows)
+        recovered_owners.update(row['go'] for row in rows)
+
     def read(name):
         path = source / name
+        if not path.is_file() and name in recovered:
+            path = output / name
         return json.loads(path.read_bytes()) if path.is_file() else {}
 
     pairs = controllers(mapping, read)
@@ -117,12 +128,12 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
     rows = [r for r in mapping.get('mesh_renderer_audit', [])
             if 'tk2dSprite' in r['components'] and
             (only_owners is None or r['go'] in only_owners)]
-    output = Path(out) if out else source / 'tk2d'
-    output.mkdir(parents=True, exist_ok=True)
     previous = json.loads((output / 'manifest.json').read_bytes()) if only_owners and (output / 'manifest.json').is_file() else None
     # AssetRipper's server, or tools/psp/unity_tk2d_source.py reading the original assets with UnityPy (--unitypy).
     export = client.export(output) if hasattr(client, 'export') else Export(client, output)
+    export.hashes.update(recovered)
     entries, sprites, owners, rejected, animators = [], {}, {}, [], []
+    fsm_animators = []
 
     def save(name, data):
         raw = json.dumps(data, indent=2).encode()
@@ -149,8 +160,8 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
             collections[name] = hits[0]['path']['C']
         collection = collections[name]
         parts = row['components']
-        renderer = json.loads((source / row['renderer']).read_bytes())
-        tk = json.loads((source / parts['tk2dSprite'][0]).read_bytes())['m_Structure']
+        renderer = read(row['renderer'])
+        tk = read(parts['tk2dSprite'][0])['m_Structure']
         chain, owner_chain, actor = [], [], False
         row_owners = {}
         transform_key = parts['Transform'][0]
@@ -214,7 +225,13 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
         owners.update(row_owners)
         entries.append(dict(renderer=normalized_key, go=row['go'], active=active,
                             chain=[scale_key] + chain, owners=owner_chain, sprite=sprite,
-                            materials=materials, components=parts, _tk2d_mesh=row['renderer']))
+                            materials=materials, components=row_owners[owner_chain[0]], _tk2d_mesh=row['renderer']))
+        if row['go'] in recovered_owners and parts.get('tk2dSpriteAnimator'):
+            animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
+            _, library, _ = export.resolve(collection, animator['library'])
+            fsm_animators.append(dict(owner=row['go'], library='tk2d/' + library,
+                                      default_clip=animator['defaultClipId'],
+                                      play_automatically=bool(animator['playAutomatically'])))
         if row['go'] in lifecycle and parts.get('tk2dSpriteAnimator'):
             animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
             _, library, _ = export.resolve(collection, animator['library'])
@@ -263,6 +280,12 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
                 manifest[field] = previous[field]
         animators = [entry for entry in previous.get('lifecycle_animators', ())
                      if entry['owner'] not in only_owners] + animators
+    if recovered_owners:
+        manifest['recovered_owners'] = sorted(recovered_owners | set((previous or {}).get('recovered_owners', ())))
+    if fsm_animators:
+        refreshed = {row['owner'] for row in fsm_animators}
+        manifest['fsm_animators'] = [row for row in manifest.get('fsm_animators', ())
+                                     if row['owner'] not in refreshed] + fsm_animators
     if animators:
         manifest['lifecycle_animators'] = animators
     write_asset(output / 'manifest.json', json.dumps(manifest, indent=2).encode())

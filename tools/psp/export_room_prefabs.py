@@ -115,7 +115,14 @@ def export(assets, asset, root, out):
             if o.type.name == 'MonoBehaviour':
                 kind = assets.script_class(f, t)
                 head = {k: v for k, v in t.items() if k.startswith('m_')}
-                data = dict(_ar(head), m_Structure={k: v for k, v in t.items() if not k.startswith('m_')})
+                structure = {k: v for k, v in t.items() if not k.startswith('m_')}
+                template = structure.get('fsmTemplate') or {}
+                if template.get('m_FileID', 0) == 0 and template.get('m_PathID'):
+                    template_object = f.objects.get(int(template['m_PathID']))
+                    if template_object:
+                        template_data = _ar(template_object.read_typetree())
+                        write(int(template['m_PathID']), template_data)
+                data = dict(_ar(head), m_Structure=structure)
             else:
                 kind, data = o.type.name, _ar(t)
                 if kind in ('Transform', 'RectTransform'):

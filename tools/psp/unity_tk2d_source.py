@@ -43,6 +43,28 @@ class UnityClient:
     def search(self, _name):
         return [dict(path={'C': self.level}, type='GameObject', name=_name, collection=self.level)]
 
+    def mesh_rows(self, owner_keys, output):
+        export = self.export(output)
+        level = self.assets.file(self.level)
+        rows = []
+        for key in sorted(owner_keys):
+            owner = int(key.removesuffix('.json').rsplit('-', 1)[1])
+            go = level.objects[owner].read_typetree()
+            renderers = [ref['component']['m_PathID'] for ref in go['m_Component']
+                         if not ref['component']['m_FileID'] and
+                         level.objects[ref['component']['m_PathID']].type.name == 'MeshRenderer']
+            if not renderers:
+                continue
+            if len(renderers) != 1:
+                raise ValueError(f'{key}: expected one MeshRenderer')
+            parts = export.components(self.level, owner)
+            if 'tk2dSprite' not in parts:
+                continue
+            renderer, renderer_key = export.fetch(self.level, renderers[0])
+            rows.append(dict(renderer=renderer_key, go=key, name=go['m_Name'],
+                             serialized_enabled=bool(renderer['m_Enabled']), components=parts))
+        return rows, export.hashes
+
     def request(self, endpoint, **query):
         if endpoint != '/Assets/Image':
             raise ValueError('UnityClient serves only /Assets/Image, not ' + endpoint)

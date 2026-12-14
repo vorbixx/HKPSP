@@ -1,6 +1,10 @@
 {
  "comment": "Room supplements the room FSMs need, as the reference data has them: tk2d meshes per owner (tools/extract_room_tk2d.py) and FSM-spawned prefabs (tools/psp/export_room_prefabs.py).",
  "tk2d": {
+  "Town": {
+   "owners": ["level7-155.json", "level7-205.json", "level7-223.json", "level7-232.json", "level7-301.json", "level7-440.json", "level7-640.json", "level7-641.json", "level7-1001.json", "level7-1165.json"],
+   "actors": ["level7-155.json", "level7-205.json", "level7-223.json", "level7-232.json", "level7-301.json", "level7-440.json", "level7-640.json", "level7-641.json", "level7-1001.json", "level7-1165.json"]
+  },
   "Crossroads_06": {
    "owners": [
     "level42-120.json",

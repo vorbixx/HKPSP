@@ -473,7 +473,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         # Enemies listed in scene.bin run natively and the game disables their FSMs and their children's
         # (src/tutorial.cpp RoomFsms::disable): leave those FSMs out of the table instead of loading them unused
         # (Deepnest_Spider_Town: 90 of 243 FSMs, std::bad_alloc on PSP-1000).
+        import fsm_enemies as _fe  # tools/psp: enemy FSMs and native room mechanisms
         _native={int(_e['owner']) for _e in spawns}
+        _native |= _fe.native_room_owners(scene) if scene in ROOM_FSM_SCENES else set()
         if _native:
             _par={_r['owner']:_r['parent'] for _r in _ero.objects(source,[_x[0] for _x in _rf],parents_only=True)}
             def _under(_go):
@@ -482,7 +484,6 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                     _go=_par.get(_go,0)
                     if not _go:return False
                 return False
-            import fsm_enemies as _fe  # tools/psp: enemy FSMs the game runs (bindFsmEnemies)
             _rf=_fe.run(_rf,_native,scene,_under,_par)
         _rf=list(_rf)+_pf
         _rt=_Table()
@@ -691,8 +692,9 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                       [(source/'visuals/level180','Mantis Battle')]
                       if output.name=='Fungus2_15' else None)
     compact=full_scale
-    fungal=output.name.startswith(('Fungus2_', 'Fungus3_'))
-    tile_limits=iter((126, 62) if fungal else ())
+    retry_tiles=output.name.startswith(('Fungus2_', 'Fungus3_')) or (
+        output.name == 'Town' and output.name in ROOM_FSM_SCENES)
+    tile_limits=iter((126, 62) if retry_tiles else ())
     tile_limit=254
     while True:
         texture_jobs.clear()
@@ -701,7 +703,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                 compact_tiles=compact,texture_jobs=texture_jobs,
                 additive_sources=additive_sources,
                 component_artwork=component_artwork,
-                **({'compact_tile_limit': tile_limit} if fungal else {}))
+                **({'compact_tile_limit': tile_limit} if retry_tiles else {}))
         try:
             resident(output/'art',output/'resident',target,budget,tex3ds,required_texture_scale=1,
                      old_actor_texture_bytes=old_actor_bytes)

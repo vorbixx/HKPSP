@@ -1178,6 +1178,11 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             const bool canLeave=!abilityPickup.locked()&&!greenpath.locked()&&!uumuu.locked()&&!sceneEnemies.locked()&&
                 (!crossroadsBoss.locked()||crossroadsBoss.phase==BossPhase::Dormant)&&!monomon.locked();
             {PerformanceScope timing(PerformanceSection::SimFlow);flow.update(float(tuning::controlStep),simulation,world,terrain_,simulation.scaledSeconds,canLeave,heroBank_);}
+            if(flow.transition&&jijiDoor.matchesGate(*flow.transition)&&playerData_.get("permadeathMode")){
+                restTransition_=*flow.transition;
+                std::strcpy(restTransition_.scene,"Room_Jinn");
+                flow.transition=&restTransition_;
+            }
             updateAmbient(simulation.scaledSeconds);
             updateRemasks();
             static const RoomGate challengePrompt=[] {
@@ -1831,6 +1836,13 @@ void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner
 // SendMessage / SendMessageV2 from a room FSM to the hero (decompiled HeroController): SoulGain adds 11 (6 when full),
 // with Soul Catcher / Soul Eater, through PlayerData.AddMPCharge (Vitals::gainSoul); AddMPCharge(amount) adds amount
 // the same way, the overflow into the reserve vessels. Both raise the soul-gain serial (MP GAIN to the soul orb).
+void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,float originX,bool shadow)
+{
+    auto& hero=s->simulation.hero;
+    if(shadow&&hero.shadeDashing)return;
+    s->flow.damageHero(hero,s->simulation,damage,hazard,originX<hero.position.x?1:-1,
+                       hazard==3&&hero.abilities.acidArmour);
+}
 void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float value)
 {
     auto& h=s->simulation.hero;
@@ -1903,6 +1915,14 @@ std::uint32_t TutorialSession::RoomFsmBridge::nailOverlapSerial(const Box& box)
     const auto& hero=s->simulation.hero;
     return s->nails_&&hero.nail.hitbox&&nailOverlaps(hero,s->nails_->shapes[nailVariant(hero.nail)],
         Rect{box.left,box.bottom,box.right,box.top}) ? hero.nail.serial : 0;
+}
+std::uint32_t TutorialSession::RoomFsmBridge::downwardNailOverlapSerial(const Box& box)
+{
+    return s->simulation.hero.nail.direction==Strike::Down?nailOverlapSerial(box):0;
+}
+void TutorialSession::RoomFsmBridge::highNailBounce()
+{
+    s->simulation.hero.nailContact(true,true);
 }
 void TutorialSession::RoomFsmBridge::setHeroVerticalConveyor(float speed)
 {
@@ -3814,8 +3834,7 @@ void TutorialSession::updateWorldQuest(float seconds)
         if(owned)releaseDoorControl();
         if(ui.prompt||owned){if(fullRoomFsms)updateRoomFsms(seconds,true);return;}
     }
-    if(fullRoomFsms){updateRoomFsms(seconds);return;}
-    if(jijiDoor.bound()){
+    if(jijiDoor.bound()&&(jijiDoor.controlsHero()||(!roomFsmBridge_.held&&!roomFsms.prompt()))){
         const auto* turn=heroBank_?heroBank_->find("Turn"):nullptr;
         const bool owned=jijiDoor.controlsHero();
         if(jijiDoor.update(seconds,h,bodyBounds(h.position),ui,
@@ -3827,11 +3846,13 @@ void TutorialSession::updateWorldQuest(float seconds)
                 simulation.animator.overrideClip=clip?heroBank_->find(clip):nullptr;
                 if(simulation.animator.overrideClip)simulation.animator.player.play(simulation.animator.overrideClip);
             }
+            if(fullRoomFsms)updateRoomFsms(seconds,true);
             return;
         }
         if(owned)releaseDoorControl();
-        if(ui.prompt||owned)return;
+        if(ui.prompt||owned){if(fullRoomFsms)updateRoomFsms(seconds,true);return;}
     }
+    if(fullRoomFsms){updateRoomFsms(seconds);return;}
     ui.promptLabel[0]=0;
     worldQuests.step(seconds);
     tiso.step(seconds);

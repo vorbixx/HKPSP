@@ -35,6 +35,12 @@ FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
 # door route ends in bad_alloc at the RoomIndex build with the temple's enemy FSMs, passes without them).
 NATIVE_ROOMS = {'Crossroads_ShamanTemple'}
 
+# Town mechanisms are bound by the native lift and Jiji adapters; their room FSMs must not duplicate them.
+NATIVE_ROOM_OWNERS = {'Town': {167, 314, 316, 712, 818}}
+
+def native_room_owners(scene):
+    return set(NATIVE_ROOM_OWNERS.get(scene, ()))
+
 
 # FSMs on objects below a kept enemy FSM stay too: they are the enemy's sensors and helpers and talk to it with
 # SetFsmBool / SendEvent (Moss Walker Wake Range sets its 'Wake Range'; Maskfly Hero Range / Enemy Range set the

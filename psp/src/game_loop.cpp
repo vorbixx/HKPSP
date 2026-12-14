@@ -809,7 +809,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     std::unique_ptr<FILE,decltype(&std::fclose)> surveyLog(nullptr,&std::fclose);
     std::unique_ptr<FILE,decltype(&std::fclose)> enemySurvey(nullptr,&std::fclose);
     std::ofstream surveyState;
-    struct SurveyObjectState { std::string state; unsigned age=0, spawnFrame=0, despawnFrame=0, ordinal=0; std::uint32_t spawner=0; bool spawned=false, despawned=false; };
+    struct SurveyObjectState { unsigned spawnFrame=0, despawnFrame=0, ordinal=0; std::uint32_t spawner=0; bool spawned=false, despawned=false; };
     std::map<std::pair<std::string,std::uint32_t>,SurveyObjectState> surveyObjectState;
     if(surveying){
         surveyLog.reset(std::fopen((platform.audioOutput()+"/room-survey.csv").c_str(),"wb"));
@@ -961,7 +961,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }else{
             // A room on the room FSM runtime runs its own NPC (Room_ruinhouse: Sly Dazed); the native quest stays off.
             game.worldQuests.loadScene(activeScene.roomFsms.empty()?root.c_str():nullptr,gate.scene);
-            if(!std::strcmp(gate.scene,"Town")&&!game.tiso.load(platform.path("tiso.bin").c_str()))
+            if(!std::strcmp(gate.scene,"Town")&&activeScene.roomFsms.empty()&&!game.tiso.load(platform.path("tiso.bin").c_str()))
                 throw std::runtime_error("Town Tiso table missing or invalid");
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
             game.enterScene(activeScene.rules,terrain,gate.scene,gate.entry);
@@ -970,7 +970,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             // main.cpp:1865-1875: the quest art is bound only while the source room holds the NPC. Load it after
             // the scene entry (WorldQuests::enter sets presence); a present quest without a bound bank throws.
             worldQuestArt.load(platform,textures,game.worldQuests);worldQuestArt.require(game.worldQuests);
-            tisoArt.load(platform,textures,game.tiso);tisoArt.require(game.tiso);
+            if(activeScene.roomFsms.empty()){tisoArt.load(platform,textures,game.tiso);tisoArt.require(game.tiso);}
             if(!std::strcmp(gate.scene,"Room_shop"))slyShopArt.load(platform,textures,game);
             if(!std::strcmp(gate.scene,"Room_mapper"))slyShopArt.loadOrnaments(platform,textures);
             game.sceneWalls.bindVisuals(room);
@@ -1695,17 +1695,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                        walk.stimulus&&tick>=420&&tick<480?hk3ds::Attack:0;
                     walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
-                    if(game.flow.transition)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
+                    if(game.flow.transition){
+                        if(!walk.stimulus)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
+                        surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
+                                   <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
+                        if(!surveyState)throw std::runtime_error("Survey state report write failed");
+                        break;
+                    }
                     surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
                     std::string separator;
                     for(const auto& object:game.roomFsms.objects()){
                         const auto* state=game.roomFsms.state(object.owner);
                         const float timeout=game.roomFsms.stateTimeout(object.owner);
+                        const float elapsed=game.roomFsms.stateElapsed(object.owner);
                         const auto key=std::make_pair(std::string(game.sceneName()),object.owner);
-                        const std::string currentState=state?state:"";
                         auto& history=surveyObjectState[key];
-                        if(history.state!=currentState){history.state=currentState;history.age=0;}
-                        else ++history.age;
                         surveyState<<separator<<std::quoted(std::to_string(object.owner))<<":{\"kind\":"<<std::quoted(object.name)
                             <<",\"active\":"<<object.active<<",\"position\":["<<object.x<<","<<object.y
                             <<"],\"facing\":"<<(object.scaleX>=0)<<",\"velocity\":["<<object.vx<<","<<object.vy
@@ -1718,7 +1722,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                             <<",\"spawn_ordinal\":"<<(history.spawned?std::to_string(history.ordinal):"null")
                             <<",\"spawn_frame\":"<<(history.spawned?std::to_string(history.spawnFrame):"null")
                             <<",\"despawn_frame\":"<<(history.despawned?std::to_string(history.despawnFrame):"null")
-                            <<",\"fsm_state_age\":"<<history.age<<",\"fsm_timeout\":";
+                            <<",\"fsm_state_age\":null,\"fsm_elapsed_seconds\":";
+                        if(elapsed<0.f) surveyState<<"null";
+                        else surveyState<<elapsed;
+                        surveyState<<",\"fsm_timeout\":";
                         if(timeout<0.f) surveyState<<"null";
                         else surveyState<<timeout;
                         surveyState<<"}";

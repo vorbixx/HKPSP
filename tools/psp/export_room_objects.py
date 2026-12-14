@@ -168,6 +168,15 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if first is not None:
             owners_with_fsm = [o for o in owners_with_fsm if o < first]
         vis = json.loads((scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
+        supplement = scene / 'visuals/tk2d/manifest.json'
+        if supplement.is_file():
+            tk2d = json.loads(supplement.read_bytes())
+            recovered = set(tk2d.get('recovered_owners', ()))
+            rows = [dict(row, renderer='tk2d/' + row['_tk2d_mesh'], chain=row['chain'][1:])
+                    for row in tk2d.get('inventory', ()) if row['go'] in recovered]
+            if rows:
+                vis['inventory'].extend(rows)
+                vis.setdefault('owner_components', {}).update(tk2d['owner_components'])
         ter = json.loads((scene / 'terrain/terrain-map.json').read_text(encoding='utf-8'))
     else:
         joined = []
@@ -350,9 +359,13 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                         flip_platforms[owner] = (animator, *(0 if ref.get('m_FileID') else ref.get('m_PathID', 0) for ref in links))
                                 elif kind == 'BigCentipede':
                                     data = component['m_Structure']
+                                    damage = next((item['m_Structure'] for key in components.get('DamageHero', ())
+                                                   if (item := read_json(scene, key)) and item.get('m_Enabled')), {})
                                     centipedes[owner] = (*(centipede_marker(data.get(field) or {}, lvl)
                                                            for field in ('entry', 'exit')),
-                                                         data['moveSpeed'], data['burrowTime'])
+                                                         data['moveSpeed'], data['burrowTime'],
+                                                         int(damage.get('damageDealt', 0)), int(damage.get('hazardType', 0)),
+                                                         bool(damage.get('shadowDashHazard')))
                                 elif kind == 'BigCentipedeSection':
                                     centipede_sections.add(owner)
                                 elif kind == 'BridgeLever':
@@ -948,9 +961,9 @@ def pack(objs, emitters=b'', *, gameplay=b''):
             data += struct.pack('<5I', *flip)
     centipedes = [(row['owner'], *row['centipede']) for row in objs if 'centipede' in row]
     if centipedes:
-        data += struct.pack('<4sI', b'HBC1', len(centipedes))
-        for owner, entry, exit_, speed, wait, sections in centipedes:
-            data += struct.pack('<IIIffI', owner, entry, exit_, speed, wait, len(sections))
+        data += struct.pack('<4sI', b'HBC2', len(centipedes))
+        for owner, entry, exit_, speed, wait, damage, hazard, shadow, sections in centipedes:
+            data += struct.pack('<IIIffIiBB2x', owner, entry, exit_, speed, wait, len(sections), damage, hazard, shadow)
             data += struct.pack(f'<{len(sections)}I', *sections)
     bridges = [(row['owner'], *row['bridge_lever']) for row in objs if 'bridge_lever' in row]
     if bridges:

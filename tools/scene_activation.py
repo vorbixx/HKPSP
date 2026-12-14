@@ -78,6 +78,20 @@ class ActivationCompiler:
         self._source_text = [str(s) for s in self.sources]
         self._source_folded = [os.path.normcase(t) for t in self._source_text]
         self.maps = [m if isinstance(m, dict) else json.loads(Path(m).read_text(encoding='utf-8')) for m in maps]
+        for index, (source, mapping) in enumerate(zip(self.sources, self.maps)):
+            path = source / 'tk2d/manifest.json'
+            if not path.is_file():
+                continue
+            manifest = json.loads(path.read_bytes())
+            actors = set(manifest.get('recovered_owners', ()))
+            rows = [row for row in manifest.get('inventory', ()) if row['go'] in actors]
+            if rows:
+                mapping = dict(mapping)
+                mapping['inventory'] = [*mapping.get('inventory', ()), *rows]
+                mapping['owner_components'] = {**mapping.get('owner_components', {}), **manifest['owner_components']}
+                mapping['source_sha256'] = {**mapping.get('source_sha256', {}), **{
+                    'tk2d/' + key: digest for key, digest in manifest['source_sha256'].items()}}
+                self.maps[index] = mapping
         self.nodes = []
         self._node_ids = {}
         self.owner_conditions = {}
