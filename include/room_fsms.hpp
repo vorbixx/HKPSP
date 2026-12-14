@@ -2156,6 +2156,56 @@ public:
 #endif
     const FsmInstance& at(std::size_t i) const { return slots_.at(i)->fsm; }
     bool blocked(std::size_t i) const { return slots_.at(i)->blocked; }
+    template<class Report>
+    void visitNamedRoomWrites(Report report) const {
+        struct Binding { const char* variable; const Object* object; };
+        std::vector<Binding> bindings;
+        for (const auto& slot : slots_) {
+            if (slot->blocked) continue;
+            const auto& fsm = slot->fsm;
+            const auto& definition = fsm.definition();
+            const auto& table = fsm.table();
+            const auto actions = [&](auto visit) {
+                for (unsigned si = 0; si < definition.states; ++si) {
+                    const auto& state = table.state(definition.firstState + si);
+                    for (unsigned ai = 0; ai < state.acts; ++ai) {
+                        const auto& action = table.action(state.firstAct + ai);
+                        if (action.enabled) visit(table.string(action.type), table.value(action.params));
+                    }
+                }
+            };
+            bindings.clear();
+            actions([&](const char* type, FsmTable::Value params) {
+                const bool child = !std::strcmp(type, "FindChild");
+                if (!child && std::strcmp(type, "FindGameObject")) return;
+                if (child && !params.get("gameObject").get("owner").boolean()) return;
+                const char* name = params.get(child ? "childName" : "objectName").string();
+                const char* variable = params.get(child ? "storeResult" : "store").get("var").string();
+                if (!name || !*name || !variable) return;
+                for (const auto& object : initial_) {
+                    if (child && object.parent != fsm.owner()) continue;
+                    if (!std::strcmp(object.name, name)) { bindings.push_back({variable, &object}); break; }
+                }
+            });
+            if (bindings.empty()) continue;
+            actions([&](const char* type, FsmTable::Value params) {
+                static constexpr const char* writes[] = {
+                    "SetPosition", "SetPositionToObject", "SetRotation", "SetRandomRotation", "SetScale", "FlipScale",
+                    "SetVelocity", "SetVelocity2d", "SetVelocityAsAngle", "SetAngularVelocity2d", "SetGravity2dScale",
+                    "Tk2dPlayAnimation", "Tk2dPlayAnimationWithEvents", "Tk2dPlayAnimationV2", "SetSpriteRenderer",
+                    "SetMeshRenderer", "SetCollider", "ActivateGameObject", "DestroyObject",
+                    "iTweenMoveTo", "iTweenRotateTo", "iTweenScaleTo", "iTweenShakePosition"
+                };
+                const bool hp = !std::strcmp(type, "SetHP");
+                const char* variable = params.get(hp ? "target" : "gameObject").get("var").string();
+                if (!variable || (!hp && std::none_of(std::begin(writes), std::end(writes),
+                    [type](const char* name) { return !std::strcmp(name, type); }))) return;
+                for (const auto& binding : bindings)
+                    if (binding.object->owner != fsm.owner() && !std::strcmp(variable, binding.variable))
+                        report(binding.object->owner, fsm.owner(), table.string(definition.name), type);
+            });
+        }
+    }
     bool running(std::size_t i) { return slots_.at(i)->started && runnable(*slots_.at(i)); }
     std::uint32_t prompt() const { return prompt_; }
     std::uint32_t revision() const { return revision_; }

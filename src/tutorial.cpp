@@ -3391,6 +3391,22 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         }))continue;
         if(owner<(1u<<16)){if(owner>=roomFsmOwnerBits_.size())roomFsmOwnerBits_.resize(owner+1,0);roomFsmOwnerBits_[owner]=1;}
     }
+    roomFsms.visitNamedRoomWrites([&](unsigned target,unsigned writer,const char* fsm,const char* action){
+        bool native=MantisLords::sceneryOwner(target)&&!std::strcmp(sceneName(),"Fungus2_15");
+        if(terrain_)for(const auto& lift:terrain_->lifts){
+            const bool chain=std::find(lift.chains.begin(),lift.chains.end(),target)!=lift.chains.end();
+            const bool writesNativePosition=!std::strcmp(action,"SetPosition")||!std::strcmp(action,"SetPositionToObject")||
+                !std::strcmp(action,"iTweenMoveTo")||!std::strcmp(action,"iTweenShakePosition");
+            const bool writesNativeVisibility=chain&&(!std::strcmp(action,"SetSpriteRenderer")||!std::strcmp(action,"SetMeshRenderer"))&&
+                std::find(lift.fsmChains.begin(),lift.fsmChains.end(),target)==lift.fsmChains.end();
+            native|=writesNativeVisibility||(writesNativePosition&&(chain||
+                std::find(lift.owners.begin(),lift.owners.end(),target)!=lift.owners.end()));
+        }
+        if(!native||std::find(conflictingOwners.begin(),conflictingOwners.end(),target)!=conflictingOwners.end())return;
+        conflictingOwners.push_back(target);
+        std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u writer=%u fsm=%s action=%s\n",
+                     ++dualEnemyOwners,sceneName(),target,writer,fsm,action);
+    });
     for(const auto& o:roomFsms.objects())if((o.flags&64)&&o.owner<(1u<<16)){
         if(o.owner>=roomFsmAlphaBits_.size()){roomFsmAlphaBits_.resize(o.owner+1,0);}roomFsmAlphaBits_[o.owner]=1;}
     {   // Governed: the object or any ancestor in the table owns a room FSM.
