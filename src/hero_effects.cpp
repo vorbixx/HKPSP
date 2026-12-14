@@ -166,7 +166,13 @@ void HeroEffects::update(float seconds,const Hero& hero)
         while(e.remainder>=.99999f){spawn(i,origin,mirror);e.remainder-=1;}
         if(e.age>=v[1]+v[0])e.active=false;
     }
-    for(auto& p:particles_)if(p.active){
+    std::array<float,emitterCount> values{};
+    std::array<bool,emitterCount> ready{};
+    unsigned remaining=live_;
+    for(auto& p:particles_){
+        if(!remaining)break;
+        if(!p.active)continue;
+        --remaining;
         PresentationPosition::Step step(p.history,p.position);
         p.age+=seconds;if(p.age>=p.life){p.active=false;--live_;continue;}
         const auto& v=configs_[p.emitter].v;
@@ -175,8 +181,12 @@ void HeroEffects::update(float seconds,const Hero& hero)
             p.clip=clips_[p.emitter][std::min(configs_[p.emitter].tiles-1,unsigned(p.age*v[49]))];continue;
         }
         std::array<float,3> position{p.position.x,p.position.y,0},base{p.velocity.x,p.velocity.y,p.velocityZ};
+        if(!ready[p.emitter]){
+            values[p.emitter]=decorRetention(v[14],seconds);
+            ready[p.emitter]=true;
+        }
         decorMotionStep(position,base,{p.module.x,p.module.y,p.moduleZ},
-            {p.force.x*seconds,p.force.y*seconds,p.forceZ*seconds},{},seconds,v[15],decorRetention(v[14],seconds));
+            {p.force.x*seconds,p.force.y*seconds,p.forceZ*seconds},{},seconds,v[15],values[p.emitter]);
         p.position={position[0],position[1]};p.velocity={base[0],base[1]};p.velocityZ=base[2];
         p.angle+=p.spin*seconds;
     }

@@ -221,10 +221,21 @@ void RoomDynamics::fixedUpdate(float dt,const World& world,Rect hero,const Comba
 {
     if(!ready()||dt<=0||!std::isfinite(dt))return;
     for(unsigned i=0;i<rocks_.size();++i){auto& r=rocks_[i];const auto& c=bank_->rocks[i];
-        r.contact(c,0,r.touches(c,hero),dt,random_);
-        for(unsigned e=0;e<std::min(count,63u);++e){const auto& actor=enemies[e];
-            const bool enabled=actor.layer==11&&actor.colliderEnabled&&(!actor.hasHealth||!actor.health.dead);
-            r.contact(c,e+1,enabled&&r.touches(c,actor.bounds),dt,random_);}
+        Vec2 center=rotate({(c.trigger.left+c.trigger.right)*.5f,(c.trigger.bottom+c.trigger.top)*.5f},r.rotation.x);
+        center.x+=r.position.x;center.y+=r.position.y;
+        const float radius=(c.trigger.right-c.trigger.left)*.5f+.02f;
+        auto overlaps=[&](Rect b){
+            const float dx=center.x-std::clamp(center.x,b.left,b.right);
+            const float dy=center.y-std::clamp(center.y,b.bottom,b.top);
+            return dx*dx+dy*dy<=radius*radius;
+        };
+        r.contact(c,0,overlaps(hero),dt,random_);
+        for(unsigned e=0;e<std::min(count,63u);++e){
+            const auto& actor=enemies[e];
+            if(actor.layer==11&&actor.colliderEnabled&&(!actor.hasHealth||!actor.health.dead)&&overlaps(actor.bounds))
+                r.contact(c,e+1,true,dt,random_);
+            else r.touching&=~(std::uint64_t(1)<<(e+1));
+        }
         r.fixedUpdate(c,dt,world,random_);
     }
 }

@@ -195,6 +195,7 @@ void HealthCocoonFx::breakCallback(void* context,Vec2 origin,Strike,Vec2 nailPos
 
 void HealthCocoonFx::fixedUpdate(float seconds,const World& world) {
     if(!std::isfinite(seconds)||seconds<=0)return;
+    if(!activeCount_)return;
     for(unsigned i=0;i<capacity;++i) {
         auto& p=particles_[i];
         PresentationPosition::Step step(p.history,p.position);
