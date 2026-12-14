@@ -784,7 +784,8 @@ public:
                 float f[8]; std::memcpy(f, objects.data() + o + 16, withScale ? sizeof f : sizeof(float) * 6);
                 x.x = f[0]; x.y = f[1]; x.initialX = f[0]; x.initialY = f[1]; x.box = {f[2], f[3], f[4], f[5]};
                 x.scaleX = withScale ? f[6] : 1.f; x.scaleY = withScale ? f[7] : 1.f;
-                if (!std::isfinite(x.scaleX) || !std::isfinite(x.scaleY) || x.scaleX == 0.f || x.scaleY == 0.f) { clear(); return fail("objects scale"); }
+                // Zero is a valid authored scale (Unity objects hidden or grown by a tween); only non-finite values are bad.
+                if (!std::isfinite(x.scaleX) || !std::isfinite(x.scaleY)) { clear(); return fail("objects scale"); }
                 const std::size_t tail = withScale ? 48 : 40;
                 x.flags = objects[o + tail];
                 std::memcpy(x.name, objects.data() + o + tail + 4, 31); x.name[31] = 0;
