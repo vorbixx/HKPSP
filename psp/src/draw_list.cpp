@@ -15,6 +15,10 @@
 #include <stdexcept>
 
 namespace hkpsp {
+static float screenFocalLength(){
+    static const float value=hk3ds::roomFocalLength(screenWidth,screenHeight);
+    return value;
+}
 namespace {
 class Reader {
     ChunkedScratch<unsigned char,16384> bytes;
@@ -358,9 +362,9 @@ bool roomQuad(const hk3ds::SpriteFrame& s,const hk3ds::RoomDraw& draw,hk3ds::Vec
     if(!hk3ds::roomDrawHasOpacity(draw)){HKPSP_PROFILE(++perf::current[perf::RejectOpacity];)return false;}
     HKPSP_PROFILE(++perf::current[perf::RoomCpuProjected];)
 #ifdef HKPSP_RENDER_PROBE
-    const float focal=cpu::config().c1?cpu::focal:hk3ds::roomFocalLength(screenWidth,screenHeight);
+    const float focal=cpu::config().c1?cpu::focal:screenFocalLength();
 #else
-    const float focal=hk3ds::roomFocalLength(screenWidth,screenHeight);
+    const float focal=screenFocalLength();
 #endif
     const std::array<Point,4> local{{{s.left,s.top},{s.right,s.top},{s.right,s.bottom},{s.left,s.bottom}}};
     float left=std::numeric_limits<float>::max(),right=-left,top=left,bottom=-left,nearest=left,farthest=-left;
@@ -478,7 +482,7 @@ void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 cam
     }
     const auto roomCount=selection?selection->last:selected?selected->size():bank.draws.size();
     const auto roomRef=[&](){return selected?(*selected)[roomIndex]:RoomDrawRef{static_cast<unsigned>(roomIndex),nullptr};};
-    const float focal=hk3ds::roomFocalLength(screenWidth,screenHeight);
+    const float focal=screenFocalLength();
     const auto particleCount=particleRange?particleRange->last:particles?particles->draws.size():0;
     // A keep list only drops particles pspRoomClip would reject in this pass (flat records on the other
     // side of the blur split), so the merged output is unchanged.
@@ -614,7 +618,7 @@ void appendActor(DrawList& list,const hk3ds::AnimationBank& bank,const hk3ds::An
     HKPSP_PROFILE(++perf::current[perf::Draws];)
     const auto* s=player.current(bank);if(!s)return;
     if(pose.alpha<=0||pose.scale.x==0||pose.scale.y==0)return;
-    const float ppu=hk3ds::roomFocalLength(screenWidth,screenHeight)/(38.1f+pose.depth);
+    const float ppu=screenFocalLength()/(38.1f+pose.depth);
     const float x=screenWidth*.5f+(pose.position.x-camera.x)*ppu;
     const float y=screenHeight*.5f-(pose.position.y-camera.y)*ppu;
     const auto layout=hk3ds::spriteLayout(*s,x,y,ppu,pose.scale.x,pose.scale.y);
@@ -635,7 +639,7 @@ void appendActor(DrawList& list,const hk3ds::AnimationBank& bank,const hk3ds::An
     for(const auto& p:q.positions){left=std::min(left,p.x);top=std::min(top,p.y);r=std::max(r,p.x);b=std::max(b,p.y);}
     if(r<=0||b<=0||left>=screenWidth||top>=screenHeight)return;
     q.rgba={pose.tint[0],pose.tint[1],pose.tint[2],pose.alpha};
-    q.whiteFlash=std::clamp(pose.flash,0.f,1.f);q.material=pose.material;q.blend=pose.blend;
+    q.whiteFlash=std::clamp(pose.flash,0.f,1.f);for(unsigned c=0;c<3;++c)q.flashRgb[c]=std::uint8_t(std::lround(std::clamp(pose.flashRgb[c],0.f,1.f)*255));q.material=pose.material;q.blend=pose.blend;
     q.order=list.nextOrder();list.quads.push_back(q);
 }
 void appendLight(DrawList& list,const hk3ds::RoomVisualBank& atlas,const hk3ds::LightingConfig& config,
@@ -650,7 +654,7 @@ void appendLight(DrawList& list,const hk3ds::RoomVisualBank& atlas,const hk3ds::
     else if(kind==1){hero.y+=config.transform[4];depth=config.transform[5];}
     else {const auto& t=config.glowTransform;hero.x+=sign*t[2];hero.y+=t[3];
         sx=sign*t[0];sy=t[1];depth=t[4];}
-    const float ppu=hk3ds::roomFocalLength(screenWidth,screenHeight)/(38.1f+depth);
+    const float ppu=screenFocalLength()/(38.1f+depth);
     const auto emit=[&](unsigned index,float left,float bottom,float right,float top){
         HKPSP_PROFILE(++perf::current[perf::Draws];)
         const auto& s=atlas.atlas.sprites.at(index);Quad q;uv(q,s);q.page+=firstPage;
