@@ -1136,6 +1136,7 @@ public:
         const auto priority=[&](unsigned id){
             const char* path=memory_report::texturePath(id);
             const char* slash=std::strrchr(path,'/');const char* base=slash?slash+1:path;
+            if(textures[id].roomFill)return 1u;
             if(!startupFill){
                 if(!std::strncmp(base,"region-title-page-",18))return 2u;
                 if(std::strstr(path,"/rooms/scene-enemy/")&&std::strstr(base,"-page-0.hpt"))return 1u;
@@ -1161,7 +1162,10 @@ public:
             const bool fa=residency.fixed(pages[a]),fb=residency.fixed(pages[b]);
             if(fa||fb)return fa&&!fb;
             const unsigned pa=priority(a),pb=priority(b);
-            return pa!=pb?pa>pb:number(a)<number(b);
+            if(pa!=pb)return pa>pb;
+            const unsigned ha=textures[a].roomFill,hb=textures[b].roomFill;
+            if(ha!=hb)return ha&&(!hb||ha<hb);
+            return number(a)<number(b);
         });
         unsigned ordinal=unsigned(order.size());
         for(const unsigned id:order){

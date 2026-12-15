@@ -52,6 +52,7 @@ struct Texture {
     // HPT2 pages in one directory share the immutable palettes.pcl bank.
     std::shared_ptr<const ClutBank> cluts;
     bool transient=false;
+    unsigned char roomFill=0; // Rebuilt from bound artwork at each room entry.
     const Palette& paletteFor(unsigned id)const {
         if(cluts)return cluts->at(id).raw;
         if(id)throw std::out_of_range("Legacy texture CLUT index");

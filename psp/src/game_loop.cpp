@@ -907,6 +907,31 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }else saveWriter->update(snapshot,game.saveRevision);
     };
     std::unique_ptr<hk3ds::DreamDialogueBank> dreamDialogue;
+    const auto preload=[&](const char* scene,bool startup){
+        for(auto& texture:textures)texture.roomFill=0;
+        // Rank only already bound banks. The manifest and free slots still limit the fill.
+        unsigned rank=0;
+        const auto mark=[&](unsigned first,const hk3ds::AnimationBank& bank){
+            ++rank;
+            for(unsigned i=0;i<bank.pageCount&&first+i<textures.size();++i){
+                auto& hint=textures[first+i].roomFill;
+                if(!hint)hint=static_cast<unsigned char>(rank);
+            }
+        };
+        const auto use=[&](const AnimationAtlas& art){mark(art.page,art.bank);};
+        mark(motePage,moteAtlas.atlas);use(actorArt->decor);mark(hudPage,hudArt.bank);
+        if(game.crawlerCount)use(actorArt->crawler);
+        if(game.buzzerCount)use(actorArt->buzzer);
+        for(unsigned i=0;i<sceneEnemyArt.banks.size();++i)
+            if(sceneEnemyArt.ready[i])use(sceneEnemyArt.banks[i]);
+        if(enemyParticleArt.ready)use(enemyParticleArt.atlas);
+        use(actorArt->geo);
+        if(!game.sceneActive()){
+            use(actorArt->fury);
+            if(game.greatDoor.visible())use(actorArt->door);
+        }
+        platform.preloadRoomPages(textures,scene,startup);
+    };
     const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false){
         if(!hk3ds::validSceneIdentifier(gate.scene)||(!survey&&!hk3ds::validGateIdentifier(gate.entry)))
             throw std::runtime_error("Invalid scene transition");
@@ -1193,7 +1218,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
             roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
                               &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables);
-        platform.preloadRoomPages(textures,gate.scene,false);
+        preload(gate.scene,false);
         std::cout<<"Entered "<<gate.scene<<" / "<<gate.entry<<"; room pages="<<room.atlas.pageCount<<std::endl;
     };
     bool restoredSave=false;
@@ -1595,7 +1620,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     for(unsigned i=0;i<hudArt.fonts.pageCount;++i)
         std::vector<unsigned char>().swap(textures[fontPage+i].indices);
 #endif
-    if(!enteredSavedRoom)platform.preloadRoomPages(textures,"Tutorial_01",true);
+    if(!enteredSavedRoom)preload("Tutorial_01",true);
 #ifdef HKPSP_SIM_TRACE
     // Host work counts only: a zero clock deliberately supplies no timing data.
     std::unique_ptr<FILE,decltype(&std::fclose)> simulationCounts(
