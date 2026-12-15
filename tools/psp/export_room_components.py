@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/psp'))
 
 RECORD = struct.Struct('<IHBxff')
-SCRIPTS = {'RestBenchTilt': 2, 'DontClinkGates': 4}
+SCRIPTS = {'RestBenchTilt': 2, 'DontClinkGates': 4, 'EnemyPusher': 8, 'EnemySpawner': 16}
 LIFECYCLE_SCRIPTS = {'DeactivateInDarknessWithoutLantern': 1, 'DestroyOutOfBounds': 2,
                      'DeactivateAfter2dtkAnimation': 4, 'AwakenChildren': 8,
                      'ParticleSystemAutoRecycle': 16, 'ParticleSystemAutoDisable': 32,

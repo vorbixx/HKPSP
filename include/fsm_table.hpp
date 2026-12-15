@@ -164,6 +164,7 @@ private:
 class FsmInstance;
 struct FsmHost {
     virtual ~FsmHost() = default;
+    virtual void exitState() {}
     // One action the runtime does not run itself. Return false while it is still running; the host then calls
     // FsmInstance::finishAction, with the event the action ends with if it has one. An action with everyFrame set
     // that returns true is called again every update.
@@ -307,7 +308,7 @@ public:
         return timeout;
     }
     // The owner was destroyed (DestroySelf/DestroyObject): the FSM ends at once, the rest of its state does not run.
-    void stop() { stopped_ = true; ++gen_; waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
+    void stop() { host_.exitState(); stopped_ = true; ++gen_; waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
     bool stopped() const { return stopped_; }
     // Bumped on every state entry: hosts drop listeners an older state registered.
     unsigned generation() const { return gen_; }
@@ -469,6 +470,7 @@ private:
         // levels stay well inside the 1 MB PSP main thread stack.
         if (depth > 1000) throw std::runtime_error("HFT1: transition loop");
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
+        if (gen_) host_.exitState();
         prev_ = int(cur_); depth_ = depth;
         cur_ = s; waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1;
         if (entries_.size() < f_.states) entries_.resize(f_.states, 0u);
@@ -623,6 +625,18 @@ private:
             const char* n = text(e); return n ? t_.find(n) : -1;
         }
         // Bool logic.
+        if (!std::strcmp(type, "GameObjectCompare")) {
+            const auto left = p.get("gameObjectVariable"), right = p.get("compareTo");
+            const auto first = assetRef(left), second = assetRef(right);
+            const char* firstFile = first.get("asset").string();
+            const char* secondFile = second.get("asset").string();
+            const bool equal = firstFile || secondFile
+                ? firstFile && secondFile && !std::strcmp(firstFile, secondFile) &&
+                  first.get("go").number() == second.get("go").number()
+                : object(left) == object(right);
+            storeInt(p.get("storeResult"), equal);
+            return eventId(p.get(equal ? "equalEvent" : "notEqualEvent"));
+        }
         if (!std::strcmp(type, "BoolTest")) return eventId(p.get(flag(p.get("boolVariable")) ? "isTrue" : "isFalse"));
         if (!std::strcmp(type, "SetBoolValue")) { storeInt(p.get("boolVariable"), flag(p.get("boolValue"))); return -1; }
         if (!std::strcmp(type, "BoolAllTrue")) {

@@ -1246,6 +1246,10 @@ public:
     std::vector<std::uint8_t>* donor_ = nullptr;
     const char* loadError_ = "";
     void clear() {
+        ignoredPairs_.clear();
+        visibilityResets_.clear();
+        prepared_.clear();
+        enemyTrackers_.clear();
         shopBindings_.clear(); masterStock_.clear();
         lifecycle_.clear();
         fsmActivators_.clear();
@@ -1326,6 +1330,10 @@ public:
     }
     template<class BeforeEntry>
     void start(RoomFsmGame& game, BeforeEntry beforeEntry) {
+        ignoredPairs_.clear();
+        visibilityResets_.clear();
+        prepared_.clear();
+        enemyTrackers_.clear();
         shopBindings_.clear();
         for (auto& trigger : entryTriggers_) {
             trigger.contact.now.clear();
@@ -1698,6 +1706,10 @@ public:
         auto& due = dueScratch_; due.clear(); due.swap(deferred_);
         for (auto& d : due) {
             if (d.gen != d.slot->fsm.generation()) continue;
+            if (d.animator) {
+                const auto* actor = find(d.animator);
+                if (!actor || actor->clipPaused || actor->clipPlays != d.play) continue;
+            }
             d.time -= dt;
             if (d.time > 0) { deferred_.push_back(d); continue; }
             const char* e = d.event >= 0 ? table_->string(unsigned(d.event)) : nullptr;
@@ -2027,6 +2039,11 @@ public:
     }
     // A pooled copy the game is done with (the Blocker roller died): destroyed, so the next spawn reuses it.
     void despawn(std::uint32_t owner) { destroy(owner); }
+    bool ignoresContact(std::uint32_t first, std::uint32_t second) const {
+        for (const auto& pair : ignoredPairs_)
+            if ((pair.first == first && pair.second == second) || (pair.first == second && pair.second == first)) return true;
+        return false;
+    }
     // An FSM's GameObject variable (Blocker Control Shot Instance: the pooled roller Fire spawned).
     bool fsmObject(std::uint32_t owner, const char* fsmName, const char* variable, float& out) {
         auto* v = remote(owner, fsmName, variable);
@@ -2512,6 +2529,18 @@ private:
         // admit enemy colliders and send them Event (SendEventByName + SendEnemyMessage).
         bool enemyMessage = false;
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
+        void exitState() override {
+            auto& resets = room.visibilityResets_;
+            for (auto it = resets.begin(); it != resets.end();) {
+                if (it->slot != this) { ++it; continue; }
+                if (auto* object = room.find(it->owner)) {
+                    object->visible = it->visible;
+                    object->changed = true;
+                    ++room.revision_;
+                }
+                it = resets.erase(it);
+            }
+        }
         bool playerBool(const char* n) override { return room.game_ && room.game_->playerBool(n); }
         int playerInt(const char* n) override { return room.game_ ? room.game_->playerInt(n) : 0; }
         void setPlayerBool(const char* n, bool v) override { if (room.game_) room.game_->setPlayerBool(n, v); }
@@ -2555,7 +2584,33 @@ private:
         // each storing that enemy in storeCollider before its event (the hero keeps the hero path above).
         bool enemies = false; int enemyLayer = -1; FsmTable::Value store{};
     };
-    struct Deferred { Slot* slot; unsigned gen; int event; float time; bool pending; };
+    struct VisibilityReset { Slot* slot; std::uint32_t owner; bool visible; };
+    std::vector<VisibilityReset> visibilityResets_;
+    struct EnemyTracker {
+        std::uint32_t owner;
+        std::vector<std::uint32_t> enemies, spawners;
+    };
+    std::vector<EnemyTracker> enemyTrackers_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ignoredPairs_;
+    struct PreparedArray { Slot* slot; int name; std::vector<std::uint32_t> owners; };
+    std::vector<PreparedArray> prepared_;
+    bool reserved(std::uint32_t owner) const {
+        for (const auto& entry : prepared_)
+            if (std::find(entry.owners.begin(), entry.owners.end(), owner) != entry.owners.end()) return true;
+        return false;
+    }
+    int* trackedHealth(std::uint32_t owner) {
+        auto* actor = find(owner);
+        if (actor && actor->destroyed) return nullptr;
+        if (!actor || actor->external) if (auto* hp = game_->sharedEnemyHp(owner)) return hp;
+        return actor && actor->hasHealth() ? &actor->hp : nullptr;
+    }
+    void trackSpawn(std::uint32_t spawner, std::uint32_t enemy) {
+        if (!spawner || enemyTrackers_.empty() || !trackedHealth(enemy)) return;
+        for (auto& tracker : enemyTrackers_) for (auto source : tracker.spawners)
+            if (source == spawner) tracker.enemies.push_back(enemy);
+    }
+    struct Deferred { Slot* slot; unsigned gen; int event; float time; bool pending; std::uint32_t animator = 0, play = 0; };
     // iTweenMoveTo/MoveBy: linear move over time; the action finishes when the move ends (dropped on state exit).
     // fade: iTweenFadeTo, fx -> tx is the alpha (fy, ty unused).
     // detached: the tween belongs to a component (ColorFader), not to the action, so it neither stops on state exit nor
@@ -2692,6 +2747,7 @@ private:
                 enableBody(v);
             }
         }
+        if (activate) trackSpawn(spawner, owner);
         if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, owner, spawner, objects_[std::size_t(root)].parent, true);
         for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) {
             s->started = s->saved = false;
@@ -3330,6 +3386,71 @@ private:
             if (!o && (!name || !*name) && tag && !std::strcmp(tag, "CameraParent")) { f.storeObject(p.get("store"), cameraParent); return true; }
             f.storeObject(p.get("store"), o ? o->owner : 0); return true;
         }
+        if (!std::strcmp(type, "PreSpawnGameObjects")) {
+            const auto prefab = f.assetRef(p.get("prefab"));
+            const auto* asset = prefab.get("asset").string();
+            const auto path = std::uint32_t(prefab.get("go").number());
+            const int name = p.get("storeArray").get("var").stringId();
+            const int count = f.integer(p.get("spawnAmount"));
+            const int factor = p.get("spawnAmountMultiplier").valid() ? f.integer(p.get("spawnAmountMultiplier")) : 1;
+            if (!asset || !path || name < 0 || count <= 0 || factor <= 0) return true;
+            const auto requested = std::uint64_t(count) * unsigned(factor);
+            PreparedArray next{&s, name, {}};
+            for (const auto& spawn : spawns_) {
+                if (spawn.path != path || std::strcmp(asset, spawn.asset)) continue;
+                const auto* actor = find(spawn.owner);
+                if (!actor || !(actor->flags & 128) || actor->active || reserved(spawn.owner)) continue;
+                next.owners.push_back(spawn.owner);
+                if (next.owners.size() == requested) break;
+            }
+            if (next.owners.size() != requested) { ++poolFull_; return true; }
+            for (auto& entry : prepared_) if (entry.slot == &s && entry.name == name) {
+                entry = std::move(next);
+                return true;
+            }
+            prepared_.push_back(std::move(next));
+            return true;
+        }
+        if (!std::strcmp(type, "GetNextPreSpawnedGameObject")) {
+            const auto current = p.get("currentIndex");
+            const int index = f.integer(current), name = p.get("storedArray").get("var").stringId();
+            if (!f.ref(current) || index < 0) return true;
+            for (const auto& entry : prepared_) if (entry.slot == &s && entry.name == name) {
+                if (std::size_t(index) >= entry.owners.size()) break;
+                const auto owner = entry.owners[std::size_t(index)];
+                float px = 0, py = 0, pz = 0;
+                const bool place = f.vec(p.get("spawnPosition"), px, py, pz);
+                respawn(owner, place, px, py, true, f.owner());
+                f.storeObject(p.get("storeObject"), owner);
+                f.storeInt(current, index + 1);
+                break;
+            }
+            return true;
+        }
+        if (!std::strcmp(type, "TrackSpawnedEnemiesAdd")) {
+            const auto target = obj("Target"), enemy = obj("SpawnedEnemy");
+            if (!find(target) || !enemy) return true;
+            auto tracker = std::find_if(enemyTrackers_.begin(), enemyTrackers_.end(),
+                                        [target](const EnemyTracker& entry) { return entry.owner == target; });
+            if (tracker == enemyTrackers_.end()) {
+                enemyTrackers_.push_back({target, {}, {}});
+                tracker = enemyTrackers_.end() - 1;
+            }
+            if (f.flag(p.get("UsesEnemySpawner"))) tracker->spawners.push_back(enemy);
+            else if (trackedHealth(enemy)) tracker->enemies.push_back(enemy);
+            return true;
+        }
+        if (!std::strcmp(type, "TrackSpawnedEnemiesGetInfo")) {
+            const auto target = obj("Target");
+            for (const auto& tracker : enemyTrackers_) if (tracker.owner == target) {
+                int alive = 0;
+                for (auto enemy : tracker.enemies) if (const auto* hp = trackedHealth(enemy); hp && *hp > 0) ++alive;
+                f.storeInt(p.get("TotalTracked"), int(tracker.enemies.size()));
+                f.storeInt(p.get("TotalAlive"), alive);
+                break;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "ActivateGameObject")) {
             if (obj("gameObject") == areaTitle) {
                 if (!f.flag(p.get("activate"))) smallTitle_ = {};
@@ -3380,13 +3501,13 @@ private:
                     float sx = 0, sy = 0;
                     const auto at = f.object(p.get("spawnPoint"));
                     if (at) position(at, sx, sy);
-                    if (const auto h = game_->createEnemy(asset, path, sx, sy)) { f.storeObject(p.get("storeObject"), h); return true; }
+                    if (const auto h = game_->createEnemy(asset, path, sx, sy)) { trackSpawn(f.owner(), h); f.storeObject(p.get("storeObject"), h); return true; }
                 }
             }
             for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
                 const Object* inst = find(sp.owner);
                 const bool pooled = inst && (inst->flags & 128);
-                if (pooled && inst->active && !inst->destroyed) continue;  // this copy is still alive
+                if (pooled && (reserved(sp.owner) || (inst->active && !inst->destroyed))) continue;
                 float sx = 0, sy = 0, vx = 0, vy = 0, vz = 0;
                 const auto at = f.object(p.get("spawnPoint"));
                 const bool anchor = at && position(at, sx, sy), offset = f.vec(p.get("position"), vx, vy, vz);
@@ -4340,6 +4461,16 @@ private:
                 return false; }
             return true;
         }
+        if (!std::strcmp(type, "SetVisibility")) {
+            const auto target = obj("gameObject");
+            if (auto* object = find(target)) {
+                if (p.get("resetOnExit").boolean(true)) visibilityResets_.push_back({&s, target, object->visible});
+                object->visible = f.flag(p.get("toggle")) ? !object->visible : f.flag(p.get("visible"));
+                object->changed = true;
+                ++revision_;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "SetMeshRenderer") || !std::strcmp(type, "SetSpriteRenderer")) {
             if (auto* o = find(obj("gameObject"))) { o->visible = f.flag(p.get("active")); o->changed = true; ++revision_; }
             return true;
@@ -4512,8 +4643,20 @@ private:
             if (f.flag(p.get("endOnStateExit"))) footsteps_.push_back({&s, s.fsm.generation(), 0});
             return true;
         }
-        // EnemyPusherIgnore (Physics2D.IgnoreCollision with the other's EnemyPusher): no PSP counterpart yet [A].
-        if (!std::strcmp(type, "EnemyPusherIgnore")) return true;
+        if (!std::strcmp(type, "EnemyPusherIgnore")) {
+            const auto target = obj("target"), other = obj("other");
+            const auto* actor = find(target);
+            if (!actor || !(actor->flags & 16) || !find(other)) return true;
+            for (const auto& component : comps_) {
+                if (!(component.flags & 8) || (component.owner != other && !childOf(component.owner, other))) continue;
+                const auto* pusher = find(component.owner);
+                if (!pusher || !activeInHierarchy(component.owner)) continue;
+                if ((pusher->flags & 16) && !ignoresContact(target, component.owner))
+                    ignoredPairs_.emplace_back(target, component.owner);
+                break;
+            }
+            return true;
+        }
         // SetDamageOverride (decompiled): the target's HealthManager.SetDamageOverride(damageOverride), then Finish.
         // A target without one in the room table is left alone.
         if (!std::strcmp(type, "SetDamageOverride")) {
@@ -4914,21 +5057,32 @@ private:
             }
             return true;
         }
+        if (!std::strcmp(type, "Tk2dStopAnimation")) {
+            if (auto* actor = find(obj("gameObject"))) actor->clipPaused = true;
+            return true;
+        }
+        auto animationEvent = [&](std::uint32_t owner, int event, float seconds) {
+            defer(s, event, seconds, true);
+            if (const auto* actor = find(owner)) {
+                deferred_.back().animator = owner;
+                deferred_.back().play = actor->clipPlays;
+            }
+        };
         if (!std::strcmp(type, "Tk2dPlayAnimation") || !std::strcmp(type, "Tk2dPlayAnimationWithEvents") ||
             !std::strcmp(type, "Tk2dPlayAnimationV2")) {
             const auto go = obj("gameObject"); const char* clip = f.text(p.get("clipName"));
             if (!clip) return true;
             const bool keep = type[17] == 'V' && f.flag(p.get("doNotResetCurrentClip"));
             if (go == hero) g.heroAnimation(clip);
-            else if (auto* o = find(go)) { if (!(keep && o->clip == clip)) { o->clip = clip; o->clipFrame = 0; ++o->clipPlays; } }
+            else if (auto* o = find(go)) { if (o->clipPaused || !(keep && o->clip == clip)) { o->clipPaused = false; o->clip = clip; o->clipFrame = 0; ++o->clipPlays; } }
             if (type[17] != 'W') return true;
             // animationTriggerEvent fires on the clip's first trigger frame (tk2d AnimationEventTriggered), the
             // complete event at its end; the first to arrive finishes the action (the other is dropped with the state).
             bool waits = false;
             const int trig = f.eventId(p.get("animationTriggerEvent"));
-            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, -1); if (at >= 0) { defer(s, trig, at, true); waits = true; } }
+            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, -1); if (at >= 0) { animationEvent(go, trig, at); waits = true; } }
             const int done = f.eventId(p.get("animationCompleteEvent"));
-            if (done >= 0) { defer(s, done, g.clipSeconds(go, clip), true); waits = true; }
+            if (done >= 0) { animationEvent(go, done, g.clipSeconds(go, clip)); waits = true; }
             return !waits;
         }
         // Tk2dWatchAnimationEvents: the same events for the clip already playing, timed from where it is now.
@@ -4938,9 +5092,9 @@ private:
             const float in = o ? clipElapsed(*o) : 0;
             bool waits = false;
             const int trig = f.eventId(p.get("animationTriggerEvent"));
-            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, in); if (at >= 0) { defer(s, trig, std::max(0.f, at - in), true); waits = true; } }
+            if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, in); if (at >= 0) { animationEvent(go, trig, std::max(0.f, at - in)); waits = true; } }
             const int done = f.eventId(p.get("animationCompleteEvent"));
-            if (done >= 0) { defer(s, done, std::max(0.f, g.clipSeconds(go, clip) - in), true); waits = true; }
+            if (done >= 0) { animationEvent(go, done, std::max(0.f, g.clipSeconds(go, clip) - in)); waits = true; }
             return !waits;
         }
         // Turn waits read the sprite frame; the PSP has no per-frame tk2d state here, so the turn counts as done.
@@ -4951,6 +5105,7 @@ private:
         if (!std::strcmp(type, "Tk2dPlayFrame")) {
             const auto go = obj("gameObject"); const int frame = f.integer(p.get("frame"));
             if (go != hero) if (auto* o = find(go)) {
+                o->clipPaused = false;
                 o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays;
                 o->clipOffset = o->clipFrame ? std::max(0.f, g.clipFrameSeconds(go, o->clip.c_str(), o->clipFrame)) : 0.f;
             }
@@ -6842,7 +6997,7 @@ private:
         const RoomFsmGame::Box box = worldBox(*t);
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = enemyBodies_[i];
-            if (!overlap(box, e.box)) continue;
+            if (!overlap(box, e.box) || ignoresContact(c.object, e.owner)) continue;
             const int el = enemyLayers_[i];
             if (el >= 0 && layersCollide(own, el) && outlineTouches(*t, e.box)) c.now.push_back(e.owner);
         }
@@ -6991,7 +7146,7 @@ private:
             const unsigned k = game_->enemyBodies(enemyBodies_.data(), unsigned(enemyBodies_.size()));
             for (unsigned i = 0; i < k; ++i) {
                 const auto& e = enemyBodies_[i];
-                if (overlap(box, e.box) && counts(layerOf(e.owner)) && outlineTouches(*t, e.box)) ++n;
+                if (overlap(box, e.box) && !ignoresContact(go, e.owner) && counts(layerOf(e.owner)) && outlineTouches(*t, e.box)) ++n;
             }
         }
         return n;
@@ -7050,7 +7205,7 @@ private:
         for (const auto& spawn : spawns_) {
             if (spawn.path != prefab.path || std::strcmp(spawn.asset, prefab.asset)) continue;
             auto* target = find(spawn.owner);
-            if (!target || (target->active && !target->destroyed)) continue;
+            if (!target || reserved(spawn.owner) || (target->active && !target->destroyed)) continue;
             respawn(spawn.owner, true, x, y, true, spawner);
             return target;
         }
