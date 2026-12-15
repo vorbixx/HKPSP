@@ -15,7 +15,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - No vignette or flash when taking damage or casting a spell.
 - No hit effects when the nail strikes an enemy or an object.
 - A white ball stays where Vengeful Spirit was cast.
-- Falling blocks in Greenpath keep their vine after falling.
 - Light glow and haze are dimmer than in the original.
 - Some dark rooms are lighter than in the original.
 - One Greenpath room has the wrong colour tint.
@@ -58,4 +57,5 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Hoppers stand still instead of hopping.
 - Slash Spiders run on the spot.
 - Hornet appears in Greenpath again.
+- Falling blocks in Greenpath keep their vine after falling.
 - The Geo counter shows 0 Geo, as in the original.
