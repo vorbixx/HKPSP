@@ -17,6 +17,8 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - A white ball stays where Vengeful Spirit was cast.
 - Falling blocks in Greenpath keep their vine after falling.
 - Light glow and haze are dimmer than in the original.
+- Some dark rooms are lighter than in the original.
+- One Greenpath room has the wrong colour tint.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
