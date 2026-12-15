@@ -57,6 +57,27 @@ def ident(key):
 
 
 _JSON = {}
+_UNITY = {}
+
+
+def _read_original(scene, key):
+    match = re.fullmatch(r'(level\d+)-(-?\d+)\.json', key)
+    if not match:
+        return None
+    level, path_id = match.group(1), int(match.group(2))
+    cache_key = (str(scene), level)
+    if cache_key not in _UNITY:
+        try:
+            from export_enemy_particles import room_level, tree
+            from export_room_prefabs import _ar
+            env, _source = room_level(level)
+            file = next((f for f in env.files.values() if getattr(f, 'name', '') == level), None)
+            _UNITY[cache_key] = (file, tree, _ar)
+        except (ImportError, OSError, RuntimeError):
+            _UNITY[cache_key] = (None, None, None)
+    file, tree, archive = _UNITY[cache_key]
+    obj = file.objects.get(path_id) if file is not None else None
+    return archive(tree(obj)) if obj is not None and tree is not None else None
 
 
 def read_json(scene, key):
@@ -75,6 +96,8 @@ def read_json(scene, key):
         except (FileNotFoundError, IsADirectoryError):
             continue
         break
+    if value is None:
+        value = _read_original(scene, key)
     _JSON[(str(scene), key)] = value
     return value
 
