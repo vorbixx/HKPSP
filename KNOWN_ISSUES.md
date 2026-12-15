@@ -25,9 +25,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - In some rooms enemy projectiles, spawned enemies and effects are missing.
 - Arena encounters do not work: the doors are already open when entering.
 - Volatile Mosskin explodes without a gas cloud.
-- Hoppers stand still instead of hopping.
 - The Giant Hopper can fly up off screen and never land.
-- Slash Spiders run on the spot.
 - Some enemies fall faster than in the original.
 - Enemies are not knocked back by nail hits as in the original.
 
@@ -54,4 +52,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
 - Dirtmouth NPCs are drawn again and the shops work (original room logic).
 - Falling blocks in Greenpath damage enemies.
+- Hoppers stand still instead of hopping.
+- Slash Spiders run on the spot.
 - Hornet appears in Greenpath again.
