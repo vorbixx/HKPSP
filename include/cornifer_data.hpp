@@ -3,6 +3,7 @@
 #include <cstddef>
 namespace hk3ds::corniferdata {
 inline constexpr float x=36.31f, y=34.69f, scaleX=1.1172f, scaleY=1.1451297f;
+inline constexpr char npcPrompt[]="LISTEN", cardPrompt[]="INSPECT";
 struct Text { const char* key; const char* text; };
 inline constexpr Text texts[] = {
   {"CORNIFER_MEET", "@Cornifer/CORNIFER_MEET"},

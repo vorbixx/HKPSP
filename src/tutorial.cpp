@@ -4673,12 +4673,12 @@ ArrowPromptRequest TutorialSession::gameplayPrompt() const
         return {"REST",at};
     }
     // Stag toll and station prompts: the original Arrow Prompt replaces the port "UP: Inspect" / "UP: Listen" text.
-    if(resting.tollPrompt||(worldQuestDialogue.prompt&&(!std::strcmp(worldQuestDialogue.promptLabel,"Inspect")||!std::strcmp(worldQuestDialogue.promptLabel,"INSPECT"))))return {"INSPECT",at};
+    if(resting.tollPrompt)return {"INSPECT",at};
     if(resting.talkPrompt)return {"LISTEN",at};
     if(worldQuestDialogue.prompt)if(const char* label=roomFsms.promptLabel())return {label,at};
-    if(cartographer.prompt&&cartographer.card&&!cartographer.present)return {"READ",{36.31f,37.9078f},true};
+    if(cartographer.prompt)return {cartographer.promptLabel(),{36.31f,37.9078f},true};
+    if(worldQuestDialogue.prompt&&worldQuestDialogue.promptLabel[0])return {worldQuestDialogue.promptLabel,at};
     if(conditionalEvents.listenPrompt||worldQuestDialogue.prompt)return {"LISTEN",at};
-    if(cartographer.prompt)return {"LISTEN",{36.31f,37.9078f},true};
     if(abilityPickup.near)return {abilityPickup.kind==AbilityPickup::Kind::Spirit?"LISTEN":"INSPECT",at};
     return {};
 }

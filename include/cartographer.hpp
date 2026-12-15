@@ -24,6 +24,7 @@ public:
     bool update(float seconds,const Input& input,Hero& hero,unsigned& geo);
     bool locked() const {return dialogue!=Dialogue::None;}
     bool humming() const {return present&&!locked();}
+    const char* promptLabel() const;
     const char* text() const;
     bool hasNextPage() const;
     unsigned price() const;

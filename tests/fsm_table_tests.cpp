@@ -18,8 +18,68 @@ struct GateHost : FsmHost {
         return true;
     }
 };
+
+static std::vector<std::uint8_t> boolTestTable() {
+    const std::vector<std::string> names = {"FSM", "Start", "True", "False", "BoolTest", "SetBoolValue",
+        "boolVariable", "var", "flag", "bool", "type", "value", "isTrue", "isFalse", "everyFrame", "boolValue", "TRUE", "FALSE"};
+    auto sid = [&](const char* name) { for (unsigned i = 0; i < names.size(); ++i) if (names[i] == name) return i; return 0u; };
+    auto u16 = [](std::vector<std::uint8_t>& out, unsigned value) { out.push_back(std::uint8_t(value)); out.push_back(std::uint8_t(value >> 8)); };
+    auto u32 = [](std::vector<std::uint8_t>& out, std::uint32_t value) { for (unsigned i = 0; i < 4; ++i) out.push_back(std::uint8_t(value >> (8 * i))); };
+    auto stringValue = [&](unsigned value) { std::vector<std::uint8_t> out{5}; u16(out, value); return out; };
+    auto boolValue = [](bool value) { return std::vector<std::uint8_t>{std::uint8_t(value ? 2 : 1)}; };
+    auto mapValue = [&](const std::vector<std::pair<unsigned, std::vector<std::uint8_t>>>& fields) {
+        std::vector<std::uint8_t> out{7}; u16(out, unsigned(fields.size()));
+        for (const auto& field : fields) { u16(out, field.first); out.insert(out.end(), field.second.begin(), field.second.end()); }
+        return out;
+    };
+    auto refValue = [&] { return mapValue({{sid("var"), stringValue(sid("flag"))}}); };
+    const auto vars = mapValue({{sid("flag"), mapValue({{sid("type"), stringValue(sid("bool"))},
+        {sid("value"), boolValue(false)}})}});
+    const auto test = mapValue({{sid("boolVariable"), refValue()}, {sid("isTrue"), stringValue(sid("TRUE"))},
+        {sid("isFalse"), stringValue(sid("FALSE"))}, {sid("everyFrame"), boolValue(true)}});
+    const auto set = mapValue({{sid("boolVariable"), refValue()}, {sid("boolValue"), boolValue(true)}});
+    std::vector<std::uint8_t> values;
+    const auto addValue = [&](const std::vector<std::uint8_t>& value) { const auto offset = std::uint32_t(values.size()); values.insert(values.end(), value.begin(), value.end()); return offset; };
+    const auto varsOffset = addValue(vars), testOffset = addValue(test), setOffset = addValue(set);
+    std::vector<std::uint8_t> out{'H','F','T','1'}; u32(out, 1); u32(out, names.size()); u32(out, 1); u32(out, 3); u32(out, 2); u32(out, 2); u32(out, values.size());
+    std::vector<std::uint8_t> blob; std::vector<unsigned> offsets;
+    for (const auto& name : names) { offsets.push_back(unsigned(blob.size())); blob.insert(blob.end(), name.begin(), name.end()); blob.push_back(0); }
+    for (const auto offset : offsets) u32(out, offset);
+    out.insert(out.end(), blob.begin(), blob.end()); while (out.size() % 4) out.push_back(0);
+    u16(out, sid("FSM")); u16(out, 0); u16(out, 0); u16(out, 3); u16(out, 0); u16(out, 0); u32(out, varsOffset);
+    u16(out, sid("Start")); u16(out, 0); u16(out, 2); u16(out, 0); u16(out, 2); u16(out, 0);
+    u16(out, sid("True")); u16(out, 0); u16(out, 0); u16(out, 2); u16(out, 0); u16(out, 0);
+    u16(out, sid("False")); u16(out, 0); u16(out, 0); u16(out, 2); u16(out, 0); u16(out, 0);
+    u16(out, sid("TRUE")); u16(out, 1); u16(out, sid("FALSE")); u16(out, 2);
+    u16(out, sid("BoolTest")); out.push_back(1); out.push_back(0); u32(out, testOffset);
+    u16(out, sid("SetBoolValue")); out.push_back(1); out.push_back(0); u32(out, setOffset);
+    out.insert(out.end(), values.begin(), values.end());
+    return out;
+}
+
+struct BoolTestHost : FsmHost {
+    int dispatches = 0;
+    bool action(FsmInstance&, const char*, FsmTable::Value) override { return true; }
+#ifndef __PSP__
+    void observeDispatch(const FsmInstance&, const char* event) override { if (!std::strcmp(event, "TRUE")) ++dispatches; }
+#endif
+};
+
+static bool boolTestEveryFrameContract() {
+    FsmTable table(boolTestTable());
+    BoolTestHost host;
+    FsmInstance fsm(table, 0, host);
+    fsm.start();
+    if (std::strcmp(fsm.state(), "Start") || !fsm.boolVar("flag")) return false;
+    fsm.update(1.f / 30.f);
+    if (std::strcmp(fsm.state(), "True") || host.dispatches != 1) return false;
+    fsm.update(1.f / 30.f);
+    return host.dispatches == 1;
+}
+
 int main(int argc, char** argv) {
-    if (argc < 2) { std::fprintf(stderr, "usage: fsm_table_tests <Crossroads_10.hft>\n"); return 2; }
+    check(boolTestEveryFrameContract(), "BoolTest everyFrame dispatches only after a bool change");
+    if (argc < 2) return failures ? 1 : 0;
     std::ifstream in(argv[1], std::ios::binary);
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     FsmTable table(std::move(bytes));
@@ -34,6 +94,16 @@ int main(int argc, char** argv) {
         check(fsm.object(operand) == 0, "an external asset is not a room object");
         check(fsm.send("COPY") && fsm.assetRef(operand).get("go").number() == 222, "repeating assignment can copy a variable asset");
         check(fsm.send("CLEAR") && !fsm.assetRef(operand).valid() && fsm.object(operand) == 0, "null assignment clears both reference kinds");
+        const int compareIndex = table.findFsm("Compare objects");
+        if (compareIndex < 0) return 1;
+        FsmInstance compare(table, unsigned(compareIndex), host);
+        compare.setOwner(17);
+        compare.start();
+        check(compare.boolVar("empty") && !compare.boolVar("same"), "null equals null but not the owner");
+        check(!compare.boolVar("distinct"), "equal path IDs in different files are distinct objects");
+        compare.setObjectVar("target", 17);
+        compare.update(1.f / 30);
+        check(compare.boolVar("same") && !std::strcmp(compare.state(), "Done"), "repeat compares owner and routes both comparison events");
         return failures ? 1 : 0;
     }
     const int gate = table.findFsm("BG Control");

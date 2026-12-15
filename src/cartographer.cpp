@@ -76,6 +76,8 @@ void Cartographer::enter(const char* scene,bool mapperShopOpen){
     cardPosition=placements[area_].card;
     if(bank_)animation.play(bank_->require("Idle"),0,true);
 }
+const char* Cartographer::promptLabel() const
+{return card&&!present?corniferdata::cardPrompt:corniferdata::npcPrompt;}
 const char* Cartographer::text() const {
     const char* value=localized(dialogueKey(dialogue,area_));
     for(unsigned page=0;page<page_&&*value;++page){const auto* end=std::strchr(value,'\f');if(!end)return "";value=end+1;}

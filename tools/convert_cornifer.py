@@ -71,10 +71,23 @@ def dialogue(source):
         result.append((key,wrap_text(entries[found]) if found else ''))
     return result,actual
 
-def header(path, texts, actual, papers):
+def npc_prompts(source):
+    labels = {}
+    for path in source.glob('level*-*.json'):
+        obj = json.loads(path.read_text(encoding='utf-8'))
+        fsm = obj.get('m_Structure', {}).get('fsm', {}) if isinstance(obj.get('m_Structure'), dict) else {}
+        if fsm.get('name') != 'npc_control':
+            continue
+        owner = obj['m_GameObject']['m_PathID']
+        name = json.loads(path.with_name(f'{path.stem.split("-")[0]}-{owner}.json').read_text(encoding='utf-8'))['m_Name']
+        labels[name] = next(var['value'] for var in fsm['variables']['stringVariables'] if var['name'] == 'Prompt Name').upper()
+    return labels
+
+def header(path, texts, actual, papers, prompts):
     def quote(s): return json.dumps(s,ensure_ascii=True)
     out=['#pragma once','#include <array>','#include <cstddef>','namespace hk3ds::corniferdata {',
       'inline constexpr float x=36.31f, y=34.69f, scaleX=1.1172f, scaleY=1.1451297f;',
+      f'inline constexpr char npcPrompt[]={quote(prompts["Cornifer"])}, cardPrompt[]={quote(prompts["Cornifer Card"])};',
       'struct Text { const char* key; const char* text; };',
       'inline constexpr Text texts[] = {']
     out += [f'  {{{quote(k)}, {quote(v)}}},' for k,v in texts]
@@ -142,7 +155,7 @@ def convert(source, output, romfs, tex3ds):
     papers=[] # Populate only from identified original room-prop transforms.
     # The original dialogue goes to the text pack; the header keeps keys only.
     keys=text_fragment.write(output,'Cornifer',dict(texts))
-    header(ROOT/'include/cornifer_data.hpp',[(k,keys[k]) for k,_ in texts],actual,papers)
+    header(ROOT/'include/cornifer_data.hpp',[(k,keys[k]) for k,_ in texts],actual,papers,npc_prompts(source))
     names_out=['cornifer-anim.bin']+[f'cornifer-page-{i}.t3x' for i in range(len(pages))]
     for n in names_out: shutil.copyfile(output/n,romfs/n)
     audio_report=[]
