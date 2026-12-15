@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
+#include <type_traits>
 
 namespace hk3ds
 {
@@ -193,14 +195,22 @@ bool manifold(Vec2 center,Vec2 half,Vec2 a,Vec2 b,const TerrainShape& s,
     return true;
 }
 template<std::size_t Capacity>
-struct ManifoldBatch { std::array<Manifold,Capacity> items{}; std::size_t count=0; bool limited=false; };
+struct ManifoldBatch {
+    static_assert(std::is_trivially_destructible_v<Manifold>);
+    union Slot { Manifold value; Slot() noexcept {} };
+    std::array<Slot,Capacity> slots;
+    std::size_t count=0;
+    bool limited=false;
+    Manifold& operator[](std::size_t i){return slots[i].value;}
+    void push(const Manifold& m){new (&slots[count++].value) Manifold(m);}
+};
 using Manifolds=ManifoldBatch<32>;
 template<std::size_t Capacity>
 void append(ManifoldBatch<Capacity>& all,const Manifold& m)
 {
     // Each chain child keeps its own constraints, including at a shared vertex.
-    if(all.count==all.items.size()){all.limited=true;return;}
-    all.items[all.count++]=m;
+    if(all.count==all.slots.size()){all.limited=true;return;}
+    all.push(m);
 }
 // One move collects contacts and then queries CCD, usually over the same terrain.
 // Keep original fixture order and bound only the centers we can reuse safely.
@@ -243,9 +253,8 @@ struct ContactCandidates
             b.x>=centers.left && b.x<=centers.right && b.y>=centers.bottom && b.y<=centers.top;
     }
 };
-Manifolds collect(Vec2 center,Vec2 half,const World& w,Vec2 velocity,const ContactCandidates& candidates)
+void collect(Manifolds& all,Vec2 center,Vec2 half,const World& w,Vec2 velocity,const ContactCandidates& candidates)
 {
-    Manifolds all;
     const auto count=candidates.cached?candidates.count:w.shapeCount;
     observeSimulationWork(SimulationWork::ColliderVisits,count);
     for(std::size_t k=0;k<count;++k)
@@ -261,13 +270,12 @@ Manifolds collect(Vec2 center,Vec2 half,const World& w,Vec2 velocity,const Conta
         const float limit=radius+epsilon;
         for(std::size_t j=0;j<edges;++j)
         {
-            const auto a=v[j],b=v[(j+1)%s.count];
+            const auto a=v[j],b=v[j+1==s.count?0:j+1];
             if(center.x-half.x-std::max(a.x,b.x)>limit || std::min(a.x,b.x)-center.x-half.x>limit ||
                center.y-half.y-std::max(a.y,b.y)>limit || std::min(a.y,b.y)-center.y-half.y>limit)continue;
             Manifold m; if(manifold(center,half,a,b,s,radius,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && !(m.endpoint && dot(velocity,m.normal)>epsilon))append(all,m);
         }
     }
-    return all;
 }
 template<std::size_t Capacity>
 void velocitySolve(ManifoldBatch<Capacity>& all,Vec2& velocity,PhysicsMaterial material,unsigned iterations)
@@ -275,7 +283,7 @@ void velocitySolve(ManifoldBatch<Capacity>& all,Vec2& velocity,PhysicsMaterial m
     for(unsigned k=0;k<iterations;++k)
     for(std::size_t i=0;i<all.count;++i)
     {
-        auto& m=all.items[i];
+        auto& m=all[i];
         const Vec2 t{-m.normal.y,m.normal.x};
         const float cap=std::sqrt(material.friction*m.shape->material.friction)*m.impulse;
         const float oldTangent=m.tangentImpulse;
@@ -294,7 +302,7 @@ void positionSolve(ManifoldBatch<Capacity>& all,Vec2& center,float scale,float m
         float minimum=0;
         for(std::size_t i=0;i<all.count;++i)
         {
-            auto& m=all.items[i];
+            auto& m=all[i];
             for(unsigned j=0;j<m.count;++j)
             {
                 if(m.corner){const auto d=sub(plus(center,m.points[j]),m.anchor);const float len=std::sqrt(dot(d,d));if(len>epsilon)m.normal=mul(d,1/len);}
@@ -372,6 +380,9 @@ void record(Contacts& c,const Manifold& m)
     if(c.count==c.surfaces.size()){c.limited=true;return;}
     c.surfaces[c.count++]={s.id,n,m.impulse,m.separation,m.count,m.toi,s.flags};
 }
+#if defined(__PSP__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("Os")))
+#endif
 void diagnose(ContactDiagnostics* d,const Manifold& m)
 {
     if(!d)return;
@@ -403,19 +414,19 @@ Contacts solveContacts(Vec2& p,Vec2& velocity,Rect local,float dt,const World& w
     const Vec2 half{(local.right-local.left)/2,(local.top-local.bottom)/2};
     Vec2 center=plus(p,offset);const auto start=center;
     const ContactCandidates candidates(center,half,w);
-    auto all=collect(center,half,w,velocity,candidates);
-    if(!colliderCopies || colliderCopies>2 || all.limited || all.count*colliderCopies>all.items.size())
+    Manifolds all;collect(all,center,half,w,velocity,candidates);
+    if(!colliderCopies || colliderCopies>2 || all.limited || all.count*colliderCopies>all.slots.size())
     {contacts.limited=true;return contacts;}
     const auto originalCount=all.count;
     for(unsigned copy=1;copy<colliderCopies;++copy)
-        for(std::size_t i=0;i<originalCount;++i)all.items[all.count++]=all.items[i];
+        for(std::size_t i=0;i<originalCount;++i)all.push(all[i]);
     velocitySolve(all,velocity,material,w.contact.velocityIterations);
     const float speed=std::sqrt(dot(velocity,velocity));
     const float limit=w.contact.maxTranslation/dt;
     if(speed>limit)velocity=mul(velocity,limit/speed);
     const auto delta=mul(velocity,dt);center=plus(center,delta);
     positionSolve(all,center,w.contact.baumgarte,w.contact.maxCorrection,w.contact.positionIterations,3*slop);
-    for(std::size_t i=0;i<all.count;++i){record(contacts,all.items[i]);diagnose(w.contact.diagnostics,all.items[i]);}
+    for(std::size_t i=0;i<all.count;++i){record(contacts,all[i]);diagnose(w.contact.diagnostics,all[i]);}
     if(w.contact.continuous)
     {
         // Bounded CCD events; supporting contacts remain in the final result.
@@ -452,7 +463,7 @@ Contacts solveContacts(Vec2& p,Vec2& velocity,Rect local,float dt,const World& w
                 const float bottom=std::min(sweepStart.y,end.y)-half.y-pad,top=std::max(sweepStart.y,end.y)+half.y+pad;
                 for(std::size_t j=0;j<edges;++j)
                 {
-                    const auto a=v[j],b=v[(j+1)%s.count];
+                    const auto a=v[j],b=v[j+1==s.count?0:j+1];
                     if((a.x<left&&b.x<left)||(a.x>right&&b.x>right)||(a.y<bottom&&b.y<bottom)||(a.y>top&&b.y>top))continue;
                     float time;Manifold m;
                     if(impact(sweepStart,half,sweepDelta,a,b,s,radius,time,m,v,static_cast<unsigned>(j),w.contact.bodyRadius>0) && time<best)
@@ -464,11 +475,11 @@ Contacts solveContacts(Vec2& p,Vec2& velocity,Rect local,float dt,const World& w
             // Initial contacts are already recorded. Reuse their scratch buffer
             // so CCD does not keep two full manifold arrays on the ARM stack.
             auto& toi=all;toi.count=0;toi.limited=false;append(toi,chosen);
-            for(unsigned copy=1;copy<colliderCopies;++copy)toi.items[toi.count++]=chosen;
+            for(unsigned copy=1;copy<colliderCopies;++copy)toi.push(chosen);
             positionSolve(toi,center,w.contact.toiBaumgarte,w.contact.maxCorrection,20,1.5f*slop);
             velocitySolve(toi,velocity,material,w.contact.velocityIterations);
-            record(contacts,toi.items[0]);
-            diagnose(w.contact.diagnostics,toi.items[0]);
+            record(contacts,toi[0]);
+            diagnose(w.contact.diagnostics,toi[0]);
             remaining*=1-best;
             sweepStart=center;sweepDelta=mul(velocity,remaining);
             center=plus(sweepStart,sweepDelta);

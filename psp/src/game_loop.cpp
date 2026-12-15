@@ -38,6 +38,7 @@
 #include "menu_runtime.hpp"
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 #include <unordered_map>
 #include <iostream>
 #include <fstream>  // room survey state (PSP and host)
@@ -393,6 +394,7 @@ public:
             if(dynamic[i]){moving.push_back(i);continue;}
         }
         movingVisible.reserve(moving.size());
+        movingBounds.assign(moving.size(),MovingBounds{});
         // Animated records include every controller that can replace the tint.
         // Only immutable, constant-zero alpha records can be discarded for the room.
         unsigned zeroPairs=0;
@@ -443,6 +445,7 @@ public:
         memory_report::tagRoomQuadCache(bounds.data());
         memory_report::tagRoomQuadCache(moving.data());
         memory_report::tagRoomQuadCache(movingVisible.data());
+        memory_report::tagRoomQuadCache(movingBounds.data());
 #ifndef __PSP__
         std::size_t bytes=0,pairs=0;
         for(const auto& pass:passes){bytes+=pass.cached.capacity()*sizeof(RoomQuadCache);pairs+=pass.cached.size();}
@@ -496,11 +499,18 @@ public:
         movingVisible.clear();
         if(grouped)movingVisible.resize(moving.size());
         unsigned back=0,front=unsigned(moving.size());
-        for(const auto index:moving){
+        static_assert(std::is_trivially_copyable_v<hk3ds::RoomDraw>,"Moving bounds cache compares RoomDraw bytes");
+        for(unsigned m=0;m<moving.size();++m){
+            const auto index=moving[m];
             HKPSP_PROFILE(++perf::current[perf::Draws];)
             HKPSP_PROFILE(++perf::current[perf::SpatialChecks];)
             const auto& d=room.draws[index];
-            if(hk3ds::roomCameraBounds(room.atlas.sprites[d.sprite],d,screenWidth,screenHeight).contains(camera.x,camera.y))
+            auto& cache=movingBounds[m];
+            if(!cache.valid||std::memcmp(&cache.draw,&d,sizeof d)!=0){
+                cache.bounds=hk3ds::roomCameraBounds(room.atlas.sprites[d.sprite],d,screenWidth,screenHeight);
+                std::memcpy(&cache.draw,&d,sizeof d);cache.valid=true;
+            }
+            if(cache.bounds.contains(camera.x,camera.y))
             {
                 if(!grouped)movingVisible.push_back(index);
                 else if(hk3ds::roomDrawBehindHero(d))movingVisible[back++]=index;
@@ -630,6 +640,8 @@ public:
     }
 private:
     std::vector<unsigned> movingVisible;
+    struct MovingBounds {hk3ds::RoomDraw draw;hk3ds::RoomCameraBounds bounds;bool valid=false;};
+    std::vector<MovingBounds> movingBounds;
 };
 }
 #if (defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)) || defined(HKPSP_CPU_ATTRIB)

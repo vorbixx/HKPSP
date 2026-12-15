@@ -3118,7 +3118,19 @@ void TutorialSession::syncFsmEnemiesOut()
             sceneEnemies.flyerStep(e.owner,o->vx,o->vy,o->scaleX,clip,replay,spitPassed||!std::strcmp(st,"Spit"),std::strcmp(st,"Sleep")!=0&&std::strcmp(st,"Init")!=0,moved?&position:nullptr);
         }else if(e.body){
             if(auto* fb=sceneEnemies.fsmBody(e.owner);fb&&!fb->gone){
-                if(o->active)e.awake=true;
+                    bool hasWakeRegion=false, wake=false;
+                for(const auto& child:roomFsms.loadedObjects()){
+                    if(child.parent!=e.owner||std::strcmp(child.name,"Wake Region"))continue;
+                    hasWakeRegion=true;
+                    wake=child.active&&child.colliderOn&&overlaps(Rect{child.box.left,child.box.bottom,child.box.right,child.box.top},
+                        bodyBounds(simulation.hero.position));
+                    break;
+                }
+                if(!hasWakeRegion&&o->active)wake=true;
+                if(wake!=e.awake&&roomFsms.acceptsEvents(e.owner)){
+                    e.awake=wake;
+                    roomFsms.sendTo(e.owner,wake?"WAKE":"SLEEP");
+                }
                 // InstaDeath, a deactivated or destroyed object (Ceiling Dropper Explode): the body dies.
                 if(o->dead||o->destroyed||(e.awake&&!o->active))sceneEnemies.fsmBodyEnd(e.owner);
                 else{

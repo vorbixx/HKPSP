@@ -522,6 +522,11 @@ private:
         // finishes next frame, so the state's FINISHED fires (False Knight FalseyControl "State 4" -> Init); kNextFinish
         // marks that case.
         if (!std::strcmp(type, "NextFrameEvent")) { const int e = eventId(p.get("sendEvent")); next_ = e >= 0 ? e : kNextFinish; return pending; }
+        // BoolTest (decompiled): branch on an FSM bool variable, optionally repeating every frame.
+        if (!std::strcmp(type, "BoolTest")) {
+            const auto* value = ref(p.get("boolVariable"));
+            return eventId(p.get(value && value->i ? "isTrue" : "isFalse"));
+        }
         if (!std::strcmp(type, "GetOwner")) { storeObject(p.get("storeGameObject"), owner_); return -1; }
         if (!std::strcmp(type, "GetLastEvent")) { storeInt(p.get("storeEvent"), lastEvent_); return -1; }
         if (!std::strcmp(type, "SetGameObject")) { storeObject(p.get("variable"), object(p.get("gameObject"))); return -1; }
