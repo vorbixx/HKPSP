@@ -492,13 +492,20 @@ public:
             draw[2]=base[2]+offset.x;draw[5]=base[5]+offset.y;
             draw[10]=hazard.active()?base[10]:0;
         }
+        const bool grouped=cpu::roomCandidates;
         movingVisible.clear();
+        if(grouped)movingVisible.resize(moving.size());
+        unsigned back=0,front=unsigned(moving.size());
         for(const auto index:moving){
             HKPSP_PROFILE(++perf::current[perf::Draws];)
             HKPSP_PROFILE(++perf::current[perf::SpatialChecks];)
             const auto& d=room.draws[index];
             if(hk3ds::roomCameraBounds(room.atlas.sprites[d.sprite],d,screenWidth,screenHeight).contains(camera.x,camera.y))
-                movingVisible.push_back(index);
+            {
+                if(!grouped)movingVisible.push_back(index);
+                else if(hk3ds::roomDrawBehindHero(d))movingVisible[back++]=index;
+                else movingVisible[--front]=index;
+            }
             HKPSP_PROFILE(else ++perf::current[perf::SpatialRejects];)
         }
         for(unsigned p=0;p<passes.size();++p){
@@ -510,14 +517,17 @@ public:
                 HKPSP_PHASE(Sort,
                     // BVH leaves mark room-load order slots. Enumerate only set
                     // bits and merge the short, ordered mutable stream: no sort.
+                    const bool reverse=grouped&&(p%2!=0);
+                    const auto count=grouped?(reverse?moving.size()-front:back):movingVisible.size();
+                    const auto at=[&](std::size_t i){return movingVisible[reverse?movingVisible.size()-1-i:i];};
                     std::size_t movingIndex=0;
                     const auto appendMoving=[&](unsigned before){
-                        while(movingIndex<movingVisible.size()&&movingVisible[movingIndex]<before){
-                            const auto index=movingVisible[movingIndex++];
+                        while(movingIndex<count&&at(movingIndex)<before){
+                            const auto index=at(movingIndex++);
                             // 2026-11-28 PSP-1000: every visible mutable record entered all four passes and
                             // appendRoom rejected it in the two of the other side of the hero (612 tests/frame
                             // in Tutorial_01). Apply that same rule here, as static records already do.
-                            if(hk3ds::roomDrawBehindHero(room.draws[index])!=(p%2==0))continue;
+                            if(!grouped&&hk3ds::roomDrawBehindHero(room.draws[index])!=(p%2==0))continue;
                             pass.candidates.push_back({index,nullptr,drawOwners[index]});
                         }
                     };
@@ -533,7 +543,7 @@ public:
                     appendMoving(~0u);
                     // Mutable controllers can change sort keys. Preserve the old
                     // merge/filter sequence if they break authored monotonicity.
-                    pass.orderedKeys=std::is_sorted(pass.candidates.begin(),pass.candidates.end(),[&](const auto& a,const auto& b){
+                    pass.orderedKeys=(!grouped||p>=2)&&std::is_sorted(pass.candidates.begin(),pass.candidates.end(),[&](const auto& a,const auto& b){
                         const auto& v=room.draws[a.index].values;const auto& w=room.draws[b.index].values;
                         if(v[11]!=w[11])return v[11]<w[11];
                         if(v[12]!=w[12])return v[12]<w[12];

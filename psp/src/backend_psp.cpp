@@ -390,7 +390,18 @@ void screenTriangle(const Quad& q,const std::array<unsigned,3>& ids){
 // rounds the two differently, so on some glow-pulse phases the composite covered one more row or
 // column than the passes and added the copied destination twice (a 1-px line at 2x the
 // background for one frame: DIAG climb, 40 transient lines in 860 frames, no page loads).
-void spriteScreenTriangle(const Quad& q,const std::array<unsigned,3>& ids,unsigned tint){
+struct ScreenTriangleRun {Vertex* data=nullptr;unsigned count=0;bool ready=false;};
+void spriteScreenTriangle(const Quad& q,const std::array<unsigned,3>& ids,unsigned tint,ScreenTriangleRun& run){
+    if(run.ready){
+        if(!run.count)return;
+        HKPSP_PROFILE(perf::current[perf::Triangles]+=run.count/3;)
+#ifndef HKPSP_GPU_ATTRIB
+        HKPSP_PROFILE(++cpu::drawCalls;)
+#endif
+        sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,run.count,nullptr,run.data);
+        return;
+    }
+    run.ready=true;
     struct Corner {float x,y,u,v;};
     std::array<Corner,10> polygon{},scratch{};unsigned count=3;
     for(unsigned i=0;i<3;++i){const auto k=ids[i];
@@ -414,6 +425,7 @@ void spriteScreenTriangle(const Quad& q,const std::array<unsigned,3>& ids,unsign
     for(unsigned j=1;j+1<count;++j)for(auto k:{0u,j,j+1}){
         const auto& c=polygon[k];vertices[written++]={c.u,c.v,tint,c.x,c.y,1};
     }
+    run.data=vertices;run.count=written;
     sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,written,nullptr,vertices);
     HKPSP_PROFILE(perf::current[perf::Triangles]+=count-2;)
 #ifndef HKPSP_GPU_ATTRIB
@@ -514,11 +526,12 @@ class Psp final:public Platform {
         // they cover the same pixels on the GE (see spriteScreenTriangle).
         const bool flat=q.inverseDepth[0]==q.inverseDepth[1]&&q.inverseDepth[0]==q.inverseDepth[2]&&
                         q.inverseDepth[0]==q.inverseDepth[3];
+        ScreenTriangleRun runs[2];
         const auto draw=[&](){
 #ifndef HKPSP_GPU_ATTRIB
             flushTriangles();
 #endif
-            if(flat){spriteScreenTriangle(q,{{0,1,2}},tint);spriteScreenTriangle(q,{{0,2,3}},tint);return;}
+            if(flat){spriteScreenTriangle(q,{{0,1,2}},tint,runs[0]);spriteScreenTriangle(q,{{0,2,3}},tint,runs[1]);return;}
             triangle(q,{{0,1,2}},tint);triangle(q,{{0,2,3}},tint);
 #ifndef HKPSP_GPU_ATTRIB
             flushTriangles();
@@ -1639,7 +1652,22 @@ public:
                     const auto& sprite=list.quads[i];currentGeometry=&geometry[i];
                     HKPSP_PROFILE(emittingRoom=list.isRoomQuad(i);)
                     const auto packed=i==item.cpu?tint:linear?0xffffffff:color(sprite,premultiplyScreen||cutout);
-                    triangle(sprite,{{0,1,2}},packed);triangle(sprite,{{0,2,3}},packed);
+                    if(currentGeometry->direct()){
+                        if(directCapacity-directCount<6)throw std::runtime_error("GU vertex run capacity exceeded");
+                        HKPSP_PROFILE(perf::current[perf::Triangles]+=2;
+                            if(emittingRoom){perf::current[perf::RoomVertexBytes]+=6*sizeof(Vertex);directRoom=true;})
+                        const auto& iz=sprite.inverseDepth;
+                        const float z0=1/iz[0];
+                        const bool flat=iz[0]==iz[1]&&iz[0]==iz[2]&&iz[0]==iz[3];
+                        const auto corner=[&](unsigned k,float z){
+                            return Vertex{k==1||k==2?sprite.u1:sprite.u0,k>=2?sprite.v1:sprite.v0,packed,
+                                          sprite.positions[k].x*z,sprite.positions[k].y*z,z};
+                        };
+                        const auto a=corner(0,z0),c=corner(2,flat?z0:1/iz[2]);
+                        auto* dst=directVertices+directCount;
+                        dst[0]=a;dst[1]=corner(1,flat?z0:1/iz[1]);dst[2]=c;
+                        dst[3]=a;dst[4]=c;dst[5]=corner(3,flat?z0:1/iz[3]);directCount+=6;
+                    }else{triangle(sprite,{{0,1,2}},packed);triangle(sprite,{{0,2,3}},packed);}
                 }
                 flushTriangles();index+=run.end-item.cpu-1;
             }else {
