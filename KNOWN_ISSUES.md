@@ -19,7 +19,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 
 ## Characters and objects
 - The Snail Shaman in Ancestral Mound is missing.
-- Dirtmouth: NPCs are not drawn and shops do not work.
 - Hornet does not appear in Greenpath before the first fight; some other objects are missing too.
 
 ## Enemies and bosses
@@ -56,4 +55,5 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 ## Fixed in the next build
 - After Cornifer leaves his note, the prompt reads "Read".
 - Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
+- Dirtmouth NPCs are drawn again and the shops work (original room logic).
 - Falling blocks in Greenpath damage enemies.
