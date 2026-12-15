@@ -11,9 +11,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 
 ## Graphics
 - Pieces of broken objects float instead of falling.
-- No worms inside the glass jars.
 - No vignette or flash when taking damage or casting a spell.
-- No hit effects when the nail strikes an enemy or an object.
 - A white ball stays where Vengeful Spirit was cast.
 - Falling blocks in Greenpath keep their vine after falling.
 
