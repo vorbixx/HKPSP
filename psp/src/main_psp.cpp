@@ -1,4 +1,5 @@
 #ifdef __PSP__
+#include <memory>
 #include "me_worker.hpp"
 #include "../include/platform.hpp"
 #include "animation.hpp"
@@ -189,7 +190,8 @@ int main(int argc,char** argv){
         const auto t0=sceKernelGetSystemTimeLow();
         for(unsigned i=0;i<4000000;++i){x=x*1664525u+1013904223u;}
         const auto t1=sceKernelGetSystemTimeLow();sink=x;
-        static unsigned memory[262144];unsigned acc=0;
+        // Heap, freed after the walk: a static array kept 1 MiB for the whole game (2026-12-15: 6 texture slots).
+        std::unique_ptr<unsigned[]> memory(new unsigned[262144]());unsigned acc=0;
         const auto t2=sceKernelGetSystemTimeLow();
         for(unsigned pass=0;pass<4;++pass)for(unsigned i=0;i<262144;i+=8){memory[i]+=pass;acc+=memory[i];}
         const auto t3=sceKernelGetSystemTimeLow();sink=acc;(void)sink;
