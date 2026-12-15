@@ -602,7 +602,10 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only:
-        out = reachable(out, set(owners_with_fsm) | gameplay_roots)
+        from export_room_health import HIT_PREFABS
+        receivers = {ident(item['go']) for item in (*vis['inventory'], *vis.get('mesh_renderer_audit', ()))
+                     if HIT_PREFABS.keys() & (item.get('components') or {}).keys()}
+        out = reachable(out, set(owners_with_fsm) | gameplay_roots | receivers)
     if parents_only:
         return out + joined
     mark_probes(out)

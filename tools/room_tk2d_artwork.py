@@ -82,8 +82,11 @@ def merge(mapping, source):
     lifecycle = {entry['owner'] for entry in supplement.get('lifecycle_animators', ())}
     from room_fsm_scenes import ROOM_FSM_SCENES
     recovered = set(supplement.get('recovered_owners', ()))
+    persistent_visuals = {owner for owner, components in supplement.get('owner_components', {}).items()
+                          if 'PersistentBoolItem' in components}
     rows = [row for row in supplement['inventory']
-            if row['go'] not in recovered or mapping['scene'] in ROOM_FSM_SCENES]
+            if row['go'] not in recovered or mapping['scene'] in ROOM_FSM_SCENES or
+            any(owner in persistent_visuals for owner in row['owners'])]
     for row in rows:
         if row['go'] in lifecycle:
             row['_include_inactive'] = True
