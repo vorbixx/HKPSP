@@ -17,9 +17,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - A white ball stays where Vengeful Spirit was cast.
 - Falling blocks in Greenpath keep their vine after falling.
 
-## Characters and objects
-- The Snail Shaman in Ancestral Mound is missing.
-
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
@@ -52,6 +49,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Some original game actions are still simplified (collision shapes, ray checks, some timings).
 
 ## Fixed in the next build
+- The Snail Shaman appears in his temple again.
 - After Cornifer leaves his note, the prompt reads "Read".
 - Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
 - Dirtmouth NPCs are drawn again and the shops work (original room logic).
