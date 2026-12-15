@@ -2035,7 +2035,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         roomLighting.present(list,h.position);
         list.info={menus?menus->presented:frame,source.steps+(menus?menus->controlSteps:0),pose.x,pose.y,camera.x,camera.y,h.velocity.x,h.velocity.y,
                    unsigned(h.actor),unsigned(game.flow.phase),unsigned(h.vitals.health),unsigned(h.vitals.soul),game.geo,game.sceneName(),
-                   h.position.x,h.position.y,unsigned(game.abilityPickup.phase),std::max({game.flow.transitionFade(),game.roomFsms.blankerAlpha(),game.hudBlanker()})};list.quads.clear();
+                   h.position.x,h.position.y,unsigned(game.abilityPickup.phase),std::max({game.flow.transitionFade(),game.roomFsms.blankerAlpha(),game.hudBlanker()})};list.quads.clear();list.hudSpans=nullptr;list.hudMarker=~0u;
         roomIndex->beginFrame(list,room);
         HKPSP_PROFILE(list.roomRanges.clear();)
         HKPSP_PROFILE(cpu::change(cpu::Other);)

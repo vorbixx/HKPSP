@@ -21,7 +21,7 @@ struct HudTextCache {
     // Immutable art/texels, one HUD instance. Keep full subpixel sample geometry:
     // integer bounds alone do not determine bilinear alpha at the pixel centres.
     struct Liquid {
-        struct Span {std::uint16_t x0,x1,y;std::uint8_t alpha;};
+        using Span=HudSpan;
         std::vector<Span> spans;
         std::array<float,16> geometry{};
         std::array<unsigned,5> sampling{};
@@ -44,6 +44,15 @@ struct HudTextCache {
         std::vector<Quad> quads;
     };
     std::array<Entry,2> entries;
+    struct Key {
+        std::array<const hk3ds::SpriteFrame*,38> frames{};
+        std::array<float,8> values{};
+        unsigned geo=0,pending=0,flags=0;
+        const std::vector<Texture>* textures=nullptr;
+    } last;
+    std::vector<Quad> output;
+    unsigned marker=~0u;
+    bool valid=false;
 };
 void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,float seconds,
                HudTextCache* textCache=nullptr,bool large=false);

@@ -13,7 +13,7 @@ namespace hkpsp {
 inline constexpr unsigned screenWidth=480,screenHeight=272;
 struct Point {float x=0,y=0;};
 // ClampedAdd realizes the exported shader557; Room retains the raw material API.
-enum class Blend { Room, Multiply2, MaskAlpha, MaskedLiquid, ScreenPremult, ClampedAdd, GradeGreen, GradeRed, GradeBlue, FadeBlack };
+enum class Blend : std::uint8_t { Room, Multiply2, MaskAlpha, MaskedLiquid, ScreenPremult, ClampedAdd, GradeGreen, GradeRed, GradeBlue, FadeBlack };
 inline bool samplesTexture(Blend blend){
     return blend!=Blend::MaskAlpha&&blend!=Blend::GradeGreen&&blend!=Blend::GradeRed&&
            blend!=Blend::GradeBlue&&blend!=Blend::FadeBlack;
@@ -28,6 +28,9 @@ struct Quad {
     float whiteFlash=0;
     hk3ds::RoomMaterial material=hk3ds::RoomMaterial::Normal;
     Blend blend=Blend::Room;
+    // SpriteFlash _FlashColor (bytes, in the padding after blend: RoomQuadCache keeps its size): the colour whiteFlash
+    // mixes toward (white, or orange for InfectedEnemyEffects).
+    std::array<std::uint8_t,3> flashRgb{{255,255,255}};
     unsigned order=0;
     unsigned clut=0;
 };
@@ -83,7 +86,10 @@ struct FrameInfo {
     float transitionFade=0;
 };
 struct RoomGeScene;
+struct HudSpan {std::uint16_t x0,x1,y;std::uint8_t alpha;};
 struct DrawList {
+    const std::vector<HudSpan>* hudSpans=nullptr;
+    unsigned hudMarker=~0u;
 #ifdef HKPSP_GPU_ATTRIB
     std::vector<gpu::Pass> gpuPasses;
 #endif
@@ -101,7 +107,7 @@ struct DrawList {
     inline static const RoomGeScene* geScene=nullptr;
     inline static unsigned geQuads=0;
     const RoomGeScene* roomGe()const{return geTarget==this?geScene:nullptr;}
-    unsigned nextOrder()const{return static_cast<unsigned>(quads.size())+(roomGe()?geQuads:0);}
+    unsigned nextOrder()const{return static_cast<unsigned>(quads.size())+(roomGe()?geQuads:0)+(hudSpans?unsigned(hudSpans->size()-1):0);}
     FrameInfo info;
 #ifdef HKPSP_PERF
     // Profiling metadata only: indices survive the room's within-pass reorder.
@@ -203,6 +209,7 @@ void appendHero(DrawList& list,const hk3ds::AnimationBank& bank,
 struct ActorPose {
     hk3ds::Vec2 position{},scale{1,1};
     float depth=.004f,rotation=0,alpha=1,flash=0;
+    std::array<float,3> flashRgb{{1,1,1}};  // the flash colour (Quad::flashRgb)
     std::array<float,4> sub{{0,0,1,1}};  // texture sub-rect (u0, v0, u1, v1 of the sprite): a particle sheet cell
     std::array<float,3> tint{{1,1,1}};
     hk3ds::RoomMaterial material=hk3ds::RoomMaterial::Normal;

@@ -1,3 +1,4 @@
+#include <cstring>
 #include "hud_draw.hpp"
 #include "hud_data.hpp"
 #include "sprite_layout.hpp"
@@ -8,6 +9,12 @@
 #include <stdexcept>
 
 namespace hkpsp {
+#ifdef __PSP__
+static constexpr bool compactHud=true;
+#else
+static constexpr bool compactHud=false;
+#endif
+
 namespace {
 namespace d=hk3ds::huddata;
 enum Clip { Frame,Cracked,Shape,Eyes,Liquid,Shrink,Limiter,Glow,Rim,Burst,Flash,
@@ -77,8 +84,9 @@ void liquid(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,P
                       {float(end),float(y+1)},{float(start),float(y+1)}}};
         list.quads.push_back(s);
     };
+    const bool compact=cache&&compactHud;
     if(reuse){
-        for(const auto& s:cache->spans)emit(s.x0,s.x1,s.y,s.alpha);
+        if(!compact)for(const auto& s:cache->spans)emit(s.x0,s.x1,s.y,s.alpha);
     }else{
         // Invalidate before allocation/sampling so a failed rebuild cannot reuse a
         // partial list. Uncached callers remain the independent production oracle.
@@ -109,7 +117,7 @@ void liquid(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,P
         for(int y=y0;y<y1;++y){
             int start=x0;unsigned previous=0;
             const auto span=[&](int end){
-                emit(start,end,y,previous);
+                if(!compact)emit(start,end,y,previous);
                 if(cache)cache->spans.push_back({std::uint16_t(start),std::uint16_t(end),std::uint16_t(y),std::uint8_t(previous)});
             };
             for(int x=x0;x<=x1;++x){
@@ -123,6 +131,10 @@ void liquid(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,P
         }
         if(cache){cache->geometry=geometry;cache->sampling=sampling;cache->textures=list.textures;
             cache->soul=hud.displayedSoul();cache->frame=&liquidFrame;++cache->rebuilds;}
+    }
+    if(compact&&!cache->spans.empty()){
+        list.hudSpans=&cache->spans;list.hudMarker=list.quads.size();
+        const auto& s=cache->spans.front();emit(s.x0,s.x1,s.y,s.alpha);
     }
     q.blend=Blend::MaskedLiquid;q.rgba={hud.liquidTone(),hud.liquidTone(),hud.liquidTone(),1};
     list.quads.push_back(q);
@@ -140,7 +152,7 @@ const hk3ds::SpriteFrame& HudArt::frame(unsigned clip,float seconds,unsigned ind
     if(index==~0u)player.advance(seconds);else player.frame=std::min<std::uint32_t>(index,player.clip->count-1);
     const auto* s=player.current(bank);if(!s)throw std::runtime_error("Invalid HUD frame");return *s;
 }
-void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,float seconds,HudTextCache* textCache,bool large){
+static void buildHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,float seconds,HudTextCache* textCache,bool large){
     constexpr float reducedScale=.85f,largePixelsPerUnit=hudPixelsPerUnit/reducedScale;
     constexpr Point largeAnchor{(hudAnchor.x+2.1f*largePixelsPerUnit)/reducedScale,
                                 1+(hudAnchor.y-1+1.2f*largePixelsPerUnit)/reducedScale};
@@ -211,6 +223,53 @@ void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hu
         if(hud.pendingGeoAlpha()>0){
             char pendingText[13];std::snprintf(pendingText,sizeof pendingText,"+ %lu",static_cast<unsigned long>(hud.pendingGeo()));
             HKPSP_PHASE(HudText,text(1,pendingText,offset(d::sourcePendingX,d::sourcePendingY),hud.pendingGeoAlpha()));
+        }
+    }
+}
+
+static bool hudKey(HudTextCache::Key& k,const DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,float seconds,bool large){
+    if(hud.soulBurstSeconds()<d::soulBurstSeconds||hud.limiterBurstSeconds()<d::limiterBurstSeconds)return false;
+    for(const auto& p:hud.limiterFragments())if(p.visible())return false;
+    for(const auto& p:hud.refillParticles())if(p.visible())return false;
+    k.textures=list.textures;
+    k.flags=unsigned(large)|unsigned(hud.snapshot().soulLimited())*2|unsigned(hud.soulFull())*4;
+    k.values={hud.displayedSoul(),hud.liquidTone(),hud.soulEyesScale(),hud.soulEyesAlpha(),hud.soulFlashAlpha(),hud.soulFull()?hud.soulRimAlpha():0,0,0};
+    k.frames[0]=&art.frame(hud.snapshot().soulLimited()?Cracked:Frame,seconds);
+    if(hud.displayedSoul()>1)k.frames[1]=&art.frame(hud.liquidAnimation()==hk3ds::HudLiquidAnimation::Shrink?Shrink:Liquid,hud.liquidSeconds());
+    if(hud.soulEyesAlpha()>0)k.frames[2]=&art.frame(Eyes,seconds);
+    unsigned i=3;
+    for(const auto& m:hud.masks()){
+        using K=hk3ds::HudMaskKind;
+        if(m.animation!=hk3ds::HudMaskAnimation::None)return false;
+        if(m.kind!=K::Hidden)k.frames[i++]=&art.frame(m.kind==K::Empty?Empty:m.kind==K::Blue?Blue:White,seconds);
+    }
+    if(hud.geoVisible()){
+        const float reveal=hud.geoRevealSeconds();const bool pending=hud.snapshot().geo!=hud.displayedGeo();
+        const unsigned coin=reveal<.25f?CoinAppear:reveal<.45f?CoinGet:pending&&hud.geoCountingSeconds()>=0?CoinLoop:Coin;
+        k.frames[35]=&art.frame(coin,reveal<.25f?reveal:reveal<.45f?reveal-.25f:std::max(0.f,hud.geoCountingSeconds()));
+        k.geo=hud.displayedGeo();k.pending=hud.pendingGeo();k.values[6]=hud.geoTextAlpha();k.values[7]=hud.pendingGeoAlpha();
+    }
+    return true;
+}
+void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hud,float seconds,HudTextCache* cache,bool large){
+    if(!cache||!cpu::hudLiquid||!compactHud){
+        if(cache)cache->valid=false;
+        buildHud(list,art,hud,seconds,cache,large);return;
+    }
+    // The cache belongs to one immutable art bank. Never retain GU memory.
+    const unsigned start=list.quads.size();HudTextCache::Key key{};
+    const bool eligible=hudKey(key,list,art,hud,seconds,large);
+    const bool hit=eligible&&cache->valid&&!std::memcmp(&cache->last,&key,sizeof key);
+    if(hit){
+        list.quads.insert(list.quads.end(),cache->output.begin(),cache->output.end());
+        if(cache->marker!=~0u){list.hudMarker=start+cache->marker;list.hudSpans=&cache->liquid.spans;}
+    }else{
+        cache->valid=false;
+        buildHud(list,art,hud,seconds,cache,large);
+        if(eligible){
+            cache->output.assign(list.quads.begin()+start,list.quads.end());
+            cache->marker=list.hudSpans?list.hudMarker-start:~0u;
+            cache->last=key;cache->valid=true;
         }
     }
 }

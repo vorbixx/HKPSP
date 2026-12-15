@@ -1443,8 +1443,18 @@ public:
                     while(end<limit&&list.quads[item.cpu+end-index].blend==Blend::MaskAlpha&&end-index<16384)++end;
                     struct MaskVertex {unsigned color;short x,y,z;};
                     static_assert(sizeof(MaskVertex)==12,"GE mask vertex stride");
-                    auto* vertices=static_cast<MaskVertex*>(guMemory((end-index)*2*sizeof(MaskVertex)));
-                    for(unsigned i=index;i<end;++i){
+                    const auto* spans=item.cpu==list.hudMarker?list.hudSpans:nullptr;
+                    const unsigned count=spans?unsigned(spans->size()):end-index;
+                    if(!count||count>16384)throw std::runtime_error("Invalid HUD span count");
+                    auto* vertices=static_cast<MaskVertex*>(guMemory(count*2*sizeof(MaskVertex)));
+                    if(spans){
+                        unsigned n=0;
+                        for(const auto& s:*spans){
+                            const unsigned alpha=unsigned(s.alpha)<<24;
+                            vertices[n++]={alpha,short(s.x0),short(s.y),0};
+                            vertices[n++]={alpha,short(s.x1),short(s.y+1),0};
+                        }
+                    }else for(unsigned i=index;i<end;++i){
                         const auto& mask=list.quads[item.cpu+i-index];const auto a=mask.positions[0],b=mask.positions[2];
                         if(a.x!=std::floor(a.x)||a.y!=std::floor(a.y)||b.x!=std::floor(b.x)||b.y!=std::floor(b.y)||
                            a.x<0||a.y<0||b.x>screenWidth||b.y>screenHeight||a.x>=b.x||a.y>=b.y||
@@ -1459,11 +1469,11 @@ public:
                     // used by sceGuClear, with our own per-rectangle colours.
                     stateCommand(sceGuSendCommandi,0xd3,1|(GU_STENCIL_BUFFER_BIT<<8));
                     HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_SPRITES,GU_COLOR_8888|GU_VERTEX_16BIT|GU_TRANSFORM_2D,
-                        (end-index)*2,nullptr,vertices);
+                        count*2,nullptr,vertices);
                     stateCommand(sceGuSendCommandi,0xd3,0);
-                    HKPSP_PROFILE(++cpu::drawCalls;perf::current[perf::Triangles]+=(end-index)*2;)
+                    HKPSP_PROFILE(++cpu::drawCalls;perf::current[perf::Triangles]+=count*2;)
 #ifdef HKPSP_GPU_ATTRIB
-                    perf::current[perf::Quads]+=end-index-1;gpu::current.passQuads[unsigned(group)]+=end-index-1;
+                    perf::current[perf::Quads]+=count-1;gpu::current.passQuads[unsigned(group)]+=count-1;
 #endif
                     index=end-1;
                     continue;
