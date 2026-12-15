@@ -16,7 +16,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - No hit effects when the nail strikes an enemy or an object.
 - A white ball stays where Vengeful Spirit was cast.
 - Falling blocks in Greenpath keep their vine after falling.
-- The Geo counter is hidden while you have 0 Geo.
 - Light glow and haze are dimmer than in the original.
 
 ## Enemies and bosses
@@ -57,3 +56,4 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Hoppers stand still instead of hopping.
 - Slash Spiders run on the spot.
 - Hornet appears in Greenpath again.
+- The Geo counter shows 0 Geo, as in the original.
