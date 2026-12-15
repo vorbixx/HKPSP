@@ -3433,8 +3433,14 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // Objects a C# DeactivateIfPlayerdata component switches off (marked by tools/psp/export_room_objects.py) start
     // inactive in the FSM table too: Town sad_club under Cloth NPC Town, Deepnest_30 quirrel_death_nail under Quirrel
     // Spa. Predicates from other FSMs' tests (temple gate Shaman) are not marked and stay with the FSMs.
-    for(const auto& o:roomFsms.loadedObjects())
-        if(o.componentOff()&&!activation_.enabled(SceneActivationTarget::Visual,o.owner)){roomFsms.deactivateAtStart(o.owner);}
+    const bool directDeactivators=std::any_of(scene.rules.activation.targets.begin(),scene.rules.activation.targets.end(),
+        [](const auto& target){return target.kind==SceneActivationTarget::GameObject;});
+    for(const auto& object:roomFsms.loadedObjects()){
+        const bool disabled=directDeactivators
+            ? !activation_.enabled(SceneActivationTarget::GameObject,object.owner)
+            : object.componentOff()&&!activation_.enabled(SceneActivationTarget::Visual,object.owner);
+        if(disabled)roomFsms.deactivateAtStart(object.owner);
+    }
     {   // An FSM on a natively run object (an enemy) is off, so its own startup test never runs: Mines_32 Zombie Beam
         // Miner Rematch's FSM waits a frame, tests defeatedMegaBeamMiner and deactivates itself, children included.
         // The scene's activation predicate already carries that test; start the object inactive in the table too, so
@@ -3446,7 +3452,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
                 if(roomFsms.disabled(objs[std::size_t(k)].owner)){roomFsms.deactivateAtStart(o.owner);break;}
         }
     }
-    {   // A probe renderer the scene hides means its switched ancestor is off (the component sits on the ancestor).
+    if(!directDeactivators){   // Legacy renderer probes used by packages without GameObject targets.
         const auto& objs=roomFsms.loadedObjects();
         for(const auto& o:objs){
             if(!o.componentProbe()||activation_.enabled(SceneActivationTarget::Visual,o.owner)){continue;}
@@ -4656,6 +4662,7 @@ ArrowPromptRequest TutorialSession::gameplayPrompt() const
     // Stag toll and station prompts: the original Arrow Prompt replaces the port "UP: Inspect" / "UP: Listen" text.
     if(resting.tollPrompt||(worldQuestDialogue.prompt&&(!std::strcmp(worldQuestDialogue.promptLabel,"Inspect")||!std::strcmp(worldQuestDialogue.promptLabel,"INSPECT"))))return {"INSPECT",at};
     if(resting.talkPrompt)return {"LISTEN",at};
+    if(worldQuestDialogue.prompt)if(const char* label=roomFsms.promptLabel())return {label,at};
     if(cartographer.prompt&&cartographer.card&&!cartographer.present)return {"READ",{36.31f,37.9078f},true};
     if(conditionalEvents.listenPrompt||worldQuestDialogue.prompt)return {"LISTEN",at};
     if(cartographer.prompt)return {"LISTEN",{36.31f,37.9078f},true};

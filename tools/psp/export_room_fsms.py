@@ -202,10 +202,8 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             name = json.loads(read_bytes(go_file)).get('m_Name', '?') if go_file else '?'
             found.append((owner, name, {'fsm': f'Trigger Events {path.stem}', 'start': 'Listen',
                          'states': [{'name': 'Listen', 'actions': actions}]}, 'own'))
-    # Objects a running game instantiated ('(Clone)': seven UI Msg Get Item copies in Crossroads_10, Fungus1_04,
-    # Waterways_12, Abyss_12, Room_Colosseum_Gold) are not part of the scene file: the scene dump was taken from a
-    # running game. Their FSMs and their children's leave the table (Crossroads_10: 297 KB, PSP-1000 bad_alloc on entry
-    # after a long session, 2026-12-09).
+    # Runtime snapshots can include authored FSMs below objects whose names end in '(Clone)'. Keep those owners
+    # when their source records are present; the object exporter applies its reachability and size guards later.
     t2go = {}
     for go_id, (tp, _f) in parents.items():
         t2go[int(tp.name.rsplit('-', 1)[1][:-5])] = go_id
@@ -218,16 +216,6 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     # The scene's own file (levelN), the prefix of most exported objects; shared assets sit beside it.
     import collections
     prefix = level or (collections.Counter(n.rsplit('-', 1)[0] for n in seen).most_common(1) or [('', 0)])[0][0]
-    def runtime_clone(go_id):
-        for _ in range(64):
-            if name_of(go_id).endswith('(Clone)'):
-                return True
-            father = parents.get(go_id, (None, 0))[1]
-            go_id = t2go.get(father, 0)
-            if not go_id:
-                return False
-        return False
-    found = [x for x in found if not runtime_clone(x[0])]
     # Additive levels joined into this room's tables (tools/psp/additive_levels.py: False Knight's level48), each read
     # with its own externals and moved to its base. A template's states point into the template's asset, so only its
     # variables (this component's, scene references) move.

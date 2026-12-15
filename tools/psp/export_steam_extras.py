@@ -360,8 +360,14 @@ def run_job(job, python, environment, log):
 
 def export_stamp(job_name, build_id, root):
     stamp = f'build {build_id}\n'
-    if job_name != 'room-prefabs':
+    if job_name not in ('room-prefabs', 'room-tk2d'):
         return stamp
+    if job_name == 'room-tk2d':
+        digest = sha256()
+        for name in ('psp/export_room_supplements.py', 'psp/export_room_fsms.py',
+                     'psp/room_supplements.json', 'extract_room_tk2d.py'):
+            digest.update(sha256((root / 'tools' / name).read_bytes()).digest())
+        return stamp + f'tk2d exporter {digest.hexdigest()}\n'
     digest = sha256()
     for name in ('export_room_supplements.py', 'room_supplements.json', 'export_room_prefabs.py',
                  'export_room_fsms.py', 'export_room_health.py'):

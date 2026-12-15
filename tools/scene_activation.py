@@ -51,7 +51,7 @@ def _source_exists(path):
         _DIRECTORY_NAMES[parent] = names
     return os.path.normcase(path.name) in names
 MAX_TARGETS = 8192
-TARGET_KINDS = {'visual': 0, 'collider': 1, 'gate': 2, 'spawn': 3, 'hazard': 4, 'acid_water': 5}
+TARGET_KINDS = {'visual': 0, 'collider': 1, 'gate': 2, 'spawn': 3, 'hazard': 4, 'acid_water': 5, 'game_object': 6}
 DEACTIVATORS = ('DeactivateIfPlayerdataFalse', 'DeactivateIfPlayerdataTrue')
 
 
@@ -88,13 +88,20 @@ class ActivationCompiler:
             if rows:
                 mapping = dict(mapping)
                 mapping['inventory'] = [*mapping.get('inventory', ()), *rows]
-                mapping['owner_components'] = {**mapping.get('owner_components', {}), **manifest['owner_components']}
+                owners = dict(mapping.get('owner_components', {}))
+                for owner, components in manifest['owner_components'].items():
+                    if owner in owners:
+                        components = [group for entry in (owners[owner], components)
+                                      for group in (entry if isinstance(entry, list) else [entry])]
+                    owners[owner] = components
+                mapping['owner_components'] = owners
                 mapping['source_sha256'] = {**mapping.get('source_sha256', {}), **{
                     'tk2d/' + key: digest for key, digest in manifest['source_sha256'].items()}}
                 self.maps[index] = mapping
         self.nodes = []
         self._node_ids = {}
         self.owner_conditions = {}
+        self.deactivator_conditions = {}
         self.collider_conditions = {}
         self.renderer_conditions = {}
         self.inventory = []
@@ -239,19 +246,17 @@ class ActivationCompiler:
 
     def _inventory_component_refs(self):
         refs = {}
+
+        def collect(components):
+            for group in components if isinstance(components, list) else [components]:
+                for kind, names in (group or {}).items():
+                    refs.setdefault(kind, set()).update(names)
+
         for mapping in self.maps:
             for components in mapping.get('owner_components', {}).values():
-                for kind, names in components.items():
-                    refs.setdefault(kind, set()).update(names)
+                collect(components)
             for row in mapping.get('inventory', []):
-                components = row.get('components', {})
-                if isinstance(components, list):
-                    for group in components:
-                        for kind, names in group.items():
-                            refs.setdefault(kind, set()).update(names)
-                else:
-                    for kind, names in components.items():
-                        refs.setdefault(kind, set()).update(names)
+                collect(row.get('components'))
         return refs
 
     def _scan_components(self):
@@ -271,6 +276,7 @@ class ActivationCompiler:
                     # variant has the inverse condition.
                     expr = self.saved(field, kind == 'DeactivateIfPlayerdataFalse')
                     self.owner_conditions.setdefault(go, []).append(expr)
+                    self.deactivator_conditions.setdefault(go, []).append(expr)
                     record['node'] = expr
                 else:
                     record['reason'] = 'missing boolName or owner reference'
@@ -784,7 +790,7 @@ class ActivationCompiler:
                     row.setdefault('reason', 'could not decode startup PlayerData bool/int parameters')
                 self.inventory.append(row)
 
-    def add_targets(self, targets):
+    def add_targets(self, targets, *, game_objects=False):
         """Add `(kind-name, id, owner-path, static-active)` records."""
         out = []
         seen = set()
@@ -803,6 +809,9 @@ class ActivationCompiler:
             if key not in seen:
                 seen.add(key)
                 out.append(key)
+        if game_objects:
+            out.extend((TARGET_KINDS['game_object'], owner, self.combine(expressions))
+                       for owner, expressions in sorted(self.deactivator_conditions.items()))
         if len(out) > MAX_TARGETS:
             raise ValueError('Activation target capacity exceeded')
         return out
@@ -878,7 +887,7 @@ def export_scene(terrain_source, visual_source, output, target, *, compiler=None
         targets.append(('hazard', index, hazard.get('owners', []), True))
     for index, owners in enumerate(scene_manifest.get('acid_water_owners', []), 1):
         targets.append(('acid_water', index, owners, True))
-    compiled = compiler.add_targets(targets)
+    compiled = compiler.add_targets(targets, game_objects=True)
     output.mkdir(parents=True, exist_ok=True); target.mkdir(parents=True, exist_ok=True)
     data = compiler.write(output / 'activation.bin', compiled)
     shutil.copyfile(output / 'activation.bin', target / 'activation.bin')

@@ -524,7 +524,13 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         name = g.get('m_Name', '')
         x = y = angle = 0.0
         scale_x = scale_y = 1.0
-        chain = r['chain'] or transform_chain(scene, g)
+        resolved_chain = transform_chain(scene, g)
+        chain = resolved_chain or r['chain']
+        if resolved_chain:
+            r['chain'] = resolved_chain
+            if r.get('shape'):
+                shape, kind, _ = r['shape']
+                r['shape'] = (shape, kind, resolved_chain)
         if chain and not parents_only:
             ts = [read_json(scene, k) for k in chain]
             if all(ts):

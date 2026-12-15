@@ -23,7 +23,7 @@ bool SceneActivationBank::load(const char* path)
         else ok=ok&&node.a<i&&node.b<i;
     }
     for(auto& target:next.targets){
-        ok=ok&&std::fread(&target,sizeof(target),1,file)==1&&target.kind<=SceneActivationTarget::AcidWater&&target.node<n&&
+        ok=ok&&std::fread(&target,sizeof(target),1,file)==1&&target.kind<SceneActivationTarget::KindCount&&target.node<n&&
             (target.kind==SceneActivationTarget::Gate?target.id<32:target.id!=0);
     }
     ok=ok&&std::fgetc(file)==EOF;std::fclose(file);

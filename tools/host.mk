@@ -86,9 +86,10 @@ $(CORE_DLL) $(CORE_IMPORT) &: $(OBJECTS) tools/host.mk tools/stable_file.py
 	@"$(CXX)" -shared $(OBJECTS) -Wl,--export-all-symbols,--no-undefined,--no-insert-timestamp,--out-implib,$(CORE_IMPORT).next -o $(CORE_DLL)
 	@$(PYTHON) tools/stable_file.py $(CORE_IMPORT).next $(CORE_IMPORT)
 
+# 2026-12-15: tutorial_probe main() holds a session larger than the 2 MB default stack (SIGSEGV in ___chkstk_ms).
 $(PROGRAMS): build/host/%.exe: build/host/obj/%.o $(CORE_IMPORT) tools/host.mk | $(CORE_DLL)
 	@echo LINK $@
-	@"$(CXX)" $(filter %.o,$^) $(CORE_IMPORT) -o $@
+	@"$(CXX)" $(filter %.o,$^) $(CORE_IMPORT) -Wl,--stack,67108864 -o $@
 
 # Compile the actual platform adapter against a small host NDSP implementation.
 build/host/obj/wind_audio_player_host.o: src/wind_audio_player.cpp

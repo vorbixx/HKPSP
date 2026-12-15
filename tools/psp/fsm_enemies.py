@@ -36,7 +36,7 @@ FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
 NATIVE_ROOMS = {'Crossroads_ShamanTemple'}
 
 # Town mechanisms are bound by the native lift and Jiji adapters; their room FSMs must not duplicate them.
-NATIVE_ROOM_OWNERS = {'Town': {167, 314, 316, 712, 818}}
+NATIVE_ROOM_OWNERS = {'Town': {167, 314, 316, 703, 712, 818}}
 
 def native_room_owners(scene):
     return set(NATIVE_ROOM_OWNERS.get(scene, ()))

@@ -9,7 +9,7 @@ ROOM_FSM_SCENES = {'Crossroads_ShamanTemple': 'level76', 'Fungus3_02': 'level198
                    'Crossroads_33': 'level64', 'RestingGrounds_02': 'level237',
                    'RestingGrounds_07': 'level242',
                    # Ready after GetColorRGBA and SetDamageHeroAmount (2026-12-03).
-                   'Fungus2_09': 'level173', 'RestingGrounds_04': 'level239'}
+                   'Fungus2_09': 'level173', 'RestingGrounds_04': 'level239', 'Town': 'level7'}
 
 # Rooms promoted automatically by tools/psp/promote_room_fsms.py: every action type supported (FSM audit of the
 # shipped rooms) and tests/psp/room_fsm_check.py passed, normal and -Psp1000. Committed with the tool's output.

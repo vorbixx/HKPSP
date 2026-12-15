@@ -92,7 +92,7 @@ def platform_animation_clips(mapping, read, source):
     return result
 
 
-def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
+def extract(client, source, *, only_owners=None, fsm_actors=(), auto_animators=(), animation_clips=None, out=None):
     """fsm_actors: GameObject keys of enemies the room's own FSMs run (Fungus2_04 Shroom Turrets): their hierarchy is
     exported like any tk2d mesh instead of being rejected as runtime-owned, so the room FSM runtime can draw them.
     out: write the supplement there instead of <source>/tk2d (a comparison run)."""
@@ -226,7 +226,7 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
         entries.append(dict(renderer=normalized_key, go=row['go'], active=active,
                             chain=[scale_key] + chain, owners=owner_chain, sprite=sprite,
                             materials=materials, components=row_owners[owner_chain[0]], _tk2d_mesh=row['renderer']))
-        if row['go'] in recovered_owners and parts.get('tk2dSpriteAnimator'):
+        if (row['go'] in recovered_owners or row['go'] in auto_animators) and parts.get('tk2dSpriteAnimator'):
             animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
             _, library, _ = export.resolve(collection, animator['library'])
             fsm_animators.append(dict(owner=row['go'], library='tk2d/' + library,
@@ -280,9 +280,14 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), out=None):
                 manifest[field] = previous[field]
         animators = [entry for entry in previous.get('lifecycle_animators', ())
                      if entry['owner'] not in only_owners] + animators
+    recovered_owners.update(row['go'] for row in entries if row['go'] in auto_animators)
     if recovered_owners:
         manifest['recovered_owners'] = sorted(recovered_owners | set((previous or {}).get('recovered_owners', ())))
     if fsm_animators:
+        prior = {row['owner']: row for row in manifest.get('fsm_animators', ())}
+        for row in fsm_animators:
+            if row['owner'] in (animation_clips or {}):
+                row['clips'] = sorted(animation_clips[row['owner']] | set(prior.get(row['owner'], {}).get('clips', ())))
         refreshed = {row['owner'] for row in fsm_animators}
         manifest['fsm_animators'] = [row for row in manifest.get('fsm_animators', ())
                                      if row['owner'] not in refreshed] + fsm_animators

@@ -29,6 +29,7 @@ public:
         std::array<float, 6> base{}; float x0 = 0, y0 = 0, applied = 1, appliedY = 1, ax = 0, ay = 0;
         // Rotation the object had when baked (r0) and last applied (ar): physics debris turns (Colosseum rocks).
         float r0 = 0, ar = 0;
+        float invScaleX = 1, invScaleY = 1;
     };
     struct TouchShake {
         std::size_t entry; std::uint32_t trigger;
@@ -234,7 +235,8 @@ public:
                 // Transform scale (SetScale / FlipScale / iTweenScaleBy) times the tk2d sprite scale (Tk2dSpriteSetScale).
                 const float tsx = std::isfinite(o->scaleX) && o->scaleX != 0 ? o->scaleX : 1.f;
                 const float tsy = std::isfinite(o->scaleY) && o->scaleY != 0 ? o->scaleY : 1.f;
-                const float s = tsx * o->spriteScaleX, sy = tsy * o->spriteScaleY;
+                const float s = (tsx * e.invScaleX) * o->spriteScaleX;
+                const float sy = (tsy * e.invScaleY) * o->spriteScaleY;
                 const float dx = o->x - e.x0, dy = o->y - e.y0;
                 const float dr = std::isfinite(o->angle) ? o->angle - e.r0 : 0.f;
                 if (s != e.applied || sy != e.appliedY || dx != e.ax || dy != e.ay || dr != e.ar) {
@@ -288,22 +290,20 @@ private:
             }
         }
         for (auto& e : entries_) {
-            if (e.follow) {
-                const auto& v = room_->draws[std::size_t(e.draw)].values;
-                for (int k = 0; k < 6; ++k) e.base[std::size_t(k)] = v[std::size_t(k)];
-                const auto* o = fsms.object(e.owner);
-                e.x0 = o ? o->initialX : v[2]; e.y0 = o ? o->initialY : v[5]; e.applied = 1; e.ax = e.ay = 0;
-                e.r0 = o && std::isfinite(o->angle) ? o->angle : 0.f; e.ar = 0;
-                continue;
+            if (!e.follow) {
+                e.draw = -1; int count = 0;
+                for (std::size_t i = 0; i < room_->draws.size(); ++i) if (room_->draws[i].owner == e.owner) { e.draw = int(i); ++count; }
+                // Art that does not match the table keeps its authored pose rather than showing wrong frames.
+                if (count != 1 || room_->draws[std::size_t(e.draw)].sprite != e.authored) { e.draw = -1; continue; }
             }
-            e.draw = -1; int count = 0;
-            for (std::size_t i = 0; i < room_->draws.size(); ++i) if (room_->draws[i].owner == e.owner) { e.draw = int(i); ++count; }
-            // Art that does not match the table keeps its authored pose rather than showing wrong frames.
-            if (count != 1 || room_->draws[std::size_t(e.draw)].sprite != e.authored) { e.draw = -1; continue; }
             const auto& v = room_->draws[std::size_t(e.draw)].values;
             for (int k = 0; k < 6; ++k) e.base[std::size_t(k)] = v[std::size_t(k)];
             const auto* o = fsms.object(e.owner);
-            e.x0 = o ? o->initialX : v[2]; e.y0 = o ? o->initialY : v[5]; e.applied = 1; e.ax = e.ay = 0;
+            const auto* authored = fsms.loadedObject(e.owner);
+            e.invScaleX = authored && authored->scaleX != 0 ? 1.f / authored->scaleX : 1.f;
+            e.invScaleY = authored && authored->scaleY != 0 ? 1.f / authored->scaleY : 1.f;
+            e.x0 = o ? o->initialX : v[2]; e.y0 = o ? o->initialY : v[5];
+            e.applied = e.appliedY = 1; e.ax = e.ay = 0;
             e.r0 = o && std::isfinite(o->angle) ? o->angle : 0.f; e.ar = 0;
         }
         bound_ = true;

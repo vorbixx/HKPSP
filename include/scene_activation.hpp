@@ -13,7 +13,7 @@ struct SceneActivationNode {
     std::uint32_t op=0,a=0,b=0;
 };
 struct SceneActivationTarget {
-    enum : std::uint32_t { Visual, Collider, Gate, Spawn, Hazard, AcidWater };
+    enum : std::uint32_t { Visual, Collider, Gate, Spawn, Hazard, AcidWater, GameObject, KindCount };
     std::uint32_t kind=0,id=0,node=0;
 };
 struct SceneActivationBank {
@@ -33,6 +33,6 @@ public:
         for(const auto owner:disabled_[SceneActivationTarget::Visual])emit(owner);
     }
 private:
-    std::array<std::vector<unsigned>,6> disabled_;
+    std::array<std::vector<unsigned>,SceneActivationTarget::KindCount> disabled_;
 };
 }

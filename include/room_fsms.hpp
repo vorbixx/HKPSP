@@ -2478,7 +2478,8 @@ public:
         visitNamedRoomWrites(candidate);
     }
     bool running(std::size_t i) { return slots_.at(i)->started && runnable(*slots_.at(i)); }
-    std::uint32_t prompt() const { return prompt_; }
+    std::uint32_t prompt() const { return prompt_ && activeAt(indexOf(objects_, prompt_)) ? prompt_ : 0; }
+    const char* promptLabel() const { return prompt() && !promptLabel_.empty() ? promptLabel_.c_str() : nullptr; }
     std::uint32_t revision() const { return revision_; }
     bool talking() const { return convo_ != nullptr; }
     const std::vector<std::string>& unsupported() const { return unsupported_; }
@@ -5371,7 +5372,12 @@ private:
             listen(s, Listener::Button, f.eventId(p.get("sendEvent")), 0, b ? buttonOf(b) : 0);
             return true;
         }
-        if (!std::strcmp(type, "ShowPromptMarker")) { prompt_ = f.owner(); return true; }
+        if (!std::strcmp(type, "ShowPromptMarker")) {
+            const char* label = f.text(p.get("labelName"));
+            promptLabel_ = label ? label : "";
+            prompt_ = f.owner();
+            return true;
+        }
         if (!std::strcmp(type, "HidePromptMarker")) { if (prompt_ == f.owner()) prompt_ = 0; return true; }
         // Other FSMs' variables.
         // The charm message (Normal Msg / Tute: SetFsmInt Charm Msg ID on Charm Get Msg): its own FSM shows that charm's
@@ -5875,6 +5881,7 @@ private:
     RoomFsmGame* game_ = nullptr;
     Slot* convo_ = nullptr;
     std::uint32_t prompt_ = 0;
+    std::string promptLabel_;
     std::uint32_t sender_ = 0;  // the object that sent the event being handled (GetEventSender)
     int attackType_ = 0; float attackDirection_ = 0;
     struct Spawn { char asset[48] = {}; std::uint32_t path = 0, owner = 0; };
