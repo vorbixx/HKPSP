@@ -444,6 +444,59 @@ def _streamed(words):
     return frames
 
 
+def default_anim_motion(controller):
+    def unpack(record):
+        return record.get('data', record.get('m_Data', record))
+
+    machines = controller['m_Controller']['m_StateMachineArray']
+    if not machines:
+        return None
+    machine = unpack(machines[0])
+    states = machine['m_StateConstantArray']
+    index = machine['m_DefaultState']
+    if not 0 <= index < len(states):
+        return None
+    state = unpack(states[index])
+    trees = state['m_BlendTreeConstantArray']
+    if len(trees) != 1:
+        return None
+    nodes = unpack(trees[0])['m_NodeArray']
+    if len(nodes) != 1:
+        return None
+    return unpack(nodes[0])['m_ClipID'], state['m_Loop']
+
+
+def default_anim_curves(clip, targets):
+    data = clip['m_MuscleClip']['m_Clip']['data']
+    streamed, dense, constant = (data[key] for key in ('m_StreamedClip', 'm_DenseClip', 'm_ConstantClip'))
+    tracks = [{} for target, kind in targets]
+    for time, keys in _streamed(streamed['data']):
+        if time >= 1e30:
+            continue
+        for index, cubic, quadratic, linear, value in keys:
+            if 0 <= index < len(tracks):
+                tracks[index][max(0., time)] = (cubic, quadratic, linear, value)
+    dense_start = streamed['curveCount']
+    width = dense['m_CurveCount']
+    samples = dense['m_SampleArray']
+    for channel in range(width):
+        index = dense_start + channel
+        if index >= len(tracks) or not targets[index][0]:
+            continue
+        rate = dense['m_SampleRate']
+        for frame in range(dense['m_FrameCount']):
+            sample = frame * width + channel
+            value = samples[sample]
+            slope = ((samples[sample + width] - value) * rate
+                     if sample + width < len(samples) and targets[index][1] not in (3, 10, 11) else 0.)
+            tracks[index][dense['m_BeginTime'] + frame / rate] = (0., 0., slope, value)
+    for channel, value in enumerate(constant['data'], dense_start + width):
+        if channel < len(tracks):
+            tracks[channel][0.] = (0., 0., 0., value)
+    return [(target, kind, [(time, *coefficients) for time, coefficients in sorted(keys.items())])
+            for (target, kind), keys in zip(targets, tracks) if target and keys]
+
+
 def dream_audio_section(level, rows):
     owners = [row['owner'] for row in rows if row.get('dream_platform')]
     if not owners:
@@ -570,13 +623,15 @@ def dream_sprite_artwork(mapping, read):
     return entries, decoded
 
 
-def anim_records(level, owners, dream_animators=(), *, sprite_clip=None):
+def anim_records(level, owners, dream_animators=(), *, sprite_clip=None, default_sprites=None, defaults_only=False):
     import zlib
     import export_enemy_particles as eep
     env, src = eep.room_level(level)
     files = {getattr(x, 'name', ''): x for x in env.files.values()}
     f = files[level]
-    table = set(owners)
+    if owners is None:
+        owners = [eep.tree(obj)['m_GameObject']['m_PathID'] for obj in f.objects.values() if obj.type.name == 'Animator']
+    table = {owner if isinstance(owner, int) else owner[1] for owner in owners}
 
     def host(h, ref):
         if not ref or not ref.get('m_PathID'):
@@ -641,11 +696,51 @@ def anim_records(level, owners, dream_animators=(), *, sprite_clip=None):
         states = sorted({v for _, v in (ct.get('m_TOS') or []) if v and '.' not in v and '->' not in v and v not in ('Base Layer', 'GravityWeight')})
         clips = ct.get('m_AnimationClips') or []
         kids = None
-        for ref in clips:
+        motion = default_anim_motion(ct) if animator.get('m_Enabled') and not dream else None
+        for clip_index, ref in enumerate(clips):
             ch, co = host(h, ref)
             if not co:
                 continue
             clip = eep.tree(co)
+            if motion is not None and motion[0] == clip_index:
+                kids = descendants(local)
+                bindings = clip['m_ClipBindingConstant']
+                targets = []
+                for binding in bindings['genericBindings']:
+                    target = kids.get(binding['path'], 0) if binding['path'] else owner
+                    kind, attr = binding['typeID'], binding['attribute']
+                    if kind == 4:
+                        size = {1: 3, 2: 4, 3: 3, 4: 3}.get(attr, 1)
+                        channels = {1: (6, 7, 255), 3: (8, 9, 255)}.get(attr, (255,) * size)
+                    elif kind == 1 and attr == zlib.crc32(b'm_IsActive'):
+                        channels = (3,)
+                    elif kind == 212 and binding['isPPtrCurve'] and binding['customType'] == 23:
+                        channels = (11,)
+                    elif kind == 212 and attr == zlib.crc32(b'm_Enabled'):
+                        channels = (10,)
+                    else:
+                        channels = (255,)
+                    targets.extend((target if channel != 255 else 0, channel) for channel in channels)
+                curves = default_anim_curves(clip, targets)
+                packed = []
+                for target, channel, keys in curves:
+                    if channel == 11:
+                        mapping = bindings['pptrCurveMapping']
+                        indices = list(dict.fromkeys(int(key[-1]) for key in keys))
+                        if not all(0 <= index < len(mapping) for index in indices) or len(indices) > 64:
+                            continue
+                        if default_sprites is not None:
+                            default_sprites(target, [host(ch, mapping[index])[1] for index in indices])
+                        frame = {index: number for number, index in enumerate(indices)}
+                        keys = [(time, 0., 0., 0., frame[int(value)]) for time, _, _, _, value in keys]
+                    if channel in (3, 10):
+                        keys = [(time, 0., 0., 0., value) for time, _, _, _, value in keys]
+                    packed.append((target, channel, keys))
+                if packed:
+                    out.append((owner, '@default-loop' if motion[1] else '@default-once',
+                                float(clip['m_MuscleClip']['m_StopTime']), packed))
+            if defaults_only:
+                continue
             name = clip.get('m_Name', '')
             match = [s for s in states if (name.casefold().endswith(s.casefold()) if dream else name.endswith(s))]
             state = max(match, key=len) if match else (name if len(clips) == 1 else None)
@@ -700,3 +795,45 @@ def anim_section(level, owners, dream_animators=()):
             for seg in segs:
                 data += ANIM_SEGMENT.pack(*seg)
     return bytes(data)
+
+
+def default_anim_artwork(mapping, read):
+    from PIL import Image
+
+    by_level = {}
+    for row in mapping['inventory']:
+        level, owner = row['go'].removesuffix('.json').rsplit('-', 1)
+        if level.startswith('level') and owner.isdecimal():
+            by_level.setdefault(level, {})[int(owner)] = row
+    entries, decoded = [], {}
+    for level, inventory in by_level.items():
+        def collect(owner, objects):
+            row = inventory.get(owner)
+            if row is None:
+                return
+            frames = []
+            for obj in objects:
+                if obj is None:
+                    key = '@null-sprite'
+                    if key not in decoded:
+                        decoded[key] = (Image.new('RGBA', (1, 1)), (0., 0., 1., 1.), 1.)
+                elif obj.type.name == 'Sprite':
+                    key = f'{obj.assets_file.name}-{obj.path_id}.json'
+                    if key not in decoded:
+                        sprite = obj.read()
+                        image = sprite.image.convert('RGBA')
+                        rect, pivot = sprite.m_Rect, sprite.m_Pivot
+                        offset, ppu = sprite.m_RD.textureRectOffset, sprite.m_PixelsToUnits
+                        left = (offset.x - pivot.x * rect.width) / ppu
+                        bottom = (offset.y - pivot.y * rect.height) / ppu
+                        decoded[key] = (image, (left, bottom, left + image.width / ppu, bottom + image.height / ppu), ppu)
+                else:
+                    raise ValueError(f'Animator sprite binding has type {obj.type.name}')
+                frames.append(key)
+            row['sprite'] = row['sprite'] or next((key for key in frames if key != '@null-sprite'), frames[0])
+            row['_include_inactive'] = True
+            entries.append(dict(owner=owner, authored=row['sprite'], default=0, play=0,
+                                clips=[dict(name='@mecanim', fps=1, wrap=2, loop_start=0, frames=frames)]))
+
+        anim_records(level, None, default_sprites=collect, defaults_only=True)
+    return entries, decoded

@@ -412,9 +412,21 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     if component_artwork is not None:
         profiles, component_frames = component_artwork(mapping, read)
         fsm_animation_profile.extend(profiles)
-        for key, (_, _, ppu) in component_frames.items():
-            if key not in artwork:
-                fsm_animation_sprites[key] = (None, dict(m_PixelsToUnits=ppu))
+    if preserve_source_dimensions:
+        from psp.export_room_components import default_anim_artwork
+        profiles, frames = default_anim_artwork(mapping, read)
+        by_owner = {entry['owner']: entry for entry in fsm_animation_profile}
+        for profile in profiles:
+            entry = by_owner.get(profile['owner'])
+            if entry is None:
+                fsm_animation_profile.append(profile)
+                by_owner[profile['owner']] = profile
+            elif not any(clip['name'] == '@mecanim' for clip in entry['clips']):
+                entry['clips'].extend(profile['clips'])
+        component_frames.update(frames)
+    for key, (_, _, ppu) in component_frames.items():
+        if key not in artwork:
+            fsm_animation_sprites[key] = (None, dict(m_PixelsToUnits=ppu))
     # In a room-FSM scene the object's own FSM plays its clips (Crossroads_06 Pillar Control); the hand-made lever
     # gate table gives way. Elsewhere the lever gate keeps the object.
     fsm_owners={entry['owner'] for entry in fsm_animation_profile}

@@ -799,7 +799,7 @@ public:
                             if (objects.size() < at + 12) { clear(); return fail("anim curve"); }
                             AnimCurve v; v.target = u32(objects, at); v.kind = objects[at + 4];
                             const unsigned m = u32(objects, at + 8); at += 12;
-                            if (objects.size() < at + 20 * std::size_t(m)) { clear(); return fail("anim segments"); }
+                            if (!m || v.kind > 11 || m > (objects.size() - at) / 20) { clear(); return fail("anim segments"); }
                             v.first = unsigned(animSegs_.size()); v.count = m;
                             for (unsigned q = 0; q < m; ++q) { AnimSeg g; std::memcpy(&g, objects.data() + at, 20); animSegs_.push_back(g); at += 20; }
                             animCurves_.push_back(v);
@@ -1422,6 +1422,10 @@ public:
         battleLinks_ = initialBattle_;
         motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioInState_.clear();
+        for (unsigned index = 0; index < animClips_.size(); ++index) {
+            const auto& clip = animClips_[index];
+            if (clip.state[0] == '@' && find(clip.owner)) animPlays_.push_back({clip.owner, index, 0, true});
+        }
         for (auto& platform : dreamPlatforms_)
             if ((platform.flags & 1u) && activeInHierarchy(platform.owner)) showDreamPlatform(platform, true);
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
@@ -7620,7 +7624,7 @@ private:
     struct AnimSeg { float t, a, b, c, d; };
     struct AnimCurve { std::uint32_t target = 0; std::uint8_t kind = 0; unsigned first = 0, count = 0; };
     struct AnimClip { std::uint32_t owner = 0; char state[32] = {}; float length = 0; unsigned firstCurve = 0, curves = 0; };
-    struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; };
+    struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; bool active = false; };
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
     void playMecanim(std::uint32_t owner, const char* state, float normalizedTime = 0.f) {
@@ -7658,13 +7662,44 @@ private:
                     if (v.kind == 4) object->x = object->initialX + x;
                     else object->y = object->initialY + x;
                 }
+            } else if (v.kind == 6) {
+                if (auto* object = find(v.target)) {
+                    float localY = object->y;
+                    if (i + 1 < c.curves) {
+                        const auto& next = animCurves_[c.firstCurve + i + 1];
+                        if (next.target == v.target && next.kind == 7) localY = animValue(next, t);
+                    }
+                    if (const auto* parent = find(object->parent)) toWorld(*parent, x, localY, object->x, object->y);
+                    else place(v.target, x, localY);
+                }
+            } else if (auto* object = find(v.target)) {
+                if (v.kind == 8) object->scaleX = x;
+                else if (v.kind == 9) object->scaleY = x;
+                else if (v.kind == 10 && object->visible != (x > .5f)) {
+                    object->visible = x > .5f; object->changed = true; ++revision_;
+                } else if (v.kind == 11) {
+                    const auto frame = static_cast<unsigned>(std::clamp(x, 0.f, 63.f));
+                    if (object->clip != "@mecanim" || object->clipFrame != frame) {
+                        object->clip = "@mecanim"; object->clipFrame = frame; ++object->clipPlays;
+                    }
+                    object->clipPaused = true;
+                }
             }
         }
         if (root && (hx || hy)) if (Object* o = find(root)) place(root, hx ? px : o->x, hy ? py : o->y);
     }
     void animStep(float dt) {
         for (auto& a : animPlays_) {
-            if (!a.on || a.t > animClips_[a.clip].length) continue;
+            const auto& clip = animClips_[a.clip];
+            if (clip.state[0] == '@') {
+                if (!activeInHierarchy(a.owner)) { a.active = false; continue; }
+                if (!a.on) continue;
+                if (!a.active) { a.active = true; a.t = 0; animApply(a); continue; }
+                if (clip.length > 0 && !std::strcmp(clip.state, "@default-loop")) {
+                    a.t = std::fmod(a.t + dt, clip.length); animApply(a); continue;
+                }
+            }
+            if (!a.on || a.t > clip.length) continue;
             a.t += dt; animApply(a);
         }
     }

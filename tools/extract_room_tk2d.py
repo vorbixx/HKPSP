@@ -18,6 +18,32 @@ from scene_levers import controllers
 from psp.export_room_components import animator_owner
 
 
+def owned_fsm_clips(parts, read, owner):
+    from psp.export_gate_fsms import decode_fsm
+    clips = set()
+    for ref in parts.get('PlayMakerFSM', ()):
+        component = read(ref)
+        fsm = component.get('m_Structure', {}).get('fsm')
+        if not component.get('m_Enabled', 1) or not fsm or not fsm.get('states'):
+            continue
+        decoded = decode_fsm(fsm, owner)
+        strings = {var['value'] for var in decoded['variables'].values()
+                   if isinstance(var.get('value'), str) and var['value']}
+        for state in decoded['states']:
+            for action in state['actions']:
+                if not action.get('enabled', True) or not action['type'].startswith('Tk2dPlay'):
+                    continue
+                target = action['params'].get('gameObject') or {}
+                if not (target.get('owner') or target.get('var') == 'Self'):
+                    continue
+                clip = action['params'].get('clipName')
+                if isinstance(clip, str) and clip:
+                    clips.add(clip)
+                elif isinstance(clip, dict) and 'var' in clip:
+                    clips.update(strings)
+    return clips
+
+
 def lifecycle_animators(mapping, read, platform_clips=None):
     result = {touch['tk2d_owner'] for touch in mapping.get('touch_shakes', ()) if 'tk2d_owner' in touch}
     result.update(drop_platform_clips(mapping, read) if platform_clips is None else platform_clips)
@@ -226,12 +252,17 @@ def extract(client, source, *, only_owners=None, fsm_actors=(), auto_animators=(
         entries.append(dict(renderer=normalized_key, go=row['go'], active=active,
                             chain=[scale_key] + chain, owners=owner_chain, sprite=sprite,
                             materials=materials, components=row_owners[owner_chain[0]], _tk2d_mesh=row['renderer']))
-        if (row['go'] in recovered_owners or row['go'] in auto_animators) and parts.get('tk2dSpriteAnimator'):
+        recovered_actor = row['go'] in recovered_owners or row['go'] in auto_animators
+        clips = (owned_fsm_clips(parts, read, row['go'])
+                 if row['go'] in actors and not recovered_actor and parts.get('tk2dSpriteAnimator') else set())
+        if (recovered_actor or clips) and parts.get('tk2dSpriteAnimator'):
             animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
             _, library, _ = export.resolve(collection, animator['library'])
             fsm_animators.append(dict(owner=row['go'], library='tk2d/' + library,
                                       default_clip=animator['defaultClipId'],
                                       play_automatically=bool(animator['playAutomatically'])))
+            if clips:
+                fsm_animators[-1]['clips'] = sorted(clips)
         if row['go'] in lifecycle and parts.get('tk2dSpriteAnimator'):
             animator = read(parts['tk2dSpriteAnimator'][0])['m_Structure']
             _, library, _ = export.resolve(collection, animator['library'])

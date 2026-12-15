@@ -118,6 +118,18 @@
    ],
    "actors": []
   },
+  "Fungus1_02": {
+   "owners": ["level130-645.json"],
+   "actors": ["level130-645.json"]
+  },
+  "Fungus1_10": {
+   "owners": ["level139-1108.json"],
+   "actors": ["level139-1108.json"]
+  },
+  "Fungus1_30": {
+   "owners": ["level157-860.json"],
+   "actors": ["level157-860.json"]
+  },
   "Fungus2_04": {
    "owners": [
     "level168-143.json",
