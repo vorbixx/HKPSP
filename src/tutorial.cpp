@@ -2758,7 +2758,6 @@ void TutorialSession::bindFsmEnemies()
     static constexpr WalkerConfig wandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig inactiveWandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,true,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig hornhead{"idle","turn","walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
-    static constexpr WalkerConfig sentry{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false};
     const auto bindWalker=[&](FsmEnemy& enemy,const WalkerConfig& config,const char* prefix){
         const auto* object=roomFsms.object(enemy.owner);
         enemy.walkerIndex=int(fsmWalkers_.size());
@@ -2784,9 +2783,10 @@ void TutorialSession::bindFsmEnemies()
         // A Ruins Sentry: its "Ruins Sentry" FSM drives the native C-encounter body (Walker, velocity, Slash1 / Slash2).
         // An enemy with no native code (Ceiling Dropper): the shared FsmBody carries it. Its collider is the FSM object's
         // table box around the placement; its HP the room's HealthManager HP.
-        if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.fsmBody(e.owner)){
+        if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.pendingFsmBody(e.owner)){
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
+            if(!fb){++i;continue;}
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
             // The room table carries no transform scale (every object starts at +1); the placement does. The body's
             // object takes the placement's localScale: GetScale reads it (False Knight New -1.3, mirrored), its
@@ -2801,15 +2801,14 @@ void TutorialSession::bindFsmEnemies()
             e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
         // (syncFsmEnemiesIn), as the Greenpath kinds are.
-        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&(roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail"))){
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&(roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail"))){
             roomFsms.setExternal(e.owner);e.sentry=true;
             // The Flying Sentry has no Walker: its FSM sets both velocity axes.
             sceneEnemies.bindSentryFsmOwner(e.owner);
             if(auto* st=sceneEnemies.sentry(e.owner)){st->fsmSlash=0;
                 e.startX=st->position.x;e.injury=st->injurySerial;
             }
-            if(roomFsms.fsm(e.owner,"Ruins Sentry"))bindWalker(e,sentry,enemyCProfile(EnemyCKind::Sentry).prefix);
-            else if(roomFsms.fsm(e.owner,"Ruins Sentry Fat"))bindWalker(e,sentry,enemyCProfile(EnemyCKind::HeavySentry).prefix);
+            if(roomFsms.fsm(e.owner,"Ruins Sentry Fat"))bindWalker(e,sentryWalker,enemyCProfile(EnemyCKind::HeavySentry).prefix);
             const auto& objs=roomFsms.loadedObjects();
             for(const auto& o:objs){
                 bool under=false;
@@ -2938,7 +2937,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             fb->walkerEvents=0;
             // While the Walker runs, the FSM reads its facing (GetScale, FaceObject start from it).
             if(fb->ownsHorizontal())o->scaleX=fb->scale.x;
-            b={p.x+fb->local.left,p.y+fb->local.bottom,p.x+fb->local.right,p.y+fb->local.top};
+            b=fb->bounds();
             // The body's contacts: CheckCollisionSide / Collision2dEventLayer (Ceiling Dropper Dive -> Explode).
             {const unsigned bonks=fb->bonks;fb->bonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}}
         else if(e.sentry){auto* st=sceneEnemies.sentry(e.owner);

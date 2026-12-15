@@ -86,6 +86,7 @@ struct WalkerConfig{const char* idleClip;const char* turnClip;const char* walkCl
     float pauseTimeMin,pauseTimeMax,pauseWaitMin,pauseWaitMax;bool pauses;float rightScale;bool startInactive;int turnAfterIdlePercentage;
     float turnPause;bool waitForHeroX;float waitHeroX,walkSpeedL,walkSpeedR;bool ignoreHoles,preventTurningToFaceHero,ambush,sight;};
 struct FsmBodyWalkerKind{const char* stem;WalkerConfig walker;};
+inline constexpr WalkerConfig sentryWalker{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false};
 inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
     {"flukeman",{"Idle",nullptr,"Walk",0.0f,false,true,2.0f,1.5f,2.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-3.0f,3.0f,false,true,false,false}},
     {"royal-zombie-coward",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,65,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,true}},

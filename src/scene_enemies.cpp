@@ -51,7 +51,7 @@ bool isJellyfish(SceneEnemyKind kind){
 }
 unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead)return 5;
-    if(k==SceneEnemyKind::Bully)return 6;
+    if(usesSharedEncounterBank(k))return 6;
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
     if(isFsmBodyKind(k))return 15+fsmBodyIndex(k);
@@ -70,7 +70,6 @@ EnemyCKind cKind(SceneEnemyKind k){
     case SceneEnemyKind::Baldur:return EnemyCKind::Baldur;
     case SceneEnemyKind::Mother:return EnemyCKind::AspidMother;
     case SceneEnemyKind::Brawler:return EnemyCKind::MushroomBrawler;
-    case SceneEnemyKind::Sentry:return EnemyCKind::Sentry;
     case SceneEnemyKind::HeavySentry:return EnemyCKind::HeavySentry;
     case SceneEnemyKind::FlyingSentry:return EnemyCKind::FlyingSentry;
     default:return EnemyCKind::BroodingMawlek;
@@ -395,7 +394,7 @@ bool SceneEnemies::bindCombat(){
     if(room_)for(unsigned index=0;index<count_;++index){
         const auto& slot=slots_[index];
         if(!slot.active)continue;
-        auto& object=slot.kind>=SceneEnemyKind::Bully&&slot.kind<=SceneEnemyKind::FlyingSentry?
+        auto& object=usesEncounterActor(slot.kind)?
             c_.objects[slot.actor]:objects_[index];
         object.bigBouncer=room_->bigBouncer(slot.owner);
     }
@@ -463,6 +462,18 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+        if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
+            auto& body=fsmBodies_[slotIndex];auto& health=objects_[slotIndex].health;
+            if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
+            body.fsmGravity=object->gravity;
+            object->scaleX=body.scale.x;object->scaleY=body.scale.y;
+            const auto box=object->box;
+            if(box.right>box.left&&box.top>box.bottom)
+                body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
+            objects_[slotIndex].bounds=body.bounds();
+            if(object->hp>0){health.hp=object->hp;health.specialDeath=object->specialDeath;health.ignoreAcid|=object->ignoreAcid;}
+            if(!object->active)room_->setActive(e.owner,true);
+        }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
         return true;
@@ -536,7 +547,7 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
             e.saveActive=e.active=false;changed=true;
             for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn&&slots_[i].active){
                 auto& slot=slots_[i];slot.active=false;
-                if(slot.kind>=SceneEnemyKind::Baldur&&slot.kind<=SceneEnemyKind::FlyingSentry){
+                if(usesEncounterActor(slot.kind)){
                     c_.actors[slot.actor].phase=EnemyCPhase::Gone;
                     if(slot.kind==SceneEnemyKind::Mawlek&&mawlek_==slot.actor){
                         mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;mawlekArena_={};
@@ -1170,6 +1181,7 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
     case SceneEnemyKind::Wandering:clipPrefix="wandering";settings=&wandering;break;
     case SceneEnemyKind::Hornhead:clipPrefix="hornhead";settings=&hornhead;break;
     case SceneEnemyKind::Bully:clipPrefix="bully";settings=&bully;break;
+    case SceneEnemyKind::Sentry:clipPrefix=enemyCProfile(EnemyCKind::Sentry).prefix;settings=&sentryWalker;break;
     default:settings=hk3ds::fsmBodyWalker(fsmBodyKinds[fsmBodyIndex(kind)].stem);break;
     }
     walkerInit(settings);
@@ -1198,7 +1210,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
         scale.x=-scale.x;
         if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
-    object.bounds=boxBounds(position,local,1);
+    object.bounds=bounds();
     if(frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
         const auto index=animation.clip->first+std::min(animation.frame,animation.clip->count-1);
         if(index<frameBodies->size()){
@@ -1479,7 +1491,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
     if(!frozen)battle.step(dt,hero.position,[&](unsigned owner)->int{
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner){
             const auto& slot=slots_[i];
-            return std::max(0,slot.kind>=SceneEnemyKind::Baldur&&slot.kind<=SceneEnemyKind::FlyingSentry?
+            return std::max(0,usesEncounterActor(slot.kind)?
                 c_.objects[slot.actor].health.hp:objects_[i].health.hp);
         }
         if(life_&&life_->dead(scene_,owner))return 0;
@@ -1578,7 +1590,6 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
             d.kind==EnemyCKind::Baldur?SceneEnemyKind::Baldur:
             d.kind==EnemyCKind::AspidMother?SceneEnemyKind::Mother:
             d.kind==EnemyCKind::MushroomBrawler?SceneEnemyKind::Brawler:
-            d.kind==EnemyCKind::Sentry?SceneEnemyKind::Sentry:
             d.kind==EnemyCKind::HeavySentry?SceneEnemyKind::HeavySentry:
             d.kind==EnemyCKind::FlyingSentry?SceneEnemyKind::FlyingSentry:SceneEnemyKind::Unsupported;
         bool found=false;

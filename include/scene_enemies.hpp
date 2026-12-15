@@ -19,12 +19,14 @@ enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hat
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
     Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
-inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Bully;}
+inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
+inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k);}
+inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
 static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)==fsmBodyKindCount,
               "One SceneEnemyKind per fsmBodyKinds row, in the same order");
 inline unsigned fsmBodyIndex(SceneEnemyKind k){return unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
 inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
-    if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Bully)return {1,0,0,nullptr,nullptr};
+    if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k))return {1,0,0,nullptr,nullptr};
     return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};
 }
 SceneEnemyKind sceneEnemyKind(const char* prefab);
@@ -158,7 +160,7 @@ public:
     int sentryIndex(std::uint32_t owner)const{
         for(unsigned index=0;index<count_;++index){
             const auto& slot=slots_[index];
-            if(slot.active&&slot.owner==owner&&(slot.kind==SceneEnemyKind::Sentry||slot.kind==SceneEnemyKind::HeavySentry||slot.kind==SceneEnemyKind::FlyingSentry)&&
+            if(slot.active&&slot.owner==owner&&(slot.kind==SceneEnemyKind::HeavySentry||slot.kind==SceneEnemyKind::FlyingSentry)&&
                c_.actors[slot.actor].occupied()&&c_.actors[slot.actor].audioSerial==slot.cSerial)return int(slot.actor);
         }
         return -1;}
@@ -439,6 +441,7 @@ public:
     };
 private:
     struct FsmBody : EnemySpriteFlash, WalkerDrive {
+        Rect bounds()const{return boxBounds(position,local,1);}
         float angle=0;
         float fsmGravity=0;
         PresentationPosition presentation;
@@ -456,11 +459,14 @@ private:
     };
     std::array<FsmBody,capacity> fsmBodies_{};
 public:
+    bool pendingFsmBody(std::uint32_t owner)const{
+        for(const auto& spawn:spawns_)if(spawn.owner==owner)return isFsmBodyKind(sceneEnemyKind(spawn.prefab));
+        return false;}
     FsmBody* fsmBody(std::uint32_t owner){
-        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &fsmBodies_[slots_[i].actor];
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &fsmBodies_[slots_[i].actor];
         return nullptr;}
     CombatObject* fsmBodyObject(std::uint32_t owner){
-        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &objects_[i];
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &objects_[i];
         return nullptr;}
     const FsmBody* fsmBody(std::uint32_t owner)const{return const_cast<SceneEnemies*>(this)->fsmBody(owner);}
     const AnimationBank* fsmBodyBank(std::uint32_t owner)const{
