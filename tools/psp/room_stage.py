@@ -452,7 +452,8 @@ def stage_greenpath_stalactites(source: Path, destination: Path) -> Path:
     return destination
 
 
-def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=()):
+def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=(),
+                   reference=None):
     files = {}
     aliases = {}
 
@@ -819,10 +820,58 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             raise ValueError(f'Invalid PSP scene enemy page count {pages}: {table}')
         for page in range(pages):
             add(f'rooms/scene-enemy/{stem}-page-{page}.hpt', library / f'page-{page}.hpt')
+    filled = complete_scene_sidecars(files, add, scenes, reference)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(f"{name}\t{files[name]}\n" for name in sorted(files)), encoding="utf-8")
-    return {"rooms": len(scenes), "files": len(files),
+    return {"rooms": len(scenes), "files": len(files), "reference_filled": filled,
             "bytes": sum(path.stat().st_size for path in files.values())}
+
+
+# One room's FSM tables index each other (owners, objects, spawn copies, health, arena FSMs): never mix two sources.
+FSM_TABLE_GROUP = ('room-fsms.bin', 'room-objects.bin', 'room-spawns.bin', 'room-fsm-anims.bin', 'room-health.bin',
+                   'battle-gate-fsms.bin')
+# Written into the staged data by package.ps1 after this step (Export-FsmAudio).
+LATE_SCENE_FILES = ('room-audio.bin',)
+
+
+def default_reference():
+    """Development checks only: HKPSP_REFERENCE_DATA names the full packaged data (the boot-check data). Never set
+    for a player build (build-steam.ps1 runs package.ps1), which must stage only what it converted itself."""
+    import os
+    value = os.environ.get('HKPSP_REFERENCE_DATA')
+    if not value:
+        return None
+    path = Path(value)
+    if not (path / 'scenes').is_dir():
+        raise ValueError(f'HKPSP_REFERENCE_DATA has no scenes folder: {path}')
+    return path
+
+
+def complete_scene_sidecars(files, add, scenes, reference):
+    """Give every staged room the same scene sidecars the full package has (2026-12-15: a Ruins1_17 replay staged
+    without its FSM tables ran with 0 room objects). Files converted in this checkout win; a room whose checkout has
+    no room-fsms.bin takes its whole FSM table group from the reference so owners stay consistent."""
+    if reference is None:
+        return 0
+    filled = 0
+    for scene in scenes:
+        folder = reference / 'scenes' / scene
+        if not folder.is_dir():
+            continue
+        local_fsms = files.get(f'scenes/{scene}/room-fsms.bin')
+        if local_fsms is None and (folder / 'room-fsms.bin').is_file():
+            for leaf in FSM_TABLE_GROUP:
+                name = f'scenes/{scene}/{leaf}'
+                files.pop(name, None)
+                if (folder / leaf).is_file():
+                    add(name, folder / leaf)
+                    filled += 1
+        for path in sorted(folder.iterdir()):
+            name = f'scenes/{scene}/{path.name}'
+            if path.is_file() and name not in files and path.name not in LATE_SCENE_FILES:
+                add(name, path)
+                filled += 1
+    return filled
 
 
 if __name__ == "__main__":
@@ -834,5 +883,8 @@ if __name__ == "__main__":
     parser.add_argument("--legs", nargs="+", type=int)
     parser.add_argument("--rooms", nargs="+", default=(), help="Additional converted rooms to stage")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--reference-data", type=Path, default=default_reference(),
+                        help="full packaged data whose scene sidecars complete each staged room")
     args = parser.parse_args()
-    print(complete_trace(args.trace, args.source, args.assets, args.stage, args.out, args.legs, args.rooms))
+    print(complete_trace(args.trace, args.source, args.assets, args.stage, args.out, args.legs, args.rooms,
+                         args.reference_data))
