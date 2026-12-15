@@ -62,9 +62,25 @@ float pairKern(const HudArt& art,unsigned font,unsigned left,unsigned right){
     if(left==' '||right==' ')return 0;
     return art.fonts.kern(font,left,right);
 }
+// Panel strings are UTF-8 like the rest of the text (2026-12-15 serv soak: RestingGrounds_08 threw
+// "Missing PFT1 glyph U+00E2" when the first byte of a curly apostrophe was looked up as a glyph).
+unsigned utf8At(const char* text,std::size_t length,std::size_t& i){
+    const unsigned c=static_cast<unsigned char>(text[i++]);
+    if(c<0x80)return c;
+    unsigned value=0,count=0;
+    if(c>=0xc2&&c<=0xdf){value=c&31;count=1;}
+    else if(c>=0xe0&&c<=0xef){value=c&15;count=2;}
+    else if(c>=0xf0&&c<=0xf4){value=c&7;count=3;}
+    else throw std::runtime_error("Invalid UTF-8 text");
+    for(unsigned k=0;k<count;++k){
+        if(i>=length||(static_cast<unsigned char>(text[i])&0xc0)!=0x80)throw std::runtime_error("Truncated UTF-8 text");
+        value=(value<<6)|(static_cast<unsigned char>(text[i++])&63);
+    }
+    return value;
+}
 float width(const HudArt& art,unsigned font,const char* text,std::size_t length){
     float w=0;unsigned previous=0;
-    for(std::size_t i=0;i<length;++i){const auto c=static_cast<unsigned char>(text[i]);
+    for(std::size_t i=0;i<length;){const auto c=utf8At(text,length,i);
         if(previous)w+=pairKern(art,font,previous,c);
         w+=art.fonts.glyph(font,c).advance;previous=c;
     }
@@ -74,7 +90,7 @@ void line(DrawList& list,const HudArt& art,unsigned font,const char* text,std::s
           float center,float baseline,float alpha){
     if(alpha<=0)return;
     float x=center-width(art,font,text,length)*.5f;unsigned previous=0;
-    for(std::size_t i=0;i<length;++i){const auto c=static_cast<unsigned char>(text[i]);
+    for(std::size_t i=0;i<length;){const auto c=utf8At(text,length,i);
         const auto& g=art.fonts.glyph(font,c);if(previous)x+=pairKern(art,font,previous,c);
         if(g.width&&g.height){Quad q;q.page=art.fontPage+g.page;
             q.u0=float(g.x);q.v0=float(g.y);q.u1=float(g.x+g.width);q.v1=float(g.y+g.height);q.rgba[3]=alpha;

@@ -316,7 +316,7 @@ Texture readTexture(const std::string& path,bool unpack) {
 const Glyph& FontBank::glyph(unsigned font,unsigned code)const {
     const auto& f=fonts.at(font);
     for(unsigned i=f.first;i<f.first+f.count;++i)if(glyphs[i].code==code)return glyphs[i];
-    throw std::runtime_error("Missing PFT1 glyph");
+    throw std::runtime_error("Missing PFT1 glyph U+"+[&]{char b[40];std::snprintf(b,sizeof b,"%04X font %u",code,font);return std::string(b);}());
 }
 float FontBank::kern(unsigned font,unsigned left,unsigned right)const {
     const auto key=std::array<unsigned,3>{font,left,right};
