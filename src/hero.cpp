@@ -292,7 +292,9 @@ void Hero::update(const Input& command, float dt, const World& world)
     decay(nail.cooldown, dt); decay(dashCooldown, dt); decay(shadeCooldown, dt);
     if (actor == Actor::Idle && input.x == 0 && input.y != 0 && !locked(*this))
     {
-        lookTime += dt; lookUp = input.y > 0 && lookTime >= 0.85f; lookDown = input.y < 0 && lookTime >= 0.85f;
+        lookUp = input.y > 0 && lookTime >= 0.85f;
+        lookDown = input.y < 0 && lookTime >= 0.85f;
+        if (!lookUp && !lookDown) lookTime += dt;
     }
     else { lookTime = 0; lookUp = lookDown = false; }
     updateFocus(dt);

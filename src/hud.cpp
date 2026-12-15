@@ -85,7 +85,7 @@ void HudPresentation::emitFeedback(unsigned mask,unsigned first,unsigned end)
 }
 HudSnapshot HudSnapshot::from(const Vitals& vitals,std::uint32_t geo,bool soulDrain,bool soulRecovery)
 { return {vitals.health,vitals.maxHealth,vitals.blueHealth,vitals.soul,vitals.maxSoul,geo,soulDrain,soulRecovery}; }
-void HudPresentation::reset(const HudSnapshot& observed)
+void HudPresentation::reset(const HudSnapshot& observed,bool firstGeo)
 {
     snapshot_=bounded(observed);soul_=soulStart_=static_cast<float>(snapshot_.soul);soulClock_=0;geo_=snapshot_.geo;geoClock_=0;geoStep_=1;
     liquidAnimation_=HudLiquidAnimation::Idle;liquidClock_=0;
@@ -97,7 +97,7 @@ void HudPresentation::reset(const HudSnapshot& observed)
     eyesOver_=snapshot_.soul>=50;eyesClock_=1;
     eyesAlpha_=eyesStartAlpha_=eyesOver_?1.f:0.f;eyesScale_=eyesStartScale_=eyesOver_?1.f:.4f;
     // firstGeo survives Retry/scene refresh; only transient roller state resets.
-    geoVisible_=geoVisible_||snapshot_.geo>0;geoRevealClock_=1;
+    geoVisible_=geoVisible_||firstGeo||snapshot_.geo>0;geoRevealClock_=1;
     geoDelayClock_=geoRollClock_=0;geoCounting_=geoPendingUp_=false;
     geoPendingClock_=.25f;geoPendingAlpha_=geoPendingStartAlpha_=0;geoPendingValue_=0;
     for(unsigned i=0;i<maskCapacity;++i)masks_[i]={maskKind(snapshot_,i),maskKind(snapshot_,i),HudMaskAnimation::None,0};

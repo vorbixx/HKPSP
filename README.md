@@ -43,6 +43,12 @@ You need:
   12-core PC (longer on slower machines). If the build stops, run it again:
   finished steps are kept.
 
+**Hard disk (HDD) or 4 GB of RAM or less:** build on Google Colab instead. The build on such a PC can take many
+hours or stop for lack of memory. Open
+[HKPSP_build.ipynb in Colab](https://colab.research.google.com/github/vorbixx/HKPSP/blob/main/tools/psp/colab/HKPSP_build.ipynb),
+put your Hollow Knight folder in Google Drive as the notebook describes, and run its cells. It builds on a free
+Colab machine and saves the finished `PSP` folder to your Google Drive.
+
 Steps:
 
 1. Download the release archive for your system from the

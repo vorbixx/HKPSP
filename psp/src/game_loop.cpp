@@ -1709,7 +1709,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // shared HUD clocks advanced only by elapsed scaled simulation time.
     const auto hudSnapshot=[&](){const auto& h=game.simulation.hero;
         return hk3ds::HudSnapshot::from(h.vitals,game.geo,h.focus==hk3ds::FocusPhase::Draining,game.shade.recovering());};
-    hk3ds::HudPresentation hud;hud.reset(hudSnapshot());
+    hk3ds::HudPresentation hud;
+    const auto resetHud=[&](){hud.reset(hudSnapshot(),fixedPose||game.playerData().get("firstGeo"));};
+    resetHud();
     HudTextCache hudText;
     unsigned hudEpoch=game.audioEpoch;float hudSeconds=game.levelSeconds(),hudClock=0;
     std::unique_ptr<AudioScene> audio;
@@ -2149,7 +2151,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
         HKPSP_PROFILE(cpu::change(cpu::Hud);const unsigned hudQuadsBefore=unsigned(list.quads.size());)
         const float nextHudSeconds=game.levelSeconds();
-        if(hudEpoch!=game.audioEpoch){hudEpoch=game.audioEpoch;hud.reset(hudSnapshot());}
+        if(hudEpoch!=game.audioEpoch){hudEpoch=game.audioEpoch;resetHud();}
         else {const float dt=std::max(0.f,nextHudSeconds-hudSeconds);hud.update(hudSnapshot(),dt);hudClock+=dt;
             // HUD masks driven by their original health_display FSMs (global-fsms.bin).
             for(unsigned i=0;i<11;++i){const int k=game.hudMaskFromFsm(i);

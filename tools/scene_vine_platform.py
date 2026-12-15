@@ -3,10 +3,19 @@ import json
 from scene_activation import fnv1a32, owner_id
 
 
+def visual_groups(inventory, sprite, hidden_roots):
+    moving, hidden = set(), set()
+    for row in inventory:
+        owners = {owner_id(key) for key in row['owners']}
+        if owners & hidden_roots:
+            hidden.add(owner_id(row['go']))
+        elif sprite in owners:
+            moving.add(owner_id(row['go']))
+    return sorted(moving - hidden), sorted(hidden)
+
+
 def observe(mapping, read, visual_source, require):
-    # Admit source inventories exercised by Stage A; other rooms retain their audit.
-    expected = {'Fungus1_06': 7, 'Fungus1_21': 1}.get(mapping['scene'])
-    if expected is None:
+    if not any('VinePlatform' in row['components'][0] for row in mapping['inventory']):
         return [], {}
     from convert_terrain import paths, transform_point
     rows = mapping['inventory']
@@ -51,13 +60,7 @@ def observe(mapping, read, visual_source, require):
         saved = item['persistentBoolData']
         sprite = source['platformSprite']['m_PathID']
         hidden_roots = {owner_id(vine['go']), cut['sprites']['m_PathID']}
-        moving, hidden = set(), set()
-        for row in visuals['inventory']:
-            owners = {owner_id(k) for k in row['owners']}
-            if sprite in owners:
-                moving.add(owner_id(row['go']))
-            elif owners & hidden_roots:
-                hidden.add(owner_id(row['go']))
+        moving, hidden = visual_groups(visuals['inventory'], sprite, hidden_roots)
         index = len(motions)
         colliders[root['collider']] = index
         motions.append(dict(kind=2, key=[fnv1a32(saved['sceneName'] or mapping['scene']),
@@ -65,7 +68,6 @@ def observe(mapping, read, visual_source, require):
                             shape_ids=[owner_id(root['collider'])], lower=lower, upper=initial,
                             initial=initial, speed=physics['m_MaxTranslationSpeed'],
                             acceleration=-physics['m_Gravity']['m_Y'] * body['m_GravityScale'],
-                            owners=sorted(moving), chains=sorted(hidden), stops=[initial, lower],
+                            owners=moving, chains=hidden, stops=[initial, lower],
                             controls=[contour(vine)] * 3, upper_control=[0., 0.], lower_control=[0., 0.]))
-    require(len(motions) == expected, 'Changed Stage A vine platform inventory')
     return motions, colliders

@@ -43,7 +43,7 @@ void FocusEffects::reset()
 {
     draws_={};for(auto& particle:particles_)particle.active=false;
     for(auto& emitter:emitters_)emitter.remainder=0;
-    previous_=FocusPhase::None;flashAge_=.37f;live_=dropped_=0;seed_=0x464f4355u;
+    previous_=FocusPhase::None;spell_=0;flashAge_=.37f;live_=dropped_=0;seed_=0x464f4355u;
 }
 float FocusEffects::random(float low,float high)
 {seed_=seed_*1664525u+1013904223u;return low+(high-low)*(float(seed_>>8)/16777216.f);}
@@ -82,7 +82,8 @@ void FocusEffects::update(float seconds,const Hero& hero)
 {
     if(!ready_||!std::isfinite(seconds)||seconds<0)return;
     const auto phase=hero.focus;
-    if(hero.actor==Actor::Dead||hero.actor==Actor::Damage){reset();return;}
+    if(hero.actor==Actor::Dead||hero.actor==Actor::Damage){reset();spell_=hero.spellSerial;return;}
+    if(hero.spellSerial!=spell_){spell_=hero.spellSerial;flashOrigin_=hero.position;play(4);}
     if(phase!=previous_){
         if(phase==FocusPhase::Draining){play(0);play(3);}
         if(phase==FocusPhase::Healing){play(2);play(4);flashAge_=0;flashOrigin_=hero.position;}

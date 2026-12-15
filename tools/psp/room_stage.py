@@ -376,6 +376,34 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
 OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'rooms/music-cues/music-cues.bin'))
 
 
+def stage_motion(source, scene, bank, destination):
+    raw = bank.read_bytes()
+    if raw[:8] != struct.pack('<4sI', b'HKM1', 6):
+        return bank
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from convert_terrain import observe_vine_platform, require, write_motion
+    geometry = source / '_private/converted/scene-terrain' / scene / 'terrain/geometry'
+    manifest = json.loads((geometry / 'manifest.json').read_bytes())
+    base = source / '_private/research/crossroads-scenes' / scene
+    mapping = json.loads((base / 'terrain/terrain-map.json').read_bytes())
+
+    def read(key):
+        return json.loads((base / 'terrain' / key).read_bytes())
+
+    motions, _ = observe_vine_platform(mapping, read, base / 'visuals', require)
+    bindings = {tuple(item['shape_ids']): item for item in motions}
+    for item in manifest['motion']:
+        if item.get('kind') == 2:
+            binding = bindings.pop(tuple(item['shape_ids']))
+            item.update(owners=binding['owners'], chains=binding['chains'])
+    require(not bindings, 'Unmatched cut platform')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    updated = write_motion(manifest, destination)
+    require(raw == updated or raw == (geometry / 'terrain-motion.bin').read_bytes(),
+            f'Unmatched motion bank: {scene}')
+    return destination
+
+
 def stage_greenpath_stalactites(source: Path, destination: Path) -> Path:
     research = source / '_private/research'
     terrain = research / 'crossroads-scenes/Fungus1_28/terrain'
@@ -778,6 +806,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
                 continue
             if not metadata.name.startswith("room-resident-old-"):
                 name = f"scenes/{scene}/{metadata.name}"
+                if metadata.name == 'terrain-motion.bin':
+                    metadata = stage_motion(source, scene, metadata, output.parent / name)
+                    if metadata != directory / 'terrain-motion.bin':
+                        files.pop(name, None)
                 if metadata.name == 'doors.bin' and scene in DOOR_PROMPT_MARKERS:
                     metadata = stage_authored_door_marker(scene, metadata, output.parent / name)
                 add(name, metadata)

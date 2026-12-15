@@ -957,6 +957,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
     sceneEnemies.setGreed(greed);greenpath.setGreed(greed);enemyCRewards_.setGreed(greed);
 
     if(!rules_||!std::isfinite(seconds)||charmsPage.open)return;
+    if(geo&&!playerData_.get("firstGeo")&&playerData_.set(SavedPlayerData::key("firstGeo"),1))++saveRevision;
     if(dialogueQuest().talking()&&!worldQuestCallbackAllowed()){
         worldQuestInteraction(WorldQuestInteraction::Cancel);
     }

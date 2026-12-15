@@ -43,6 +43,7 @@ private:
     std::array<FocusEffectDraw,maxSprites> draws_{};
     std::array<FocusParticle,capacity> particles_{};
     FocusPhase previous_=FocusPhase::None;
+    std::uint32_t spell_=0;
     float flashAge_=.37f;
     Vec2 flashOrigin_{};
     unsigned spriteCount_=0,emitterCount_=0,live_=0,dropped_=0,seed_=1;

@@ -80,7 +80,7 @@ public:
         float alpha() const;
     };
     explicit HudPresentation(HudTiming timing={}):timing_(timing) {}
-    void reset(const HudSnapshot& snapshot);
+    void reset(const HudSnapshot& snapshot,bool firstGeo=false);
     bool update(const HudSnapshot& snapshot,float seconds);
     const std::array<HudMask,maskCapacity>& masks() const { return masks_; }
     // The mask's kind from its original health_display FSM (global-fsms.bin); a change starts the same break /
