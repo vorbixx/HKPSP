@@ -2095,7 +2095,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         // near behind-hero draws. Preserve that order even without the blur pass.
         HKPSP_GPU_PASS(list,Far,roomIndex->append(list,room,camera,game.levelSeconds(),0,visibility,&game));
         HKPSP_GPU_PASS(list,Far,roomIndex->append(list,room,camera,game.levelSeconds(),1,visibility,&game));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         const hk3ds::RoomSortBoundary lightSplit{0,0,lighting.transform[2]};
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),2,visibility,&game,&lightSplit,false));
 #if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
@@ -2107,7 +2109,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
 #endif
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),2,visibility,&game,&lightSplit,true));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_GPU_PASS(list,Lights,(appendLanternGlow(list,lanternGlow,game.darkness,pose,camera,lanternGlowPage),
             appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,2,1)));
 #if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
