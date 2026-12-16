@@ -249,6 +249,7 @@ public:
     }
     // One FixedUpdate step (the host's 0.02 s physics clock): the state's everyFrame actions that run in
     // OnFixedUpdate instead of OnUpdate (fixedRepeat), in action order. Time.deltaTime there is the fixed step.
+    bool hasFixedActions() const { return !fixed_.empty(); }
     void fixedUpdate(float step) {
         if (fixed_.empty()) return;
         const float frameDt = dt_; dt_ = step;

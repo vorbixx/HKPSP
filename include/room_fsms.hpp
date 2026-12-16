@@ -1246,6 +1246,7 @@ public:
     std::vector<std::uint8_t>* donor_ = nullptr;
     const char* loadError_ = "";
     void clear() {
+        pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
         visibilityResets_.clear();
         prepared_.clear();
@@ -1341,6 +1342,12 @@ public:
             trigger.heroInside = false;
         }
         game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
+        for (unsigned i = 0; i < objects_.size(); ++i) {
+            if (objects_[i].flags & 128) pooledIds_.push_back(i);
+            if (objects_[i].flags & 64) waveIds_.push_back(i);
+            hasDriven_ |= objects_[i].driven;
+        }
         startBridges();
         for (auto& actor : centipedes_) {
             actor.started = actor.burrowing = false;
@@ -1521,7 +1528,10 @@ public:
         }
         for (auto& s : slots_) persist(*s);
         // Clips the FSMs (re)started this step start now (Tk2dWatchAnimationEvents reads the time into the clip).
-        for (auto& o : objects_) if (o.clipPlays != o.clipSeen) { o.clipSeen = o.clipPlays; o.clipStart = clock_; }
+        if (clipsChanged_ || exposed_) {
+            clipsChanged_ = false;
+            for (auto& o : objects_) if (o.clipPlays != o.clipSeen) { o.clipSeen = o.clipPlays; o.clipStart = clock_; }
+        }
         shake(dt);
         // Test trace: the first state changes of each run (frame, FSM, new state, event, hero Y); fixed size, no heap.
         ++frame_;
@@ -1537,7 +1547,7 @@ public:
             // WaveEffectControl.FixedUpdate (decompiled): accel *= .95, at least .5.
             for (auto& v : poolVisuals_) if ((v.flags & 128) && v.waveTimer >= 0) v.waveAccel = std::max(.5f, v.waveAccel * .95f);
             // PlayMakerFSM.FixedUpdate: OnFixedUpdate of the everyFrame actions that run there (FsmInstance::fixedRepeat).
-            for (auto& s : slots_) if (runnable(*s)) s->fsm.fixedUpdate(fixedStep);
+            for (auto& s : slots_) if (s->fsm.hasFixedActions() && runnable(*s)) s->fsm.fixedUpdate(fixedStep);
             // SendEnemyMessageTrigger.OnTriggerStay2D: the last computed contacts (prev after the frame's swap).
             for (const auto& t : msgTriggers_) if (const Contact* c = contact(t.object)) for (auto go : c->prev) {
                 sendTo(go, t.event);  // then SendWalkerGoInDirection for GO LEFT / GO RIGHT
@@ -1658,7 +1668,7 @@ public:
                 const Body* bd = body(q.owner);
                 const float mass = bd && bd->mass > 0 ? bd->mass : 1.f;
                 o->vx += q.fx / mass * fixedStep; o->vy += q.fy / mass * fixedStep;
-                if (!(o->flags & 128)) o->driven = true;
+                if (!(o->flags & 128)) o->driven = hasDriven_ = true;
             }
             forces_.clear();
             stepRubble();
@@ -1666,11 +1676,19 @@ public:
             // A pooled copy's children follow its root (Transform hierarchy): the Falling Barrel's Dust Trail emitter
             // falls with it. Children with their own velocity move by it instead.
             auto& roots = poolRootScratch_; roots.clear();
-            for (const auto& o : objects_)
+            if (!exposed_) {
+                for (auto index : pooledIds_) {
+                    const auto& o = objects_[index];
+                    if (!o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
+                }
+            } else for (const auto& o : objects_)
                 if ((o.flags & 128) && !o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
             stepFalls();
             stepBodies();
-            for (auto& o : objects_) {
+            const bool sparse = !hasDriven_ && !exposed_;
+            const auto count = sparse ? pooledIds_.size() : objects_.size();
+            for (std::size_t k = 0; k < count; ++k) {
+                auto& o = objects_[sparse ? pooledIds_[k] : k];
                 if (o.external || !((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
                 if (o.driven) { place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep); continue; }
                 if (const Fall* fb = fallOf(o.owner); fb && fb->type == 0) continue;  // a dynamic body: stepFalls moved it
@@ -1871,7 +1889,10 @@ public:
         // WaveEffectControl (decompiled): OnEnable timer 0, accel = accelStart; Update timer += dt * accel, alpha =
         // 1 - timer; FixedUpdate accel *= .95 (min .5); timer > 1 -> SetActive(false) (doNotRecycle). The PSP draws
         // the baked wave at full alpha until then (the growth and fade are not drawn).
-        for (auto& o : objects_) {
+        const bool sparseWaves = !exposed_;
+        const auto waveCount = sparseWaves ? waveIds_.size() : objects_.size();
+        for (std::size_t k = 0; k < waveCount; ++k) {
+            auto& o = objects_[sparseWaves ? waveIds_[k] : k];
             if (!(o.flags & 64)) continue;
             if (!o.active || o.destroyed) { o.waveTimer = -1; continue; }
             if (o.waveTimer < 0) { o.waveTimer = 0; o.waveAccel = o.waveAccelStart; }
@@ -2218,7 +2239,7 @@ public:
     }
     // An object a native actor shares with its FSM (an enemy run on its FSM): the game writes the body's position in
     // and reads velocity, facing and clip out.
-    Object* sharedObject(std::uint32_t owner) { return find(owner); }
+    Object* sharedObject(std::uint32_t owner) { exposed_ = true; return find(owner); }
     const char* state(std::uint32_t owner, const char* fsmName = nullptr) const {
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.state();
@@ -2730,7 +2751,7 @@ private:
                 object.colliderOn = true;
                 object.transformCollider = true;
                 object.scaleX = object.scaleY = bullet.scale;
-                object.clip = "Idle"; object.clipFrame = 0; ++object.clipPlays;
+                object.clip = "Idle"; object.clipFrame = 0; ++object.clipPlays; clipsChanged_ = true;
             }
             // The copy's Rigidbody2D bodies start over: serialized gravityScale and body type, awake when they fall.
             for (auto& b : falls_) if (b.owner == owner || childOf(b.owner, owner)) {
@@ -3300,7 +3321,7 @@ private:
             if (!left && !right && !keep && range(0, 100) <= 50) a.spreadOn = true;
             if (given(p.get("startLeft"))) f.store(p.get("startLeft"), 0.f);
             if (given(p.get("startRight"))) f.store(p.get("startRight"), 0.f);
-            if (a.clip) { o->clip = a.clip; o->clipFrame = 0; ++o->clipPlays; }
+            if (a.clip) { o->clip = a.clip; o->clipFrame = 0; ++o->clipPlays; clipsChanged_ = true; }
             walkLeftRight(*o, a, 0);
             accels_.push_back(a);
             return false;  // the Walk coroutine runs until the state exits
@@ -3644,7 +3665,7 @@ private:
             if (!f.vec(p.get("vector"), fx, fy, fz)) f.vec(p.get("vector3"), fx, fy, fz);
             if (given(p.get("x"))) fx = f.num(p.get("x"));
             if (given(p.get("y"))) fy = f.num(p.get("y"));
-            if (!(o->flags & 128)) o->driven = true;
+            if (!(o->flags & 128)) o->driven = hasDriven_ = true;
             const bool impulse = int(p.get("forceMode").number(0)) == 1;
             if (p.get("everyFrame").boolean() && !impulse) {
                 accels_.push_back({&s, s.fsm.generation(), o->owner, fx * fixedStep, fy * fixedStep, 1e9f, 1e9f, true, true});
@@ -3838,7 +3859,7 @@ private:
         // then moves by its velocity (Object::driven).
         if (!std::strcmp(type, "AccelerateVelocity")) {
             if (auto* o = find(obj("gameObject"))) {
-                o->driven = true;
+                o->driven = hasDriven_ = true;
                 const bool ax = given(p.get("xAccel")), ay = given(p.get("yAccel"));
                 accels_.push_back({&s, s.fsm.generation(), o->owner, ax ? f.num(p.get("xAccel")) : 0.f, ay ? f.num(p.get("yAccel")) : 0.f,
                                    f.num(p.get("xMaxSpeed")), f.num(p.get("yMaxSpeed")), ax, ay});
@@ -3852,7 +3873,7 @@ private:
         if (!std::strcmp(type, "CheckCollisionSide") || !std::strcmp(type, "CheckCollisionSideEnter")) {
             Object* o = find(s.fsm.owner());
             if (!o) return true;
-            if (!o->external) { o->driven = true; o->gravity = 1; }
+            if (!o->external) { o->driven = hasDriven_ = true; o->gravity = 1; }
             SideCheck c{&s, s.fsm.generation(), o->owner, {f.eventId(p.get("topHitEvent")), f.eventId(p.get("rightHitEvent")),
                         f.eventId(p.get("bottomHitEvent")), f.eventId(p.get("leftHitEvent"))}, type[18] == 'E', {false, false, false, false}};
             for (const auto& other : sides_) if (other.go == c.go && other.gen == c.gen && other.event[2] == c.event[2]) return false;
@@ -4023,7 +4044,7 @@ private:
                 for (const Object* q = &o; !under && q && q->parent; q = find(q->parent)) under = q->parent == chain;
                 if (!under) continue;
                 o.clipPaused = !move;
-                if (turn) { o.clip = dir > 0 ? "Chain Up" : "Chain Down"; o.clipFrame = 0; ++o.clipPlays; }
+                if (turn) { o.clip = dir > 0 ? "Chain Up" : "Chain Down"; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }
             }
             if (move) *current = dir;
             return true;
@@ -4094,7 +4115,7 @@ private:
         // 2000, new ones every waitMin..waitMax s), turned back past roamingRange from its start, clamped to speedMax.
         if (!std::strcmp(type, "IdleBuzz")) {
             if (auto* o = find(obj("gameObject"))) {
-                o->driven = true;
+                o->driven = hasDriven_ = true;
                 buzzes_.push_back({&s, s.fsm.generation(), o->owner, f.num(p.get("waitMin")), f.num(p.get("waitMax")),
                                    f.num(p.get("speedMax")), f.num(p.get("accelerationMax")), f.num(p.get("roamingRange")),
                                    f.num(p.get("roamingRange")), o->x, o->y, 0, 0, 0});
@@ -4108,7 +4129,7 @@ private:
             if (auto* o = find(obj("gameObject"))) {
                 float sx = o->x, sy = o->y, sz = 0;
                 if (given(p.get("manualStartPos"))) f.vec(p.get("manualStartPos"), sx, sy, sz);
-                o->driven = true;
+                o->driven = hasDriven_ = true;
                 Buzz b{&s, s.fsm.generation(), o->owner, f.num(p.get("waitMin")), f.num(p.get("waitMax")),
                        f.num(p.get("speedMax")), f.num(p.get("accelerationMax")), f.num(p.get("roamingRangeX")),
                        f.num(p.get("roamingRangeY")), sx, sy, 0, 0, 0};
@@ -5058,7 +5079,7 @@ private:
             if (auto* o = find(obj("gameObject"))) {
                 const char* name = f.text(p.get("ORSpriteName"));
                 std::string key = name && *name ? std::string("#") + name : "#" + std::to_string(f.integer(p.get("spriteID")));
-                if (name && *name ? true : o->clip != key) { o->clip = key; o->clipFrame = 0; ++o->clipPlays; }
+                if (name && *name ? true : o->clip != key) { o->clip = key; o->clipFrame = 0; ++o->clipPlays; clipsChanged_ = true; }
             }
             return true;
         }
@@ -5079,7 +5100,7 @@ private:
             if (!clip) return true;
             const bool keep = type[17] == 'V' && f.flag(p.get("doNotResetCurrentClip"));
             if (go == hero) g.heroAnimation(clip);
-            else if (auto* o = find(go)) { if (o->clipPaused || !(keep && o->clip == clip)) { o->clipPaused = false; o->clip = clip; o->clipFrame = 0; ++o->clipPlays; } }
+            else if (auto* o = find(go)) { if (o->clipPaused || !(keep && o->clip == clip)) { o->clipPaused = false; o->clip = clip; o->clipFrame = 0; ++o->clipPlays; clipsChanged_ = true; } }
             if (type[17] != 'W') return true;
             // animationTriggerEvent fires on the clip's first trigger frame (tk2d AnimationEventTriggered), the
             // complete event at its end; the first to arrive finishes the action (the other is dropped with the state).
@@ -5111,7 +5132,7 @@ private:
             const auto go = obj("gameObject"); const int frame = f.integer(p.get("frame"));
             if (go != hero) if (auto* o = find(go)) {
                 o->clipPaused = false;
-                o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays;
+                o->clipFrame = std::uint32_t(frame > 0 ? frame : 0); ++o->clipPlays; clipsChanged_ = true;
                 o->clipOffset = o->clipFrame ? std::max(0.f, g.clipFrameSeconds(go, o->clip.c_str(), o->clipFrame)) : 0.f;
             }
             return true;
@@ -5832,6 +5853,8 @@ private:
     std::vector<MasterStock> masterStock_;
     std::vector<std::pair<std::uint32_t, std::size_t>> shopBindings_;
     std::vector<Object> objects_, initial_;
+    std::vector<unsigned> pooledIds_, waveIds_;
+    bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;
     double clock_ = 0;  // runtime seconds (update), for clip times
     // Handles of the item message and its children; far above scene and pooled object ids.
     static constexpr std::uint32_t kItemMsg = 0x7ff00001u, kItemTute = 0x7ff00002u, kItemIcon = 0x7ff00003u,
@@ -5996,7 +6019,7 @@ private:
         object.scaleX = object.scaleY = bullet.scale;
         object.vx = object.vy = 0;
         if (Fall* fall = fallOf(bullet.owner)) { fall->type = 1; fall->spin = 0; }
-        object.clip = "Impact"; object.clipFrame = 0; ++object.clipPlays;
+        object.clip = "Impact"; object.clipFrame = 0; ++object.clipPlays; clipsChanged_ = true;
         object.changed = true; ++revision_;
         if (bullet.audioId && !fsmAudio().play({bullet.audio, bullet.audioId}, bullet.owner,
                 1.f, 1.f, false, true, object.x, object.y, true)) ++audioMisses_;
@@ -6104,7 +6127,7 @@ private:
         if (auto* animator = find(platform.animator)) {
             animator->clip = visible ? "Show" : "Hide";
             animator->clipFrame = 0;
-            ++animator->clipPlays;
+            ++animator->clipPlays; clipsChanged_ = true;
         }
         playMecanim(platform.animator, visible ? "Show" : "Hide");
         const auto cue = std::find_if(dreamAudio_.begin(), dreamAudio_.end(), [&](const DreamAudio& record) {
@@ -6315,7 +6338,7 @@ private:
         auto& object = *find(owner);
         object.clip = clip;
         object.clipFrame = 0;
-        ++object.clipPlays;
+        ++object.clipPlays; clipsChanged_ = true;
     }
     void showBridgeFence(const BridgePart& section, const char* clip) {
         find(section.fenceRenderer)->visible = true;
@@ -6488,7 +6511,7 @@ private:
             const auto play = [&](FlipPhase phase, const char* clip, float wait = -1.f) {
                 animator->clip = clip;
                 animator->clipFrame = 0;
-                ++animator->clipPlays;
+                ++animator->clipPlays; clipsChanged_ = true;
                 flip.phase = phase;
                 flip.remaining = wait >= 0.f ? wait : game_->clipCompletionSeconds(flip.animator, clip, 0);
                 if (flip.remaining < 0.f) flip.remaining = game_->clipSeconds(flip.animator, clip);
@@ -6581,7 +6604,7 @@ private:
         auto* animator = find(platform.animator);
         animator->clip = name;
         animator->clipFrame = 0;
-        ++animator->clipPlays;
+        ++animator->clipPlays; clipsChanged_ = true;
         return game_->clipCompletionSeconds(platform.animator, name, 0);
     }
     void stepDropPlatforms() {
@@ -6737,7 +6760,7 @@ private:
             if (!entry.active) {
                 entry.active = true;
                 object->clipFrame = 0;
-                ++object->clipPlays;
+                ++object->clipPlays; clipsChanged_ = true;
             }
             if (entry.plays != object->clipPlays) {
                 entry.plays = object->clipPlays;
@@ -7091,7 +7114,7 @@ private:
             if (given(p.get("vector"))) f.vec(p.get("vector"), vx, vy, vz);
             if (given(p.get("x"))) vx = f.num(p.get("x"));
             if (given(p.get("y"))) vy = f.num(p.get("y"));
-            o->vx = vx; o->vy = vy; if (!(o->flags & 128)) o->driven = true;
+            o->vx = vx; o->vy = vy; if (!(o->flags & 128)) o->driven = hasDriven_ = true;
             if (b) { b->w = 3; b->sleep = 0; }
         }
         (void)fixed;
@@ -7380,7 +7403,7 @@ private:
         o.vx += o.x < tx ? a.ax : -a.ax;
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     // FaceDirection (decompiled DoFace), mode 'd': scale.x = +-|start scale.x| by the sign of velocity.x (x > 0 faces
     // right; 0 counts as left), the sprite facing right when spriteFacesRight. A turn arms pauseTimer = pauseTime
@@ -7391,7 +7414,7 @@ private:
         const float want = (right == a.x) ? a.mx : -a.mx;
         if (o.scaleX == want) return;
         a.ax = a.offset; o.scaleX = want; o.changed = true; ++revision_;
-        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
+        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }
     }
     // FaceObject.DoFace, mode 'o': mx the entry |scale.x|, x spriteFacesRight, y resetFrame, target objectB.
     void faceObject(Object& o, const Accel& a) {
@@ -7400,8 +7423,8 @@ private:
         const float want = (towardRight == a.x) ? a.mx : -a.mx;
         if (std::fabs(o.scaleX - want) <= 1e-6f * std::fmax(1.f, std::fabs(want))) return;  // Mathf.Approximately
         o.scaleX = want; o.changed = true; ++revision_;
-        if (a.y) { o.clipFrame = 0; ++o.clipPlays; }                     // PlayFromFrame(0): the current clip restarts
-        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
+        if (a.y) { o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }                     // PlayFromFrame(0): the current clip restarts
+        if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }
     }
     static float clampAbs(float v, float m) { return v > m ? m : v < -m ? -m : v; }
     // ChaseObject (decompiled DoBuzz), mode 'C': each axis accelerates toward target + spread (re-drawn every
@@ -7414,7 +7437,7 @@ private:
         }
         o.vx = clampAbs(o.vx + (o.x < tx + a.px ? a.ax : -a.ax), a.mx);
         o.vy = clampAbs(o.vy + (o.y < ty + a.py ? a.ax : -a.ax), a.mx);
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     // DistanceFly (decompiled), mode 'D': beyond distance (offset) toward the target, inside it away; targetsHeight (y)
     // holds target.y + height (py) instead. ax acceleration, mx speedMax.
@@ -7428,7 +7451,7 @@ private:
         if (!a.y) o.vy += (o.y < ty) == far ? a.ax : -a.ax;
         else { if (o.y < ty + a.py) o.vy += a.ax; if (o.y > ty + a.py) o.vy -= a.ax; }
         o.vx = clampAbs(o.vx, a.mx); o.vy = clampAbs(o.vy, a.mx);
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     // WalkLeftRight (decompiled Walk / Turn coroutines), mode 'W': ax walkSpeed, x spriteFacesLeft, lo turnDelay,
     // hi nextTurnTime, timer the clock, reset the turn time left (> 0 while turning), spreadOn shouldTurn, clip walk,
@@ -7442,12 +7465,12 @@ private:
             o.vx = 0;
             if ((a.reset -= dt) > 0) return;
             o.scaleX = -o.scaleX; o.changed = true; ++revision_;
-            if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; }
+            if (a.clip) { o.clip = a.clip; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }
             return;
         }
         const float dir = (o.scaleX < 0 ? -1.f : 1.f) * (a.x ? -1.f : 1.f);
         o.vx = a.ax * dir;
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
         const auto b = worldBox(o);
         const float cx = (b.left + b.right) * .5f, w = b.right - b.left, bottom = b.bottom + .5f;
         const bool grounded = walkRay(cx, bottom, 0, -1, 1);
@@ -7457,7 +7480,7 @@ private:
             a.spreadOn = false; a.hi = a.timer + a.lo;
             o.vx = 0;
             a.reset = a.clip2 && game_ ? game_->clipSeconds(o.owner, a.clip2) : 0;
-            if (a.clip2) { o.clip = a.clip2; o.clipFrame = 0; ++o.clipPlays; }
+            if (a.clip2) { o.clip = a.clip2; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true; }
             if (a.reset <= 0) { a.reset = 1e-6f; }
         }
     }
@@ -7477,7 +7500,7 @@ private:
             const auto slow = [&](float& c) { if (c < 0) { c *= a.ay; if (c > 0) c = 0; } else if (c > 0) { c *= a.ay; if (c < 0) c = 0; } };
             slow(o.vx); slow(o.vy);
         }
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     void distanceWalk(Object& o, Accel& a, float dt) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -7493,14 +7516,14 @@ private:
         }
         if (o.vx > -.1f && o.vx < .1f) { if (random01() > .5f) { vx = a.ax; a.spreadOn = true; } else vx = -a.ax; }
         o.vx = vx;
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     void runAway(Object& o, const Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
         o.vx += o.x < tx ? -a.ax : a.ax;
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     void lookAtSmooth(Object& o, const Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -7541,7 +7564,7 @@ private:
         if (a.capX >= 0) o.vx = clampAbs(o.vx, a.capX);
         if (a.capY >= 0) o.vy = clampAbs(o.vy, a.capY);
         if (a.cap >= 0) { const float v = std::sqrt(o.vx * o.vx + o.vy * o.vy); if (v > a.cap && v > 0) { o.vx *= a.cap / v; o.vy *= a.cap / v; } }
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     void fireAt(FsmInstance& f, Object& o, const Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -7549,7 +7572,7 @@ private:
         if (a.spreadOn) deg += a.spread * (2 * float(f.draw() % 10001) / 10000 - 1);
         const float r = deg * .0174532925f;
         o.vx = a.ax * std::cos(r); o.vy = a.ax * std::sin(r);
-        if (!(o.flags & 128)) o.driven = true;
+        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
     }
     std::vector<Accel> accels_, accelScratch_;
     // Rigidbody2D forces queued this fixed step (AddForce2dV2), integrated before the bodies move: v += F / mass x h,
@@ -7680,7 +7703,7 @@ private:
                 } else if (v.kind == 11) {
                     const auto frame = static_cast<unsigned>(std::clamp(x, 0.f, 63.f));
                     if (object->clip != "@mecanim" || object->clipFrame != frame) {
-                        object->clip = "@mecanim"; object->clipFrame = frame; ++object->clipPlays;
+                        object->clip = "@mecanim"; object->clipFrame = frame; ++object->clipPlays; clipsChanged_ = true;
                     }
                     object->clipPaused = true;
                 }
