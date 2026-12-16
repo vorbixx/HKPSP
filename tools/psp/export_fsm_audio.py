@@ -84,14 +84,17 @@ def parse_table(data, *, enabled_only=False):
             if enabled or not enabled_only]
 
 
-def clip_refs(params):
+def clip_refs(params, assets=None):
     """(asset or None, path id) for every object reference under a key naming an audio clip."""
     found = []
 
     def walk(v, key):
         if isinstance(v, dict):
             if 'go' in v and 'clip' in key.lower():
-                found.append((v.get('asset'), int(v['go'])))
+                asset = v.get('asset')
+                if not asset and assets:
+                    asset = assets.get(int(v.get('file') or 0))
+                found.append((asset, int(v['go'])))
                 return
             for k, x in v.items():
                 walk(x, key if k == 'value' else k)
@@ -102,13 +105,13 @@ def clip_refs(params):
     return found
 
 
-def table_refs(path, home=None):
+def table_refs(path, home=None, assets=None):
     """home: the asset file a bare reference (FileID 0) lives in, when the whole table comes from one file
     (knight-fsms.bin: the Knight prefab in resources.assets)."""
     named, unresolved = set(), 0
     for kind, params in parse_table(path.read_bytes()):
         if any(k in kind for k in AUDIO_ACTIONS):
-            for asset, pid in clip_refs(params):
+            for asset, pid in clip_refs(params, assets):
                 asset = asset or home
                 if asset:
                     named.add((asset, pid))
@@ -216,9 +219,17 @@ def main(argv=None):
             refs, bad = table_refs(args.tables / name, home)
             common |= refs
             common_unresolved += bad
+    levels = sources.scene_levels(args.game)
+    def external_assets(level):
+        import UnityPy
+        env = UnityPy.load(str(level))
+        scene = next(iter(env.files.values()))
+        return {index + 1: Path(external.path).name for index, external in enumerate(scene.externals)}
+
     rooms = {}
     for table in sorted((args.tables / 'scenes').glob('*/room-fsms.bin')):
-        named, bad = table_refs(table)
+        level = levels.get(table.parent.name)
+        named, bad = table_refs(table, level.name if level else None, external_assets(level) if level else None)
         rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin') |
                                     pooled_impact_refs(table.parent / 'room-spawns.bin'), bad)
     for table in sorted((args.tables / 'scenes').glob('*/room-objects.bin')):
@@ -231,7 +242,6 @@ def main(argv=None):
         if refs:
             rooms.setdefault(bank.parent.name, (set(), 0))[0].update(refs)
     every = sorted(common | set().union(*(r for r, _ in rooms.values())))
-    levels = sources.scene_levels(args.game)
     placed, added = {}, {}
     for folder in sorted((args.tables / 'scenes').iterdir()):
         scene = folder.name
