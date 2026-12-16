@@ -87,6 +87,8 @@ function Export-FsmAudio([string]$Data) {
     if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log -Tail 20; throw "FSM audio export failed: $LASTEXITCODE (log $log)" }
     # The manifest is a build report, not game data.
     Move-Item -LiteralPath (Join-Path $Data 'fsm-audio-manifest.json') -Destination (Join-Path $repo 'build/psp/logs/fsm-audio-manifest.json') -Force
+    & $python -I (Join-Path $PSScriptRoot 'export_audio_regions.py') --root $repo --out $Data
+    if ($LASTEXITCODE -ne 0) { throw "Audio region export failed: $LASTEXITCODE" }
     "FSM audio: $((Get-Content -LiteralPath $log -Tail 1))"
     $coverageArgs = @('--package-report', (Join-Path $Data 'scenes'), '--out', (Join-Path $repo 'build/psp/logs'))
     $mapZoneAudit = Join-Path $repo 'build/psp/logs/map-zone-skips.json'

@@ -53,11 +53,8 @@ float curveAt(unsigned curve,float t){
     default:return t;
     }
 }
-bool inTownMusicRegion(hk3ds::Rect hero){
-    constexpr float x=130.99813842773438f,y=22.13051986694336f;
-    constexpr float halfWidth=70.80499267578125f/2,halfHeight=32.49988555908203f/2;
-    return hero.left<x+halfWidth&&hero.right>x-halfWidth&&
-           hero.bottom<y+halfHeight&&hero.top>y-halfHeight;
+bool inside(hk3ds::Rect hero,float left,float bottom,float right,float top){
+    return hero.left<right&&hero.right>left&&hero.bottom<top&&hero.top>bottom;
 }
 }
 void RoomAudio::FsmLayer::to(const float* to,const unsigned char* curves,unsigned n){
@@ -342,11 +339,52 @@ void RoomAudio::loadCues(Platform& platform,AudioDevice& device){
     }
 }
 void RoomAudio::load(Platform& platform,AudioDevice& device){
+    platform_=&platform;
+    regionScene_.clear();
+    regions_.clear();
     loadCues(platform,device);
     for(const auto& stream:streams){
         device.load(stream.id,platform.path(stream.file),true);
         if(std::strncmp(stream.source,"music-",6)==0)device.musicClip(stream.id);
     }
+}
+void RoomAudio::loadRegions(const char* scene){
+    if(!platform_||!scene)return;
+    if(regionScene_==scene)return;
+    regionScene_=scene;
+    regions_.clear();
+    const auto path=platform_->path(std::string("scenes/")+scene+"/room-regions.bin");
+    FILE* file=std::fopen(path.c_str(),"rb");
+    if(!file)return;
+    unsigned char header[8]{};unsigned count=0;
+    bool ok=std::fread(header,1,8,file)==8&&!std::memcmp(header,"HRG1",4);
+    if(ok)std::memcpy(&count,header+4,4);
+    ok=ok&&count<=4096;
+    for(unsigned i=0;ok&&i<count;++i){
+        unsigned char data[48]{};
+        if(std::fread(data,1,sizeof(data),file)!=sizeof(data)){ok=false;break;}
+        AudioRegion region{};
+        std::memcpy(&region.left,data+0,4);std::memcpy(&region.bottom,data+4,4);
+        std::memcpy(&region.right,data+8,4);std::memcpy(&region.top,data+12,4);
+        std::memcpy(&region.kind,data+16,4);std::memcpy(&region.environment,data+20,4);
+        std::memcpy(&region.enterSnapshot,data+24,4);std::memcpy(&region.exitSnapshot,data+28,4);
+        std::memcpy(&region.enterCue,data+32,4);std::memcpy(&region.exitCue,data+36,4);
+        std::memcpy(&region.enterTransition,data+40,4);std::memcpy(&region.exitTransition,data+44,4);
+        if(region.kind<1||region.kind>2||!std::isfinite(region.left)||!std::isfinite(region.bottom)||
+           !std::isfinite(region.right)||!std::isfinite(region.top)||region.left>=region.right||region.bottom>=region.top||
+           !std::isfinite(region.enterTransition)||!std::isfinite(region.exitTransition)){
+            ok=false;break;
+        }
+        regions_.push_back(region);
+    }
+    std::fclose(file);
+    if(!ok)regions_.clear();
+}
+unsigned RoomAudio::environment(const char* scene,hk3ds::Rect hero){
+    loadRegions(scene);
+    for(const auto& region:regions_)
+        if(region.kind==1&&inside(hero,region.left,region.bottom,region.right,region.top))return region.environment;
+    return ~0u;
 }
 void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,const char* /*destination*/,hk3ds::Rect hero,
                        FightAudio fight){
@@ -378,6 +416,16 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
         cueEpoch_=epoch;
     }
     const auto room=snapshotRoom(scene);
+    for(auto& region:regions_){
+        if(region.kind!=2)continue;
+        const bool active=inside(hero,region.left,region.bottom,region.right,region.top);
+        if(active==region.inside)continue;
+        const auto path=active?region.enterSnapshot:region.exitSnapshot;
+        const auto seconds=active?region.enterTransition:region.exitTransition;
+        if(path)fsmSnapshot(path,seconds);
+        if(region.enterCue||region.exitCue)requestMusic(area,0);
+        region.inside=active;
+    }
     const bool entered=area!=area_||room!=snapshotRoom_||epoch!=snapshotEpoch_;
     if(room&&entered){
         // SceneManager reapplies snapshots on entry even when the MusicCue
@@ -390,16 +438,7 @@ void RoomAudio::update(AudioDevice& device,const char* scene,unsigned epoch,cons
         snapshotDelayFrames_=0;
         transitionMusicSnapshot(Snapshot::Silent,60);
     }else if(area==SceneAudioId::Dirtmouth){
-        // level7:4080 calls TransitionTo directly, not the SceneManager's
-        // delayed snapshot API; its enter and exit share cue s7:639 (Main).
-        if(entered)inTownMusicRegion_=false;
-        const bool inside=inTownMusicRegion(hero);
-        if(inside!=inTownMusicRegion_){
-            transitionMusicSnapshot(inside?Snapshot::Normal:Snapshot::Silent,
-                                    inside?(requestedMusic_==area?90u:30u):180u);
-            requestMusic(area,0);
-            inTownMusicRegion_=inside;
-        }
+        // Dirtmouth's authored MusicRegion is handled by the generic region table above.
     }else if(entered){
         if(!sceneAudioKeepsPhase(requestedMusic_,area))requestMusic(area,0);
         if(area==SceneAudioId::Crossroads||area==SceneAudioId::Greenpath||area==SceneAudioId::GreenpathSub){

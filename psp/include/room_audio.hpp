@@ -87,13 +87,26 @@ private:  // frames left before the cue plays: the stopped area streams go idle 
     unsigned snapshotFrame_=0,snapshotFrames_=0,snapshotDelayFrames_=0;
     unsigned snapshotRoom_=0,snapshotEpoch_=~0u;
     Snapshot snapshot_=Snapshot::Silent;
-    bool inTownMusicRegion_=false;
     hk3ds::WindCue cue_;
     hk3ds::SceneAudioId area_=hk3ds::SceneAudioId::Silent;
     hk3ds::SceneAudioId requestedMusic_=hk3ds::SceneAudioId::Silent;
     hk3ds::SceneAudioId activeMusic_=hk3ds::SceneAudioId::Silent;
     unsigned musicDelayFrames_=0;
     bool musicPending_=false;
+    struct AudioRegion {
+        float left,bottom,right,top;
+        unsigned kind,environment;
+        std::uint32_t enterSnapshot,exitSnapshot,enterCue,exitCue;
+        float enterTransition,exitTransition;
+        bool inside=false;
+    };
     std::array<unsigned,hk3ds::WindCue::ChannelCount> playing_{{~0u,~0u,~0u}};
+    Platform* platform_=nullptr;
+    std::string regionScene_;
+    std::vector<AudioRegion> regions_;
+    void loadRegions(const char* scene);
+public:
+    // Returns the active EnviroRegion type, or ~0u when the scene has no matching region.
+    unsigned environment(const char* scene,hk3ds::Rect hero);
 };
 }

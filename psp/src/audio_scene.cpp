@@ -442,7 +442,8 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
         musicCue({hkpsp::testMusicCueAsset,hkpsp::testMusicCuePath},0,0);
 #endif
     capture(game,frame);
-    surface_=sceneEnvironment(game.sceneName());
+    const unsigned regionSurface=room_.environment(game.sceneName(),bodyBounds(game.simulation.hero.position));
+    surface_=regionSurface==~0u?sceneEnvironment(game.sceneName()):regionSurface;
     hero(game.simulation.hero,frame,game.forcedFootstep,game.audioEpoch);
     const auto decor=game.decorEffects.decorSoundSerial(),plant=game.decorEffects.plantSoundSerial();
     if(decor>decor_)play(10,frame,game.decorEffects.soundPitch());
