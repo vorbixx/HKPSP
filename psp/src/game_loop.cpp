@@ -2146,7 +2146,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             appendSlash(list,hero,heroPage,game,nails,pose,camera);
         HKPSP_PROFILE(perf::current[perf::SrcHeroFxQuads]=unsigned(list.quads.size())-heroQuadsBefore;)
         // main.cpp:798-807,898-902: hero above near background, below near foreground.
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         const hk3ds::RoomSortBoundary vignetteSplit{13,0,lighting.transform[5]};
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,false));
         submitPass();
@@ -2162,9 +2164,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
 #endif
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,true));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_GPU_PASS(list,Grade,appendCameraGrade(list));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_PROFILE(cpu::change(cpu::Hud);const unsigned hudQuadsBefore=unsigned(list.quads.size());)
         const float nextHudSeconds=game.levelSeconds();
         if(hudEpoch!=game.audioEpoch){hudEpoch=game.audioEpoch;resetHud();}
