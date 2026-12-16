@@ -7,9 +7,10 @@ namespace {
 void checked(bool ok,const char* table){if(!ok)throw std::runtime_error(std::string("Actor binding failed: ")+table);}
 void draw(DrawList& list,const ActorAtlas& atlas,const hk3ds::AnimationPlayer& player,hk3ds::Vec2 camera,
           hk3ds::Vec2 at,hk3ds::Vec2 scale={1,1},float depth=.004f,float alpha=1,float rotation=0,
-          hk3ds::RoomMaterial material=hk3ds::RoomMaterial::Normal,float flash=0,float tint=1){
+          hk3ds::RoomMaterial material=hk3ds::RoomMaterial::Normal,float flash=0,float tint=1,
+          std::array<float,3> flashRgb={1,1,1}){
     ActorPose pose;pose.position=at;pose.scale=scale;pose.depth=depth;pose.alpha=alpha;
-    pose.rotation=rotation;pose.material=material;pose.flash=flash;pose.tint={tint,tint,tint};
+    pose.rotation=rotation;pose.material=material;pose.flash=flash;pose.tint={tint,tint,tint};pose.flashRgb=flashRgb;
     appendActor(list,atlas.bank,player,pose,camera,atlas.page);
 }
 void geoDraw(DrawList& list,const ActorAtlas& atlas,const hk3ds::GeoVisualDraw& d,hk3ds::Vec2 camera,
@@ -148,8 +149,10 @@ void appendCrawlers(DrawList& list,const ActorArt& art,const hk3ds::TutorialSess
 // Sim bank 1..6 = crossroads registry (Tiktik, Gruzzer, Vengefly, Aspid), then Enemy B, then Enemy C.
 namespace {
 constexpr const char* sceneEnemyBaseStems[15]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler"};
-// Slots 15 on: the FSM body kinds (include/fsm_body_kinds.hpp).
-const char* sceneEnemyStem(unsigned i){return i<15?sceneEnemyBaseStems[i]:hk3ds::fsmBodyKinds[i-15].stem;}
+// Slots 15 on: the FSM body kinds, then the pooled prefab effect banks (include/fsm_body_kinds.hpp).
+const char* sceneEnemyStem(unsigned i){
+    return i<15?sceneEnemyBaseStems[i]:i<15+hk3ds::fsmBodyKindCount?hk3ds::fsmBodyKinds[i-15].stem:
+           hk3ds::fsmEffectBanks[i-15-hk3ds::fsmBodyKindCount];}
 }
 void SceneEnemyArt::clear(){
     for(auto& bank:banks)bank=ActorAtlas{};
@@ -170,13 +173,28 @@ void SceneEnemyArt::load(Platform& platform,std::vector<Texture>& textures,Anima
         ready[i]=true;
     }
 }
+void appendSceneEnemiesOver(DrawList& list,SceneEnemyArt& art,const ActorAtlas& crawler,hk3ds::Vec2 camera){
+    if(!art.state)return;
+    const auto& state=*art.state;
+    for(unsigned i=0;i<state.count;++i){
+        const auto& a=state.actors[i];
+        if(!a.over||!a.animation.clip)continue;
+        if(!(a.bank==0||(a.bank<SceneEnemyArt::slots&&art.ready[a.bank])))continue;
+        const auto& atlas=a.bank==0?crawler:art.banks[a.bank];
+        const auto* clip=atlas.bank.find(a.animation.clip->name);
+        if(!clip)throw std::runtime_error(std::string("Scene enemy clip missing: ")+a.animation.clip->name);
+        hk3ds::AnimationPlayer player=a.animation;player.clip=clip;
+        draw(list,atlas,player,camera,a.position,{a.scaleX,a.scaleY},a.depth,a.alpha,a.rotation,hk3ds::RoomMaterial::Normal,0,a.tint);
+    }
+}
 void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& crawler,const hk3ds::TutorialSession& g,hk3ds::Vec2 camera,std::FILE* survey){
     // Simulation state comes from the shared capture; only texel rectangles come from the PSA1 bank.
     if(!art.state)return;
     auto& state=*art.state;
     g.sceneEnemies.capture(state,g.presentationTime());
     const auto append=[&](unsigned bank,unsigned owner,const hk3ds::AnimationPlayer& animation,
-                          hk3ds::Vec2 position,hk3ds::Vec2 scale,float depth,float rotation,float alpha,float flash){
+                          hk3ds::Vec2 position,hk3ds::Vec2 scale,float depth,float rotation,float alpha,float flash,float tint=1,
+                          std::array<float,3> flashRgb={1,1,1}){
         const bool bound=bank==0||(bank<SceneEnemyArt::slots&&art.ready[bank]);
         const auto first=survey?list.quads.size():0;
         if(bound&&animation.clip){
@@ -184,13 +202,15 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
             const auto* clip=atlas.bank.find(animation.clip->name);
             if(!clip)throw std::runtime_error(std::string("Scene enemy clip missing: ")+animation.clip->name);
             hk3ds::AnimationPlayer player=animation;player.clip=clip;
-            draw(list,atlas,player,camera,position,scale,depth,alpha,rotation,hk3ds::RoomMaterial::Normal,flash);
+            draw(list,atlas,player,camera,position,scale,depth,alpha,rotation,hk3ds::RoomMaterial::Normal,flash,tint,flashRgb);
         }
         if(survey)reportEnemyDraw(survey,g.sceneName(),owner,bank,bound,list.quads.size()-first,position,"scene");
     };
     for(unsigned i=0;i<state.count;++i){
         const auto& actor=state.actors[i];
-        append(actor.bank,actor.owner,actor.animation,actor.position,{actor.scaleX,actor.scaleY},actor.depth,actor.rotation,1,0);
+        if(actor.over)continue;  // drawn after the room foreground (appendSceneEnemiesOver)
+        append(actor.bank,actor.owner,actor.animation,actor.position,{actor.scaleX,actor.scaleY},actor.depth,actor.rotation,actor.alpha,
+               actor.flash,actor.tint,actor.flashRgb);
     }
     // Brooding Mawlek arms and head sit behind the body; the Dummy draws in front.
     const auto mawlekParts=[&](bool front){
@@ -417,10 +437,8 @@ void appendSpiritProjectile(DrawList& list,const hk3ds::AnimationBank& bank,unsi
     ActorPose pose;pose.position=spirit.renderPosition(time);pose.scale={d*scale.x,scale.y};pose.alpha=spirit.opacity();
     appendActor(list,bank,player,pose,camera,page);
 }
-void appendSpirits(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page,
+void appendSpellShaman(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page,
                    const hk3ds::TutorialSession& g,hk3ds::Vec2 camera){
-    const auto time=g.presentationTime();
-    for(const auto& spirit:g.simulation.spirits.actors)appendSpiritProjectile(list,bank,page,spirit,time,camera);
     // Snail Shaman beside the Vengeful Spirit pickup (Shaman Meeting transform).
     const auto& pickup=g.abilityPickup;
     // In a room on its own FSMs the Shaman Meeting object (npc_control, Check Active: DestroySelf after the spell) is the

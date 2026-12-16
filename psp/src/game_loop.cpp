@@ -2130,7 +2130,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
         appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::BeforeForeground);
         appendHeroEffects(list,hero,heroPage,game,camera);
-        appendSpirits(list,spiritArt,spiritPage,game,camera);
+        appendSpellShaman(list,spiritArt,spiritPage,game,camera);
         appendAbilityFlash(list,game.abilityPickup,abilityArt,abilityPage,camera);
         if(game.simulation.hero.actor!=hk3ds::Actor::Dead&&phase!=hk3ds::RoomPhase::Dead&&phase!=hk3ds::RoomPhase::HazardDeath)
             appendSlash(list,hero,heroPage,game,nails,pose,camera);
@@ -2140,6 +2140,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         const hk3ds::RoomSortBoundary vignetteSplit{13,0,lighting.transform[5]};
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,false));
         submitPass();
+        for(const auto& spirit:game.simulation.spirits.actors)
+            appendSpiritProjectile(list,spiritArt,spiritPage,spirit,game.presentationTime(),camera);
         HKPSP_GPU_PASS(list,Actors,(appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::AfterForeground),
             appendFury(list,*actorArt,game,camera,true),appendSceneEnemiesOver(list,sceneEnemyArt,actorArt->crawler,camera)));
         submitPass();

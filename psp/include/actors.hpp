@@ -31,6 +31,8 @@ struct SceneEnemyArt {
     void load(Platform&,std::vector<Texture>&,AnimationPages&,const hk3ds::SceneEnemies&);
 };
 void appendSceneEnemies(DrawList&,SceneEnemyArt&,const ActorAtlas& crawler,const hk3ds::TutorialSession&,hk3ds::Vec2 camera,std::FILE* survey=nullptr);
+// Pooled copies on a sorting layer over the room foreground (SceneEnemyDraw::over), from the state the enemy pass captured.
+void appendSceneEnemiesOver(DrawList&,SceneEnemyArt&,const ActorAtlas& crawler,hk3ds::Vec2 camera);
 struct GreenpathArt {
     ActorAtlas atlas;
     void clear(hk3ds::GreenpathEncounter&);
@@ -56,6 +58,6 @@ void appendHeroEffects(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3d
 // Cast Vengeful Spirit projectiles with the original Ball clips (src/main.cpp:873-885).
 void appendSpiritProjectile(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::SpiritProjectile&,
                             hk3ds::PresentationTime,hk3ds::Vec2);
-void appendSpirits(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::TutorialSession&,hk3ds::Vec2);
+void appendSpellShaman(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::TutorialSession&,hk3ds::Vec2);
 void appendDecor(hk3ds::TutorialSession&);
 }

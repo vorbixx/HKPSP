@@ -1888,7 +1888,8 @@ void DecorEffects::buildDraw(unsigned i,unsigned layers,BuiltDraw& out) const
         draw.values[11]=initialSorting_[j][0];draw.values[12]=initialSorting_[j][1];
     }
     if(!p.flash&&ownerShapes_[p.emitter]){
-        draw.values[11]=ownerSorting_[p.emitter][0];draw.values[12]=ownerSorting_[p.emitter][1];
+        const auto sorting=visualParticle(p)?dustSorting_:ownerSorting_[p.emitter];
+        draw.values[11]=sorting[0];draw.values[12]=sorting[1];
         draw.values[15]=float(emitters_[p.emitter].material);
     }
     out.target=((!p.flash||p.flash==5)&&p.emitter>=roomEmitterBase_)?2u:1u;
