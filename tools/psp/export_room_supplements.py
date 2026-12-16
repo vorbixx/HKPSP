@@ -52,6 +52,12 @@ def self_animation_clips(fsms, level, mapping):
     return clips
 
 
+def component_mesh_owners(mapping):
+    return {row['go'] for row in mapping.get('mesh_renderer_audit', ())
+            if 'tk2dSprite' in row['components'] and 'tk2dSpriteAnimator' in row['components'] and
+            'BounceShroom' in row['components']}
+
+
 def tk2d(only=()):
     from eastern_rooms import SOURCE, filled_name, scene_source
     from extract_room_tk2d import extract, lifecycle_animators, platform_animation_clips
@@ -78,11 +84,13 @@ def tk2d(only=()):
                 npc_owners = dialogue_owners(fsms, level)
                 animation_clips = self_animation_clips(fsms, level, mapping)
             fsm_owners = npc_owners | animation_clips.keys()
+            component_owners = component_mesh_owners(mapping)
             if row is None:
                 def read(name):
                     path = source / name
                     return json.loads(path.read_bytes()) if path.is_file() else {}
-                if not fsm_owners and not lifecycle_animators(mapping, read, platform_animation_clips(mapping, read, source)):
+                if not (fsm_owners or component_owners or
+                        lifecycle_animators(mapping, read, platform_animation_clips(mapping, read, source))):
                     continue
                 row = dict(owners=(), actors=())
             if not (source / 'tk2d').resolve().is_relative_to(ROOT):
@@ -98,7 +106,7 @@ def tk2d(only=()):
 
                 shutil.copytree(source.parent, staged, copy_function=link_or_copy)
                 source = staged / 'visuals'
-            extract(UnityClient(source), source, only_owners=set(row['owners']) | fsm_owners,
+            extract(UnityClient(source), source, only_owners=set(row['owners']) | fsm_owners | component_owners,
                     fsm_actors=set(row['actors']) | fsm_owners, auto_animators=fsm_owners,
                     animation_clips={key: names for key, names in animation_clips.items()
                                      if key not in npc_owners})

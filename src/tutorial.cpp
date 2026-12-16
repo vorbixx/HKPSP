@@ -4540,6 +4540,7 @@ float TutorialSession::visualAlpha(unsigned owner) const
     float a=1;
     if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=std::clamp(o->alpha,0.f,1.f);
     if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
+    if(roomFsmGoverned(owner))a=roomMasks.alpha(owner,true,a);
     return a>0?a*visualAlphaFilters(owner):0.f;
 }
 std::uint32_t TutorialSession::visualTint(unsigned owner) const
@@ -4564,7 +4565,7 @@ const char* TutorialSession::visualAlphaLayer(unsigned owner) const
     if(monomon.visualAlpha(owner)!=1)return "monomon";
     if(sceneWalls.alpha(owner)!=1)return "sceneWalls";
     if(archiveShortcut.alpha(owner)!=1)return "archiveShortcut";
-    if(!roomFsmGoverned(owner)&&roomMasks.alpha(owner)!=1)return "roomMasks";
+    if(roomMasks.alpha(owner,roomFsmGoverned(owner))!=1)return "roomMasks";
     if(sceneActive_&&terrain_&&terrain_->leverAlpha(owner)!=1)return "terrainLevers";
     if(abilityPickup.hides(owner))return "abilityPickup";
     if(waterwaysHides(owner))return "waterways";

@@ -93,8 +93,9 @@ public:
             state.alpha=state.from+(state.target-state.from)*(state.duration>0?std::min(1.f,state.elapsed/state.duration):1.f);
         }
     }
-    float alpha(unsigned owner) const{
-        float value=1;if(definitions_)for(unsigned i=0;i<states_.size();++i){
+    float alpha(unsigned owner,bool governed=false,float opacity=1) const{
+        float value=opacity;if(definitions_)for(unsigned i=0;i<states_.size();++i){
+            if(governed&&!(*definitions_)[i].once)continue;
             const auto& owners=(*definitions_)[i].owners;
             if(std::binary_search(owners.begin(),owners.end(),owner))value=std::min(value,states_[i].alpha);}
         return value;
