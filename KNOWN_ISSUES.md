@@ -14,6 +14,11 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Light glow and haze are dimmer than in the original.
 - Some dark rooms are lighter than in the original.
 - One Greenpath room has the wrong colour tint.
+- Vengeful Spirit and the Knight can be hidden by the cast flash.
+- Breaking a wall makes no dust cloud.
+
+## Characters and objects
+- Grimm's flame is visible in King's Pass.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
@@ -45,7 +50,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - The Snail Shaman appears in his temple again.
 - No worms inside the glass jars.
 - After Cornifer leaves his note, the prompt reads "Read".
-- Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): glitchy hitbox; after a jump he sometimes stays in mid-air.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): after the fight his armour can still be hit for Soul and stood on.
