@@ -10,12 +10,12 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Loading a save can stop with error E-1781 ("Invalid HPA1: audio-HeroWalk.pcm").
 
 ## Graphics
-- Pieces of broken objects float instead of falling.
-- No vignette or flash when taking damage or casting a spell.
 - A white ball stays where Vengeful Spirit was cast.
 - Light glow and haze are dimmer than in the original.
 - Some dark rooms are lighter than in the original.
 - One Greenpath room has the wrong colour tint.
+- Vengeful Spirit and the Knight can be hidden by the cast flash.
+- Breaking a wall makes no dust cloud.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
