@@ -14,8 +14,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Light glow and haze are dimmer than in the original.
 - Some dark rooms are lighter than in the original.
 - One Greenpath room has the wrong colour tint.
-- Vengeful Spirit and the Knight can be hidden by the cast flash.
-- Breaking a wall makes no dust cloud.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
