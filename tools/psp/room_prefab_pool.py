@@ -530,7 +530,8 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                 look = dict(look, root_scale=(rx, ry))
         # Without an FSM: presentation prefabs that end themselves (RecycleAfter2dtkAnimation: Slam Effect R;
         # WaveEffectControl: Death Wave Infected R; ParticleSystemAutoRecycle: Dust Hit Plume R).
-        effect = not root.get('PlayMakerFSM') and look and look['flags'] & (2 | 128 | 256)
+        effect = (not root.get('PlayMakerFSM') and look and
+                  (look['flags'] & (2 | 128 | 256) or look.get('bank') == 'enemy-hit-effects'))
         # DebrisParticle rocks (FK Floor rubble) when a room FSM spawns them one by one (CreateObject,
         # SpawnObjectFromGlobalPool). FlingObjectsFromGlobalPool chips stay with the game's chip effect (Geo Rock).
         if not root.get('PlayMakerFSM') and look and look['flags'] & 2048:
