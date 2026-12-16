@@ -439,6 +439,13 @@ void appendSpiritProjectile(DrawList& list,const hk3ds::AnimationBank& bank,unsi
     const float d=float(spirit.direction);const auto scale=spirit.renderScale();
     ActorPose pose;pose.position=spirit.renderPosition(time);pose.scale={d*scale.x,scale.y};pose.alpha=spirit.opacity();
     appendActor(list,bank,player,pose,camera,page);
+    const auto* blast=bank.find(spirit.upgraded?"Shade Soul Blast":"Spirit Blast");
+    if(!blast||blast->fps<=0||spirit.age*blast->fps>=blast->count)return;
+    hk3ds::AnimationPlayer flash;flash.play(blast);flash.advance(spirit.age);
+    ActorPose launch;
+    launch.position={spirit.position.x-d*spirit.speed*spirit.age,spirit.position.y};
+    launch.scale={d*spirit.spriteScale.x,spirit.spriteScale.y};
+    appendActor(list,bank,flash,launch,camera,page);
 }
 void appendSpellShaman(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page,
                    const hk3ds::TutorialSession& g,hk3ds::Vec2 camera){

@@ -434,7 +434,7 @@ def darkness_regions(source):
     return regions
 
 
-def export_scene_lighting(source, target):
+def export_scene_lighting(source, target, *, marker=None):
     """Export this room's light and post color, checking its baked ambient."""
     path=source/'scene-manager.json';raw=path.read_bytes();scene=json.loads(raw)
     ambient=[scene['defaultColor'][c]*(1+(scene['defaultIntensity']-1)*.5) for c in 'rgb']
@@ -463,8 +463,9 @@ def export_scene_lighting(source, target):
     grade_path=source/'scene-grade.json'
     grade_info=None
     payload=struct.pack('<4sif4I3f',b'HLS2',darkness,hero['a'],*packed,*hero_rgb)
-    if grade_path.exists():
-        grade_raw=grade_path.read_bytes();grade=json.loads(grade_raw)
+    if grade_path.exists() or marker is not None:
+        grade_raw=grade_path.read_bytes() if grade_path.exists() else json.dumps(marker,sort_keys=True).encode()
+        grade=json.loads(grade_raw)
         region=grade['position']+[grade['maxIntensityRadius'],grade['cutoffRadius']]
         base=[scene['defaultColor'][c] for c in 'rgb']+[scene['defaultIntensity']]
         destination=[grade['ambientColor'][c] for c in 'rgb']+[grade['ambientIntensity']]
@@ -493,9 +494,10 @@ def export_scene_lighting(source, target):
         grade_info=dict(source_sha256=hashlib.sha256(grade_raw).hexdigest(),region=region,
                         ambient=destination,hero=light,lit_owners=len(owners),curve_max_error=[f[1] for f in grade_fits])
     regions=darkness_regions(source)
-    if regions or two_pass:
+    shift = marker.get('shiftX') if marker else None
+    if regions or two_pass or shift:
         # HLS7: independent grade/prepass flags, authored levels and convex contours.
-        flags=int(grade_info is not None)|(2 if two_pass else 0)
+        flags=int(grade_info is not None)|(2 if two_pass else 0)|(4 if shift else 0)
         payload=b'HLS7'+payload[4:40]+struct.pack('<I',flags)+payload[40:]
         payload+=struct.pack('<I',len(regions))
         for r in regions:
@@ -503,6 +505,7 @@ def export_scene_lighting(source, target):
             vertices=r.get('vertices',[])
             payload+=struct.pack('<I',len(vertices))+b''.join(struct.pack('<2f',*v) for v in vertices)
     if two_pass:payload+=struct.pack('<3I',*preliminary)
+    if shift:payload+=struct.pack('<3f',*shift)
     (target/'scene-lighting.bin').write_bytes(payload)
     return dict(source_sha256=hashlib.sha256(raw).hexdigest(),ambient_rgb=ambient,
                 darkness=darkness,hero_alpha=hero['a'],hero_rgb=hero_rgb,saturation=saturation,

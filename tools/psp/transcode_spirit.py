@@ -1,8 +1,6 @@
 """Read-only HK3DS ability-pickups HKA1 -> PSP PSA1 Vengeful Spirit projectile bank.
 
-Only the clips the 3DS draws for a cast spirit are kept (src/main.cpp:873-885 via
-SpiritProjectile::animation, include/spells.hpp:22): "Spirit", "Spirit End" and
-"Shade Soul". Their source is the original Fireball Ball / Ball End / Ball Lv2 clips
+Keep the moving projectile and the independent launch animation for both levels
 (tools/convert_ability_pickups.py:69-70). Sprites keep their source texels: at the PSP
 room focal length the spirit draws at about 0.8-1.0 texel per screen pixel before the
 1.2x or 1.8x spell scale, so no resampling is applied (texel <= screen pixel holds).
@@ -18,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transcode_room as room
 from transcode_hud import read_psa
 
-CLIPS = ('Spirit', 'Spirit End', 'Shade Soul', 'Shaman Idle', 'Shaman Talk')
+CLIPS = ('Spirit', 'Spirit End', 'Shade Soul', 'Shaman Idle', 'Shaman Talk', 'Spirit Blast', 'Shade Soul Blast')
 SOURCE_PAGE_NAME = 'ability-page-0.png'
 
 

@@ -26,13 +26,14 @@ public:
         return true;
     }
     const hk3ds::SceneLighting& scene()const{return current;}
-    void present(DrawList& list,hk3ds::Vec2 hero)const{
+    hk3ds::SceneLightValues present(DrawList& list,hk3ds::Vec2 hero)const{
         // Match main.cpp's sampleScene: use simulation position, not camera or
         // interpolated presentation, and retain the original lit-owner filter.
         const auto values=current.sample(hero.x,hero.y);
         list.roomAmbient=values.ambientRatio;
         list.cameraColor=values.color;
         list.roomLitOwners=current.hasGrade?&current.litOwners:nullptr;
+        return values;
     }
 };
 

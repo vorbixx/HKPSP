@@ -883,7 +883,7 @@ bool DecorEffects::loadOwners(const char* path)
     if(!ready_)return false;
     auto* file=std::fopen(path,"rb");if(!file)return false;
     char magic[4]{};unsigned count=0;
-    bool ok=std::fread(magic,1,4,file)==4&&(std::memcmp(magic,"OWF1",4)==0||std::memcmp(magic,"OWF2",4)==0)&&
+    bool ok=std::fread(magic,1,4,file)==4&&std::memcmp(magic,"OWF",3)==0&&magic[3]>='1'&&magic[3]<='3'&&
         std::fread(&count,4,1,file)==1&&count==ownerProfiles_.size();
     std::array<bool,emitterCapacity> used{};unsigned total=0;
     for(unsigned i=0;ok&&i<count;++i){
@@ -902,15 +902,21 @@ bool DecorEffects::loadOwners(const char* path)
         ok=std::fread(row,4,3,file)==3&&std::fread(sorting,4,2,file)==2;
         ok=ok&&row[0]<emitterCount_&&used[row[0]]&&(row[1]==5||row[1]==10||row[1]==12)&&row[2]<=1;
         Vec2 size{1,1};
-        if(ok&&magic[3]=='2')ok=std::fread(&size,sizeof(size),1,file)==1&&
+        if(ok&&magic[3]>='2')ok=std::fread(&size,sizeof(size),1,file)==1&&
             std::isfinite(size.x)&&std::isfinite(size.y)&&size.x>0&&size.y>0;
         Vec2 forceX{};
-        if(ok&&magic[3]=='2')ok=std::fread(&forceX,sizeof(forceX),1,file)==1&&
+        if(ok&&magic[3]>='2')ok=std::fread(&forceX,sizeof(forceX),1,file)==1&&
             std::isfinite(forceX.x)&&std::isfinite(forceX.y);
         if(ok){ownerParticleScale_[row[0]]=size;ownerForceX_[row[0]]=forceX;}
         if(ok){used[row[0]]=false;ownerShapes_[row[0]]=row[1];ownerVisual_[row[0]]=row[2]!=0;
             ownerSorting_[row[0]]={sorting[0],sorting[1]};
             for(float v:sorting)ok=ok&&std::isfinite(v);}
+    }
+    for(auto& profile:ownerProfiles_){
+        profile.dustFlags=0;
+        if(ok&&magic[3]=='3')ok=std::fread(&profile.dustFlags,4,1,file)==1&&profile.dustFlags<=3&&
+            std::fread(&profile.hitOrigin,sizeof(Vec2),1,file)==1&&std::fread(&profile.hitDepth,4,1,file)==1&&
+            std::isfinite(profile.hitOrigin.x)&&std::isfinite(profile.hitOrigin.y)&&std::isfinite(profile.hitDepth);
     }
     ok=ok&&std::fgetc(file)==EOF;std::fclose(file);
     if(!ok){ownerShapes_={};ownerVisual_={};return false;}
@@ -926,6 +932,15 @@ bool DecorEffects::ownerBreak(unsigned owner,Strike direction,const World&)
         ++sounds_;pitch_=random(audioPitch_[0],audioPitch_[1]);shake_=.12f;
     }
     const auto& profile=ownerProfiles_[index];
+    const unsigned variant=direction==Strike::Down?1:0;
+    if(profile.dustFlags&(1u<<variant)){
+        constexpr float pi=3.14159265358979323846f;
+        const float angle=direction==Strike::Left?pi:direction==Strike::Up?pi*.5f:variant?-pi*.5f:0;
+        for(auto& emission:geoEmissions_)if(!emission.seed){
+            emission={profile.hitOrigin,angle,0,0,dust_[variant],0,seed_,profile.hitDepth};
+            random(0,1);++activeEmissions_;break;
+        }
+    }
     for(unsigned i=0;i<profile.count;++i){
         auto free=std::find_if(ownerEmissions_.begin(),ownerEmissions_.end(),[](const auto& e){return !e.seed;});
         if(free==ownerEmissions_.end())return false;

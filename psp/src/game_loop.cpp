@@ -140,6 +140,11 @@ class RoomIndex {
     std::vector<hk3ds::RoomCameraBounds> bounds;
     std::vector<unsigned> moving;
     std::vector<std::pair<unsigned,std::array<float,9>>> debrisDraws;
+    struct TranslatedChild {
+        unsigned index,parent;float x,y;
+        constexpr hk3ds::Vec2 position(float dx,float dy) const {return {x+dx,y+dy};}
+    };
+    std::vector<TranslatedChild> translatedChildren;
     std::vector<std::pair<unsigned,float>> mantisGates;
     struct StalactiteDraw { unsigned index, slot; hk3ds::RoomDraw authored; };
     std::vector<StalactiteDraw> stalactiteDraws;
@@ -289,7 +294,7 @@ public:
               const hk3ds::RoomVisualBank* ambient=nullptr,
               const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false,
               const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr,bool greenpathHazards=false,
-              const hk3ds::RoomBreakables* breakables=nullptr):
+              const hk3ds::RoomBreakables* breakables=nullptr,const hk3ds::RoomFsms* fsms=nullptr):
               worldGeometry(ge),particles(ambient){
 #ifdef HKPSP_ROOM_GE_OFF
         worldGeometry=false;
@@ -310,6 +315,21 @@ public:
                 if(pspRoomClip(sprite,d,p<2,clip,room.blurSplitDepth))mask[i]|=1u<<p;
             }
         };
+        std::vector<unsigned> translated;
+        if(fsms)for(std::size_t slot=0;slot<fsms->count();++slot){
+            const auto& machine=fsms->at(slot);
+            const auto& definition=machine.definition();
+            const auto& table=machine.table();
+            for(unsigned stateIndex=0;stateIndex<definition.states;++stateIndex){
+                const auto& state=table.state(definition.firstState+stateIndex);
+                for(unsigned actionIndex=0;actionIndex<state.acts;++actionIndex){
+                    const auto& action=table.action(state.firstAct+actionIndex);
+                    if(action.enabled&&!std::strcmp(table.string(action.type),"Translate")&&
+                       table.value(action.params).get("gameObject").get("owner").boolean())
+                        translated.push_back(machine.owner());
+                }
+            }
+        }
         // Ambient binding already supplies motion envelopes. Dormant particle
         // placeholders sit at (0,0) with zero alpha/scale and are not extra poses.
         for(unsigned i=0;i<room.draws.size();++i){
@@ -323,6 +343,18 @@ public:
             // Room-FSM clips swap the sprite and flip/move the draw every frame; the static and GE caches would
             // keep the authored pose (user 2026-12-02: the Shamans did not animate on the PSP).
             if(fsmAnimation&&fsmAnimation->animates(room.draws[i].owner))dynamic[i]=true;
+            if(!dynamic[i]&&!translated.empty()){
+                const auto* child=fsms->loadedObject(room.draws[i].owner);
+                for(unsigned depth=0;child&&child->parent&&depth<64;++depth){
+                    if(std::find(translated.begin(),translated.end(),child->parent)!=translated.end()){
+                        const auto& pose=room.draws[i].values;
+                        translatedChildren.push_back({i,child->parent,pose[2],pose[5]});
+                        dynamic[i]=true;
+                        break;
+                    }
+                    child=fsms->loadedObject(child->parent);
+                }
+            }
             if(greenpathHazards){
                 const auto& owners=hk3ds::TutorialSession::greenpathStalactiteOwners;
                 const auto owner=std::find(owners.begin(),owners.end(),room.draws[i].owner);
@@ -473,6 +505,14 @@ public:
         if(worldGeometry)geScene.clear(list,room);
     }
     void prepare(hk3ds::RoomVisualBank& room,hk3ds::Vec2 camera,const hk3ds::TutorialSession& game){
+        constexpr TranslatedChild check{0,1,7,9};
+        static_assert(check.position(-3,2).x==4&&check.position(-3,2).y==11&&check.position(0,0).x==7);
+        for(const auto& child:translatedChildren)if(const auto* parent=game.roomFsms.object(child.parent)){
+            const auto position=child.position(parent->x-parent->initialX,parent->y-parent->initialY);
+            auto& pose=room.draws[child.index].values;
+            pose[2]=position.x;
+            pose[5]=position.y;
+        }
         for(const auto& [index,base]:debrisDraws){
             auto& draw=room.draws[index];
             std::copy_n(base.begin(),7,draw.values.begin());
@@ -1229,7 +1269,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         },worldActorRemap?&*worldActorRemap:nullptr);
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
             roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables);
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables,&game.roomFsms);
         preload(gate.scene,false);
         std::cout<<"Entered "<<gate.scene<<" / "<<gate.entry<<"; room pages="<<room.atlas.pageCount<<std::endl;
     };
@@ -1779,7 +1819,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 if(!hasMaskBody)throw std::runtime_error("Room survey mask body is missing");
                 roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
-                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables);
+                              &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables,&game.roomFsms);
             }
             // Diagnostic walk or placement (survey only): same control step as the entry loop; normal play never reaches here.
             if(surveyPose){
@@ -2071,7 +2111,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(surveyPose)camera=pose;
         else {camera.x+=(shake.x+chestShake.x+fsmShake.x)*shakeScale;camera.y+=(shake.y+chestShake.y+fsmShake.y)*shakeScale;}
         const auto& h=game.simulation.hero;
-        roomLighting.present(list,h.position);
+        const auto heroLighting=roomLighting.present(list,h.position);
         list.info={menus?menus->presented:frame,source.steps+(menus?menus->controlSteps:0),pose.x,pose.y,camera.x,camera.y,h.velocity.x,h.velocity.y,
                    unsigned(h.actor),unsigned(game.flow.phase),unsigned(h.vitals.health),unsigned(h.vitals.soul),game.geo,game.sceneName(),
                    h.position.x,h.position.y,unsigned(game.abilityPickup.phase),std::max({game.flow.transitionFade(),game.roomFsms.blankerAlpha(),game.hudBlanker()})};list.quads.clear();list.hudSpans=nullptr;list.hudMarker=~0u;
@@ -2103,7 +2143,6 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
 #endif
-        const auto heroLighting=roomLighting.scene().sample(h.position.x,h.position.y);
         HKPSP_GPU_PASS(list,Lights,appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,0,game.heroLight.scale(),heroLighting.heroRgb,heroLighting.heroAlpha));
 #if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();

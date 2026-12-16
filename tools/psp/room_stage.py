@@ -373,7 +373,8 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
 
 # music-cues.bin (psp/src/room_audio.cpp loadCues): without the table there is no scene music and FSM cues miss.
 # The player build does not export it yet (tools/psp/export_music_cues.py needs dev-only room lists), 2026-12-10.
-OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'rooms/music-cues/music-cues.bin'))
+OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'events-owners.bin',
+                             'rooms/music-cues/music-cues.bin'))
 
 
 def stage_motion(source, scene, bank, destination):
@@ -480,6 +481,149 @@ def stage_greenpath_stalactites(source: Path, destination: Path) -> Path:
     return destination
 
 
+def stage_event_owners(source, destination):
+    research = source / '_private/research/conditional-events'
+    mapping = research / 'event-map.json'
+    if not mapping.is_file():
+        return None
+    actors = json.loads(mapping.read_bytes())['actors']
+    renderers = {int(key): parts for key, parts in actors.items() if key.isdigit() and 'SpriteRenderer' in parts}
+    parent, = [owner for owner, parts in renderers.items() if 'PlayMakerFSM' in parts]
+    child, = [owner for owner in renderers if owner != parent]
+    transform = research / renderers[child]['Transform'][0]
+    target = research / renderers[parent]['Transform'][0]
+    for depth in range(64):
+        parent_id = json.loads(transform.read_bytes())['m_Father']['m_PathID']
+        transform = transform.with_name(f'{transform.stem.rsplit("-", 1)[0]}-{parent_id}.json')
+        if transform == target:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(struct.pack('<II', parent, child))
+            return destination
+        if not parent_id:
+            break
+    raise ValueError('Conditional renderer does not descend from its spawner')
+
+
+def marker_shift(machine):
+    states = {state['name']: state for state in machine['states']}
+    for state in states.values():
+        actions = [action for action in state['actions'] if action['enabled']]
+        if [action['type'] for action in actions] != ['GetPosition', 'FloatCompare']:
+            continue
+        read, compare = [action['params'] for action in actions]
+        if (read.get('gameObject') != {'var': 'Hero'} or read.get('x') != compare.get('float1')
+                or compare.get('tolerance') != 0 or not compare.get('everyFrame')):
+            continue
+        threshold = compare.get('float2')
+        if isinstance(threshold, dict):
+            threshold = machine['variables'].get(threshold.get('var'), {}).get('value')
+        targets = {edge['event']: edge['to'] for edge in state['transitions']}
+        positions = []
+        for branch in ('lessThan', 'greaterThan'):
+            target = targets.get((compare.get(branch) or {}).get('event'))
+            writes = [action['params'] for action in states.get(target, {}).get('actions', [])
+                      if action['enabled'] and action['type'] == 'SetPosition']
+            if len(writes) != 1 or writes[0].get('gameObject') != {'owner': True} or writes[0].get('space') != 0:
+                break
+            positions.append(writes[0].get('x'))
+        if len(positions) == 2 and all(isinstance(value, (int, float)) for value in [threshold, *positions]):
+            return [threshold, *positions]
+    return None
+
+
+def radial_marker(level, scripts, read_machine=None):
+    from extract_scene_grade import decode_marker
+    markers = []
+    for obj in level.objects.values():
+        if obj.type.name != 'MonoBehaviour':
+            continue
+        raw = obj.get_raw_data()
+        file_id, script_id = struct.unpack_from('<iq', raw, 16)
+        if not file_id or level.externals[file_id - 1].path != 'globalgamemanagers.assets':
+            continue
+        kind = scripts.get(script_id)
+        if kind == 'GradeTrigger':
+            return None
+        if kind != 'GradeMarker' or not raw[12] or not raw[32]:
+            continue
+        near, far = struct.unpack_from('<2f', raw, 36)
+        if far <= near:
+            return None
+        owner = level.objects[struct.unpack_from('<q', raw, 4)[0]].read()
+        if not owner.m_IsActive:
+            continue
+        pose = owner.m_Component[0].component.read()
+        position = pose.m_LocalPosition
+        world = [position.x, position.y, position.z]
+        while pose.m_Father.path_id:
+            pose = pose.m_Father.read()
+            if not pose.m_GameObject.read().m_IsActive:
+                break
+            offset, scale, rotation = pose.m_LocalPosition, pose.m_LocalScale, pose.m_LocalRotation
+            scaled = [world[0] * scale.x, world[1] * scale.y, world[2] * scale.z]
+            axis = [rotation.x, rotation.y, rotation.z]
+            twice_cross = [2 * (axis[i-2] * scaled[i-1] - axis[i-1] * scaled[i-2]) for i in range(3)]
+            world = [shift + scaled[i] + rotation.w * twice_cross[i]
+                     + axis[i-2] * twice_cross[i-1] - axis[i-1] * twice_cross[i-2]
+                     for i, shift in enumerate((offset.x, offset.y, offset.z))]
+        else:
+            if markers:
+                return None
+            marker = decode_marker(raw)
+            marker['position'] = world
+            if read_machine:
+                for entry in owner.m_Component:
+                    component = level.objects[entry.component.path_id]
+                    if component.type.name != 'MonoBehaviour':
+                        continue
+                    payload = component.get_raw_data()
+                    if payload[12] and scripts.get(struct.unpack_from('<q', payload, 20)[0]) == 'PlayMakerFSM':
+                        shift = marker_shift(read_machine(component.path_id))
+                        if shift:
+                            marker['shiftX'] = shift
+            markers.append(marker)
+    return markers[0] if markers else None
+
+
+def stage_grades(source, scenes, destination):
+    data = source / '_private/original/Hollow Knight/hollow_knight_Data'
+    if not (data / 'globalgamemanagers').is_file():
+        return {}
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(source / '_private/tools/boss-python'))
+    import UnityPy
+    from eastern_rooms import scene_source
+    from scene_lighting import export_scene_lighting
+    scripts = {obj.path_id: obj.read().m_ClassName for obj in UnityPy.load(str(data / 'globalgamemanagers.assets')).objects
+               if obj.type.name == 'MonoScript'}
+    settings = next(obj for obj in UnityPy.load(str(data / 'globalgamemanagers')).objects if obj.type.name == 'BuildSettings')
+    levels = {Path(path).stem: index for index, path in enumerate(settings.read_typetree()['scenes'])}
+    result = {}
+    original = None
+    def read_machine(component):
+        nonlocal original
+        from component_fields import Original
+        from export_gate_fsms import decode_fsm
+        if original is None:
+            original = Original(data)
+        return decode_fsm(original.file(level.name).objects[component].read_typetree()['fsm'], 'marker')
+
+    for scene in scenes:
+        if scene not in levels or scene == 'Tutorial_01':
+            continue
+        research = source / scene_source(scene)
+        if not (research / 'scene-manager.json').is_file() or (research / 'scene-grade.json').exists():
+            continue
+        level = next(iter(UnityPy.load(str(data / f'level{levels[scene]}')).files.values()))
+        marker = radial_marker(level, scripts, read_machine)
+        if marker is not None:
+            target = destination / scene
+            target.mkdir(parents=True, exist_ok=True)
+            export_scene_lighting(research, target, marker=marker)
+            result[scene] = target / 'scene-lighting.bin'
+    return result
+
+
 def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=(),
                    reference=None):
     files = {}
@@ -536,6 +680,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
     root = source / "_private/converted/hero/romfs"
     scenes, _, _ = selected_rooms(source, stage, legs, assets)
     scenes = list(dict.fromkeys([*scenes, *explicit_rooms(source, rooms, assets)]))
+    grades = stage_grades(source, scenes, output.parent / 'room-grades')
     if scenes:
         for name in ('map-page-0.hpt', 'map-regions.hpt'):
             add(name, assets / 'map' / name)
@@ -736,6 +881,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         directory = scene_directory(root / "scenes", scene, assets)
         required_metadata = ("scene.bin", "tutorial-room.bin", "scene-lighting.bin")
         terrain = {}
+        if scene in grades:
+            terrain['scene-lighting.bin'] = grades[scene]
         if scene == "Crossroads_10":
             terrain["tutorial-room.bin"] = false_knight_terrain(directory)
         if scene in LEVER_REPAIR_ROOMS:
@@ -853,6 +1000,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         for page in range(pages):
             add(f'rooms/scene-enemy/{stem}-page-{page}.hpt', library / f'page-{page}.hpt')
     filled = complete_scene_sidecars(files, add, scenes, reference)
+    if 'events-text.bin' in files:
+        owners = stage_event_owners(source, output.parent / 'events-owners.bin')
+        if owners:
+            files['events-owners.bin'] = owners.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(f"{name}\t{files[name]}\n" for name in sorted(files)), encoding="utf-8")
     return {"rooms": len(scenes), "files": len(files), "reference_filled": filled,

@@ -19,6 +19,8 @@ struct SceneLightValues {
 // lit owners; haze and other unlit source materials retain their authored tint.
 struct SceneLighting:SceneLightValues {
     bool hasGrade=false;
+    bool shiftsX=false;
+    std::array<float,3> shiftX{};
     std::array<float,5> gradeRegion{}; // world xyz, maximum radius, cutoff radius
     std::array<float,4> ambientBase{},ambientTarget{},heroTarget{}; // rgb + intensity/alpha
     cameraColor::Config gradeColor;
@@ -30,9 +32,11 @@ struct SceneLighting:SceneLightValues {
     SceneLightValues sample(float x,float y,float z=0) const {
         SceneLightValues result=*this;
         if(!hasGrade||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z))return result;
-        const float dx=x-gradeRegion[0],dy=y-gradeRegion[1],dz=z-gradeRegion[2];
+        const float center=shiftsX&&x!=shiftX[0]?shiftX[x<shiftX[0]?1:2]:gradeRegion[0];
+        const float dx=x-center,dy=y-gradeRegion[1],dz=z-gradeRegion[2];
         const float near=gradeRegion[3]*gradeRegion[3],far=gradeRegion[4]*gradeRegion[4];
         const float factor=std::clamp(1-(dx*dx+dy*dy+dz*dz-near)/(far-near),0.f,1.f);
+        if(factor==0)return result;
         const auto mix=[&](float a,float b){return a+(b-a)*factor;};
         result.heroAlpha=mix(heroAlpha,heroTarget[3]);
         const float intensity=1+(mix(ambientBase[3],ambientTarget[3])-1)*.5f;
@@ -41,6 +45,7 @@ struct SceneLighting:SceneLightValues {
             result.heroRgb[i]=mix(heroRgb[i],heroTarget[i]);
             result.ambientRatio[i]=mix(ambientBase[i],ambientTarget[i])*intensity/(ambientBase[i]*baseIntensity);
         }
+        if(factor==1){result.color=gradeColor;return result;}
         // Approximation: interpolate fitted TEV constants through the radial
         // transition, rather than rebuilding Unity's paired curve keyframes.
         const auto packed=[&](std::uint32_t a,std::uint32_t b){
@@ -84,7 +89,7 @@ struct SceneLighting:SceneLightValues {
         const bool polygons=!std::memcmp(magic,"HLS5",4)||extended||unified;
         const bool regions=hls4||polygons;
         std::uint32_t grade=!std::memcmp(magic,"HLS3",4)&&!legacyTwoPass;
-        if(ok&&regions)ok=std::fread(&flags,4,1,file)==1&&flags<=(unified?3u:1u);
+        if(ok&&regions)ok=std::fread(&flags,4,1,file)==1&&flags<=(unified?7u:1u);
         bool regionalPrepass=false;
         if(ok&&hls4&&flags==1){
             const auto saved=std::ftell(file);unsigned count=7;
@@ -154,6 +159,11 @@ struct SceneLighting:SceneLightValues {
             ok=std::fread(&next.color.preA,4,1,file)==1&&std::fread(&next.color.preB,4,1,file)==1&&
                 std::fread(&next.color.preC,4,1,file)==1;
             next.color.twoPass=true;
+        }
+        if(ok&&unified&&(flags&4u)){
+            ok=next.hasGrade&&std::fread(next.shiftX.data(),4,3,file)==3;
+            for(float value:next.shiftX)ok=ok&&std::isfinite(value);
+            next.shiftsX=true;
         }
         for(float channel:next.heroRgb)ok=ok&&std::isfinite(channel)&&channel>=0;
         ok=ok&&next.darkness>=-1&&next.darkness<=2&&std::isfinite(next.heroAlpha)&&

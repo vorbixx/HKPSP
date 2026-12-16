@@ -190,10 +190,49 @@ def convert(source, output, only=None):
     return summaries
 
 
+def stage_hit_dust(source, destination):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from unity_transform import project
+    path = destination / 'owner-effects.bin'
+    if not path.exists():
+        return
+    raw = path.read_bytes()
+    magic, count = struct.unpack_from('<4sI', raw)
+    if magic != b'OWF2':
+        raise ValueError('Expected unstaged OWF2 owner table')
+    directory = source / '_private/research/breakable-owner-effects-v2'
+    def read(key):
+        return json.loads((directory / key).read_text())
+    objects = read('manifest.json')['objects']
+    records = bytearray()
+    for index in range(count):
+        owner, = struct.unpack_from('<I', raw, 8 + 32 * index)
+        item = objects.get(f'level6-{owner}.json', {})
+        if 'breakable' not in item:
+            records.extend(bytes(16))
+            continue
+        data = read(item['breakable'])['m_Structure']
+        chain = [read(item['components']['Transform'][0])]
+        while chain[-1]['m_Father']['m_PathID']:
+            if len(chain) > 64:
+                raise ValueError('Invalid owner hierarchy')
+            chain.append(read("level6-%d.json" % chain[-1]['m_Father']['m_PathID']))
+        position = project((0, 0, 0), chain)
+        flags = sum(1 << bit for bit, field in enumerate(('dustHitRegularPrefab', 'dustHitDownPrefab'))
+                    if data[field]['m_PathID'])
+        records.extend(struct.pack('<I3f', flags, *(value + data['effectOffset'][axis]
+                                                 for value, axis in zip(position, 'xyz'))))
+    path.write_bytes(b'OWF3' + raw[4:] + records)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stage-hit-dust', type=Path)
     parser.add_argument('--source', type=Path, default=room.source_root())
     parser.add_argument('--out', type=Path, default=room.REPO/'_private/converted-psp')
     parser.add_argument('--only', choices=tuple(name for name, _ in ATLASES.values() if name != 'hero'))
     args = parser.parse_args()
+    if args.stage_hit_dust:
+        stage_hit_dust(args.source, args.stage_hit_dust)
+        sys.exit(0)
     print(json.dumps(convert(args.source, args.out, args.only)))

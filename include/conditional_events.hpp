@@ -73,6 +73,7 @@ public:
     bool mushroomVisible() const {return mushroom!=MushroomPhase::Off&&mushroom!=MushroomPhase::Gone;}
     bool grimmkinVisible() const;
     bool flameVisible() const {return grimmkin==GrimmkinPhase::Waiting||grimmkin==GrimmkinPhase::Alert;}
+    unsigned spawnerOwner=0,animatedFlameOwner=0;
     bool locked() const {return dialogue!=EventDialogue::None||mushroom==MushroomPhase::RocketPause||mushroom==MushroomPhase::RocketAntic||mushroom==MushroomPhase::Lift||mushroom==MushroomPhase::Fly||mushroom==MushroomPhase::TalkPause;}
     bool listenPrompt=false;
     unsigned textPage() const {return textPage_;}

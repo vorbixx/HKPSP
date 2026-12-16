@@ -606,7 +606,7 @@ public:
     RoomFsmAnimation roomFsmAnimation;  // FSM tk2d clips swapped into baked draws (room-fsm-anims.bin)
 private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     bool bindRoomFsms(const SceneBank& scene);
-    bool flamebearerActive(unsigned owner) const;
+    bool tutorialOwnerActive(unsigned owner) const;
     bool checkNativeRoomOwners(const unsigned* first,const unsigned* end);
     bool checkNativeRoomOwner(unsigned owner){return checkNativeRoomOwners(&owner,&owner+1);}
     void startRoomFsms();

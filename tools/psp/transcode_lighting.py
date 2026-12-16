@@ -2,7 +2,7 @@
 
 Run under tools/validation-lock.ps1 -Write. Inputs are read-only HK3DS PNGs.
 Alpha is folded into neutral .5. Both backends decode HeroLight's positive
-signed additive operand; the donut uses capped multiply plus an intercept.
+signed additive operand; the donut uses alpha-weighted multiplication.
 """
 import argparse
 import json
@@ -25,11 +25,10 @@ def operands(image, kind, alpha=1):
             # HK3DS PNG stores VividLight upper-branch gain / 4.
             gain = [4*c/255 for c in rgb]
             if kind == "multiply":
-                values = [(1-a + a*min(2, g))/2 for g in gain]
+                values = [min(2, 1-a + a*g)/2 for g in gain]
             else:
-                # Approximation: residual intercept preserves the gain's white
-                # threshold at full alpha; the plan permits flatter highlights.
-                values = [a*max(0, 1-2/g) if g else 0 for g in gain]
+                # Preserve the PSL1 additive slot, but VividLight maps black to black.
+                values = [0, 0, 0]
         pixels.append(tuple(round(max(0, min(1, c))*255) for c in values)+(255,))
     result = Image.new("RGBA", image.size)
     result.putdata(pixels)
@@ -111,7 +110,7 @@ def convert(source, out):
                            [source/(n+".png") for n in names]},
                 "sprites": records, "pages": count, "page_psnr_db": stats,
                 "texture_bytes": count*(512*512+1040),
-                "approximation": "signed additive light with alpha folded before saturation; donut capped gain plus residual additive intercept"}
+                "approximation": "signed additive light with alpha folded before saturation; donut alpha-weighted gain without highlight rolloff"}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2)+"\n")
     return manifest
 

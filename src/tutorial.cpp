@@ -4630,7 +4630,7 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     if(!sceneActive_&&flow.progress.collapsed&&roomDynamics.collapseOwner(owner))return 0;
     if(!sceneActive_&&floorBroken&&rules_&&
        std::find(rules_->breakFloorOwners.begin(),rules_->breakFloorOwners.end(),owner)!=rules_->breakFloorOwners.end())return 0;
-    if(!sceneActive_&&!flamebearerActive(owner))return 0;
+    if(!sceneActive_&&!tutorialOwnerActive(owner))return 0;
     if(!sceneActive_&&contactEffects.owns(owner))return 0;
     if(!sceneActive_&&stalactiteVisuals.hides(owner))return 0;
     const float ambientAlpha=sceneActive_?1:roomAmbient.alpha(owner);
@@ -4677,16 +4677,18 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     return 1;
 }
 
-bool TutorialSession::flamebearerActive(unsigned owner) const
+bool TutorialSession::tutorialOwnerActive(unsigned owner) const
 {
-    const RoomFsms::Object* object=roomFsms.object(owner);
-    for(unsigned depth=0;object&&depth<64;++depth)
+    if(owner&&owner==conditionalEvents.animatedFlameOwner)return false;
+    for(unsigned depth=0;owner&&depth<64;++depth)
     {
-        if(!std::strcmp(object->name,"Flamebearer Spawn"))return object->active&&!object->destroyed;
-        if(!object->parent)return true;
-        object=roomFsms.object(object->parent);
+        if(owner==conditionalEvents.spawnerOwner&&!conditionalEvents.saved().flamePresent())return false;
+        const auto* object=roomFsms.object(owner);
+        if(!object)return true;
+        if(!object->active||object->destroyed)return false;
+        owner=object->parent;
     }
-    return true;
+    return !owner;
 }
 }
 

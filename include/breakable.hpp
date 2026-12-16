@@ -320,7 +320,8 @@ public:
         p.emitter==platformEmitters_[0]||p.emitter==platformEmitters_[1]||
         (stalactiteReady_&&(p.emitter==stalactiteEmitters_[0]||p.emitter==stalactiteEmitters_[1]||p.emitter==stalactiteEmitters_[2]||p.emitter==stalactiteEmitters_[3]));}
 private:
-    struct OwnerProfile {unsigned owner=0,count=0;std::array<unsigned,6> emitters{};};
+    struct OwnerProfile {unsigned owner=0,count=0;std::array<unsigned,6> emitters{};
+        unsigned dustFlags=0;Vec2 hitOrigin{};float hitDepth=0;};
     std::array<OwnerProfile,11> ownerProfiles_{};
     std::array<bool,11> ownerBroken_{};
     unsigned ownerCount_=0;

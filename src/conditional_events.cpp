@@ -29,6 +29,13 @@ bool ConditionalEvents::bind(const AnimationBank* bank,const char* path)
     if(!ok)return false;
     const std::string textPath=path;
     const auto slash=textPath.find_last_of("/\\");
+    spawnerOwner=animatedFlameOwner=0;
+    if(auto* owners=std::fopen((textPath.substr(0,slash+1)+"events-owners.bin").c_str(),"rb")){
+        ok=std::fread(&spawnerOwner,4,1,owners)==1&&std::fread(&animatedFlameOwner,4,1,owners)==1&&
+            spawnerOwner&&animatedFlameOwner&&spawnerOwner!=animatedFlameOwner&&std::fgetc(owners)==EOF;
+        std::fclose(owners);
+        if(!ok)return false;
+    }
     const auto fxPath=textPath.substr(0,slash+1)+"events-fx.bin";
     f=std::fopen(fxPath.c_str(),"rb");if(!f)return false;
     ok=std::fread(magic,4,1,f)==1&&std::memcmp(magic,"HKF1",4)==0;
