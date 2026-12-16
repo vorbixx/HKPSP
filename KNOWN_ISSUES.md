@@ -18,12 +18,11 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Light glow and haze are dimmer than in the original.
 - Some dark rooms are lighter than in the original.
 - One Greenpath room has the wrong colour tint.
+- Fungal Wastes: pink mushroom caps are missing from the curved stems.
+- One Fungal Wastes room (Fungus2_23) is not drawn.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
-- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
-- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): glitchy hitbox; after a jump he sometimes stays in mid-air.
-- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): after the fight his armour can still be hit for Soul and stood on.
 - In some rooms enemy projectiles, spawned enemies and effects are missing.
 - Arena encounters do not work: the doors are already open when entering.
 - Volatile Mosskin explodes without a gas cloud.
@@ -52,6 +51,9 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - The Snail Shaman appears in his temple again.
 - After Cornifer leaves his note, the prompt reads "Read".
 - Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
+- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
+- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): glitchy hitbox; after a jump he sometimes stays in mid-air.
+- False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): after the fight his armour can still be hit for Soul and stood on.
 - Dirtmouth NPCs are drawn again and the shops work (original room logic).
 - Falling blocks in Greenpath damage enemies.
 - Hoppers stand still instead of hopping.
