@@ -149,6 +149,11 @@ KINDS = (
     dict(stem='leaping', prefabs=('Zombie Leaper',), fsms=('Zombie Leap',),
          asset='sharedassets57.assets', object=82,
          clips=('Idle', 'Walk', 'Turn', 'Attack', 'Land', 'Death Air', 'Death Land')),
+    dict(stem='zombie-guard', prefabs=('Zombie Guard',), fsms=('Zombie Guard',),
+         asset='sharedassets58.assets', object=57,
+         clips=('Dormant', 'Wake', 'Walk', 'Run', 'Start Move', 'Idle', 'Stop Run', 'Stop Walk', 'Turn',
+                'Attack', 'Anticipate', 'Startle', 'Death Air', 'Death Land', 'Stomp Antic', 'Stomp Land',
+                'Hit', 'Attack2', 'Swipe', 'Stomp Jump', 'Death Stun', 'Shockwave Spurt')),
 )
 
 # tk2d libraries of pooled prefabs that are not an enemy kind's (tools/psp/room_prefab_pool.py visual rows): one bank

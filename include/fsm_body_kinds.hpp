@@ -73,7 +73,8 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
     // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
     {"false-knight",{"False Knight New",nullptr},{"FalseyControl","Check Health"},{}},
-    {"leaping",{"Zombie Leaper",nullptr},{"Zombie Leap",nullptr},{.8f}}
+    {"leaping",{"Zombie Leaper",nullptr},{"Zombie Leap",nullptr},{.8f}},
+    {"zombie-guard",{"Zombie Guard",nullptr},{"Zombie Guard",nullptr},{1.f}}
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 // Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same
@@ -105,6 +106,7 @@ inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
     {"zombie-shield",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,false,-1.0f,false,0,1.0f,false,0.0f,-2.0f,2.0f,false,false,false,true}},
     {"zombie-hive",{"Idle","Turn","Run",0.0f,false,false,1.5f,4.0f,1.0f,2.0f,true,-1.0f,false,50,1.0f,false,0.0f,-4.0f,4.0f,false,true,false,false}},
     {"zombie-miner",{nullptr,"Turn","Run",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,1.0f,true,0,1.0f,false,0.0f,-5.0f,5.0f,false,false,false,false}},
+    {"zombie-guard",{"Idle","Turn","Walk",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,1.0f,false,0,1.0f,false,0.0f,-5.0f,5.0f,false,false,false,false}},
 };
 inline const WalkerConfig* fsmBodyWalker(const char* stem){
     for(const auto& k:fsmBodyWalkers)if(!std::strcmp(k.stem,stem))return &k.walker;

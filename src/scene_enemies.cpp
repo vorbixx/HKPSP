@@ -311,7 +311,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
         if(k==SceneEnemyKind::ElderBaldur){
             slot.actor=unsigned(elderIndex(e.owner));
             if(!elders_[slot.actor].bind(object,banks_[7],e.position,e.scale.x,random_,&objects_[capacity-1-slot.actor]))return (failLine=__LINE__,false);
-        }else if(k==SceneEnemyKind::ZombieGuard){
+        }else if(k==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(k)){
             if(!guard_.bind(object,banks_[8],e.position,e.scale.x))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::Spitter){
             if(spitterCount==spitters_.size())return (failLine=__LINE__,false);
@@ -334,6 +334,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyConfig(k);
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
+        if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
             fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
@@ -436,7 +437,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(slotIndex==count_)++count_;
         return true;
     }
-    if(k==SceneEnemyKind::ZombieGuard){
+    if(k==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(k)){
         if(!guard_.bind(objects_[slotIndex],banks_[8],e.position,e.scale.x))return false;
         slots_[slotIndex]={k,0,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -461,10 +462,13 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     }
     if(isFsmBodyKind(k)){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
+        if(!room_){objects_[slotIndex].acceptedHitReceiver=&fsmBodies_[slotIndex];
+            objects_[slotIndex].onAcceptedHit=&FsmBody::acceptedHit;}
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
+        if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
         fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];auto& health=objects_[slotIndex].health;
@@ -1194,13 +1198,28 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
     if(startInactive)inactive=true;
     if(clipPrefix)walkerPlay("Idle");
 }
+void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const NailContact*){
+    auto& body=*static_cast<FsmBody*>(context);
+    if(body.dead||body.gone)return;
+    switch(hit.direction){
+    case Strike::Right:body.recoilDx=1;body.recoilDy=0;break;
+    case Strike::Up:body.recoilDx=0;body.recoilDy=1;break;
+    case Strike::Left:body.recoilDx=-1;body.recoilDy=0;break;
+    case Strike::Down:body.recoilDx=0;body.recoilDy=-1;break;
+    }
+    body.recoilSpeed=15.f*(hit.recoilMultiplier>0?hit.recoilMultiplier:1.f);
+    body.recoilTime=.15f;
+}
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
     // Rigidbody2D gravity: Physics2DSettings m_Gravity (0, -60) (globalgamemanagers, tuning::gravity) x gravity scale.
     if(fsmGravity!=0)velocity.y+=tuning::gravity*fsmGravity*dt;
     world=terrain;hasWorld=true;heroPos=hero.position;
-    if(walker)walkerUpdate(dt);
+    if(recoilTime>0){
+        velocity={recoilDx*recoilSpeed,recoilDy*recoilSpeed};
+        recoilTime=std::max(0.f,recoilTime-dt);
+    }else if(walker)walkerUpdate(dt);
     else if(walking){
         const bool right=scale.x>0;
         velocity.x=right?config.walkR:config.walkL;
@@ -1430,7 +1449,7 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
     if(!frozen)for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
         if(!s.active)continue;
         if(s.kind==SceneEnemyKind::ElderBaldur)elders_[s.actor].fixedUpdate(dt,hero,terrain);
-        else if(s.kind==SceneEnemyKind::ZombieGuard)guard_.step(objects_[i],banks_[8],random_,dt,hero,terrain);
+        else if(s.kind==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(s.kind))guard_.step(objects_[i],banks_[8],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::Spitter)spitters_[s.actor].step(objects_[i],banks_[9],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::FungusFlyer)flyers_[s.actor].step(objects_[i],banks_[10],random_,dt,hero,terrain);
         else if(isJellyfish(s.kind))jellyfish_[s.actor].step(objects_[i],banks_[11],random_,dt,hero,terrain);
@@ -1535,7 +1554,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
                 if(sceneBools_&&elderPlacements(scene_).at[s.actor].terrainOwner)sceneBools_->set(SceneBoolSave::key(scene_,"Battle Scene"));
                 requestKillFreeze(s.owner);
             }
-        }else if(s.kind==SceneEnemyKind::ZombieGuard){
+        }else if(s.kind==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(s.kind)){
             if(objects_[i].health.dead&&guard_.phase!=ZombieGuard::Phase::Dead){
                 guard_.phase=ZombieGuard::Phase::Dead;objects_[i].colliderEnabled=false;
                 killed(s,guard_.position,guard_.scaleX);requestKillFreeze(s.owner);
@@ -1719,7 +1738,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];if(!s.active)continue;SceneEnemyDraw d;d.bank=s.bank;d.scaleY=s.scaleY;d.owner=s.owner;
         if(s.kind==SceneEnemyKind::ElderBaldur){const auto& elder=elders_[s.actor];if(!elder.alive())continue;
             d.animation=elder.animation;d.position=elder.position;d.scaleX=elder.artScale();d.depth=.01f;}
-        else if(s.kind==SceneEnemyKind::ZombieGuard){
+        else if(s.kind==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(s.kind)){
             if(guard_.phase==ZombieGuard::Phase::Dead)continue;
             d.animation=guard_.animation;d.position=guard_.presentation.sample(guard_.position,time);d.scaleX=guard_.scaleX;
         }
@@ -1792,13 +1811,13 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             SceneEnemyDraw p=d;p.animation=part.animation;p.position=part.position;
             p.scaleX=part.scaleX;p.scaleY=std::fabs(part.scaleX)*(d.scaleY<0?-1.f:1.f);p.rotation=0;out.actors[out.count++]=p;}
     }
-    if(guard_.phase!=ZombieGuard::Phase::Dead&&guard_.swipe.clip&&!guard_.swipe.complete&&out.count<out.actors.size()){
+    if(!isFsmBodyKind(SceneEnemyKind::ZombieGuard)&&guard_.phase!=ZombieGuard::Phase::Dead&&guard_.swipe.clip&&!guard_.swipe.complete&&out.count<out.actors.size()){
         SceneEnemyDraw effect;
         effect.bank=9;effect.animation=guard_.swipe;effect.scaleX=guard_.scaleX;
         effect.position=guard_.presentation.sample(guard_.position,time);
         out.actors[out.count++]=effect;
     }
-    if(guard_.phase!=ZombieGuard::Phase::Dead)for(unsigned index=0;index<guard_.spurts.size();++index){
+    if(!isFsmBodyKind(SceneEnemyKind::ZombieGuard)&&guard_.phase!=ZombieGuard::Phase::Dead)for(unsigned index=0;index<guard_.spurts.size();++index){
         for(const auto& spurt:guard_.spurts[index]){
             if(!spurt.animation.clip||out.count==out.actors.size())continue;
             SceneEnemyDraw effect;

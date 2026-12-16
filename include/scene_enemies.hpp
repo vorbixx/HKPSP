@@ -20,14 +20,15 @@ enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hat
     Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender };
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
-inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||usesSharedEncounterBank(k);}
+inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||k==SceneEnemyKind::ZombieGuard||usesSharedEncounterBank(k);}
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
-static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+1==fsmBodyKindCount,
-              "One SceneEnemyKind per fsmBodyKinds row, in the same order");
-inline unsigned fsmBodyIndex(SceneEnemyKind k){return k==SceneEnemyKind::Leaping?fsmBodyKindCount:unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
+static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+2==fsmBodyKindCount,
+              "One SceneEnemyKind per fsmBodyKinds row, followed by Leaping and ZombieGuard");
+inline unsigned fsmBodyIndex(SceneEnemyKind k){return k==SceneEnemyKind::Leaping?fsmBodyKindCount-2:k==SceneEnemyKind::ZombieGuard?fsmBodyKindCount-1:unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
 inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
     if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k))return {1,0,0,nullptr,nullptr};
     if(k==SceneEnemyKind::Leaping)return {.8f,0,0,nullptr,nullptr};
+    if(k==SceneEnemyKind::ZombieGuard)return {1.f,0,0,nullptr,nullptr};
     return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};
 }
 SceneEnemyKind sceneEnemyKind(const char* prefab);
@@ -452,11 +453,13 @@ private:
         int lastHp=-1;
         bool dead=false,gone=false;
         int contactDamage=-1;
+        float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
         FsmBodyConfig config{};
         const std::vector<Rect>* frameBodies=nullptr;
         void initWalker(SceneEnemyKind kind,bool startInactive);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
         void step(CombatObject&,float,Hero&,const World&);
+        static void acceptedHit(void*,const NailHit&,const NailContact*);
     };
     std::array<FsmBody,capacity> fsmBodies_{};
 public:
