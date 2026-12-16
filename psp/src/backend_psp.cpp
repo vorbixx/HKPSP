@@ -1791,6 +1791,7 @@ public:
         monomonStream.reset();
         return true;
     }
+    void drainDisplay()override{if(asyncInstalled)waitFlip();}
     void endFrame()override{
         endFrameStart=sceKernelGetSystemTimeLow();
         fillFreePages();

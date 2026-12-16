@@ -2488,6 +2488,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         cpu::records[cpu::configIndex][frame].calls=cpu::drawCalls;
 #endif
     }
+    // No next beginFrame will present the queued frame. Do it before blocking save and report I/O.
+    platform.drainDisplay();
     if(surveying&&!surveyBuffer.close())throw std::runtime_error("Survey state report close failed");
     writeSave(true);
 #ifndef __PSP__

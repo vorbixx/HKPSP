@@ -247,6 +247,7 @@ public:
         if(report)sampleVisit();
     }
     bool presentMonomonMovie()override{return platform.presentMonomonMovie();}
+    void drainDisplay()override{platform.drainDisplay();}
     void endFrame()override{
         platform.endFrame();
         if(report)sampleVisit();

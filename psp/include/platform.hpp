@@ -76,6 +76,7 @@ public:
     virtual void submit(const DrawList& list)=0;
     virtual bool presentMonomonMovie(){return true;}
     virtual void endFrame()=0;
+    virtual void drainDisplay(){}
     virtual bool roomGeEnabled()const{return false;}
 };
 struct HostOptions {
