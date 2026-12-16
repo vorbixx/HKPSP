@@ -146,6 +146,9 @@ KINDS = (
                 'Stun Roll', 'Stun Roll End', 'Stun Open', 'Stun Hit', 'Stun Recover', 'Rage', 'Death Fall',
                 'Head Idle', 'Death Land', 'Head Hit', 'Death Head 1', 'Death Head 2', 'Death Spaz', 'Body',
                 'Mace Emerge', 'Mace Leave', 'Stun Opened', 'Head Spaz', 'Mace Roll')),
+    dict(stem='leaping', prefabs=('Zombie Leaper',), fsms=('Zombie Leap',),
+         asset='sharedassets57.assets', object=82,
+         clips=('Idle', 'Walk', 'Turn', 'Attack', 'Land', 'Death Air', 'Death Land')),
 )
 
 # tk2d libraries of pooled prefabs that are not an enemy kind's (tools/psp/room_prefab_pool.py visual rows): one bank

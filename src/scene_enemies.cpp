@@ -332,7 +332,9 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
             object.health.ignoreAcid=e.ignoreAcid;
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
-            fsmBodies_[count_].config=fsmBodyConfig(k);fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+            fsmBodies_[count_].config=fsmBodyConfig(k);
+            if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
+            fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -461,7 +463,9 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(!fsmBodies_[slotIndex].bind(objects_[slotIndex],banks_[asset(k)-1],e.position,e.scale))return false;
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
-        fsmBodies_[slotIndex].config=fsmBodyConfig(k);fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+        fsmBodies_[slotIndex].config=fsmBodyConfig(k);
+        if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
+        fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];auto& health=objects_[slotIndex].health;
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
@@ -1175,11 +1179,13 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
 void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
     static constexpr WalkerConfig wandering{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig hornhead{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
+    static constexpr WalkerConfig leaping{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig bully{"Idle","Turn","Walk",0,false,false,1,1.5f,1.5f,4,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     const WalkerConfig* settings=nullptr;
     switch(kind){
     case SceneEnemyKind::Wandering:clipPrefix="wandering";settings=&wandering;break;
     case SceneEnemyKind::Hornhead:clipPrefix="hornhead";settings=&hornhead;break;
+    case SceneEnemyKind::Leaping:clipPrefix="leaping";settings=&leaping;break;
     case SceneEnemyKind::Bully:clipPrefix="bully";settings=&bully;break;
     case SceneEnemyKind::Sentry:clipPrefix=enemyCProfile(EnemyCKind::Sentry).prefix;settings=&sentryWalker;break;
     default:settings=hk3ds::fsmBodyWalker(fsmBodyKinds[fsmBodyIndex(kind)].stem);break;
