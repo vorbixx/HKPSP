@@ -11,7 +11,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 
 ## Graphics
 - Pieces of broken objects float instead of falling.
-- No worms inside the glass jars.
 - No vignette or flash when taking damage or casting a spell.
 - No hit effects when the nail strikes an enemy or an object.
 - A white ball stays where Vengeful Spirit was cast.
@@ -49,6 +48,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 
 ## Fixed in the next build
 - The Snail Shaman appears in his temple again.
+- No worms inside the glass jars.
 - After Cornifer leaves his note, the prompt reads "Read".
 - Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
