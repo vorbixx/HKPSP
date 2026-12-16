@@ -30,9 +30,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Enemies are not knocked back by nail hits as in the original.
 
 ## Sound
-- Many sound effects are missing.
 - A loud sound, often resembling a spell, plays right after entering a room.
-- Unclear sounds play in every room.
 
 ## Controls and camera
 - Nail recoil and pogo do not fully match the original.
@@ -50,6 +48,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - The Snail Shaman appears in his temple again.
 - No worms inside the glass jars.
 - After Cornifer leaves his note, the prompt reads "Read".
+- Many sound effects are missing.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): glitchy hitbox; after a jump he sometimes stays in mid-air.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): after the fight his armour can still be hit for Soul and stood on.
@@ -58,6 +57,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - No hit effects when the nail strikes an enemy or an object.
 - Hoppers stand still instead of hopping.
 - Slash Spiders run on the spot.
+- Unclear sounds play in every room.
 - Hornet appears in Greenpath again.
 - Falling blocks in Greenpath keep their vine after falling.
 - The Geo counter shows 0 Geo, as in the original.
