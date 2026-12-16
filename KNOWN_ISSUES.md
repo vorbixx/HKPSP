@@ -12,13 +12,6 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 ## Graphics
 - A white ball stays where Vengeful Spirit was cast.
 - Light glow and haze are dimmer than in the original.
-- Some dark rooms are lighter than in the original.
-- One Greenpath room has the wrong colour tint.
-- Vengeful Spirit and the Knight can be hidden by the cast flash.
-- Breaking a wall makes no dust cloud.
-
-## Characters and objects
-- Grimm's flame is visible in King's Pass.
 
 ## Enemies and bosses
 - Vengeflies do not tilt while flying.
@@ -49,6 +42,7 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - No worms inside the glass jars.
 - After Cornifer leaves his note, the prompt reads "Read".
 - Many sound effects are missing.
+- Grimm's flame no longer shows in King's Pass before the Grimm Troupe arrives.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): the attack that brings down falling rocks plays the wrong animation.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): glitchy hitbox; after a jump he sometimes stays in mid-air.
 - False Knight (v0.3.2, handwritten logic; not yet rechecked on `main`): after the fight his armour can still be hit for Soul and stood on.
@@ -61,4 +55,8 @@ Versions: **v0.3.2-experimental** is the latest release; **next** is the current
 - Hornet appears in Greenpath again.
 - Falling blocks in Greenpath keep their vine after falling.
 - The Geo counter shows 0 Geo, as in the original.
+- Dark rooms are as dark as in the original.
+- Greenpath room colours match the original.
 - The mushroom caps are drawn.
+- The spell and the Knight are visible while casting.
+- Walls make dust clouds when they break.
