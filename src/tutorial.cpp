@@ -855,8 +855,25 @@ void TutorialSession::presentationPhysics(void* context)
     if(!session.sceneActive_&&session.crossroadsBoss.active())session.crossroadsBoss.fixedUpdate(float(tuning::physicsStep),session.simulation.hero);
     session.decorEffects.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     const Rect heroBox=boxBounds(session.simulation.hero.position,session.rules_->heroHurtbox);
-    session.healthCocoonFx.fixedUpdate(float(tuning::physicsStep),session.terrain_->world(),
-        &heroBox,&session.simulation.hero,session.nails_);
+    if(session.healthCocoonFx.activeCount()){
+        std::array<RoomFsmGame::EnemyBody,HealthCocoonFx::maxEnemyContacts> bodies{};
+        std::array<HealthCocoonFx::EnemyContact,HealthCocoonFx::maxEnemyContacts> enemies{};
+        const unsigned count=session.roomFsmBridge_.enemyBodies(bodies.data(),unsigned(bodies.size()));
+        unsigned contacts=0;
+        for(unsigned index=0;index<count;++index){
+            const auto& body=bodies[index];
+            if(session.roomFsms.isEnemyLayer(body.owner))
+                enemies[contacts++]={body.owner,{body.box.left,body.box.bottom,body.box.right,body.box.top}};
+        }
+        session.healthCocoonFx.fixedUpdate(float(tuning::physicsStep),session.terrain_->world(),
+            &heroBox,&session.simulation.hero,session.nails_,enemies.data(),contacts,
+            [](void* context,unsigned slot,Vec2 position,float pitch){
+                auto& room=*static_cast<TutorialSession*>(context);
+                room.roomFsms.globBreakBlood(position.x,position.y);
+                fsmAudio().play({"resources.assets",1359},0xfe000000u+slot,.85f,pitch,
+                                false,true,position.x,position.y,true);
+            },&session);
+    }
     session.death.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
     session.shade.presentationFixedUpdate(float(tuning::physicsStep));
     session.healthScuttlers.fixedUpdate(float(tuning::physicsStep),session.terrain_->world());
@@ -1848,6 +1865,11 @@ void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float valu
         else v.soul+=amount;
     }
 }
+bool TutorialSession::RoomFsmBridge::heroState(const char* name)
+{
+    if(name&&!std::strcmp(name,"lookingDown"))return s->simulation.hero.lookDown;
+    return RoomFsmGame::heroState(name);
+}
 void TutorialSession::RoomFsmBridge::setHeroWalkZone(bool inside)
 {
     s->simulation.hero.walkZone=inside;
@@ -2166,6 +2188,10 @@ void TutorialSession::sendCameraParent(const char* event)
     if(cameraParent_)globalFsms.sendToFsm(cameraParent_,"CameraShake",event);
 }
 void TutorialSession::RoomFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
+void TutorialSession::RoomFsmBridge::componentNailStrike(float x, float y, float z)
+{
+    s->decorEffects.nailHit({x, y}, z);
+}
 void TutorialSession::RoomFsmBridge::bridgeRumble(bool enabled)
 {
     if(!s->cameraParent_)return;

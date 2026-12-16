@@ -81,6 +81,7 @@ struct RoomFsmGame {
     // An event sent to the GameCameras CameraParent (tag CameraParent): the game hands it to the global CameraShake FSM.
     virtual void cameraParentEvent(const char* /*event*/) {}
     virtual void bridgeRumble(bool /*enabled*/) {}
+    virtual void componentNailStrike(float, float, float) {}
     virtual void enemyDeathFreeze() {}
     // CameraController.PositionToHero: the camera jumps to its target on the hero (CameraRepositionToHero).
     virtual void cameraToHero() {}
@@ -204,6 +205,7 @@ public:
         std::uint32_t owner = 0, parent = 0, renderer = 0, collider = 0;
         // Index of the parent in the sorted object table (-1: root or not in the table), set at load.
         int parentIndex = -1;
+        float drawDepthOffset = 0.f;
         float x = 0, y = 0, scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
         float scaleY = 1;  // localScale.y an FSM set (SetScale); the room art is baked at the serialized scale
         float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
@@ -346,18 +348,18 @@ public:
             // SetAngularVelocity2d act on; older tables carry 'HRB1' (no mass). Both are the one body section, so a table
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
-            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
+            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); circlesInit_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
             bool haveDreamDetectors = false, haveActivators = false;
             bool haveDreamPlatforms = false;
-            bool haveDreamAudio = false;
+            bool haveDreamAudio = false, haveFlipAudio = false;
             bool haveDropPlatforms = false;
             bool haveLiftPlatforms = false;
             bool haveFlipPlatforms = false;
             bool haveCentipedes = false;
             bool haveBridges = false;
-            bool haveShopStock = false;
+            bool haveShopStock = false, haveComponentStrikes = false;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -386,6 +388,20 @@ public:
                     if (objects.size() < at + 8 + 8 * std::size_t(k)) { clear(); return fail("tracks size"); }
                     for (unsigned i = 0; i < k; ++i) tracksInit_.push_back({u32(objects, at + 8 + 8 * std::size_t(i)), u32(objects, at + 12 + 8 * std::size_t(i))});
                     at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HNS1", 4) && !haveComponentStrikes) {
+                    haveComponentStrikes = true;
+                    const unsigned count = u32(objects, at + 4);
+                    at += 8;
+                    if (count > (objects.size() - at) / 16) { clear(); return fail("component strike size"); }
+                    for (unsigned index = 0; index < count; ++index, at += 16) {
+                        ComponentStrike strike{u32(objects, at), {}};
+                        std::memcpy(strike.offset.data(), objects.data() + at + 4, 12);
+                        if (!strike.owner || (!componentStrikes_.empty() && strike.owner <= componentStrikes_.back().owner) ||
+                            !std::all_of(strike.offset.begin(), strike.offset.end(), [](float v) { return std::isfinite(v); })) {
+                            clear(); return fail("component strike record");
+                        }
+                        componentStrikes_.push_back(strike);
+                    }
                 } else if (!std::memcmp(tag, "HSM2", 4) && !haveShopStock) {
                     haveShopStock = true;
                     const auto count = u32(objects, at + 4);
@@ -676,25 +692,51 @@ public:
                         platform.innerBodies.object = platform.inner;
                         dreamPlatforms_.push_back(std::move(platform));
                     }
-                } else if (!std::memcmp(tag, "HBR1", 4) && !haveBridges) {
+                } else if (!std::memcmp(tag, "HBR", 3) && tag[3] >= '1' && tag[3] <= '4' && !haveBridges) {
                     haveBridges = true;
+                    const unsigned stride = tag[3] == '4' ? 28 : tag[3] >= '2' ? 24 : 16;
+                    const unsigned header = tag[3] >= '3' ? 96 : 44;
                     const unsigned count = u32(objects, at + 4);
                     at += 8;
-                    if (count > (objects.size() - at) / 44) { clear(); return fail("bridge size"); }
+                    if (count > (objects.size() - at) / header) { clear(); return fail("bridge size"); }
                     for (unsigned index = 0; index < count; ++index) {
-                        if (objects.size() - at < 44) { clear(); return fail("bridge header"); }
+                        if (objects.size() - at < header) { clear(); return fail("bridge header"); }
                         Bridge bridge{};
                         bridge.owner = u32(objects, at);
                         bridge.collider = u32(objects, at + 4);
                         const unsigned sections = u32(objects, at + 8);
                         std::memcpy(bridge.key.data(), objects.data() + at + 12, 32);
-                        at += 44;
-                        if (!bridge.key.front() || bridge.key.back() || sections > (objects.size() - at) / 16) {
+                        if (header == 96) {
+                            std::memcpy(bridge.soundAsset, objects.data() + at + 44, 32);
+                            bridge.soundPath = u32(objects, at + 76);
+                            const auto flags = u32(objects, at + 80);
+                            bridge.soundPositional = flags != 0;
+                            std::memcpy(&bridge.soundVolume, objects.data() + at + 84, 4);
+                            std::memcpy(&bridge.soundPitchMin, objects.data() + at + 88, 4);
+                            std::memcpy(&bridge.soundPitchMax, objects.data() + at + 92, 4);
+                            if (flags > 1 || bridge.soundAsset[31] || (bridge.soundPath && !*bridge.soundAsset) ||
+                                !std::isfinite(bridge.soundVolume) || bridge.soundVolume < 0.f ||
+                                !std::isfinite(bridge.soundPitchMin) || !std::isfinite(bridge.soundPitchMax) ||
+                                bridge.soundPitchMin <= 0.f || bridge.soundPitchMax < bridge.soundPitchMin) {
+                                clear(); return fail("bridge sound");
+                            }
+                        }
+                        at += header;
+                        if (!bridge.key.front() || bridge.key.back() || sections > (objects.size() - at) / stride) {
                             clear(); return fail("bridge profile");
                         }
-                        for (unsigned section = 0; section < sections; ++section, at += 16)
-                            bridge.sections.push_back({u32(objects, at), u32(objects, at + 4),
-                                                       u32(objects, at + 8), u32(objects, at + 12)});
+                        for (unsigned section = 0; section < sections; ++section, at += stride) {
+                            BridgePart part{u32(objects, at), u32(objects, at + 4),
+                                            u32(objects, at + 8), u32(objects, at + 12),
+                                            stride >= 24 ? u32(objects, at + 16) : 0,
+                                            stride >= 24 ? u32(objects, at + 20) : 0};
+                            part.hasDepth = stride == 28;
+                            if (part.hasDepth) {
+                                std::memcpy(&part.bakedZ, objects.data() + at + 24, 4);
+                                if (!std::isfinite(part.bakedZ)) { clear(); return fail("bridge depth"); }
+                            }
+                            bridge.sections.push_back(part);
+                        }
                         bridges_.push_back(std::move(bridge));
                     }
                 } else if (!std::memcmp(tag, "HBC", 3) && tag[3] >= '1' && tag[3] <= '3' && !haveCentipedes) {
@@ -769,21 +811,24 @@ public:
                         }
                         dropPlatforms_.push_back(platform);
                     }
-                } else if (!std::memcmp(tag, "HDQ1", 4) && !haveDreamAudio) {
-                    haveDreamAudio = true;
+                } else if ((!std::memcmp(tag, "HDQ1", 4) && !haveDreamAudio) ||
+                           (!std::memcmp(tag, "HFQ1", 4) && !haveFlipAudio)) {
+                    const bool flip = tag[1] == 'F';
+                    (flip ? haveFlipAudio : haveDreamAudio) = true;
+                    auto& cues = flip ? flipAudio_ : dreamAudio_;
                     const unsigned count = u32(objects, at + 4);
                     at += 8;
                     if (count > (objects.size() - at) / 48) { clear(); return fail("dream audio size"); }
                     for (unsigned index = 0; index < count; ++index, at += 48) {
-                        DreamAudio cue{};
+                        PlatformAudio cue{};
                         cue.owner = u32(objects, at);
                         cue.flags = u32(objects, at + 4);
                         cue.pathId = u32(objects, at + 8);
                         std::memcpy(cue.asset, objects.data() + at + 12, 32);
                         std::memcpy(&cue.volume, objects.data() + at + 44, 4);
-                        if (!cue.owner || cue.flags > 3 || !cue.pathId || !*cue.asset || cue.asset[31] ||
+                        if (!cue.owner || cue.flags > (flip ? 5u : 3u) || !cue.pathId || !*cue.asset || cue.asset[31] ||
                             !(cue.volume >= 0.f && cue.volume <= 1.f)) { clear(); return fail("dream audio record"); }
-                        dreamAudio_.push_back(cue);
+                        cues.push_back(cue);
                     }
                 } else if (!std::memcmp(tag, "HRA1", 4) && !haveAnims) {
                     // HRA1 (tools/psp/export_room_components.py anim_section): Mecanim clips AnimatorPlay plays.
@@ -806,6 +851,18 @@ public:
                         }
                         animClips_.push_back(c);
                     }
+                } else if (!std::memcmp(tag, "HRK1", 4) && !haveCircles) {
+                    // HRK1 (tools/psp/export_room_objects.py): u32 owner, f32 world radius of each CircleCollider2D object.
+                    haveCircles = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 8 * std::size_t(k)) { clear(); return fail("circles size"); }
+                    circlesInit_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 8 * std::size_t(i);
+                        circlesInit_[i].owner = u32(objects, r); std::memcpy(&circlesInit_[i].r, objects.data() + r + 4, 4);
+                    }
+                    std::sort(circlesInit_.begin(), circlesInit_.end(), [](const Circle& a, const Circle& b) { return a.owner < b.owner; });
+                    at += 8 + 8 * std::size_t(k);
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -833,6 +890,9 @@ public:
                 if (indexOf(initial_, activator.owner) < 0) { clear(); return fail("activator owner"); }
                 for (const auto slot : activator.slots)
                     if (owners[slot] != activator.owner) { clear(); return fail("activator owner slot"); }
+            }
+            for (const auto& strike : componentStrikes_) {
+                if (indexOf(initial_, strike.owner) < 0) { clear(); return fail("component strike owner"); }
             }
             for (const auto& link : dreamDetectors_) {
                 const int detector = indexOf(initial_, link.detector);
@@ -891,7 +951,8 @@ public:
                 if (!valid(bridge.owner) || !valid(bridge.collider)) { clear(); return fail("bridge links"); }
                 for (const auto& section : bridge.sections)
                     if (!valid(section.owner) || !valid(section.animator) || !valid(section.fenceAnim) ||
-                        !valid(section.fenceRenderer)) { clear(); return fail("bridge section"); }
+                        !valid(section.fenceRenderer) || (section.source && !valid(section.source)) ||
+                        (section.fenceSource && !valid(section.fenceSource))) { clear(); return fail("bridge section"); }
             }
             for (const auto& actor : centipedes_) {
                 const auto valid = [&](std::uint32_t owner) { return owner && indexOf(initial_, owner) >= 0; };
@@ -1257,6 +1318,8 @@ public:
         dreamDetectors_.clear();
         dreamPlatforms_.clear();
         dreamAudio_.clear();
+        flipAudio_.clear();
+        componentStrikes_.clear();
         conveyorZones_.clear();
         conveyorPassengers_.clear();
         slopePlatforms_.clear();
@@ -1284,6 +1347,21 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
+    std::size_t centipedeAudioIndex(std::uint32_t owner) const {
+        const auto actor = std::find_if(centipedes_.begin(), centipedes_.end(),
+            [owner](const auto& entry) { return entry.owner == owner; });
+        return std::size_t(actor - centipedes_.begin());
+    }
+    bool centipedeAudio(std::size_t index, std::uint32_t owner, float& x, float& y, float& volume, float& pitch) const {
+        if (index >= centipedes_.size() || centipedes_[index].owner != owner) return false;
+        const auto& actor = centipedes_[index];
+        const auto* head = object(owner);
+        if (!head) return false;
+        x = head->x; y = head->y;
+        volume = actor.started ? actor.audioVolume : 0.f;
+        pitch = actor.audioPitch;
+        return true;
+    }
     bool bridgeRoarLocked() const {
         for (const auto& bridge : bridges_) if (bridge.roaring) return true;
         return false;
@@ -1353,6 +1431,8 @@ public:
             actor.started = actor.burrowing = false;
             actor.elapsed = 0.f;
             actor.pogoSerial = 0;
+            actor.audioVolume = 0.f;
+            actor.audioPitch = range(.8f, 1.15f);
             actor.highBounce = bigBouncer(actor.owner);
             for (auto& section : actor.sections) section.left = false;
         }
@@ -1428,13 +1508,14 @@ public:
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
         motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
-        tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioInState_.clear();
+        tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioWaits_.clear(); clipOverrides_.clear(); delayedPlays_.clear(); audioInState_.clear();
         for (unsigned index = 0; index < animClips_.size(); ++index) {
             const auto& clip = animClips_[index];
             if (clip.state[0] == '@' && find(clip.owner)) animPlays_.push_back({clip.owner, index, 0, true});
         }
         for (auto& platform : dreamPlatforms_)
             if ((platform.flags & 1u) && activeInHierarchy(platform.owner)) showDreamPlatform(platform, true);
+        delayedSends_.clear(); layerBitsReady_ = false; circles_ = circlesInit_;
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
         // (OnTriggerStay2D with enteredEnemies cleared each FixedUpdate).
@@ -1475,7 +1556,7 @@ public:
         updateAnimationLifecycle(0);
         beforeEntry();
         for (const auto& src : sources_) {
-            if (!src.playOnAwake || fsmAudio().playing(src.owner)) continue;
+            if (!src.playOnAwake || centipedeAudioIndex(src.owner) < centipedes_.size() || fsmAudio().playing(src.owner)) continue;
             const Object* object = find(src.owner);
             if (!object || !object->active || object->destroyed) continue;
             float x = 0, y = 0;
@@ -1738,6 +1819,16 @@ public:
             if (d.pending) d.slot->fsm.finishAction(e);
             else if (e) d.slot->fsm.sendId(d.event);
         }
+        // Delayed SendEvent / SendEventByName(V2): sent when due, also after their state has left; the action finishes then.
+        for (std::size_t i = 0; i < delayedSends_.size();) {
+            delayedSends_[i].time -= dt;
+            if (delayedSends_[i].time > 0) { ++i; continue; }
+            const DelayedSend d = delayedSends_[i];
+            delayedSends_[i] = delayedSends_.back(); delayedSends_.pop_back();
+            if (d.target == 0) d.slot->fsm.send(d.event.c_str());
+            else deliver(d.slot->fsm, d.event.c_str(), d.target, d.go, d.children, d.named ? d.fsmName.c_str() : nullptr);
+            if (d.finish && d.gen == d.slot->fsm.generation()) d.slot->fsm.finishAction(nullptr);
+        }
         auto& ticking = repeatScratch_; ticking.clear(); ticking.swap(repeats_);
         for (auto& r : ticking) {
             if (r.gen != r.slot->fsm.generation() || !runnable(*r.slot)) continue;
@@ -1777,7 +1868,10 @@ public:
                 }
             }
             const float e = w.back ? 1.f - k : k;
-            o->scaleX = easeCurve(w.ease, w.fx, w.tx, e); o->scaleY = easeCurve(w.ease, w.fy, w.ty, e);
+            if (w.angle) {
+                o->angleX = easeCurve(w.ease, w.fx, w.tx, e); o->angleY = easeCurve(w.ease, w.fy, w.ty, e);
+                o->angle = w.base + easeCurve(w.ease, w.fz, w.tz, e);
+            } else { o->scaleX = easeCurve(w.ease, w.fx, w.tx, e); o->scaleY = easeCurve(w.ease, w.fy, w.ty, e); }
             o->changed = true; ++revision_;
             if (!done) { scaleTweens_.push_back(w); continue; }
             if (same && !w.keep) { if (w.finish >= 0) defer(*w.slot, w.finish, 0, true); else w.slot->fsm.finishAction(nullptr); }
@@ -1837,6 +1931,23 @@ public:
                 fsmAudio().stop(audioInState_[i].go);
                 audioInState_[i] = audioInState_.back(); audioInState_.pop_back();
             } else ++i;
+        }
+        for (std::size_t i = 0; i < delayedPlays_.size();) {
+            auto& d = delayedPlays_[i];
+            if (d.gen != d.slot->fsm.generation()) { delayedPlays_[i] = delayedPlays_.back(); delayedPlays_.pop_back(); continue; }
+            d.time -= dt;
+            if (d.time > 0) { ++i; continue; }
+            const DelayedPlay x = d; delayedPlays_[i] = delayedPlays_.back(); delayedPlays_.pop_back();
+            playNow_ = true; action(*x.slot, x.type, x.p); playNow_ = false;
+            if (x.gen == x.slot->fsm.generation()) x.slot->fsm.finishAction(nullptr);
+        }
+        for (std::size_t i = 0; i < audioWaits_.size();) {
+            auto& w = audioWaits_[i];
+            if (w.gen != w.slot->fsm.generation()) { audioWaits_[i] = audioWaits_.back(); audioWaits_.pop_back(); continue; }
+            if (!w.checked) { w.checked = true; ++i; continue; }
+            if (fsmAudio().playing(w.go)) { ++i; continue; }
+            const AudioWait d = w; audioWaits_[i] = audioWaits_.back(); audioWaits_.pop_back();
+            if (d.event >= 0) defer(*d.slot, d.event, 0, true); else d.slot->fsm.finishAction(nullptr);
         }
         // ForceHeroFootstepSound.OnExit with endOnStateExit: ForceFootstepSound = None.
         for (std::size_t i = 0; i < footsteps_.size();) {
@@ -2077,6 +2188,10 @@ public:
     }
     // Particle emitters on table objects (HRE1) for the game to draw.
     const EnemyParticles& enemyParticles() const { return particles_; }
+    void globBreakBlood(float x,float y) {
+        constexpr float tint[]={.18431373f,.6392157f,1.f,1.f};
+        particles_.blood(x,y,4,5,5.f,20.f,80.f,20.f,tint);
+    }
     void infectedBreakBlood(float x,float y,int count,const std::array<float,4>& range) {
         particles_.blood(x,y,count,count,range[0],range[1],range[2],range[3]-range[2],nullptr);
     }
@@ -2228,6 +2343,7 @@ public:
         if (position(owner, x, y)) particles_.place(owner, x, y);
         particles_.play(owner, int(count));
     }
+    bool isEnemyLayer(std::uint32_t owner) { return layerOf(owner) == 11; }
     unsigned touchShakeContacts(std::uint32_t owner) {
         const auto* trigger = find(owner);
         if (!game_ || !game_->heroInPosition() || !trigger || !trigger->trigger || !trigger->colliderOn ||
@@ -2878,7 +2994,9 @@ private:
     }
     bool heroInside(std::uint32_t owner) {
         Object* o = find(owner);
-        return o && (o->flags & 16) && o->colliderOn && activeInHierarchy(owner) && overlap(game_->heroBox(), worldBox(*o));
+        if (!(o && (o->flags & 16) && o->colliderOn && activeInHierarchy(owner) && overlap(game_->heroBox(), worldBox(*o)))) return false;
+        const Circle* c = circleOf(owner);
+        return !c || circleTouches(*o, c->r, game_->heroBox());
     }
     // ChaseObjectV2 / DecelerateV2 (decompiled), one FixedUpdate.
     struct Motor { Slot* slot; unsigned gen; std::uint32_t go, target; bool chase; float a, b, ox, oy; };
@@ -2935,6 +3053,24 @@ private:
         if (v.tag() == 7 && v.get("event").valid()) { const int id = v.get("event").stringId(); return id >= 0 ? table_->string(unsigned(id)) : nullptr; }
         return f.text(v);
     }
+    // An event to a target other than this FSM: the objects the game stands in for, broadcast (4), or a GameObject's
+    // FSMs (1-3). SendEvent* immediate and delayed sends both come here.
+    void deliver(FsmInstance& f, const char* e, int target, std::uint32_t go, bool children, const char* fsmName) {
+        auto& g = *game_;
+        if (go == dialogueManager) { g.dialogueBox(!std::strcmp(e, "BOX UP")); return; }
+        // The tutorial frame: CLOSE takes Charm Tute Msg from Stop to Down (Stop off, DOWN to every fader, 1 s, then
+        // Destroy); its other events go to its own faders, which the game draws.
+        if (go == kItemTute) {
+            if (!std::strcmp(e, "CLOSE") && itemMsg_.tute && itemMsg_.closed < 0) itemMsg_.closed = clock_;
+            return;
+        }
+        if (go == cameraParent) { g.cameraParentEvent(e); return; }
+        if (go == hudBlanker) { g.hudBlankerEvent(e); return; }
+        if (go == hudBlankerWhite) { g.hudBlankerWhiteEvent(e); return; }
+        if (go == mainCamera) { if (!std::strcmp(e, "FADE OUT") || !std::strcmp(e, "FADE IN")) g.cameraFade(f.owner(), e[5] == 'O'); return; }
+        if (target == 4) { broadcast(e); return; }
+        if (target >= 1 && target <= 3) sendTo(e, go, children, fsmName);
+    }
     void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName) {
         for (auto& s : slots_) {
             const auto o = s->fsm.owner();
@@ -2974,29 +3110,43 @@ private:
         auto& g = *game_;
         const auto obj = [&](const char* key) { return f.object(p.get(key)); };
         // Events to other objects (Self is handled by the runtime).
-        // SendEventByNameV2 (decompiled): the same, with the event name an FsmString (literal or variable); its delay and
-        // everyFrame are not modelled, as for SendEventByName [A].
-        const bool byNameV2 = !std::strcmp(type, "SendEventByNameV2");
-        if (!std::strcmp(type, "SendEventByName") || !std::strcmp(type, "SendEvent") || byNameV2) {
+        // SendEvent / SendEventByName / SendEventByNameV2 (decompiled; V2 takes the event name as an FsmString): with
+        // delay < 0.001 the event goes out at once and the action finishes unless everyFrame; otherwise Fsm.DelayedEvent
+        // sends it after delay and the action finishes when it has been sent. everyFrame sends it again on every update
+        // (OnUpdate, whatever the delay). A delayed event outlives the state: PlayMaker keeps it in the FSM's delayed
+        // list until it is sent. Immediate one-shot Self sends of SendEvent / SendEventByName run in fsm_table.hpp.
+        const bool sendRun = !std::strcmp(type, "SendEvent run") || !std::strcmp(type, "SendEventByName run") ||
+                             !std::strcmp(type, "SendEventByNameV2 run");
+        const bool byNameV2 = !std::strncmp(type, "SendEventByNameV2", 17);
+        if (!std::strcmp(type, "SendEventByName") || !std::strcmp(type, "SendEvent") || !std::strcmp(type, "SendEventByNameV2") ||
+            sendRun) {
             const auto t = p.get("eventTarget");
             const char* e = byNameV2 ? f.text(p.get("sendEvent")) : eventName(f, p.get("sendEvent"));
             if (e && !*e) e = nullptr;
             if (!e) return true;
             const int target = int(t.get("target").number(-1));
             const auto go = f.object(t.get("go"));
-            if (go == dialogueManager) { g.dialogueBox(!std::strcmp(e, "BOX UP")); return true; }
-            // The tutorial frame: CLOSE takes Charm Tute Msg from Stop to Down (Stop off, DOWN to every fader, 1 s, then
-            // Destroy); its other events go to its own faders, which the game draws.
-            if (go == kItemTute) {
-                if (!std::strcmp(e, "CLOSE") && itemMsg_.tute && itemMsg_.closed < 0) itemMsg_.closed = clock_;
-                return true;
+            const bool children = t.get("children").boolean();
+            const char* fsmName = f.text(t.get("fsmName"));
+            const bool every = !sendRun && p.get("everyFrame").boolean();
+            const char* run = !type[9] ? "SendEvent run" : byNameV2 ? "SendEventByNameV2 run" : "SendEventByName run";
+            const float delay = sendRun ? 0.f : f.num(p.get("delay"));
+            if (delay >= .001f) {
+                delayedSends_.push_back({&s, s.fsm.generation(), std::string(e), target, go, children,
+                                         std::string(fsmName ? fsmName : ""), fsmName != nullptr, delay, !every});
+                if (every) repeats_.push_back({&s, s.fsm.generation(), run, p, 0.f, 0.f});
+                return false;
             }
-            if (go == cameraParent) { g.cameraParentEvent(e); return true; }
-            if (go == hudBlanker) { g.hudBlankerEvent(e); return true; }
-            if (go == hudBlankerWhite) { g.hudBlankerWhiteEvent(e); return true; }
-            if (go == mainCamera) { if (!std::strcmp(e, "FADE OUT") || !std::strcmp(e, "FADE IN")) g.cameraFade(f.owner(), e[5] == 'O'); return true; }
-            if (target == 4) { broadcast(e); return true; }
-            if (target >= 1 && target <= 3) sendTo(e, go, t.get("children").boolean(), f.text(t.get("fsmName")));
+            if (target == 0) {
+                // To this FSM (SendEventByNameV2 Self): the transition leaves the state, so an everyFrame repeat ends there.
+                const int id = table_->find(e);
+                if (id < 0) return !every;
+                if (sendRun) { s.fsm.sendId(id); return true; }
+                defer(s, id, 0, true);
+                return false;
+            }
+            deliver(f, e, target, go, children, fsmName);
+            if (every) { repeats_.push_back({&s, s.fsm.generation(), run, p, 0.f, 0.f}); return false; }
             return true;
         }
         // SendEventByScale (decompiled): positiveEvent when the object's x (or y) scale is above 0, else negativeEvent,
@@ -3179,8 +3329,8 @@ private:
                              f.num(p.get("speedMax")) * 1.2f, a0, a1 - a0, tint ? rgba : nullptr);
             return true;
         }
-        // RunAway (decompiled DoChase), mode 'U': vx accelerates away from the target in x, clamped to speedMax (turn /
-        // run clips drawn only). LookAt2dGameObjectSmooth, mode 'Z': z turns by speed degrees an update toward the
+        // RunAway (decompiled DoChase), mode 'U': vx accelerates away from the target in x, clamped to speedMax; when
+        // animateTurnAndRun is enabled it switches between the authored turn and run clips. LookAt2dGameObjectSmooth, mode 'Z': z turns by speed degrees an update toward the
         // target angle - rotationOffset, clamped at it. Both run until the state exits.
         if (!std::strcmp(type, "RunAway") || !std::strcmp(type, "LookAt2dGameObjectSmooth")) {
             auto* o = find(obj("gameObject"));
@@ -3188,6 +3338,7 @@ private:
             Accel a{&s, s.fsm.generation(), o->owner, 0, 0, 0, 0, false, false, 0};
             if (type[0] == 'R') {
                 a.mode = 'U'; a.ax = f.num(p.get("acceleration")); a.mx = f.num(p.get("speedMax")); a.target = f.object(p.get("target"));
+                a.x = p.get("animateTurnAndRun").boolean(); a.clip = f.text(p.get("runAnimation")); a.clip2 = f.text(p.get("turnAnimation"));
                 runAway(*o, a);
             } else {
                 a.mode = 'Z'; a.ax = f.num(p.get("speed")); a.offset = f.num(p.get("rotationOffset")); a.target = f.object(p.get("targetObject"));
@@ -3218,13 +3369,14 @@ private:
             if (position(obj("gameObject"), sx, sy) && position(f.object(p.get("target")), tx, ty)) f.store(p.get("storeResult"), std::fabs(sy - ty));
             return true;
         }
-        // SetCircleColliderRadius (decompiled): the CircleCollider2D's radius; the object's trigger box keeps its centre
-        // and becomes radius * |scale| on each side (circles are boxes here [A]).
+        // SetCircleColliderRadius (decompiled): the CircleCollider2D's radius; the object's box keeps its centre and
+        // becomes radius * |scale| on each side, and the circle (HRK1) takes radius * max |scale|.
         if (!std::strcmp(type, "SetCircleColliderRadius")) {
             if (auto* o = find(obj("gameObject")); o && o->box.right > o->box.left) {
                 const float cx = (o->box.left + o->box.right) * .5f, cy = (o->box.bottom + o->box.top) * .5f;
                 const float r = f.num(p.get("radius")), rx = r * std::fabs(o->scaleX ? o->scaleX : 1), ry = r * std::fabs(o->scaleY ? o->scaleY : 1);
                 o->box = {cx - rx, cy - ry, cx + rx, cy + ry}; o->changed = true; ++revision_;
+                if (Circle* c = circleOf(o->owner)) c->r = std::max(rx, ry);
             }
             return true;
         }
@@ -3276,9 +3428,12 @@ private:
             return false;
         }
         // LineCast2d (decompiled): Physics2D.Linecast from fromGameObject + fromPosition to toGameObject + toPosition;
-        // storeDidHit, storeHitDistance (fraction) and hitEvent on a hit. Terrain only (the masks these enemies use),
-        // no hit point / normal / object, and a repeatInterval > 0 is cast once [A].
-        if (!std::strcmp(type, "LineCast2d")) {
+        // storeDidHit, storeHitPoint, storeHitDistance (the fraction) and hitEvent on a hit. repeatInterval 0 finishes at
+        // once; otherwise it casts again every repeatInterval frames while the state runs and never finishes (as RayCast2d,
+        // frames at 60 per second). Only terrain can be hit: every shipped use masks layer 8 alone. storeHitObject /
+        // storeHitNormal are not used by any shipped FSM.
+        if (!std::strcmp(type, "LineCast2d") || !std::strcmp(type, "LineCast2d repeat")) {
+            const bool again = type[10] != 0;
             float fx = 0, fy = 0, tx = 0, ty = 0, z = 0, ox, oy;
             f.vec(p.get("fromPosition"), fx, fy, z); f.vec(p.get("toPosition"), tx, ty, z);
             if (position(obj("fromGameObject"), ox, oy)) { fx += ox; fy += oy; }
@@ -3287,17 +3442,29 @@ private:
             float hit = 0;
             const bool did = len > 1e-5f && game_ && game_->terrainRay(fx, fy, dx / len, dy / len, len, hit) && hit <= len;
             f.store(p.get("storeDidHit"), did ? 1.f : 0.f);
-            if (did) f.store(p.get("storeHitDistance"), len > 0 ? hit / len : 0.f);
-            if (did) { const int e = f.eventId(p.get("hitEvent")); if (e >= 0) { defer(s, e, 0, true); return false; } }
-            return true;
+            const int every = again ? 0 : f.integer(p.get("repeatInterval"));
+            if (did) {
+                f.storeVec(p.get("storeHitPoint"), fx + dx / len * hit, fy + dy / len * hit, 0);
+                f.store(p.get("storeHitDistance"), hit / len);
+                const int e = f.eventId(p.get("hitEvent"));
+                if (e >= 0) {
+                    if (!again && every <= 0) { defer(s, e, 0, true); return false; }
+                    defer(s, e, 0, false);
+                }
+            }
+            if (again || every <= 0) return true;
+            repeats_.push_back({&s, s.fsm.generation(), "LineCast2d repeat", p, every / 60.f, 0.f});
+            return false;
         }
         // DistanceWalk (decompiled DoWalk), mode 'Q': walks to keep |dx| to target within distance +- range; a direction
         // change waits ANIM_CHANGE_TIME (.6 s); from standstill it starts at random. ax speed, offset distance,
-        // spread range, spreadOn movingRight, timer the change cooldown. The forward / back clips are drawn only.
+        // spread range, spreadOn movingRight, timer the change cooldown. The forward / back clips follow movement direction.
         if (!std::strcmp(type, "DistanceWalk")) {
             auto* o = find(obj("gameObject"));
             if (!o) return true;
             Accel a{&s, s.fsm.generation(), o->owner, 0, 0, 0, 0, false, false, 'Q'};
+            a.x = p.get("changeAnimation").boolean(); a.y = p.get("spriteFacesRight").boolean();
+            a.clip = f.text(p.get("forwardAnimation")); a.clip2 = f.text(p.get("backAnimation"));
             a.ax = f.num(p.get("speed")); a.offset = f.num(p.get("distance")); a.spread = f.num(p.get("range"));
             a.target = f.object(p.get("target"));
             distanceWalk(*o, a, 0); accels_.push_back(a);
@@ -3606,13 +3773,20 @@ private:
         // order (owner id), which follows the scene file; [H] equal to Unity's sibling order (grass_control uses index 0,
         // its single particle child).
         // RayCast2d / RayCast2dV2 (decompiled): from the owner (+ fromPosition) along direction (rotated by the owner in
-        // Space.Self), up to distance (<= 0: unlimited). Only terrain (layer 8) is modelled: a mask without 8 never hits;
-        // an empty mask is taken as all layers, of which terrain is the part the PSP knows [H].
-        // Stores didHit, hit point, normal (none), distance; hitEvent on a hit. repeatInterval 0 finishes at once;
+        // Space.Self), up to distance (<= 0: unlimited). The mask is ActionHelpers.LayerArrayToLayerMask (decompiled):
+        // the listed layers, inverted with invertMask, and -5 (every layer but Ignore Raycast) when that is empty. Terrain
+        // (layer 8) goes through the game's terrain ray; other layers test the room-table colliders and the hero box
+        // (objectRay). Terrain hits carry no hit object or normal (the terrain query returns neither; no shipped FSM
+        // stores them).
+        // Stores didHit, hit point and distances; hitEvent on a hit. RayCast2d stores storeHitDistance = distance and
+        // storeHitFraction = fraction; RayCast2dV2 stores storeHitDistance = fraction and storeDistance = distance
+        // (decompiled; hit fraction with an unlimited ray is 0 here). storeHitObject / storeHitNormal are not used by any
+        // shipped FSM. repeatInterval 0 finishes at once;
         // otherwise OnUpdate casts again every repeatInterval frames while the state runs and the action never
         // finishes (the Moss Walker's Wall / Edge Range rays, repeatInterval 3: cast only on entry, it walked into a
         // wall and never turned). Frames are taken at 60 per second [A].
-        const bool rayRepeat = !std::strcmp(type, "RayCast2d repeat");
+        const bool rayRepeat = !std::strcmp(type, "RayCast2d repeat") || !std::strcmp(type, "RayCast2dV2 repeat");
+        const bool rayV2 = !std::strncmp(type, "RayCast2dV2", 11);
         if (rayRepeat || !std::strcmp(type, "RayCast2d") || !std::strcmp(type, "RayCast2dV2")) {
             const auto go = obj("fromGameObject"); float x = 0, y = 0, z = 0, dx = 0, dy = 0;
             f.vec(p.get("fromPosition"), x, y, z);
@@ -3624,23 +3798,34 @@ private:
                 const float rx = dx * c - dy * sn, ry = dx * sn + dy * c; dx = rx; dy = ry;
             }
             const float len = std::sqrt(dx * dx + dy * dy), dist = f.num(p.get("distance"));
-            bool terrain = true; const auto mask = p.get("layerMask");
-            if (mask.at(0).valid()) { terrain = false; for (unsigned i = 0; mask.at(i).valid(); ++i) terrain |= int(mask.at(i).number()) == 8; }
-            if (f.flag(p.get("invertMask"))) terrain = !terrain;
-            float hit = 0;
-            const bool did = len > 0 && dist != 0 && terrain && g.terrainRay(x, y, dx / len, dy / len, dist > 0 ? dist : 1000.f, hit);
+            std::uint32_t bits = 0; const auto mask = p.get("layerMask");
+            for (unsigned i = 0; mask.at(i).valid(); ++i) bits |= 1u << (unsigned(int(mask.at(i).number())) & 31u);
+            if (f.flag(p.get("invertMask"))) bits = ~bits;
+            if (!bits) bits = ~4u;
+            float hit = 0, nx = 0, ny = 0; std::uint32_t hitGo = 0;
+            const float reach = dist > 0 ? dist : 1000.f;
+            bool did = len > 0 && dist != 0 && (bits & 256u) && g.terrainRay(x, y, dx / len, dy / len, reach, hit);
+            if (len > 0 && dist != 0 && (bits & ~256u)) {
+                float oh; std::uint32_t og; float onx, ony;
+                if (objectRay(x, y, dx / len, dy / len, did ? hit : reach, bits & ~256u, oh, og, onx, ony)) {
+                    did = true; hit = oh; hitGo = og; nx = onx; ny = ony;
+                }
+            }
             f.store(p.get("storeDidHit"), did ? 1.f : 0.f);
             if (did) {
+                f.storeObject(p.get("storeHitObject"), hitGo);
+                if (hitGo) f.storeVec(p.get("storeHitNormal"), nx, ny, 0);
                 f.storeVec(p.get("storeHitPoint"), x + dx / len * hit, y + dy / len * hit, 0);
-                f.store(p.get("storeDistance"), hit);
-                f.store(p.get("storeHitDistance"), dist > 0 ? hit / dist : 0.f);
+                const float fraction = dist > 0 ? hit / dist : 0.f;
+                if (rayV2) { f.store(p.get("storeDistance"), hit); f.store(p.get("storeHitDistance"), fraction); }
+                else { f.store(p.get("storeHitDistance"), hit); f.store(p.get("storeHitFraction"), fraction); }
                 const int e = f.eventId(p.get("hitEvent"));
                 if (e >= 0) defer(s, e, 0, false);
             }
             if (rayRepeat) return true;
             const int every = f.integer(p.get("repeatInterval"));
             if (every <= 0) return true;
-            repeats_.push_back({&s, s.fsm.generation(), "RayCast2d repeat", p, every / 60.f, 0.f});
+            repeats_.push_back({&s, s.fsm.generation(), rayV2 ? "RayCast2dV2 repeat" : "RayCast2d repeat", p, every / 60.f, 0.f});
             return false;
         }
         // TransformPoint (decompiled): storeResult = owner.TransformPoint(localPosition) (rotation, x scale).
@@ -3656,8 +3841,8 @@ private:
             return true;
         }
         // AddForce2d (decompiled): Rigidbody2D.AddForce(x, y | vector | vector3, forceMode); everyFrame repeats it each
-        // fixed step. Force mode adds F/m * 0.02 per step, Impulse adds F/m at once. Mass is not exported: 1 [A];
-        // atPosition (torque) is not modelled.
+        // fixed step. Force mode adds F/m * 0.02 per step, Impulse adds F/m at once. m is the body's Rigidbody2D mass
+        // (HRB2); an object without a body record (a pooled prefab copy) takes 1.
         if (!std::strcmp(type, "AddForce2d")) {
             Object* o = find(obj("gameObject"));
             if (!o) return true;
@@ -3666,6 +3851,7 @@ private:
             if (given(p.get("x"))) fx = f.num(p.get("x"));
             if (given(p.get("y"))) fy = f.num(p.get("y"));
             if (!(o->flags & 128)) o->driven = hasDriven_ = true;
+            if (const Body* b = body(o->owner); b && b->mass > 0) { fx /= b->mass; fy /= b->mass; }
             const bool impulse = int(p.get("forceMode").number(0)) == 1;
             if (p.get("everyFrame").boolean() && !impulse) {
                 accels_.push_back({&s, s.fsm.generation(), o->owner, fx * fixedStep, fy * fixedStep, 1e9f, 1e9f, true, true});
@@ -3682,20 +3868,21 @@ private:
             if (o) f.store(p.get("storeValue"), g.sceneBool(o->name) ? 1.f : 0.f);
             return true;
         }
-        // StringSwitch (decompiled): the first compareTo entry equal to stringVariable sends its sendEvent (everyFrame
-        // repeats are not modelled [A]).
-        if (!std::strcmp(type, "StringSwitch")) {
-            const char* v = f.text(p.get("stringVariable"));
-            if (!v) return true;
-            const auto cmp = p.get("compareTo"), evs = p.get("sendEvent");
-            for (unsigned i = 0; i < cmp.size(); ++i) {
-                const char* c = f.text(cmp.at(i));
-                if (!c || std::strcmp(c, v)) continue;
-                const int e = f.eventId(evs.at(i));
-                if (e < 0) return true;
-                defer(s, e, 0, true);
-                return false;
+        // StringSwitch (decompiled): the first compareTo entry equal to stringVariable sends its sendEvent; everyFrame
+        // tests again on every update and never finishes.
+        if (!std::strcmp(type, "StringSwitch") || !std::strcmp(type, "StringSwitch run")) {
+            const bool keep = !type[12] && p.get("everyFrame").boolean();
+            if (const char* v = f.text(p.get("stringVariable"))) {
+                const auto cmp = p.get("compareTo"), evs = p.get("sendEvent");
+                for (unsigned i = 0; i < cmp.size(); ++i) {
+                    const char* c = f.text(cmp.at(i));
+                    if (!c || std::strcmp(c, v)) continue;
+                    const int e = f.eventId(evs.at(i));
+                    if (e >= 0) { defer(s, e, 0, true); return false; }
+                    break;
+                }
             }
+            if (keep) { repeats_.push_back({&s, s.fsm.generation(), "StringSwitch run", p, 0.f, 0.f}); return false; }
             return true;
         }
         // GetIsDead (decompiled): storeValue = HealthManager.GetIsDead() of the target (nothing without a HealthManager).
@@ -3773,12 +3960,13 @@ private:
             }
             return true;
         }
-        // ChaseObjectGround (decompiled): DoChase on entry and every fixed step until the state exits. The turn and run
-        // clips (animateTurnAndRun) are drawn only.
+        // ChaseObjectGround (decompiled): DoChase on entry and every fixed step until the state exits. animateTurnAndRun
+        // switches between the authored turn and run clips as velocity changes relative to the target.
         if (!std::strcmp(type, "ChaseObjectGround")) {
             if (auto* o = find(obj("gameObject"))) {
                 Accel a{&s, s.fsm.generation(), o->owner, f.num(p.get("acceleration")), 0, f.num(p.get("speedMax")), 0, false, false,
                         'g', f.num(p.get("turnRange")), f.object(p.get("target"))};
+                a.x = p.get("animateTurnAndRun").boolean(); a.clip = f.text(p.get("runAnimation")); a.clip2 = f.text(p.get("turnAnimation"));
                 chaseGround(*o, a); accels_.push_back(a);
             }
             return false;
@@ -3832,8 +4020,19 @@ private:
         }
         // GetCurrentLanguageAsString (decompiled): Language.CurrentLanguage().ToString(); the port's text is English.
         if (!std::strcmp(type, "GetCurrentLanguageAsString")) { f.storeString(p.get("stringVariable"), "EN"); return true; }
-        // CheckHeroLookingDown (decompiled): HeroController cState.lookingDown; the port has no look-down state [A].
-        if (!std::strcmp(type, "CheckHeroLookingDown")) { f.store(p.get("storeValue"), 0.f); return true; }
+        // CheckHeroLookingDown (decompiled): storeValue = HeroController cState.lookingDown, then lookingDownEvent or
+        // notLookingDownEvent; everyFrame checks again on every update.
+        if (!std::strcmp(type, "CheckHeroLookingDown") || !std::strcmp(type, "CheckHeroLookingDown run")) {
+            const bool down = g.heroState("lookingDown");
+            f.store(p.get("storeValue"), down ? 1.f : 0.f);
+            const int e = f.eventId(p.get(down ? "lookingDownEvent" : "notLookingDownEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            if (!type[20] && f.flag(p.get("everyFrame"))) {
+                repeats_.push_back({&s, s.fsm.generation(), "CheckHeroLookingDown run", p, 0.f, 0.f});
+                return false;
+            }
+            return true;
+        }
         // Menu UI the port draws natively (decompiled): sorting order, child mesh renderers, sprite reads, realtime jitter,
         // camera culling masks, re-parenting, TextMesh text, charm backboards, map marker menu and pan, button icons, the
         // processed language string and TextMeshPro bounds of the area title. No FSM-visible state the game reads back.
@@ -4212,8 +4411,19 @@ private:
                                                                           f.num(p.get("transitionTime")))) ++audioMisses_;
             return true;
         }
-        // Presentation only (decompiled): SetAudioClip (AudioSource.clip), GlowResponseEnd (GlowResponse.FadeEnd).
-        if (!std::strcmp(type, "SetAudioClip") || !std::strcmp(type, "GlowResponseEnd"))
+        if (!std::strcmp(type, "SetAudioClip")) {
+            const auto go = obj("gameObject");
+            const auto cp = p.get("audioClip");
+            const FsmAudioClip c = audioClip(f.assetRef(cp));
+            if (go) {
+                bool set = false;
+                for (auto& o : clipOverrides_) if (o.first == go) { o.second = c; set = true; }
+                if (!set) clipOverrides_.push_back({go, c});
+            }
+            return true;
+        }
+        // Presentation only (decompiled): GlowResponseEnd (GlowResponse.FadeEnd).
+        if (!std::strcmp(type, "GlowResponseEnd"))
             return true;
         // PreSpawnCorpse (decompiled): EnemyDeathEffects.PreInstantiate() on the target, then Finish. It instantiates the
         // inactive corpse and journal message and creates the personal startup pools ahead of time; EnemyDeathEffects.
@@ -4690,24 +4900,30 @@ private:
             return true;
         }
         // GetNamedParent (decompiled): the nearest ancestor named parentName; a tag other than empty/Untagged must match
-        // too (only the hero carries a tag here [A]).
+        // too (tagOf, as GetChild).
         if (!std::strcmp(type, "GetNamedParent")) {
             const char* name = f.text(p.get("parentName")); const char* tag = f.text(p.get("withTag"));
             const bool tagged = given(p.get("withTag")) && tag && *tag && std::strcmp(tag, "Untagged");
             std::uint32_t hit = 0;
             const Object* o = find(obj("gameObject"));
-            for (int depth = 0; o && !hit && !tagged && depth < 64; ++depth) {
+            for (int depth = 0; o && !hit && depth < 64; ++depth) {
                 o = o->parent ? find(o->parent) : nullptr;
-                if (o && name && !std::strcmp(o->name, name)) hit = o->owner;
+                if (!o || !name || std::strcmp(o->name, name)) continue;
+                if (tagged) { const char* t = tagOf(o->owner); if (!t || std::strcmp(t, tag)) continue; }
+                hit = o->owner;
             }
             f.storeObject(p.get("storeResult"), hit);
             return true;
         }
         // SendEventToGameObjectOptimized (decompiled): FSMUtility.SendEventToGameObject sends sendEvent to every FSM on the
-        // target; everyFrame repeats it, which is not modelled, as for SendEventByName [A].
-        if (!std::strcmp(type, "SendEventToGameObjectOptimized")) {
+        // target; everyFrame sends it again on every update and never finishes.
+        if (!std::strcmp(type, "SendEventToGameObjectOptimized") || !std::strcmp(type, "SendEventToGameObjectOptimized run")) {
             const char* e = f.text(p.get("sendEvent"));
             if (e && *e) sendTo(e, obj("target"), false, nullptr);
+            if (!type[30] && p.get("everyFrame").boolean()) {
+                repeats_.push_back({&s, s.fsm.generation(), "SendEventToGameObjectOptimized run", p, 0.f, 0.f});
+                return false;
+            }
             return true;
         }
         // SetAnimatorBool (Mecanim parameter): decompiled, drawn only.
@@ -4763,8 +4979,8 @@ private:
         }
         // FlingObject (decompiled): when the target exists, velocity = Random.Range(speedMin, speedMax) *
         // (cos, sin)(Random.Range(angleMin, angleMax) degrees), drawn in that order, then Finish. The body then falls and
-        // bounces in stepFalls. Pooled copies (Death Skull, Lid, Hatchling) carry no body record yet, so they keep
-        // their velocity unset rather than flying off without gravity [A].
+        // bounces in stepFalls. Pooled prefab copies take their Rigidbody2D from the prefab export
+        // (tools/psp/room_prefab_pool.py _fall); a target without any Rigidbody2D record has no body to fling.
         if (!std::strcmp(type, "FlingObject")) {
             const auto go = obj("flungObject");
             Object* o = go ? find(go) : nullptr;
@@ -4816,17 +5032,16 @@ private:
         if (!std::strcmp(type, "SetRotation")) {
             Object* o = find(obj("gameObject"));
             if (!o) return true;
-            if (given(p.get("quaternion"))) {  // no FSM in the shipped rooms stores one; the table carries no quaternions
-                if (std::find(unsupported_.begin(), unsupported_.end(), "SetRotation quaternion") == unsupported_.end())
-                    unsupported_.push_back("SetRotation quaternion");
-                return true;
-            }
             const bool self = f.integer(p.get("space")) == 1;
             const Object* parent = o->parent ? find(o->parent) : nullptr;
             const Quat pq = parent ? eulerQuat(parent->angleX, parent->angleY, parent->angle) : Quat{};
             const Quat wq = eulerQuat(o->angleX, o->angleY, o->angle);
             float ex = 0, ey = 0, ez = 0;
-            if (!f.vec(p.get("vector"), ex, ey, ez)) quatEuler(self ? mul(inverse(pq), wq) : wq, ex, ey, ez);
+            if (given(p.get("quaternion"))) {
+                // An FsmQuaternion (literal [x, y, z, w] or variable), read like a colour; its eulerAngles.
+                const Rgba qv = colorOf(f, p.get("quaternion"), Rgba{0, 0, 0, 1});
+                quatEuler(Quat{qv.r, qv.g, qv.b, qv.a}, ex, ey, ez);
+            } else if (!f.vec(p.get("vector"), ex, ey, ez)) quatEuler(self ? mul(inverse(pq), wq) : wq, ex, ey, ez);
             if (given(p.get("xAngle"))) ex = f.num(p.get("xAngle"));
             if (given(p.get("yAngle"))) ey = f.num(p.get("yAngle"));
             if (given(p.get("zAngle"))) ez = f.num(p.get("zAngle"));
@@ -4941,14 +5156,37 @@ private:
         // unchanged at the end, so only the duration is modelled here; the jitter itself is not drawn.
         // iTweenScaleTo (iTweenFsmAction, decompiled): the same oncomplete timing; the scale itself is not drawn (baked
         // art), and scaleX here is the facing sign, so the target scale is not applied.
-        // iTweenRotateTo (decompiled): iTween.RotateTo the vectorRotation (+ transformRotation's angles), finishing on
-        // oncomplete like the two above. z is the drawn angle; it is set at the start, not eased [A].
+        // iTweenRotateTo (decompiled, with iTween.GenerateRotateToTargets / ApplyRotateToTargets): the target is
+        // vectorRotation plus transformRotation's euler angles (local ones for Space.Self); each axis is clerped to the
+        // short way round from the current angles, then each euler axis eases from start to target (easeType, loopType,
+        // delay; speed gives time = euler distance / speed) and is applied as the local rotation for Space.Self. Only the
+        // parent's z rotation enters Space.Self, taken when the tween starts. Finishes as iTweenScaleBy does.
         if (!std::strcmp(type, "iTweenRotateTo")) {
+            Object* o = find(obj("gameObject"));
+            if (!o) return true;
+            const bool self = f.integer(p.get("space")) == 1;
             float rx = 0, ry = 0, rz = 0; f.vec(p.get("vectorRotation"), rx, ry, rz);
-            if (const Object* t = find(f.object(p.get("transformRotation")))) rz += t->angle;
-            if (auto* o = find(obj("gameObject"))) { o->angle = rz; o->changed = true; ++revision_; }
+            if (const Object* t = find(f.object(p.get("transformRotation")))) {
+                const Object* tp = self && t->parent ? find(t->parent) : nullptr;
+                rx += t->angleX; ry += t->angleY; rz += t->angle - (tp ? tp->angle : 0.f);
+            }
+            const Object* par = self && o->parent ? find(o->parent) : nullptr;
+            const float pz = par ? par->angle : 0.f;
+            ScaleTween w{&s, f.generation(), o->owner, wrap360(o->angleX), wrap360(o->angleY), 0, 0};
+            w.fz = wrap360(o->angle - pz); w.base = pz; w.angle = true;
+            w.tx = clerpEnd(w.fx, rx); w.ty = clerpEnd(w.fy, ry); w.tz = clerpEnd(w.fz, rz);
+            const float dist = std::sqrt((w.tx - w.fx) * (w.tx - w.fx) + (w.ty - w.fy) * (w.ty - w.fy) + (w.tz - w.fz) * (w.tz - w.fz));
+            w.time = given(p.get("speed")) ? (f.num(p.get("speed")) > 0 ? dist / f.num(p.get("speed")) : 0.f) : given(p.get("time")) ? f.num(p.get("time")) : 1.f;
+            w.t = -std::max(0.f, f.num(p.get("delay")));
+            w.ease = p.get("easeType").valid() ? int(p.get("easeType").number()) : 21;
+            w.loop = p.get("loopType").valid() ? int(p.get("loopType").number()) : 0;
+            w.stopOnExit = p.get("stopOnExit").boolean(true);
+            w.finish = f.eventId(p.get("finishEvent"));
+            w.keep = w.loop != 0 && p.get("loopDontFinish").boolean(true);
+            scaleTweens_.push_back(w);
+            return false;
         }
-        if (!std::strcmp(type, "iTweenShakePosition") || !std::strcmp(type, "iTweenScaleTo") || !std::strcmp(type, "iTweenRotateTo")) {
+        if (!std::strcmp(type, "iTweenShakePosition") || !std::strcmp(type, "iTweenScaleTo")) {
             if (int(p.get("loopType").number()) != 0) return false;  // looping shake: runs until the state exits
             const float time = given(p.get("time")) ? f.num(p.get("time")) : 1.f, delay = f.num(p.get("delay"));
             defer(s, -1, std::max(0.f, delay) + std::max(0.f, time), true);
@@ -5492,10 +5730,14 @@ private:
             return true;
         }
         // GetFsmGameObject (decompiled): storeValue = the GameObject variable of the named FSM on the target (object ids
-        // are stored as ints here); everyFrame repeats are not modelled [A].
-        if (!std::strcmp(type, "GetFsmGameObject")) {
+        // are stored as ints here); everyFrame reads it again on every update and never finishes.
+        if (!std::strcmp(type, "GetFsmGameObject") || !std::strcmp(type, "GetFsmGameObject run")) {
             const auto* v = remote(obj("gameObject"), f.text(p.get("fsmName")), f.text(p.get("variableName")));
             if (v) f.storeObject(p.get("storeValue"), std::uint32_t(v->i));
+            if (!type[16] && p.get("everyFrame").boolean()) {
+                repeats_.push_back({&s, s.fsm.generation(), "GetFsmGameObject run", p, 0.f, 0.f});
+                return false;
+            }
             return true;
         }
         // GetGrandparent (decompiled): storeResult = the parent's parent (none without one).
@@ -5506,14 +5748,18 @@ private:
             return true;
         }
         // GetChild (decompiled): the first direct child named childName; a tag other than empty/Untagged must also match
-        // (only the hero carries a tag here [A]).
+        // (tagOf: level objects' HRC1 tags; pooled copies carry none).
         if (!std::strcmp(type, "GetChild")) {
             const auto go = obj("gameObject"); const char* name = f.text(p.get("childName"));
             const char* tag = f.text(p.get("withTag"));
             const bool tagged = tag && *tag && std::strcmp(tag, "Untagged");
             std::uint32_t hit = 0;
-            if (go && name && *name && !tagged)
-                for (const auto& c : objects_) if (c.parent == go && !c.destroyed && !std::strcmp(c.name, name)) { hit = c.owner; break; }
+            if (go && name && *name)
+                for (const auto& c : objects_) {
+                    if (c.parent != go || c.destroyed || std::strcmp(c.name, name)) continue;
+                    if (tagged) { const char* t = tagOf(c.owner); if (!t || std::strcmp(t, tag)) continue; }
+                    hit = c.owner; break;
+                }
             f.storeObject(p.get("storeResult"), hit);
             return true;
         }
@@ -5556,12 +5802,21 @@ private:
             if (const auto go = obj("gameObject")) f.storeObject(p.get("variable"), go);
             return true;
         }
-        // GetTagCount (decompiled): GameObject.FindGameObjectsWithTag(tag).Length. Only the hero carries a tag here
-        // ("Player"), so other tags count 0 [A].
+        // GetTagCount (decompiled): GameObject.FindGameObjectsWithTag(tag).Length, active objects only. The game counts
+        // the tags it owns (Knight Hatchling); otherwise the hero for "Player" plus the active table objects (level ones
+        // and live pooled copies) whose HRC1 tag matches. Native enemies and the game's own objects are not counted.
         if (!std::strcmp(type, "GetTagCount")) {
             const char* tag = f.text(p.get("tag"));
-            const int n = tag ? g.tagCount(tag) : -1;
-            f.storeInt(p.get("storeResult"), n >= 0 ? n : tag && !std::strcmp(tag, "Player") ? 1 : 0);
+            int n = tag ? g.tagCount(tag) : 0;
+            if (tag && n < 0) {
+                n = !std::strcmp(tag, "Player") ? 1 : 0;
+                for (const auto& o : objects_) {
+                    if (o.destroyed || !activeInHierarchy(o.owner)) continue;
+                    const char* t = tagOf(o.owner);
+                    if (t && !std::strcmp(t, tag)) ++n;
+                }
+            }
+            f.storeInt(p.get("storeResult"), n);
             return true;
         }
         if (!std::strcmp(type, "GetFsmBool") || !std::strcmp(type, "GetFsmInt") || !std::strcmp(type, "GetFsmFloat")) {
@@ -5726,7 +5981,6 @@ private:
         }
         // Audio actions (decompiled, build/psp/audio-actions-decomp.txt) call the platform through hk3ds::fsmAudio().
         // A clip is the table's {go, asset} reference; a bare {go} (not yet named by the exporter) plays nothing.
-        // Delays of AudioPlayerOneShot(Single) and AudioPlay/V2 completion events are not waited for [A].
         // TransitionToAudioSnapshot (decompiled): snapshot.TransitionTo(transitionTime) and Finish. The snapshot is a
         // direct {go, asset} or an Object variable (Door Control's Music / Atmos / Enviro Snapshot, Snapshot On Death)
         // whose table default names it.
@@ -5758,25 +6012,37 @@ private:
             if (!owner) return true;
             const auto ref = f.assetRef(p.get("oneShotClip"));
             const auto clip = audioClip(ref);
+            const auto* src = source(owner);
             const bool overrideVolume = given(p.get("volume"));
             float x = 0, y = 0; const bool at = position(owner, x, y);
             if (ref.get("go").number() != 0) {
                 if (!clip.valid() || !fsmAudio().play(clip, owner, overrideVolume ? f.num(p.get("volume")) : 1.f,
                                                       1.f, false, true, x, y, at)) ++audioMisses_;
-            } else if (const Source* src = source(owner)) {
+            } else if (src) {
                 const bool restart = !std::strcmp(type, "AudioPlay");
                 const bool playing = fsmAudio().playing(owner);
                 const float volume = overrideVolume ? f.num(p.get("volume")) : src->volume;
                 if (!playing || restart) {
                     if (playing) fsmAudio().stop(owner);
-                    if (!fsmAudio().play({src->asset, src->pathId}, owner, volume, 1.f, src->loop, false, x, y, at)) ++audioMisses_;
+                    FsmAudioClip own{src->asset, src->pathId};
+                    for (const auto& o : clipOverrides_) if (o.first == owner) own = o.second;
+                    if (!own.valid() || !fsmAudio().play(own, owner, volume, 1.f, src->loop, false, x, y, at)) ++audioMisses_;
                 } else if (overrideVolume) fsmAudio().setVolume(owner, volume);
+            }
+            if (src && !std::strcmp(type, "AudioPlay")) {
+                audioWaits_.push_back({&s, s.fsm.generation(), owner, f.eventId(p.get("finishedEvent"))});
+                return false;
             }
             return true;
         }
         if (!std::strcmp(type, "AudioPlayerOneShot") || !std::strcmp(type, "AudioPlayerOneShotSingle") ||
             !std::strcmp(type, "AudioPlayRandom")) {
             const bool player = !std::strncmp(type, "AudioPlayerOneShot", 18);
+            if (player && !playNow_) {
+                const float delay = f.num(p.get("delay"));
+                if (delay < 0) return false;
+                if (delay > 0) { delayedPlays_.push_back({&s, s.fsm.generation(), type, p, delay}); return false; }
+            }
             // AudioPlayerOneShot*: a spawned Audio Player at spawnPoint plays it; the others use the object's AudioSource.
             const std::uint32_t owner = player ? f.object(p.get("spawnPoint")) : obj("gameObject");
             FsmAudioClip clip;
@@ -6119,8 +6385,18 @@ private:
         Contact outerBodies{}, innerBodies{};
     };
     std::vector<DreamPlatform> dreamPlatforms_;
-    struct DreamAudio { std::uint32_t owner, flags, pathId; char asset[32]; float volume; };
-    std::vector<DreamAudio> dreamAudio_;
+    struct PlatformAudio { std::uint32_t owner, flags, pathId; char asset[32]; float volume; };
+    std::vector<PlatformAudio> dreamAudio_, flipAudio_;
+    void playFlipAudio(std::uint32_t owner, unsigned event) {
+        const auto cue = std::find_if(flipAudio_.begin(), flipAudio_.end(), [&](const PlatformAudio& record) {
+            return record.owner == owner && (record.flags & ~2u) == event;
+        });
+        if (cue == flipAudio_.end()) return;
+        float x = 0.f, y = 0.f;
+        const bool positional = (cue->flags & 2u) && position(owner, x, y);
+        if (!fsmAudio().play({cue->asset, cue->pathId}, owner, cue->volume, 1.f,
+                             false, true, x, y, positional)) ++audioMisses_;
+    }
     void showDreamPlatform(DreamPlatform& platform, bool visible) {
         if (platform.visible == visible) return;
         platform.visible = visible;
@@ -6130,7 +6406,7 @@ private:
             ++animator->clipPlays; clipsChanged_ = true;
         }
         playMecanim(platform.animator, visible ? "Show" : "Hide");
-        const auto cue = std::find_if(dreamAudio_.begin(), dreamAudio_.end(), [&](const DreamAudio& record) {
+        const auto cue = std::find_if(dreamAudio_.begin(), dreamAudio_.end(), [&](const PlatformAudio& record) {
             return record.owner == platform.owner && bool(record.flags & 1u) == visible;
         });
         if (cue != dreamAudio_.end()) {
@@ -6263,6 +6539,21 @@ private:
     std::vector<MsgTrigger> msgTriggers_;
     // HRP1: world outline (x, y pairs in outlinePoints_) at the exported pose; it follows the object's move since.
     struct Outline { std::uint32_t owner; unsigned first, count; };
+    // HRK1: world radius of each circle collider; circles_ is this visit's copy (SetCircleColliderRadius changes it).
+    struct Circle { std::uint32_t owner; float r; };
+    std::vector<Circle> circlesInit_, circles_;
+    Circle* circleOf(std::uint32_t owner) {
+        auto it = std::lower_bound(circles_.begin(), circles_.end(), owner, [](const Circle& c, std::uint32_t o) { return c.owner < o; });
+        return it != circles_.end() && it->owner == owner ? &*it : nullptr;
+    }
+    // A circle (centred on its object's world box, the circle's AABB) against a box: the nearest box point within r +
+    // skin. Box2D gives the box's polygon a 0.01 skin; the circle has none.
+    bool circleTouches(const Object& t, float r, const RoomFsmGame::Box& b) const {
+        const auto w = worldBox(t);
+        const float cx = (w.left + w.right) * .5f, cy = (w.bottom + w.top) * .5f;
+        const float nx = std::clamp(cx, b.left, b.right) - cx, ny = std::clamp(cy, b.bottom, b.top) - cy, k = r + .01f;
+        return nx * nx + ny * ny <= k * k;
+    }
     std::vector<Outline> outlines_;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> extraColliders_;  // HRX1 (owner, collider), sorted
     // Components and tags FSMs ask about (HRC1): flags 1 BoxCollider2D, 2 RestBenchTilt, 4 DontClinkGates; tag is m_Tag.
@@ -6321,14 +6612,19 @@ private:
     };
     std::vector<FlipPlatform> flipPlatforms_;
     struct BridgePart {
-        std::uint32_t owner, animator, fenceAnim, fenceRenderer;
-        float riseAt = 0.f;
+        std::uint32_t owner, animator, fenceAnim, fenceRenderer, source, fenceSource;
+        float riseAt = 0.f, bakedZ = 0.f;
         unsigned phase = 0;
+        bool hasDepth = false;
     };
     struct Bridge {
         std::uint32_t owner, collider;
         std::array<char, 32> key;
         std::vector<BridgePart> sections;
+        char soundAsset[32]{};
+        std::uint32_t soundPath = 0;
+        float soundVolume = 0.f, soundPitchMin = 1.f, soundPitchMax = 1.f;
+        bool soundPositional = false;
         float elapsed = 0.f;
         std::size_t pending = 0;
         bool activated = false, opening = false, roaring = false;
@@ -6351,9 +6647,33 @@ private:
         object.changed = true;
         ++revision_;
     }
+    void playComponentSource(std::uint32_t owner) {
+        if (const auto* clip = source(owner)) {
+            float x = 0.f, y = 0.f;
+            const bool positional = position(owner, x, y);
+            fsmAudio().stop(owner);
+            if (!fsmAudio().play({clip->asset, clip->pathId}, owner, clip->volume, 1.f,
+                                 clip->loop, false, x, y, positional)) ++audioMisses_;
+        }
+    }
+    struct ComponentStrike { std::uint32_t owner; std::array<float, 3> offset; };
+    std::vector<ComponentStrike> componentStrikes_;
+    void playComponentStrike(const Object& object) {
+        const auto record = std::lower_bound(componentStrikes_.begin(), componentStrikes_.end(), object.owner,
+            [](const ComponentStrike& strike, std::uint32_t owner) { return strike.owner < owner; });
+        if (record != componentStrikes_.end() && record->owner == object.owner)
+            game_->componentNailStrike(object.x + record->offset[0], object.y + record->offset[1], record->offset[2]);
+    }
+    void setBridgeDepth(const BridgePart& section, float z) {
+        if (!section.hasDepth) return;
+        const float delta = z - section.bakedZ;
+        for (const auto owner : {section.animator, section.fenceAnim, section.fenceRenderer})
+            find(owner)->drawDepthOffset = delta;
+    }
     void startBridges() {
         if (bridgeRoarLocked()) game_->bridgeRumble(false);
         for (auto& bridge : bridges_) {
+            if (bridge.roaring && source(bridge.owner)) fsmAudio().stop(bridge.owner);
             bridge.activated = game_->playerBool(bridge.key.data());
             bridge.pending = 0;
             bridge.opening = bridge.roaring = false;
@@ -6362,6 +6682,7 @@ private:
             if (bridge.activated) playBridgeClip(bridge.owner, "Lever Activated");
             for (auto& section : bridge.sections) {
                 section.phase = 0;
+                setBridgeDepth(section, bridge.activated ? .001f : .036f);
                 if (!bridge.activated) continue;
                 playBridgeClip(section.animator, "Bridge Activated");
                 showBridgeFence(section, "Fence Activated");
@@ -6377,6 +6698,10 @@ private:
                 bridge.activated = bridge.opening = true;
                 bridge.pending = bridge.sections.size();
                 game_->setPlayerBool(bridge.key.data(), true);
+                playComponentStrike(lever);
+                if (bridge.soundPath && !fsmAudio().play({bridge.soundAsset, bridge.soundPath}, bridge.owner,
+                        bridge.soundVolume, range(bridge.soundPitchMin, bridge.soundPitchMax), false, true,
+                        lever.x, lever.y, bridge.soundPositional)) ++audioMisses_;
                 game_->enemyDeathFreeze();
                 game_->cameraParentEvent("EnemyKillShake");
                 playBridgeClip(bridge.owner, "Lever Hit");
@@ -6391,19 +6716,24 @@ private:
                     const bool alreadyRoaring = bridgeRoarLocked();
                     bridge.roaring = true;
                     if (!alreadyRoaring) game_->bridgeRumble(true);
+                    playComponentSource(bridge.owner);
                 }
                 if (bridge.opening && bridge.elapsed >= 3.35f) {
                     bridge.opening = bridge.roaring = false;
+                    if (source(bridge.owner)) fsmAudio().stop(bridge.owner);
                     if (!bridgeRoarLocked()) game_->bridgeRumble(false);
                 }
                 for (auto& section : bridge.sections) {
                     if (section.phase == 0 && bridge.elapsed >= section.riseAt) {
                         section.phase = 1;
+                        setBridgeDepth(section, .001f);
                         playBridgeClip(section.animator, "Bridge Rise");
+                        playComponentSource(section.source);
                     } else if (section.phase == 1 && bridge.elapsed >= section.riseAt + 2.5f) {
                         section.phase = 2;
                         --bridge.pending;
                         showBridgeFence(section, "Fence Rise");
+                        playComponentSource(section.fenceSource);
                     }
                 }
             }
@@ -6414,6 +6744,7 @@ private:
         std::uint32_t owner, entry, exit, entryDust, exitDust;
         float speed, wait, dx, dy, entryX, entryY, exitDot, elapsed;
         bool started, burrowing;
+        float audioVolume = 0.f, audioPitch = 1.f;
         std::int32_t damage;
         unsigned hazard;
         bool shadow, highBounce;
@@ -6466,6 +6797,7 @@ private:
                 actor.burrowing = false;
                 head.x = actor.entryX - actor.dx * 2.6f;
                 head.y = actor.entryY - actor.dy * 2.6f;
+                actor.audioVolume = 0.f;
                 particles_.play(actor.entryDust);
                 particles_.stop(actor.exitDust);
                 visibility(head, true);
@@ -6475,6 +6807,7 @@ private:
                 head.box.left += dx; head.box.right += dx;
                 head.box.bottom += dy; head.box.top += dy;
             }
+            actor.audioVolume = std::min(1.f, actor.audioVolume + fixedStep * 1.5f);
             if (actor.highBounce && head.colliderOn && head.collider) {
                 const auto serial = game_->downwardNailOverlapSerial(worldBox(head));
                 if (serial && serial != actor.pogoSerial) {
@@ -6522,6 +6855,7 @@ private:
             flip.wasTouching = touching;
             if (entered && (flip.phase == FlipPhase::Start || flip.phase == FlipPhase::Idle || flip.phase == FlipPhase::Glimmer)) {
                 if (flip.strike) setActive(flip.strike, true);
+                playFlipAudio(flip.owner, 0);
                 play(FlipPhase::Shake, "Shake Up", .5f);
                 continue;
             }
@@ -6534,8 +6868,11 @@ private:
             if (flip.phase == FlipPhase::Down) {
                 const auto serial = nailSerial();
                 if (serial && serial != flip.nailSerial) {
+                    playComponentStrike(*find(flip.owner));
                     particles_.play(flip.crystalHit);
                     game_->cameraParentEvent("EnemyKillShake");
+                    playFlipAudio(flip.owner, 4);
+                    playFlipAudio(flip.owner, 1);
                     play(FlipPhase::UpFirst, "Flip Up 1N");
                     continue;
                 }
@@ -6559,7 +6896,7 @@ private:
                     if (flip.bottom) setActive(flip.bottom, false);
                     flip.nailSerial = nailSerial();
                     play(FlipPhase::Down, "Idle Down", 4.f); break;
-                case FlipPhase::Down: play(FlipPhase::UpFirst, "Flip Up 1"); break;
+                case FlipPhase::Down: playFlipAudio(flip.owner, 1); play(FlipPhase::UpFirst, "Flip Up 1"); break;
                 case FlipPhase::UpFirst: play(FlipPhase::UpSecond, "Flip Up 2"); break;
                 case FlipPhase::UpSecond:
                     if (flip.top) setActive(flip.top, false);
@@ -6790,6 +7127,43 @@ private:
     std::vector<Fall> falls_;
     std::vector<std::uint32_t> fallKids_;
     std::vector<std::uint32_t> terrainEnter_;  // bodies whose fall touched the terrain this step
+    // RayCast2d against room-table colliders on the layers in bits (and the hero box for layer 9): the nearest entry
+    // into an enabled collider's world box within reach. Triggers count (Physics2DSettings m_QueriesHitTriggers true); a
+    // box the ray starts inside is skipped (m_QueriesStartInColliders false). The normal is the entered face's.
+    bool objectRay(float x, float y, float ux, float uy, float reach, std::uint32_t bits, float& dist, std::uint32_t& go,
+                   float& nx, float& ny) {
+        bool any = false; dist = reach;
+        // Layers that occur among the room's colliders, worked out once per visit: a mask none of them is on (the
+        // crystal beam's Orbit Shield, with no Dreamshield here) skips the scan.
+        if (!layerBitsReady_) {
+            layerBits_ = 0; layerBitsReady_ = true;
+            for (const auto& o : objects_) if (o.flags & 16) { const int l = layerOf(o.owner); if (l >= 0 && l <= 31) layerBits_ |= 1u << unsigned(l); }
+        }
+        const auto test = [&](const RoomFsmGame::Box& b, std::uint32_t who) {
+            if (x > b.left && x < b.right && y > b.bottom && y < b.top) return;
+            float t0 = 0, t1 = dist, ex = 0, ey = 0;
+            const float pos[2] = {x, y}, dir[2] = {ux, uy}, lo[2] = {b.left, b.bottom}, hi[2] = {b.right, b.top};
+            for (int k = 0; k < 2; ++k) {
+                if (std::fabs(dir[k]) < 1e-8f) { if (pos[k] < lo[k] || pos[k] > hi[k]) return; continue; }
+                float ta = (lo[k] - pos[k]) / dir[k], tb = (hi[k] - pos[k]) / dir[k], n = -1;
+                if (ta > tb) { std::swap(ta, tb); n = 1; }
+                if (ta > t0) { t0 = ta; ex = k == 0 ? n : 0; ey = k == 1 ? n : 0; }
+                if (tb < t1) t1 = tb;
+                if (t0 > t1) return;
+            }
+            if (t0 > dist) return;
+            any = true; dist = t0; go = who; nx = ex; ny = ey;
+        };
+        if (bits & layerBits_) for (const auto& o : objects_) {
+            if (!(o.flags & 16) || !o.solid()) continue;
+            const int l = layerOf(o.owner);
+            if (l < 0 || l > 31 || !((bits >> unsigned(l)) & 1u) || !activeInHierarchy(o.owner)) continue;
+            test(worldBox(o), o.owner);
+        }
+        if ((bits & 512u) && game_) test(game_->heroBox(), hero);
+        return any;
+    }
+    std::uint32_t layerBits_ = 0; bool layerBitsReady_ = false;  // objectRay
     Fall* fallOf(std::uint32_t owner) {
         auto it = std::lower_bound(falls_.begin(), falls_.end(), owner, [](const Fall& b, std::uint32_t o) { return b.owner < o; });
         return it != falls_.end() && it->owner == owner ? &*it : nullptr;
@@ -6970,13 +7344,14 @@ private:
         auto it = std::lower_bound(comps_.begin(), comps_.end(), owner, [](const Comp& c, std::uint32_t o) { return c.owner < o; });
         return it != comps_.end() && it->owner == owner ? &*it : nullptr;
     }
-    // The tag of a level object in the table (Untagged without a record), the hero's "Player"; nullptr for pooled
-    // copies and the game's own objects, whose tags the table does not carry.
+    // The tag of a table object (Untagged without a record), the hero's "Player"; pooled copies carry their prefab's tag
+    // when their table was built with it (room_prefab_pool._comp). nullptr for the game's own objects.
     const char* tagOf(std::uint32_t go) {
         if (go == hero) return "Player";
         const Object* o = go ? find(go) : nullptr;
-        if (!o || (o->flags & 128)) return nullptr;
+        if (!o) return nullptr;
         const Comp* c = comp(go);
+        if ((o->flags & 128) && !c) return nullptr;
         return unityTagName(c ? c->tag : 0);
     }
     std::vector<float> outlinePoints_;
@@ -6988,6 +7363,10 @@ private:
     // player (tools/unity_thorn_contact_probe.cs.txt): Fungus3_05 Thorn Collider (1) vs the Mantis Heavy Flyer's box
     // touches from a gap of 0.0203 (Distance 0.0012 no contact, -0.0008 contact). The box is grown by it (square corners).
     bool outlineTouches(const Object& t, RoomFsmGame::Box b) const {
+        {
+            auto c = std::lower_bound(circles_.begin(), circles_.end(), t.owner, [](const Circle& x, std::uint32_t o) { return x.owner < o; });
+            if (c != circles_.end() && c->owner == t.owner) return circleTouches(t, c->r, b);
+        }
         constexpr float skin = .02f;
         b.left -= skin; b.bottom -= skin; b.right += skin; b.top += skin;
         auto it = std::lower_bound(outlines_.begin(), outlines_.end(), t.owner, [](const Outline& o, std::uint32_t w) { return o.owner < w; });
@@ -7151,8 +7530,11 @@ private:
     }
     std::vector<Jitter> jitters_, jitterScratch_;
     struct ScaleTween { Slot* slot; unsigned gen; std::uint32_t go; float fx, fy, tx, ty; float time = 1, t = 0; int ease = 21, loop = 0, finish = -1;
-                        bool stopOnExit = true, keep = false, back = false; };
-    std::vector<ScaleTween> scaleTweens_, scaleTweenScratch_;  // iTweenScaleBy
+                        bool stopOnExit = true, keep = false, back = false;
+                        float fz = 0, tz = 0, base = 0; bool angle = false; };  // angle: iTweenRotateTo (x, y, z eulers)
+    std::vector<ScaleTween> scaleTweens_, scaleTweenScratch_;  // iTweenScaleBy, iTweenRotateTo
+    // iTween.clerp(start, end, 1): end moved by 360 so the turn from start takes the short way.
+    static float clerpEnd(float a, float b) { const float d = b - a; return d < -180.f ? a + (360.f - a + b) : d > 180.f ? a - (360.f - b + a) : b; }
     struct InState { Slot* slot; unsigned gen; std::uint32_t go; };
     // TrackTriggerObjects: (owner, ignoreLayers mask) of each object that has one; tracksInit_ from the table ('HRT1'),
     // tracks_ for this visit (AddTrackTrigger adds). A table without the section (exported before it) treats every
@@ -7200,8 +7582,17 @@ private:
         }
     }
     std::vector<InState> inState_;  // PlayParticleEmitterInState
+    struct DelayedSend { Slot* slot; unsigned gen; std::string event; int target; std::uint32_t go; bool children;
+                         std::string fsmName; bool named; float time; bool finish; };
+    std::vector<DelayedSend> delayedSends_;  // SendEvent* with delay
     std::vector<InState> footsteps_;  // ForceHeroFootstepSound with endOnStateExit
     std::vector<InState> audioInState_;  // AudioPlayInState
+    struct AudioWait { Slot* slot; unsigned gen; std::uint32_t go; int event; bool checked = false; };
+    struct DelayedPlay { Slot* slot; unsigned gen; const char* type; FsmTable::Value p; float time; };
+    std::vector<AudioWait> audioWaits_;
+    std::vector<DelayedPlay> delayedPlays_;
+    bool playNow_ = false;
+    std::vector<std::pair<std::uint32_t, FsmAudioClip>> clipOverrides_;
     // AudioSource of a table object (HRS1): its clip (AudioSource.m_Resource), loop, playOnAwake and volume.
     struct Source { std::uint32_t owner = 0; char asset[33] = {}; std::uint32_t pathId = 0; bool loop = false, playOnAwake = false; float volume = 1; };
     std::vector<Source> sources_;
@@ -7397,10 +7788,16 @@ private:
     };
     // ChaseObjectGround (decompiled DoChase): outside turnRange of the target, vx += or -= acceleration toward it,
     // clamped to +-speedMax; inside it the velocity is left alone.
-    void chaseGround(Object& o, const Accel& a) {
+    void chaseGround(Object& o, Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
         if (!(o.x < tx - a.offset) && !(o.x > tx + a.offset)) return;
-        o.vx += o.x < tx ? a.ax : -a.ax;
+        const bool toward = o.x < tx;
+        o.vx += toward ? a.ax : -a.ax;
+        if (a.x) {
+            const bool away = toward ? o.vx < 0 : o.vx > 0, along = toward ? o.vx > 0 : o.vx < 0;
+            if (away && !a.y) { playClip(o, a.clip2); a.y = true; }
+            if (along && a.y) { playClip(o, a.clip); a.y = false; }
+        }
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
         if (!(o.flags & 128)) o.driven = hasDriven_ = true;
@@ -7517,10 +7914,24 @@ private:
         if (o.vx > -.1f && o.vx < .1f) { if (random01() > .5f) { vx = a.ax; a.spreadOn = true; } else vx = -a.ax; }
         o.vx = vx;
         if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (a.x) {
+            const bool ahead = a.y == a.spreadOn;
+            playClip(o, (o.scaleX > 0) == ahead ? a.clip : a.clip2);
+        }
     }
-    void runAway(Object& o, const Accel& a) {
+    void playClip(Object& o, const char* name) {
+        if (!name || !*name || (o.clip == name && !o.clipPaused)) return;
+        o.clip = name; o.clipFrame = 0; ++o.clipPlays; clipsChanged_ = true;
+        o.clipPaused = false; o.changed = true; ++revision_;
+    }
+    void runAway(Object& o, Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
-        o.vx += o.x < tx ? -a.ax : a.ax;
+        const bool left = o.x < tx;
+        o.vx += left ? -a.ax : a.ax;
+        if (a.x) {
+            if ((left ? o.vx < 0 : o.vx > 0) && !a.y) { playClip(o, a.clip2); a.y = true; }
+            if ((left ? o.vx > 0 : o.vx < 0) && a.y) { playClip(o, a.clip); a.y = false; }
+        }
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
         if (!(o.flags & 128)) o.driven = hasDriven_ = true;

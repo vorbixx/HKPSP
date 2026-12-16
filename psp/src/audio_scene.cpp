@@ -398,7 +398,7 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
     t.grass.dispatchAudio(pool,grass_,t.flow.camera);t.contactEffects.dispatchAudio(pool,contacts_,t.flow.camera);
     t.nailInteractions.dispatchAudio(pool,tinks_,t.flow.camera);
     // The shared pool is the original Actors mixer (3804): an FSM snapshot's Master (Off 3876) scales it.
-    if(roomReady_)mixPlaced(frame);
+    if(roomReady_)mixPlaced(frame,t.roomFsms);
     const float actors=room_.actorsGain();
     for(unsigned i=0;i<generations_.size();++i){const auto& logical=pool.voices()[i];const auto voice=audioVoiceChannel(i);
         if(!logical.active){if(generations_[i])device_->stop(voice);generations_[i]=0;continue;}
@@ -468,14 +468,14 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
     if(states_&&room_.cueSkips()!=skipsBefore&&std::fprintf(states_.get(),"# fsm-music-cue-skipped epoch=%u frame=%u reason=memory\n",
         game.audioEpoch,frame)<0)throw std::runtime_error("FSM music cue evidence write");
     cameraX_=game.flow.camera.x;cameraY_=game.flow.camera.y;
-    if(roomScene_!=game.sceneName()){roomScene_=game.sceneName();roomReady_=false;loadRoomClips(game.sceneName());}
+    if(roomScene_!=game.sceneName()){roomScene_=game.sceneName();roomReady_=false;loadRoomClips(game.sceneName(),game.roomFsms);}
     // Returns false while a voice still plays an old room clip; it stops them, the next frame reloads.
     if(!roomReady_)roomReady_=device_->reloadRoomClips(roomPaths_);
     enemies(game,frame);
     device_->frame(frame);
 }
 AudioScene::~AudioScene(){if(&hk3ds::fsmAudio()==this)hk3ds::setFsmAudio(nullptr);}
-void AudioScene::loadRoomClips(const char* scene){
+void AudioScene::loadRoomClips(const char* scene,const RoomFsms& room){
     // HRA1 (tools/psp/export_fsm_audio.py): <4s I> magic, count; count x <40s I I> asset, path id, clip index.
     roomClips_.clear();roomPaths_.clear();placed_.clear();groups_.clear();placedStart_=~0u;
     FILE* f=std::fopen(platform_->path(std::string("scenes/")+scene+"/room-audio.bin").c_str(),"rb");
@@ -507,16 +507,22 @@ void AudioScene::loadRoomClips(const char* scene){
                 curve.inSlope[key]=keys[4*key+2];curve.outSlope[key]=keys[4*key+3];
             }
             if(source.slot>=roomClips_.size())continue;
+            source.motionIndex=room.centipedeAudioIndex(source.owner);
+            float x=source.x,y=source.y,volume=source.volume;
+            const bool moving=room.centipedeAudio(source.motionIndex,source.owner,x,y,volume,source.pitch);
             const auto match=std::find_if(groups_.begin(),groups_.end(),[&](const PlacedGroup& other){
-                return other.slot==source.slot&&other.pitch==source.pitch&&other.loop==source.loop;});
+                return !moving&&!other.moving&&other.slot==source.slot&&other.pitch==source.pitch&&other.loop==source.loop;});
             source.group=unsigned(match-groups_.begin());
-            if(match==groups_.end())groups_.push_back({source.owner,source.slot,source.pitch,source.loop});
+            if(match==groups_.end()){
+                groups_.push_back({source.owner,source.slot,source.pitch,source.loop});
+                groups_.back().moving=moving;
+            }
             placed_.push_back(source);
         }
     }
     std::fclose(f);
 }
-void AudioScene::mixPlaced(unsigned frame){
+void AudioScene::mixPlaced(unsigned frame,const RoomFsms& room){
     auto& pool=events_.voices();
     if(groups_.empty())return;
     if(placedStart_==~0u)placedStart_=frame;
@@ -531,13 +537,16 @@ void AudioScene::mixPlaced(unsigned frame){
         else if(group.loop)++available;
     }
     for(const auto& source:placed_){
-        const float dx=source.x-cameraX_,dy=source.y-cameraY_,depth=source.z+38.1f;
+        float x=source.x,y=source.y,volume=source.volume,pitch=source.pitch;
+        const bool moving=room.centipedeAudio(source.motionIndex,source.owner,x,y,volume,pitch);
+        const float dx=x-cameraX_,dy=y-cameraY_,depth=source.z+38.1f;
         const float distance=std::sqrt(dx*dx+dy*dy+depth*depth);
-        const float gain=source.volume*source.rolloff.gainAtDistance(distance);
+        const float gain=volume*source.rolloff.gainAtDistance(distance);
         const float direction=distance>0?std::clamp(dx/distance,-1.f,1.f)*source.rolloff.spatialBlend:0;
         const float left=std::sqrt(1-direction),right=std::sqrt(1+direction);
         const float pan=(right-left)/(right+left);
         auto& group=groups_[source.group];
+        if(moving)group.pitch=pitch;
         group.left+=gain*(1-pan);group.right+=gain*(1+pan);
         if(states_&&frame%5==0&&std::fprintf(states_.get(),"# placed-source frame=%u owner=%u path=%u loop=%u distance=%.5f gain=%.9g\n",
             frame,source.owner,unsigned(roomClips_[source.slot].pathId),unsigned(source.loop),distance,gain)<0)

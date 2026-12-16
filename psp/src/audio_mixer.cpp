@@ -1,4 +1,5 @@
 #include "audio_mixer.hpp"
+#include "../../include/audio_channels.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -65,6 +66,12 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     }
     std::fclose(f);
     if(!ok){pcm.clear();throw std::runtime_error("Invalid HPA1: "+filename);}
+}
+void AudioMixer::stopSceneVoices(AudioState& state){
+    for(unsigned voice=0;voice<hk3ds::ndspChannelCount;++voice){
+        if(voice>=hk3ds::windFirstChannel&&voice<hk3ds::windFirstChannel+hk3ds::windChannelCount)continue;
+        state[voice].clip=~0u;
+    }
 }
 void AudioMixer::apply(const AudioState& state){
     for(unsigned i=0;i<audioVoiceCount;++i){

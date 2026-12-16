@@ -257,6 +257,10 @@ JOBS = (
       for script, scene, level, extra in ROOM_SUPPLEMENTS),
     # Prefabs the room FSMs spawn (spits, shots, spawned enemies), every listed room, after the AssetRipper ones.
     unitypy('room-prefabs', 'tools/psp/export_room_supplements.py', 'prefabs'),
+    # FSM owners the supplements above brought without their GameObject and Transform (Crossroads_06 Pop 263, a torch's
+    # Fire_pop spawn point): fill their chains, or tools/psp/export_room_objects.py places them at (0,0). 2,135 such
+    # rows in the v0.3.2 package (2026-12-11). Runs again because the first pass precedes the supplements.
+    unitypy('room-fsm-owners', 'tools/fill_all_rooms.py'),
 )
 
 

@@ -63,6 +63,8 @@ class AudioMixer {
 public:
     explicit AudioMixer(const std::array<AudioClip,audioClipCount>& clips):clips_(clips){}
     void apply(const AudioState& state);
+    static void stopSceneVoices(AudioState& state);
+    void leaveScene(){stopSceneVoices(state_);}
     void render(std::int16_t* stereo,unsigned frames,AudioStream* const* streams,AudioTail* const* tails=nullptr);
     unsigned clipped=0,peak=0;
 private:

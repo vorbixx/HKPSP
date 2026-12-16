@@ -460,8 +460,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     # General room approach (docs/psp/best-port-plan.md section 3): rooms in ROOM_FSM_SCENES export every FSM
     # (templates included) and the room object table, and the build log reports each action type the PSP FSM
     # runtime does not run yet, so an unported object shows up at build time instead of silently missing.
-    from export_room_objects import has_infected_burst
-    burst_blood=has_infected_burst(visual_map)
+    from export_room_objects import has_native_blood
+    burst_blood=has_native_blood(visual_map)
     if scene in ROOM_FSM_SCENES:
         import export_room_fsms as _erf, export_room_objects as _ero
         _templates=ROOT/'_private/fsm-templates'
@@ -536,18 +536,20 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                 emitter = identity(touch['emitter'])
                 touch_bursts[emitter] = touch_bursts.get(emitter, 0) + touch['emit']
         import export_enemy_particles as _eep
-        from export_room_objects import scene_level
+        from export_room_objects import objects, scene_level
+        rows=objects(source, [], gameplay_only=True, scan_respawns=True)
+        dust={owner for row in rows if 'centipede' in row for owner in row['centipede'][-3:-1] if owner}
         level='level'+scene_level(visual_map)
         deaths=_eep.death_prefabs(level)
         hits=_eep.hit_prefabs(level)
         particle_bank={}
-        if burst_blood or touch_bursts or deaths or hits:
-            emitters,materials,_,sizes=_eep.section_sizes(level,touch_bursts,blood=burst_blood,
+        if burst_blood or touch_bursts or dust or deaths or hits:
+            emitters,materials,_,sizes=_eep.section_sizes(level,sorted(set(touch_bursts)|dust),blood=burst_blood,
                                                         manual=touch_bursts,deaths=deaths,hits=hits)
             if materials:
                 particle_bank=_eep.bank_files(materials,sizes,target/'.enemy-particles-work')
         _eep.write_bank(target,particle_bank)
-        _gameplay = gameplay_objects(source, gate_gameplay, scan_respawns=True, emitters=emitters)
+        _gameplay = gameplay_objects(source, gate_gameplay, emitters=emitters, rows=rows)
         if _gameplay:(target/'room-objects.bin').write_bytes(_gameplay)
         else:(target/'room-objects.bin').unlink(missing_ok=True)
 

@@ -235,10 +235,11 @@ def section(level, owners, *, tags=True, gameplay=True):
     return comps + lifecycle_section(lifecycle)
 
 
-def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=b''):
+def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=b'', rows=None):
     import json
     from export_room_objects import objects, pack, scene_level
-    rows = objects(source, [], gameplay_only=True, scan_respawns=scan_respawns)
+    if rows is None:
+        rows = objects(source, [], gameplay_only=True, scan_respawns=scan_respawns)
     gameplay = gameplay_section(rows, gate_records)
     rubble = rubble_owners(rows)
     falls = b''
@@ -248,11 +249,18 @@ def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=
     from export_room_objects import dream_animators
     animators = dream_animators(rows)
     animations = b''
-    if animators:
+    if animators or any(row.get('flip_platform') for row in rows):
         manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
         level = 'level' + scene_level(manifest)
-        animations = anim_section(level, sorted(animators), animators) + dream_audio_section(level, rows)
-    return pack(rows, emitters + falls + animations, gameplay=gameplay) if gameplay or falls or emitters or any(
+        animations = (anim_section(level, sorted(animators), animators) + dream_audio_section(level, rows) +
+                      flip_audio_section(level, rows))
+    heads = [row['owner'] for row in rows if 'centipede' in row]
+    audio = b''
+    if heads:
+        from export_room_sources import sections
+        manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
+        _, audio = sections('level' + scene_level(manifest), heads)
+    return pack(rows, emitters + falls + animations + audio, gameplay=gameplay) if gameplay or falls or emitters or heads or any(
         row.get('touch_shake') or row.get('infected_root') or row.get('dream_detector') or row.get('dream_platform') for row in rows) else b''
 
 
@@ -498,7 +506,42 @@ def default_anim_curves(clip, targets):
 
 
 def dream_audio_section(level, rows):
-    owners = [row['owner'] for row in rows if row.get('dream_platform')]
+    return platform_audio_section(level, rows, 'dream_platform', 'showOnEnable',
+                                  ('deactivateSound', 'activateSound'), b'HDQ1')
+
+
+def bridge_switch_audio(level, values):
+    event = values.get('switchSound') or {}
+    clip = event.get('Clip') or {}
+    player = values.get('audioPlayerPrefab') or {}
+    if not clip.get('m_PathID') or not player.get('m_PathID'):
+        return b'', 0, 0, 0., 1., 1.
+    import export_enemy_particles as eep
+    env, root = eep.room_level(level)
+    scene = next(asset for asset in env.files.values() if asset.name == level)
+
+    def asset_name(ref):
+        file_id = ref.get('m_FileID', 0)
+        return scene.externals[file_id - 1].path.split('/')[-1] if file_id else level
+
+    player_asset = asset_name(player)
+    source = scene if player_asset == level else next(
+        (asset for asset in env.files.values() if asset.name == player_asset), None)
+    if source is None:
+        source = env.load_file(str(root / player_asset))
+    audio = eep.tree(source.objects[player['m_PathID']])
+    positional = any(key['value'] for key in audio['panLevelCustomCurve']['m_Curve'])
+    return (asset_name(clip).encode('ascii'), clip['m_PathID'], int(positional),
+            event['Volume'], event['PitchMin'], event['PitchMax'])
+
+
+def flip_audio_section(level, rows):
+    return platform_audio_section(level, rows, 'flip_platform', 'flipBackSound',
+                                  ('flipSound', 'flipBackSound', 'hitSound'), b'HFQ1')
+
+
+def platform_audio_section(level, rows, profile, marker, fields, tag):
+    owners = [row['owner'] for row in rows if row.get(profile)]
     if not owners:
         return b''
     import export_enemy_particles as eep
@@ -512,21 +555,21 @@ def dream_audio_section(level, rows):
             if obj and obj.type.name == 'AudioSource' and audio is None:
                 audio = eep.tree(obj)
             elif obj and obj.type.name == 'MonoBehaviour':
-                fields = eep.fields(obj, 'showOnEnable') or {}
-                if 'showOnEnable' in fields and 'activateSound' in fields and 'deactivateSound' in fields:
-                    platform = fields
+                values = eep.fields(obj, marker) or {}
+                if marker in values and all(field in values for field in fields):
+                    platform = values
         if not audio or not audio.get('m_Enabled') or not platform:
             continue
-        for show, field in enumerate(('deactivateSound', 'activateSound')):
+        for event, field in enumerate(fields):
             ref = platform.get(field) or {}
             if not ref.get('m_PathID'):
                 continue
             file_id = ref.get('m_FileID', 0)
             asset = scene.externals[file_id - 1].path.split('/')[-1] if file_id else level
             positional = any(key['value'] for key in audio['panLevelCustomCurve']['m_Curve'])
-            records.append(struct.pack('<III32sf', owner, show | (int(positional) << 1), ref['m_PathID'],
+            records.append(struct.pack('<III32sf', owner, (event & 1) | ((event & 2) << 1) | (int(positional) << 1), ref['m_PathID'],
                                        asset.encode('ascii'), audio['m_Volume']))
-    return b'HDQ1' + struct.pack('<I', len(records)) + b''.join(records) if records else b''
+    return tag + struct.pack('<I', len(records)) + b''.join(records) if records else b''
 
 
 def streamed_sprite_frames(clip):

@@ -2333,6 +2333,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             // An odd-tick gate must load before the second tick samples input.
             if(game.flow.transitionReady()){
                 if(!std::strcmp(game.flow.transition->scene,"Town"))++acceptanceTownExits;
+                if(audio)audio->leaveScene();
                 const auto gate=*game.flow.transition;loadScene(gate);
             }
 #ifndef __PSP__

@@ -28,7 +28,7 @@ public:
         // and SetPosition move the baked draw like Unity moves the live object.
         std::array<float, 6> base{}; float x0 = 0, y0 = 0, applied = 1, appliedY = 1, ax = 0, ay = 0;
         // Rotation the object had when baked (r0) and last applied (ar): physics debris turns (Colosseum rocks).
-        float r0 = 0, ar = 0;
+        float r0 = 0, ar = 0, baseZ = 0;
         float invScaleX = 1, invScaleY = 1;
     };
     struct TouchShake {
@@ -238,6 +238,8 @@ public:
                 const float s = (tsx * e.invScaleX) * o->spriteScaleX;
                 const float sy = (tsy * e.invScaleY) * o->spriteScaleY;
                 const float dx = o->x - e.x0, dy = o->y - e.y0;
+                const float z = e.baseZ + o->drawDepthOffset;
+                if (draw.values[6] != z) { draw.values[6] = z; moved = true; }
                 const float dr = std::isfinite(o->angle) ? o->angle - e.r0 : 0.f;
                 if (s != e.applied || sy != e.appliedY || dx != e.ax || dy != e.ay || dr != e.ar) {
                     auto& v = draw.values; const auto& b = e.base;
@@ -298,6 +300,7 @@ private:
             }
             const auto& v = room_->draws[std::size_t(e.draw)].values;
             for (int k = 0; k < 6; ++k) e.base[std::size_t(k)] = v[std::size_t(k)];
+            e.baseZ = v[6];
             const auto* o = fsms.object(e.owner);
             const auto* authored = fsms.loadedObject(e.owner);
             e.invScaleX = authored && authored->scaleX != 0 ? 1.f / authored->scaleX : 1.f;

@@ -49,9 +49,15 @@ public:
     void breakAt(Vec2 origin,float depth,Vec2 nailPosition);
     void burstAt(Vec2 origin,float depth);
     static void breakCallback(void* context,Vec2 origin,Strike direction,Vec2 nailPosition);
+    struct EnemyContact { std::uint32_t owner=0; Rect box{}; };
+    static constexpr unsigned maxEnemyContacts=64;
+    using GlobBreakEffect=void (*)(void*,unsigned,Vec2,float);
     void fixedUpdate(float seconds,const World&,const Rect* heroBox=nullptr,
-                     const Hero* hero=nullptr,const NailBank* nails=nullptr);
+                     const Hero* hero=nullptr,const NailBank* nails=nullptr,
+                     const EnemyContact* enemies=nullptr,unsigned enemyCount=0,
+                     GlobBreakEffect onBreak=nullptr,void* context=nullptr);
     const std::array<GeoVisualDraw,capacity>& draws(PresentationTime) const;
+    GeoVisualDraw globSplat(unsigned slot) const;
     unsigned activeCount() const { return activeCount_; }
     bool invariant() const;
 
@@ -63,6 +69,8 @@ private:
         unsigned physicsSteps=0;
         bool active=false,landed=false,collisionInitialized=false;
         bool heroTouching=false,nailTouching=false;
+        bool glob=false,globTouchingTerrain=false,globCollisionStay=false;
+        std::uint64_t enemyContacts=0;
         PresentationPosition history;
         GeoVisualDraw draw;
     };
@@ -71,12 +79,15 @@ private:
     void emit(const Clip*,unsigned amount,Vec2 origin,Vec2 variation,
               float minSpeed,float maxSpeed,float angleLow,float angleHigh);
 
+    void startGlobBreak(Particle&,unsigned,GlobBreakEffect,void*);
     const AnimationBank* bank_=nullptr;
     const Clip* spatterClip_=nullptr,*globClip_=nullptr;
     const Clip* spatterImpactClip_=nullptr;
     const Clip* capClip_=nullptr;
     const Clip* globLandClip_=nullptr,*globWobbleClip_=nullptr,*globBreakClip_=nullptr;
+    const Clip* globSplatClip_=nullptr;
     std::array<Particle,capacity> particles_{};
+    std::array<std::uint32_t,maxEnemyContacts> previousEnemyOwners_{};
     mutable std::array<GeoVisualDraw,capacity> drawList_{};
     std::uint32_t seed_=0x48434631u,random_=0x48434631u;
     unsigned activeCount_=0;

@@ -156,11 +156,35 @@ def source_refs(path):
     return refs
 
 
-def dream_audio_refs(blob):
+def bridge_audio_refs(blob):
     start = room_object_sections_offset(blob)
     if start is None:
         return set()
-    offset = blob.find(b'HDQ1', start)
+    offset = blob.find(b'HBR4', start)
+    stride = 28 if offset >= 0 else 24
+    if offset < 0:
+        offset = blob.find(b'HBR3', start)
+    if offset < 0 or offset + 8 > len(blob):
+        return set()
+    count = struct.unpack_from('<I', blob, offset + 4)[0]
+    offset += 8
+    refs = set()
+    for _ in range(count):
+        if offset + 96 > len(blob):
+            return set()
+        sections = struct.unpack_from('<I', blob, offset + 8)[0]
+        asset, path = struct.unpack_from('<32sI', blob, offset + 44)
+        if path:
+            refs.add((asset.rstrip(b'\0').decode('ascii'), path))
+        offset += 96 + stride * sections
+    return refs if offset <= len(blob) else set()
+
+
+def platform_audio_refs(blob, tag):
+    start = room_object_sections_offset(blob)
+    if start is None:
+        return set()
+    offset = blob.find(tag, start)
     if offset < 0 or offset + 8 > len(blob):
         return set()
     count = struct.unpack_from('<I', blob, offset + 4)[0]
@@ -213,7 +237,7 @@ def main(argv=None):
     if not ffmpeg:
         raise SystemExit('ffmpeg with libsoxr is required')
 
-    common, common_unresolved = set(), 0
+    common, common_unresolved = {("resources.assets", 1359)}, 0
     for name, home in (('knight-fsms.bin', 'resources.assets'), ('global-fsms.bin', None)):
         if (args.tables / name).is_file():
             refs, bad = table_refs(args.tables / name, home)
@@ -233,7 +257,10 @@ def main(argv=None):
         rooms[table.parent.name] = (named | source_refs(table.parent / 'room-objects.bin') |
                                     pooled_impact_refs(table.parent / 'room-spawns.bin'), bad)
     for table in sorted((args.tables / 'scenes').glob('*/room-objects.bin')):
-        refs = dream_audio_refs(table.read_bytes())
+        blob = table.read_bytes()
+        refs = platform_audio_refs(blob, b'HDQ1') | platform_audio_refs(blob, b'HFQ1') | bridge_audio_refs(blob)
+        if table.parent.name not in rooms:
+            refs |= source_refs(table)
         if refs:
             rooms.setdefault(table.parent.name, (set(), 0))[0].update(refs)
     for bank in sorted((args.tables / 'scenes').glob('*/room-fsm-anims.bin')):

@@ -423,6 +423,7 @@ class Device final:public AudioDevice {
 #ifdef __PSP__
     std::array<Packet,queueSize> queue_{};
     std::atomic<unsigned> logged_{0};
+    std::atomic<unsigned> sceneEnd_{0};
     std::atomic<unsigned> head_{0},tail_{0};
     std::atomic<bool> quit_{false},logQuit_{false},ioBusy_{false};std::atomic<int> error_{0};
     int mixThread_=-1,ioThread_=-1,logThread_=-1;bool reserved_=false;
@@ -497,6 +498,7 @@ class Device final:public AudioDevice {
                 ++applied_;++t;tail_.store(t,std::memory_order_release);
             }
             if(!applied_){sceKernelDelayThread(1000);continue;}
+            if(sceneEnd_.load(std::memory_order_acquire)==applied_)mixer_.leaveScene();
             render(buffers_[buffer],outputFrames);dumpBlock(buffers_[buffer]);
             const int result=sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX,buffers_[buffer]);
             if(result<0){error_.store(result);break;}
@@ -789,6 +791,12 @@ public:
     void volumes(unsigned music,unsigned sound,unsigned master)override{
         master=std::min(master,10u);
         musicVolume_=master*std::min(music,10u);soundVolume_=master*std::min(sound,10u);
+    }
+    void leaveScene()override{
+        AudioMixer::stopSceneVoices(state_);
+#ifdef __PSP__
+        sceneEnd_.store(submitted_,std::memory_order_release);
+#endif
     }
     void frame(unsigned frame)override{
         if(!started_||finished_||frame!=submitted_)throw std::runtime_error("Audio frame sequence");

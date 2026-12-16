@@ -16,12 +16,12 @@
 #include <string>
 #include <vector>
 
-namespace hk3ds {class TutorialSession;struct Hero;}
+namespace hk3ds {class TutorialSession;class RoomFsms;struct Hero;}
 namespace hkpsp {
 struct PlacedGroup {
     unsigned owner,slot;
     float pitch;
-    bool loop,started=false,selected=false;
+    bool loop,started=false,selected=false,moving=false;
     float left=0,right=0;
     unsigned index=hk3ds::AudioVoices::VoiceCount,generation=0;
 };
@@ -54,6 +54,7 @@ public:
     bool snapshot(hk3ds::FsmAudioClip snapshot,float seconds)override;
     bool musicCue(hk3ds::FsmAudioClip cue,float delay,float transition)override;
     void volumes(unsigned music,unsigned sound,unsigned master){device_->volumes(music,sound,master);}
+    void leaveScene(){device_->leaveScene();}
     void update(const hk3ds::TutorialSession& game,unsigned frame);
     void finish();
 private:
@@ -104,17 +105,18 @@ private:
         hk3ds::AudioRolloff rolloff;
         bool loop;
         unsigned group;
+        std::size_t motionIndex;
     };
     std::vector<PlacedSource> placed_;
     std::vector<PlacedGroup> groups_;
     unsigned placedStart_=~0u;
-    void mixPlaced(unsigned frame);
+    void mixPlaced(unsigned frame,const hk3ds::RoomFsms& room);
     Platform* platform_=nullptr;
     std::vector<RoomClip> roomClips_;std::vector<std::string> roomPaths_;
     std::string roomScene_;bool roomReady_=false;unsigned fsmMisses_=0,fsmDropped_=0,fsmPlays_=0,fsmSnapshots_=0,fsmSilent_=0;
     unsigned surface_=0; // SceneManager.environmentType of the current scene (footstep clip).
     float cameraX_=0,cameraY_=0; // Last presented camera: FSM sounds start during the next simulation step.
-    void loadRoomClips(const char* scene);
+    void loadRoomClips(const char* scene,const hk3ds::RoomFsms& room);
     bool footstepPlaying(unsigned frame)const;
     // forced: HeroController.ForceFootstepSound (0 None, 1 Walk, 2 Run) from the room FSMs.
     void hero(const hk3ds::Hero& hero,unsigned frame,unsigned forced,unsigned epoch);

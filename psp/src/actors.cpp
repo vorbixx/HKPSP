@@ -81,6 +81,9 @@ void appendGeo(DrawList& list,const ActorArt& art,const hk3ds::TutorialSession& 
     for(const auto& chip:g.geoVisuals.chips())if(chip.draw.visible)geo(chip.draw,chip.renderPosition(time));
     geo(g.healthCocoon.visual(),g.healthCocoon.visual().position);geo(g.healthCocoon.splatVisual(),g.healthCocoon.splatVisual().position);
     for(const auto& d:g.healthCocoonFx.draws(time))geo(d,d.position);
+    if(g.healthCocoonFx.activeCount())for(unsigned slot=0;slot<hk3ds::HealthCocoonFx::particleCapacity;++slot){
+        const auto splat=g.healthCocoonFx.globSplat(slot);geo(splat,splat.position);
+    }
     for(unsigned i=0;i<hk3ds::HealthScuttlers::capacity;++i){const auto& a=g.healthScuttlers.actors()[i];geo(a.draw,a.renderPosition(time));
         for(const auto& d:g.healthScuttlers.effects(i).draws(time))geo(d,d.position);}
     for(const auto& d:g.healthScuttlers.draws(time))geo(d,d.position);

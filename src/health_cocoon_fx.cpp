@@ -8,9 +8,12 @@ namespace hk3ds {
 namespace {
 constexpr float pi=3.14159265358979323846f;
 constexpr float contactSkin=.025f;
-// Visual damping estimate only; source does not establish Blue Glob's material
-// restitution (the separate cocoon-cap script's .4 factor is not transferable).
-constexpr float globRestitution=.4f;
+Rect globCollider(float scale) {
+    constexpr float x=.008157372f,y=-.283040285f;
+    constexpr float halfWidth=.405029327f,halfHeight=.173665047f;
+    return {(x-halfWidth)*scale,(y-halfHeight)*scale,(x+halfWidth)*scale,(y+halfHeight)*scale};
+}
+constexpr PhysicsMaterial globMaterial{.2f,0.f};
 struct Hit { float distance=0; Vec2 normal{}; };
 using namespace cosmetic_terrain;
 bool sweepSolid(Vec2 p,Vec2 d,float length,const World& w,Hit& out) {
@@ -65,6 +68,7 @@ bool HealthCocoonFx::bind(const AnimationBank& bank,const char* spatterClip,
     spatterImpactClip_=bank.find("Spatter Blue Impact");
     globLandClip_=bank.find("Glob Land");globWobbleClip_=bank.find("Glob Wobble");
     globBreakClip_=bank.find("Glob Break");
+    globSplatClip_=bank.find("Glob Splat");
     seed_=seed?seed:1;reset();return true;
 }
 
@@ -112,6 +116,7 @@ bool HealthCocoonFx::configure(const HealthCocoonFxConfig& config) {
 void HealthCocoonFx::reset() {
     for(auto& p:particles_)p=Particle{};
     drawList_={};activeCount_=0;random_=seed_;capActive_=false;
+    previousEnemyOwners_={};
 }
 
 float HealthCocoonFx::random(float low,float high) {
@@ -135,7 +140,7 @@ void HealthCocoonFx::emit(const Clip* clip,unsigned amount,Vec2 origin,
         auto it=std::find_if(particles_.begin(),particles_.begin()+particleCapacity,
                              [](const Particle& p){return !p.active;});
         if(it==particles_.begin()+particleCapacity)break;
-        auto& p=*it;p=Particle{};p.active=true;
+        auto& p=*it;p=Particle{};p.active=true;p.glob=clip==globClip_;
         p.position={origin.x+random(-variation.x,variation.x),
                     origin.y+random(-variation.y,variation.y)};
         const float speed=random(minSpeed,maxSpeed);
@@ -163,9 +168,17 @@ void HealthCocoonFx::burstAt(Vec2 origin,float depth) {
 
 void HealthCocoonFx::breakAt(Vec2 origin,float depth,Vec2 nailPosition) {
     reset();
-    for(const auto* f:{&config_.spatter,&config_.glob})
-        emit(f==&config_.spatter?spatterClip_:globClip_,randomCount(f->minAmount,f->maxAmount),
-             origin,f->variation,f->minSpeed,f->maxSpeed,f->minAngle,f->maxAngle);
+    const auto emitFling=[&](const Clip* clip,const HealthCocoonFxConfig::Fling& fling){
+        emit(clip,randomCount(fling.minAmount,fling.maxAmount),origin,fling.variation,
+             fling.minSpeed,fling.maxSpeed,fling.minAngle,fling.maxAngle);
+    };
+    if(config_.spatter.maxAmount+config_.glob.maxAmount>particleCapacity){
+        emitFling(globClip_,config_.glob);
+        emitFling(spatterClip_,config_.spatter);
+    }else{
+        emitFling(spatterClip_,config_.spatter);
+        emitFling(globClip_,config_.glob);
+    }
     if(std::isfinite(depth))depth_=depth;
     for(unsigned i=0;i<particleCapacity;++i)
         if(particles_[i].active)particles_[i].draw.depth=depth_;
@@ -194,17 +207,54 @@ void HealthCocoonFx::breakCallback(void* context,Vec2 origin,Strike,Vec2 nailPos
     }
 }
 
+void HealthCocoonFx::startGlobBreak(Particle& particle,unsigned slot,GlobBreakEffect onBreak,void* context) {
+    particle.draw.player.play(globBreakClip_,0,true);
+    particle.phaseElapsed=0;
+    if(onBreak)onBreak(context,slot,particle.position,random(1.1f,1.25f));
+}
+
+GeoVisualDraw HealthCocoonFx::globSplat(unsigned slot) const {
+    GeoVisualDraw result{};
+    if(slot>=particleCapacity||!globSplatClip_||!globBreakClip_)return result;
+    const auto& particle=particles_[slot];
+    if(!particle.active||!particle.glob||particle.draw.player.clip!=globBreakClip_||
+       particle.phaseElapsed>=float(globSplatClip_->count)/globSplatClip_->fps)return result;
+    const float scale=particle.scaleModifier;
+    result.position={particle.position.x+.06f*scale,particle.position.y+.25f*scale};
+    result.depth=particle.draw.depth+.1f;
+    result.scale={1.5f*scale,1.5f*scale};
+    result.visible=true;
+    result.player.play(globSplatClip_);
+    result.player.advance(particle.phaseElapsed);
+    return result;
+}
+
 void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* heroBox,
-                                 const Hero* hero,const NailBank* nails) {
+                                 const Hero* hero,const NailBank* nails,
+                                 const EnemyContact* enemies,unsigned enemyCount,GlobBreakEffect onBreak,void* context) {
     if(!std::isfinite(seconds)||seconds<=0)return;
     if(!activeCount_)return;
     const NailShape* nail=hero&&nails&&hero->nail.hitbox?&nails->shapes[nailVariant(hero->nail)]:nullptr;
+    enemyCount=enemies?std::min(enemyCount,maxEnemyContacts):0;
+    std::array<std::uint32_t,maxEnemyContacts> currentEnemyOwners{};
+    std::array<std::uint64_t,maxEnemyContacts> previousBits{};
+    for(unsigned index=0;index<enemyCount;++index) {
+        const auto owner=enemies[index].owner;
+        currentEnemyOwners[index]=owner;
+        if(!owner)continue;
+        if(previousEnemyOwners_[index]==owner){previousBits[index]=std::uint64_t(1)<<index;continue;}
+        const auto previous=std::find(previousEnemyOwners_.begin(),previousEnemyOwners_.end(),owner);
+        if(previous!=previousEnemyOwners_.end())previousBits[index]=std::uint64_t(1)<<(previous-previousEnemyOwners_.begin());
+    }
+    previousEnemyOwners_=currentEnemyOwners;
     for(unsigned i=0;i<capacity;++i) {
         auto& p=particles_[i];
         PresentationPosition::Step step(p.history,p.position);
         if(!p.active)continue;
         p.age+=seconds;
-        if(i<50&&p.landed) {
+        const bool cap=i==particleCapacity;
+        const bool spatter=!cap&&!p.glob;
+        if(spatter&&p.landed) {
             p.phaseElapsed+=seconds;p.draw.player.advance(seconds);
             const float duration=spatterImpactClip_?
                 static_cast<float>(spatterImpactClip_->count)/spatterImpactClip_->fps:.2f;
@@ -213,7 +263,7 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* he
             }
             continue;
         }
-        if(i<50&&p.age>=3.0f) {
+        if(spatter&&p.age>=3.0f) {
             p.landed=true;p.phaseElapsed=0;p.velocity={0,0};
             p.scaleModifier=random(config_.splashScaleMin,config_.splashScaleMax);
             p.draw.scale={p.scaleModifier,p.scaleModifier};
@@ -221,38 +271,52 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* he
             else p.draw.player.play(spatterClip_,0,true);
             continue;
         }
-        if(i>=50&&i<particleCapacity&&(!globBreakClip_||p.draw.player.clip!=globBreakClip_)) {
-            const float centerX=p.position.x+.00815737f*p.scaleModifier;
-            const float halfWidth=.40502933f*p.scaleModifier;
-            const Rect trigger{centerX-halfWidth,p.position.y,centerX+halfWidth,
-                               p.position.y+.3473301f*p.scaleModifier};
+        if(p.glob&&(!globBreakClip_||p.draw.player.clip!=globBreakClip_)) {
+            const Rect trigger=boxBounds(p.position,globCollider(p.scaleModifier));
             const bool touchesHero=heroBox&&overlaps(trigger,*heroBox);
             const bool touchesNail=nail&&nailOverlaps(*hero,*nail,trigger);
+            const float scale=p.scaleModifier;
+            const Rect detector=boxBounds(p.position,{(.00815773f-.405029327f)*scale,
+                (-.342025757f-.232650757f)*scale,(.00815773f+.405029327f)*scale,
+                (-.342025757f+.232650757f)*scale});
+            auto& previous=p.enemyContacts;
+            std::uint64_t current=0;
+            bool enemyEntered=false;
+            for(unsigned index=0;index<enemyCount;++index) {
+                if(!enemies[index].owner||!overlaps(detector,enemies[index].box))continue;
+                current|=std::uint64_t(1)<<index;
+                enemyEntered|=!(previous&previousBits[index]);
+            }
+            previous=current;
             if(p.landed) {
-                if(touchesNail&&!p.nailTouching&&globBreakClip_)p.draw.player.play(globBreakClip_,0,true);
-                else if(touchesHero&&!p.heroTouching&&globWobbleClip_)p.draw.player.play(globWobbleClip_,0,true);
+                if(touchesNail&&!p.nailTouching&&globBreakClip_)startGlobBreak(p,i,onBreak,context);
+                else if(((touchesHero&&!p.heroTouching)||enemyEntered)&&globWobbleClip_)p.draw.player.play(globWobbleClip_,0,true);
             }
             p.heroTouching=touchesHero;p.nailTouching=touchesNail;
         }
-        if(i>=50&&i<particleCapacity&&p.landed) {
+        if(p.glob&&p.landed) {
             if(globBreakClip_&&p.draw.player.clip==globBreakClip_){
                 p.draw.player.advance(seconds);
-                if(p.draw.player.complete){p.active=false;p.draw.visible=false;--activeCount_;}
+                p.phaseElapsed+=seconds;
+                if(p.draw.player.complete){
+                    p.draw.visible=false;
+                    if(!globSplat(i).visible){p.active=false;--activeCount_;}
+                }
                 continue;
             }
             p.draw.player.advance(seconds);continue;
         }
         // Scene geometry can overlap the effect origin. Resolve that overlap
         // before a ray sweep, which otherwise has no entry hit to report.
-        if(!p.collisionInitialized) {
+        const bool initializing=!p.collisionInitialized;
+        if(initializing) {
             p.collisionInitialized=true;
             if(depenetrate(p.position,world)) {
                 p.draw.position=p.position;
                 p.history.reset(p.position);
             }
         }
-        const bool cap=i==particleCapacity;
-        const float gravityScale=cap?config_.capGravity:(i<50?config_.spatterGravity:config_.globGravity);
+        const float gravityScale=cap?config_.capGravity:(spatter?config_.spatterGravity:config_.globGravity);
         p.velocity.y+=config_.gravity*gravityScale*seconds;
         if(cap) {
             // SpinSelf applies one torque on its second FixedUpdate.
@@ -265,28 +329,40 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* he
         const Vec2 delta{next.x-p.position.x,next.y-p.position.y};
         const float length=std::sqrt(delta.x*delta.x+delta.y*delta.y);
         Hit hit{};
-        if(length>0&&sweepSolid(p.position,{delta.x/length,delta.y/length},length,world,hit)) {
+        if(p.glob) {
+            const Rect local=globCollider(p.scaleModifier);
+            const auto contacts=moveBox(p.position,p.velocity,local,seconds,world,globMaterial);
+            if(depenetrate(p.position,world))p.history.reset(p.position);
+            const bool touching=contacts.ground||contacts.roof||contacts.left||contacts.right||contacts.count;
+            if(touching&&(!p.globTouchingTerrain||p.globCollisionStay)) {
+                const Rect bounds=boxBounds(p.position,local);
+                float distance=0;
+                const float centerX=(bounds.left+bounds.right)*.5f;
+                const auto groundRay=[&](float x,float y,float reach) {
+                    return rayTerrain({x,y},{0,-1},reach,world,distance,TerrainShape::terrainQueryExcluded);
+                };
+                if(groundRay(bounds.right,bounds.bottom+.01f,.09f)||groundRay(centerX,bounds.bottom+.01f,.09f)||
+                   groundRay(bounds.left,bounds.bottom+.01f,.09f)) {
+                    p.velocity={0,0};
+                    p.landed=true;p.phaseElapsed=0;p.globCollisionStay=false;
+                    const float reach=bounds.top-bounds.bottom+.25f;
+                    const bool supported=groundRay(bounds.left+.1f,bounds.top,reach)&&
+                        groundRay(bounds.right-.1f,bounds.top,reach);
+                    if(!supported&&globBreakClip_)startGlobBreak(p,i,onBreak,context);
+                    else if(globLandClip_)p.draw.player.play(globLandClip_,0,true);
+                } else p.globCollisionStay=true;
+            }
+            p.globTouchingTerrain=touching;
+        } else if(length>0&&sweepSolid(p.position,{delta.x/length,delta.y/length},length,world,hit)) {
             const float t=std::max(0.0f,hit.distance-contactSkin)/length;
             p.position={p.position.x+delta.x*t,p.position.y+delta.y*t};
-            if(i<50) {
+            if(spatter) {
                 p.velocity={0,0};
                 p.landed=true;p.phaseElapsed=0;p.scaleModifier=random(config_.splashScaleMin,config_.splashScaleMax);
                 p.draw.scale={p.scaleModifier,p.scaleModifier};
                 p.draw.rotation=std::atan2(hit.normal.y,hit.normal.x)-pi/2;
                 if(spatterImpactClip_)p.draw.player.play(spatterImpactClip_,0,true);
                 else p.draw.player.play(spatterClip_,0,true);
-            } else if(i<particleCapacity&&hit.normal.y>.55f) {
-                p.velocity={0,0};
-                p.landed=true;p.phaseElapsed=0;
-                const float halfWidth=.40502933f*p.scaleModifier;
-                const float rayY=p.position.y+.3473301f*p.scaleModifier;
-                const float rayLength=.3473301f*p.scaleModifier+.25f;
-                const float centerX=p.position.x+.00815737f*p.scaleModifier;
-                float distance=0;
-                const bool supported=rayTerrain({centerX-halfWidth+.1f,rayY},{0,-1},rayLength,world,distance,TerrainShape::terrainQueryExcluded)&&
-                    rayTerrain({centerX+halfWidth-.1f,rayY},{0,-1},rayLength,world,distance,TerrainShape::terrainQueryExcluded);
-                if(!supported&&globBreakClip_)p.draw.player.play(globBreakClip_,0,true);
-                else if(globLandClip_)p.draw.player.play(globLandClip_,0,true);
             } else if(cap) {
                 // ObjectBounce reflects the whole velocity and scales its speed,
                 // rather than applying restitution only along the contact normal.
@@ -301,15 +377,9 @@ void HealthCocoonFx::fixedUpdate(float seconds,const World& world,const Rect* he
                         p.velocity.x-=inward*hit.normal.x;p.velocity.y-=inward*hit.normal.y;
                     }
                 }
-            } else {
-                const float inward=dot(p.velocity,hit.normal);
-                if(inward<0) {
-                    p.velocity.x-=(1.0f+globRestitution)*inward*hit.normal.x;
-                    p.velocity.y-=(1.0f+globRestitution)*inward*hit.normal.y;
-                }
             }
         } else p.position=next;
-        if(i<50) {
+        if(spatter) {
             const float speed=std::sqrt(p.velocity.x*p.velocity.x+p.velocity.y*p.velocity.y);
             p.draw.scale={(1.0f+speed*.014f)*p.scaleModifier,
                           (1.0f-speed*.014f)*p.scaleModifier};
@@ -336,7 +406,7 @@ bool HealthCocoonFx::invariant() const {
         if(i==particleCapacity&&p.active!=capActive_)return false;
         if(p.active) {
             ++active;
-            if(!p.draw.visible||!std::isfinite(p.position.x)||!std::isfinite(p.position.y)||
+            if((!p.draw.visible&&!globSplat(i).visible)||!std::isfinite(p.position.x)||!std::isfinite(p.position.y)||
                !std::isfinite(p.velocity.x)||!std::isfinite(p.velocity.y)||!std::isfinite(p.draw.rotation)||
                !std::isfinite(p.age)||p.age<0||!std::isfinite(p.lifetime)||p.lifetime<=0||
                (i<particleCapacity&&p.age>=p.lifetime))return false;

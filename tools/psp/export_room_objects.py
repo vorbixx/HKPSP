@@ -29,6 +29,8 @@ for every table object whose GameObject.m_Layer is not 0 (Default): GetLayer rea
 enemy bodies (layer 11 Enemies) by it.
 A third optional section follows:
   'HRP1', u32 k, then k records of u32 owner, u16 n, u16 pad, then n x (f32 x, f32 y)
+  'HRK1', u32 k, then k records of u32 owner, f32 world radius: objects whose collider is a CircleCollider2D. The
+object's box is the circle's exact AABB, so its centre is the circle's; overlap tests use the circle itself.
 the world outline (at the exported pose) of the trigger collider of an FSM object when its AABB is not exact: a
 PolygonCollider2D (one path) or a rotated BoxCollider2D. Enemy trigger contacts test against it (Fungus3_05's Thorn
 Colliders are 40-50 point outlines whose AABB covers enemies that never touch them).
@@ -49,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from convert_terrain import paths, transform_point  # noqa: E402
+from unity_transform import project  # noqa: E402
 from scene_activation import source_bytes, SHARE_VERIFIED_READS  # noqa: E402
 
 
@@ -333,6 +336,39 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     centipedes = {}
     centipede_sections = set()
     bridge_levers = {}
+    component_strikes = {}
+
+    def strike_origin(prefab, *, owner=0, origin_ref=None):
+        if not prefab or not prefab.get('m_PathID'):
+            return None
+        import export_enemy_particles as eep
+        level = f'level{lvl}'
+        env, _ = eep.room_level(level)
+        asset = next(asset for asset in env.files.values() if asset.name == level)
+        file_id = prefab['m_FileID']
+        source = asset.externals[file_id - 1].path.split('/')[-1] if file_id else level
+        if (source, prefab['m_PathID']) != ('resources.assets', 7281):
+            raise ValueError(f'{level}: unsupported component strike prefab {source}:{prefab["m_PathID"]}')
+        from export_room_prefabs import _ar
+        link = origin_ref
+        if link is None:
+            game_object = _ar(eep.tree(asset.objects[owner]))
+            components = game_object.get('m_Component') or game_object.get('m_Components') or ()
+            for component in components:
+                ref = component.get('component', component.get('m_Component', component))
+                if not ref['m_FileID'] and asset.objects[ref['m_PathID']].type.name == 'Transform':
+                    link = ref
+                    break
+        chain = []
+        while link and link['m_PathID']:
+            if len(chain) >= 64 or link['m_FileID']:
+                raise ValueError(f'{level}: invalid strike origin hierarchy')
+            transform = _ar(eep.tree(asset.objects[link['m_PathID']]))
+            chain.append(transform)
+            link = transform['m_Father']
+        if not chain:
+            raise ValueError(f'{level}: missing component strike transform')
+        return project((0, 0, 0), chain)
 
     def bridge_link(ref):
         if not ref or ref.get('m_FileID') or not ref.get('m_PathID'):
@@ -410,6 +446,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                                                  *(0 if ref.get('m_FileID') else ref.get('m_PathID', 0) for ref in links),
                                                                  *(particle_owner(data.get(field) or {}, lvl)
                                                                    for field in ('crystalParticles', 'crystalHitParticles')))
+                                        prefab = data.get('nailStrikePrefab')
+                                        if prefab and prefab.get('m_PathID'):
+                                            component_strikes[owner] = strike_origin(prefab, owner=owner)
                                 elif kind == 'BigCentipede':
                                     data = component['m_Structure']
                                     damage = next((item['m_Structure'] for key in components.get('DamageHero', ())
@@ -423,17 +462,36 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                                            for field in ('entryDust', 'exitDust')))
                                 elif kind == 'BigCentipedeSection':
                                     centipede_sections.add(owner)
+                                    key = f'level{lvl}-{owner}.json'
+                                    chain = transform_chain(scene, read_json(scene, key) or {}, f'level{lvl}')
+                                    if chain:
+                                        row(key, chain, chain_owners(scene, chain, lvl))
                                 elif kind == 'BridgeLever':
                                     data = component['m_Structure']
                                     sections = []
                                     for ref in data['sections']:
                                         section = bridge_link(ref)
                                         links = section['m_Structure']
-                                        sections.append((section['m_GameObject']['m_PathID'],
+                                        section_owner = section['m_GameObject']['m_PathID']
+                                        section_go = read_json(scene, f'level{lvl}-{section_owner}.json') or {}
+                                        chain = transform_chain(scene, section_go)
+                                        if not chain:
+                                            raise ValueError(f'level{lvl}: bridge section {section_owner} has no transform')
+                                        baked_z = project((0, 0, 0), [read_json(scene, key) for key in chain])[2]
+                                        if not math.isfinite(baked_z):
+                                            raise ValueError(f'level{lvl}: invalid bridge depth for {section_owner}')
+                                        sections.append((section_owner,
                                                          *(bridge_owner(links[field]) for field in
-                                                           ('sectionAnim', 'fenceAnim', 'fenceRenderer'))))
+                                                           ('sectionAnim', 'fenceAnim', 'fenceRenderer')),
+                                                         *(bridge_owner(links[field]) if links.get(field, {}).get('m_PathID') else 0
+                                                           for field in ('source', 'fenceSource')), baked_z))
+                                    from export_room_components import bridge_switch_audio
                                     bridge_levers[owner] = (bridge_owner(data['bridgeCollider']),
-                                                             data['playerDataBool'], sections)
+                                                             data['playerDataBool'], sections,
+                                                             bridge_switch_audio(f'level{lvl}', data))
+                                    prefab = data.get('strikeNailPrefab')
+                                    if prefab and prefab.get('m_PathID'):
+                                        component_strikes[owner] = strike_origin(prefab, origin_ref=data['hitOrigin'])
                                 elif kind == 'DreamPlant':
                                     data = component.get('m_Structure', component)
                                     pointer = data.get('heroDetector') or {}
@@ -470,9 +528,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         gameplay_targets.update(centipedes)
         gameplay_targets.update(centipede_sections)
         gameplay_targets.update(bridge_levers)
-        for collider, _, sections in bridge_levers.values():
+        for collider, _, sections, _ in bridge_levers.values():
             gameplay_targets.add(collider)
-            gameplay_targets.update(owner for links in sections for owner in links)
+            gameplay_targets.update(owner for links in sections for owner in links[:6] if owner)
         for entry, exit_, _, _, _, _, _, entry_dust, exit_dust in centipedes.values():
             gameplay_targets.update(target for target in (entry, exit_, entry_dust, exit_dust) if target)
         for links in flip_platforms.values():
@@ -626,6 +684,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     for o in out:
         if o['owner'] in centipedes:
             o['centipede'] = (*centipedes[o['owner']], segments[o['owner']])
+        if o['owner'] in component_strikes:
+            x, y, z = component_strikes[o['owner']]
+            o['component_strike'] = (0., 0., z) if o['owner'] in flip_platforms else (x - o['x'], y - o['y'], z)
         if o['owner'] in bridge_levers:
             o['bridge_lever'] = bridge_levers[o['owner']]
         if o['owner'] in gameplay_owners:
@@ -698,6 +759,21 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             continue
         if 3 <= len(pts) <= 1024:
             o['outline'] = [(float(x), float(y)) for x, y in pts]
+    # Circle colliders (alert ranges, chaser triggers): the radius times max |lossy scale| (Unity's CircleCollider2D).
+    for o in out:
+        shape = (rows.get(o['owner']) or {}).get('shape')
+        if not shape or not (o['flags'] & 16) or shape[1] != 'CircleCollider2D':
+            continue
+        c, _kind, own_chain = shape
+        ts = [read_json(scene, k) for k in (own_chain or chains.get(o['owner']) or [])]
+        if not ts or not all(ts):
+            continue
+        sx = sy = 1.0
+        for t in ts:
+            sx *= abs(float(t['m_LocalScale']['m_X'])); sy *= abs(float(t['m_LocalScale']['m_Y']))
+        r = float(c.get('m_Radius', 0)) * max(sx, sy)
+        if r > 0:
+            o['circle'] = r
     return out + joined
 
 
@@ -929,7 +1005,7 @@ def chain_owners(scene, chain, level):
     return out
 
 
-def transform_chain(scene, go):
+def transform_chain(scene, go, collection=None):
     """Transform keys from the object up to the root, read from the exported Transform objects."""
     # Shared exports list m_Component [{component}]; Transforms filled by tools/fill_room_export.py use AssetRipper's
     # m_Components [{m_Component}].
@@ -938,11 +1014,14 @@ def transform_chain(scene, go):
     chain = []
     for c in comps:
         pid = int(c.get('m_PathID') or 0) if isinstance(c, dict) else 0
-        prefix = None
-        for k in export_parts(scene):
-            prefix = path_prefixes(k).get(pid) if pid else None
-            if prefix:
-                break
+        if not pid or c.get('m_FileID'):
+            continue
+        prefix = collection
+        if prefix is None:
+            for folder in export_parts(scene):
+                prefix = path_prefixes(folder).get(pid)
+                if prefix:
+                    break
         if prefix:
             t = read_json(scene, f'{prefix}-{pid}.json') or {}
             if 'm_LocalPosition' in t and 'm_Father' in t:
@@ -996,6 +1075,11 @@ def pack(objs, emitters=b'', *, gameplay=b''):
         data += b'HRX1' + struct.pack('<I', len(extras))
         for owner, c in extras:
             data += struct.pack('<II', owner, c)
+    circled = [o for o in objs if o.get('circle')]
+    if circled:
+        data += b'HRK1' + struct.pack('<I', len(circled))
+        for o in circled:
+            data += struct.pack('<If', o['owner'], o['circle'])
     # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
     dream_links = [(row['owner'], row['dream_detector']) for row in objs if row.get('dream_detector')]
     if dream_links:
@@ -1032,14 +1116,20 @@ def pack(objs, emitters=b'', *, gameplay=b''):
             data += struct.pack(f'<{len(sections)}I', *sections)
     bridges = [(row['owner'], *row['bridge_lever']) for row in objs if 'bridge_lever' in row]
     if bridges:
-        data += struct.pack('<4sI', b'HBR1', len(bridges))
-        for owner, collider, saved, sections in bridges:
+        data += struct.pack('<4sI', b'HBR4', len(bridges))
+        for owner, collider, saved, sections, sound in bridges:
             name = saved.encode('utf-8')
             if not name or len(name) > 31:
                 raise ValueError(f'invalid bridge persistence key: {saved}')
             data += struct.pack('<III32s', owner, collider, len(sections), name)
+            data += struct.pack('<32sIIfff', *sound)
             for links in sections:
-                data += struct.pack('<4I', *links)
+                data += struct.pack('<6If', *links)
+    strikes = [(row['owner'], *row['component_strike']) for row in objs if 'component_strike' in row]
+    if strikes:
+        data += struct.pack('<4sI', b'HNS1', len(strikes))
+        for strike in sorted(strikes):
+            data += struct.pack('<Ifff', *strike)
     data += emitters
     return bytes(data)
 
@@ -1109,9 +1199,9 @@ def uses_spawn_blood(rf):
                for st in fsm.get('states', ()) for a in st.get('actions') or () if isinstance(a, dict))
 
 
-def has_infected_burst(manifest):
+def has_native_blood(manifest):
     return any(kind in row.get('components', {}) for row in manifest['inventory']
-               for kind in ('InfectedBurstLarge', 'BreakableInfectedVine'))
+               for kind in ('InfectedBurstLarge', 'BreakableInfectedVine', 'HealthCocoon'))
 
 
 def shop_stock_section(level, objs, fsms):
@@ -1232,7 +1322,7 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     comps = (packed(b'HRC1', erc.RECORD, erc.records) +
              packed(b'HRG1', erc.FALL, lambda asset, owners: erc.fall_records(asset, owners, erc.rubble_owners(objs))) +
              packed(b'HRR1', erc.RECOIL, erc.recoil_records) + erc.anim_section(level, level_owners, dream_animators(objs)) +
-             erc.dream_audio_section(level, objs))
+             erc.dream_audio_section(level, objs) + erc.flip_audio_section(level, objs))
     # HRT1 / HRS1 (tools/psp/export_room_sources.py): track triggers and AudioSource clips, after the other sections as
     # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
     import export_room_sources as ers
@@ -1356,7 +1446,7 @@ def main(argv=None):
     lvl_name = "level" + scene_level(vis_map)
     owners = [o["owner"] for o in objs]
     comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
-    comps += erc.dream_audio_section(lvl_name, objs)
+    comps += erc.dream_audio_section(lvl_name, objs) + erc.flip_audio_section(lvl_name, objs)
     gate_records = erc.bank_gate_records(args.out.read_bytes()) if args.out.is_file() else b''
     blob = pack(objs, emitters + comps, gameplay=erc.gameplay_section(objs, gate_records))
     args.out.parent.mkdir(parents=True, exist_ok=True)

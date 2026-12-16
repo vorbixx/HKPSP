@@ -44,6 +44,7 @@ public:
     // non-streaming clips. Generic devices keep every voice enabled by default.
     virtual void tailVoices(std::uint32_t){}
     virtual void start()=0;
+    virtual void leaveScene(){}
     virtual void frame(unsigned frame)=0;
     virtual void finish()=0;
 };

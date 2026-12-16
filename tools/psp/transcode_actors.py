@@ -134,13 +134,23 @@ def bounds(name, package, table):
     return result
 
 
-def convert(source, output):
-    package = source/'_private/converted/hero/romfs'
+def convert(source, output, only=None):
+    default_package = source/'_private/converted/hero/romfs'
     Image = room.import_pil()
     summaries = {}
     for filename, (name, _) in ATLASES.items():
-        if name == 'hero':
+        if name == 'hero' or (only is not None and name != only):
             continue
+        package = default_package
+        geo_art = None
+        if name == 'geo':
+            sys.path.insert(0, str(room.REPO/'tools'))
+            from convert_geo_visuals import convert as convert_geo
+            inputs = source/'_private'
+            geo_art = room.REPO/'_private/converted-psp/geo-visuals'
+            package = room.REPO/'_private/converted-psp/geo-visuals-romfs'
+            convert_geo(inputs/'research/geo-visuals', geo_art, package, None,
+                        inputs/'converted/geo-chip-source', inputs/'research/assets/Physics2DSettings.json')
         raw = (package/filename).read_bytes()
         if name == 'decor':
             # HKR2 has the same sprite/draw records as HKR3, with no split tail.
@@ -167,7 +177,7 @@ def convert(source, output):
         art_folder = {'geo': 'geo-visuals', 'great-door': 'great-door-visuals',
                       'fury': 'fury-chest', 'decor': 'decor-effects',
                       'events': 'conditional-events'}.get(name, name)
-        sizes, pages, stats, sprites = room.build_pages(Image, source/'_private/converted'/art_folder, prefix+'-page-{n}.png',
+        sizes, pages, stats, sprites = room.build_pages(Image, geo_art or source/'_private/converted'/art_folder, prefix+'-page-{n}.png',
             table.pages, table.sprites, factors, out)
         data = b'PSA1'+struct.pack('<6I', 1, 512, pages, len(sizes), len(clips)//68, len(frames))
         data += sprites+clips+struct.pack(f'<{len(frames)}I', *frames)+getattr(table, 'event_bytes', b'')
@@ -184,5 +194,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=room.source_root())
     parser.add_argument('--out', type=Path, default=room.REPO/'_private/converted-psp')
+    parser.add_argument('--only', choices=tuple(name for name, _ in ATLASES.values() if name != 'hero'))
     args = parser.parse_args()
-    print(json.dumps(convert(args.source, args.out)))
+    print(json.dumps(convert(args.source, args.out, args.only)))

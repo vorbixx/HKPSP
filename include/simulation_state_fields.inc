@@ -37,7 +37,7 @@
 // schema include/great_door.hpp 5e626b21ba02c8f33e77decce64b1dac2ae7c29688ab2228817106301ce26b69
 // schema include/greenpath_enemy.hpp 9418f01006dff7f4e67571536b46caf125163a5cbcf76ba4f35b98a170ae5889
 // schema include/health_cocoon.hpp a5e6ec37ef362b84e5d421ce633996371b8525032fd6ce3b92d1e03866bc3eac
-// schema include/health_cocoon_fx.hpp 6f4e6ebfbb0abb1815c215f780f714b98f56c9cb7cc4504af634a0d7cda877b7
+// schema include/health_cocoon_fx.hpp c74fdb915caac062532583be88f95af265b7741bb7e2895b0c926543ff495bb7
 // schema include/health_scuttler.hpp 0a14374e800fbfb61c9a48ac1ac0f3fc2f4f4b22087c53644e916156332c5a17
 // schema include/hero.hpp cece3cd8345e124b9efe141af4e34a07e27b46d5970235ae14507e932f993b18
 // schema include/hero_death.hpp d7e34f682f139a57c5994ce35410041bacef2e599ce60565ccd84ca887ad3dc9
@@ -4773,6 +4773,8 @@
         add(v.globLandClip_);
         add(v.globWobbleClip_);
         add(v.globBreakClip_);
+        add(v.globSplatClip_);
+        add(v.previousEnemyOwners_);
         add(v.particles_);
         add(v.drawList_);
         add(v.seed_);
@@ -4801,6 +4803,10 @@
         add(v.collisionInitialized);
         add(v.heroTouching);
         add(v.nailTouching);
+        add(v.glob);
+        add(v.enemyContacts);
+        add(v.globTouchingTerrain);
+        add(v.globCollisionStay);
         add(v.history);
         add(v.draw);
     }

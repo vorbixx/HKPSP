@@ -640,9 +640,11 @@ private:
             for (unsigned i = 0; i < events.size(); ++i) { r -= num(weights.at(i)); if (r < 0) return eventId(events.at(i)); }
             return events.size() ? eventId(events.at(events.size() - 1)) : -1;
         }
-        // An event to this FSM itself (FsmEventTarget Self); other targets go to the host.
+        // An event to this FSM itself (FsmEventTarget Self), sent at once and finished; a delayed or everyFrame send and
+        // other targets go to the host.
         if ((!std::strcmp(type, "SendEvent") || !std::strcmp(type, "SendEventByName")) &&
-            p.get("eventTarget").get("target").number(-1) == 0) {
+            p.get("eventTarget").get("target").number(-1) == 0 && num(p.get("delay")) < .001f &&
+            !p.get("everyFrame").boolean()) {
             const auto e = p.get("sendEvent");
             if (e.tag() == 7 && e.get("event").valid()) return eventId(e);
             const char* n = text(e); return n ? t_.find(n) : -1;

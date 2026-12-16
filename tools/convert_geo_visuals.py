@@ -33,7 +33,7 @@ def downsample(sprite, scale=0.5):
     return sprite.convert('RGBa').resize(size, Image.Resampling.BOX).convert('RGBA')
 
 
-def cocoon_fx(groups, read):
+def cocoon_fx(groups, read, gravity=None):
     """Serialize the original instance/prefab values, without runtime guesses."""
     by_kind = {g['kind']: g for g in groups}
     def component(kind, name, script=False):
@@ -69,7 +69,8 @@ def cocoon_fx(groups, read):
     if abs(area2) < 1e-8:
         raise ValueError('Degenerate source cap polygon')
     inertia = cap['m_Mass']*(moment/(6*area2)-(cx/(3*area2))**2-(cy/(3*area2))**2)
-    gravity = json.loads((ROOT/'_private/research/assets/Physics2DSettings.json').read_text())['m_Gravity']['m_Y']
+    if gravity is None:
+        gravity = json.loads((ROOT/'_private/research/assets/Physics2DSettings.json').read_text())['m_Gravity']['m_Y']
     flings = control['flingPrefabs'][:2]
     if [(f['minAmount'], f['maxAmount']) for f in flings] != [(50, 50), (8, 10)]:
         raise ValueError('Cocoon fling counts exceed the partitioned 60-slot pool')
@@ -192,7 +193,7 @@ def chip_data(mapping, read, chip, chip_read, gravity):
     return dict(profiles=[row[:6] for row in profiles], common=common, sprite_ids=ids)
 
 
-def convert(source, output, romfs, tex3ds, chip_source=None):
+def convert(source, output, romfs, tex3ds, chip_source=None, physics_source=None):
     for path in (output, romfs):
         if not path.absolute().is_relative_to(ROOT/'_private'):
             raise ValueError('Converted original resources must remain private')
@@ -216,7 +217,7 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
     sprite_tints = {}
     native_sprites = {}
     seen_clips = set()
-    gravity_path = ROOT/'_private/research/assets/Physics2DSettings.json'
+    gravity_path = physics_source or ROOT/'_private/research/assets/Physics2DSettings.json'
     gravity_raw = gravity_path.read_bytes()
     gravity = json.loads(gravity_raw)['m_Gravity']
     if gravity['m_X'] != 0 or gravity['m_Y'] > 0:
@@ -281,6 +282,7 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
                 continue
             seen_clips.add((group['library'], name))
             clip = dict(library[name])
+            tint_variants = [('Glob Splat', (.227941, .744422, 1, 1))] if group['kind'] == 'splat' and name == 'Splat' else []
             if clip['wrapMode'] not in (0, 1, 2, 6) or clip['fps'] <= 0:
                 raise ValueError('Unsupported Geo timing')
             frames = []
@@ -301,6 +303,15 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
                     atlases[ck] = Image.open(source/group['textures'][ck]).convert('RGBA')
             clip['sprite_keys'] = frames
             clips.append(clip)
+            for variant, variant_tint in tint_variants:
+                variant_frames = []
+                for key in frames:
+                    variant_key = (*key, variant)
+                    sprite_scales[variant_key] = sprite_scales[key]
+                    sprite_kinds[variant_key] = group['kind']
+                    sprite_tints[variant_key] = variant_tint
+                    variant_frames.append(variant_key)
+                clips.append(dict(clip, name=variant, sprite_keys=variant_frames))
     if len({c['name'] for c in clips}) != len(clips):
         raise ValueError('AnimationBank clip names must be unique')
     ids = sorted({k for c in clips for k in c['sprite_keys']})
@@ -423,7 +434,7 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
             raise ValueError('Health Cocoon needs its two source disableColliders')
         cocoon = dict(owner=group['owner'], position=position, scale=scale,
                       nail_trigger_bounds=world_bounds, disabled_colliders=disabled)
-        fx_data, cocoon['fx'] = cocoon_fx(mapping['groups'], read)
+        fx_data, cocoon['fx'] = cocoon_fx(mapping['groups'], read, json.loads(gravity_raw)['m_Gravity']['m_Y'])
         (output/'health-cocoon.bin').write_bytes(struct.pack(
             '<4sI16f2I', b'HCC3', group['owner'], *position, *scale, *world_bounds,
             *splat_position, *splat_scale, *disabled) + fx_data)
@@ -432,8 +443,9 @@ def convert(source, output, romfs, tex3ds, chip_source=None):
         png = output/f'geo-page-{index}.png'
         t3x = output/f'geo-page-{index}.t3x'
         page.save(png)
-        tex3ds_cache.run([str(tex3ds), '-f', 'rgba8', '-z', 'none', '-o', str(t3x), str(png)], check=True)
-        page_names.append(t3x.name)
+        if tex3ds is not None:
+            tex3ds_cache.run([str(tex3ds), '-f', 'rgba8', '-z', 'none', '-o', str(t3x), str(png)], check=True)
+            page_names.append(t3x.name)
     for name in ('geo-visual.bin', 'geo-rocks.bin', 'health-cocoon.bin', *page_names):
         shutil.copyfile(output/name, romfs/name)
     report = dict(source_sha256=mapping['source_sha256'], chip_source_sha256=chip['source_sha256'], coin=coin, rocks=rocks, chips=chips,

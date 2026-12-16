@@ -162,6 +162,9 @@ void TutorialRenderState::capture(const TutorialSession& s,const RoomVisualBank*
     for(const auto& chip:s.geoVisuals.chips())if(chip.draw.visible)geo(chip.draw,chip.renderPosition(time_));
     geo(s.healthCocoon.visual(),s.healthCocoon.visual().position);geo(s.healthCocoon.splatVisual(),s.healthCocoon.splatVisual().position);
     for(const auto& draw:s.healthCocoonFx.draws(time_))geo(draw,draw.position);
+    if(s.healthCocoonFx.activeCount())for(unsigned slot=0;slot<HealthCocoonFx::particleCapacity;++slot){
+        const auto splat=s.healthCocoonFx.globSplat(slot);geo(splat,splat.position);
+    }
     for(unsigned i=0;i<HealthScuttlers::capacity;++i){
         const auto& actor=s.healthScuttlers.actors()[i];geo(actor.draw,actor.renderPosition(time_));
         for(const auto& draw:s.healthScuttlers.effects(i).draws(time_))geo(draw,draw.position);

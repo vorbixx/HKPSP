@@ -5,6 +5,11 @@ as children (a door's Prompt Marker in Room_shop and Mines_28), so the scene con
 into _private/minimum-obstacles/<private-name> (the shared export stays read-only) and fills every missing child
 Transform, its GameObject and their children from the original level file, written in AssetRipper's JSON layout
 (m_X/m_Y/m_Z/m_W vectors, m_Components). Map the scene to the copy in tools/eastern_rooms.py afterwards.
+
+It also fills the GameObject and Transform chain of every FSM owner the export lacks. The export seeds from Collider2D
+and SpriteRenderer only, so an owner with neither (Crossroads_06 Pop 263, a torch's Fire_pop spawn point) had no
+Transform and tools/psp/export_room_objects.py placed it at (0,0): 2,135 such rows in 350 rooms, 869 named by FSM
+actions (audit 2026-12-11, docs/tasks/psp-audio-distance-check.md).
 """
 import json
 import os
@@ -36,6 +41,28 @@ def missing_children(terrain, level):
         for c in d.get('m_Children', []) if isinstance(d, dict) else []:
             if not c['m_FileID'] and not (terrain / f"{level}-{c['m_PathID']}.json").is_file():
                 out.add(c['m_PathID'])
+    return sorted(out)
+
+
+def exported(room, name):
+    return any((room / sub / name).is_file() for sub in ('visuals', 'terrain', 'tk2d', ''))
+
+
+def missing_fsm_owners(room, level):
+    """GameObjects that own a PlayMakerFSM in the export but have no JSON of their own anywhere in the room."""
+    out = set()
+    for sub in ('visuals', 'terrain', 'tk2d', ''):
+        for p in (room / sub).glob(f'{level}-*.json'):
+            # A PlayMakerFSM export has "m_Structure": { "fsm": in its first ~0.5 KB. Reading only the head keeps this
+            # scan of every room file cheap: full reads cost the builder tens of minutes on a slow disk.
+            with p.open('rb') as f:
+                head = f.read(2048)
+            if b'"m_Structure"' not in head or b'"fsm"' not in head:
+                continue
+            text = p.read_text(encoding='utf-8', errors='replace')
+            go = int(((json.loads(text) or {}).get('m_GameObject') or {}).get('m_PathID') or 0)
+            if go and not exported(room, f'{level}-{go}.json'):
+                out.add(go)
     return sorted(out)
 
 
@@ -81,9 +108,9 @@ def main(argv):
     if not into_existing:
         shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out, copy_function=link)
     terrain = out / 'terrain'
-    todo = missing_children(terrain, level)
+    todo = missing_children(terrain, level) + missing_fsm_owners(out, level)
     if not todo:
-        print(scene, 'no missing children'); return 0
+        print(scene, 'no missing children or FSM owners'); return 0
     # The checkout's game copy (a link to the game in a player build); a developer checkout may also
     # carry the pinned UnityPy under _private/tools/boss-python, a player build has it installed.
     packages = ROOT / '_private/tools/boss-python'
@@ -94,14 +121,25 @@ def main(argv):
     while todo:
         pid = todo.pop()
         p = terrain / f'{level}-{pid}.json'
-        if p.is_file():
+        if p.is_file():  # terrain/ itself: the terrain converter reads only this folder
             continue
-        d = f.objects[pid].read_typetree()
+        obj = f.objects[pid]
+        d = obj.read_typetree()
         p.write_text(json.dumps(asset_ripper_layout(d), indent=1), encoding='utf-8'); added.append(pid)
         go = d.get('m_GameObject')
         if go and not go['m_FileID']:
             todo.append(go['m_PathID'])
         todo += [c['m_PathID'] for c in d.get('m_Children', []) if not c['m_FileID']]
+        # A filled GameObject brings its Transform; a Transform brings its parents (FSM owners need the whole chain
+        # for their world position).
+        if obj.type.name == 'GameObject':
+            for c in d.get('m_Component') or []:
+                ref = c.get('component', c)
+                if not ref.get('m_FileID') and f.objects[ref['m_PathID']].type.name in ('Transform', 'RectTransform'):
+                    todo.append(ref['m_PathID'])
+        father = d.get('m_Father')
+        if father and not father['m_FileID'] and father['m_PathID']:
+            todo.append(father['m_PathID'])
     print(scene, 'filled', len(added), sorted(added))
     return 0
 

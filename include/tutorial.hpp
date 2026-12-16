@@ -420,6 +420,7 @@ private:
         const char* clip=nullptr;
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
+        bool heroState(const char* name) override;
         Box heroBox() override;
         Box heroTriggerBox() override;
         void stepTouchShakes(float seconds) override;
@@ -482,6 +483,7 @@ private:
         void cameraFade(std::uint32_t owner,bool out) override;
         void cameraParentEvent(const char* event) override;
         void bridgeRumble(bool enabled) override;
+        void componentNailStrike(float x, float y, float z) override;
         void enemyDeathFreeze() override;
         void cameraToHero() override;
         void hudBlankerEvent(const char* event) override;
