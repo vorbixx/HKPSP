@@ -116,8 +116,8 @@ unsigned count(const char* value,bool allowZero=false){
 }
 #include "boot_steps.hpp"
 // Error screen for testers (user 2026-12-06): the message used to vanish after 10 s and the details were only in
-// out/error.txt on the card. In play runs the screen now stays until Cross, shows a short code a tester can send as
-// text, and is kept in last-error.txt so the next start shows it again if the screen was missed. Test runs (emulator
+// out/error.txt on the card. In play runs the screen now stays until Cross, shows a short error code, and the
+// text is kept in last-error.txt so the next start shows it again if the screen was missed. Test runs (emulator
 // checks, forced failures) keep the old timed exit and write nothing outside out/.
 namespace {
 bool playRun=false;
@@ -137,7 +137,7 @@ void waitForCross(){
 void showError(const char* title,const char* code,const char* text,const char* action){
     pspDebugScreenInit();
     pspDebugScreenPrintf("HKPSP: %s\n\nError code: %s\n\n",title,code);
-    pspDebugScreenPrintf("Please send this code, or a photo of this screen, with your report.\n\n%s\n\n%s",text,action);
+    pspDebugScreenPrintf("%s\n\n%s",text,action);
 }
 // A missed error screen from the previous start: show it once, then delete the file and boot normally.
 void showLastError(){
