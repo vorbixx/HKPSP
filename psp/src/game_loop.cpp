@@ -2098,15 +2098,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         submitPass();
         const hk3ds::RoomSortBoundary lightSplit{0,0,lighting.transform[2]};
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),2,visibility,&game,&lightSplit,false));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         const auto heroLighting=roomLighting.scene().sample(h.position.x,h.position.y);
         HKPSP_GPU_PASS(list,Lights,appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,0,game.heroLight.scale(),heroLighting.heroRgb,heroLighting.heroAlpha));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),2,visibility,&game,&lightSplit,true));
         submitPass();
         HKPSP_GPU_PASS(list,Lights,(appendLanternGlow(list,lanternGlow,game.darkness,pose,camera,lanternGlowPage),
             appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,2,1)));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         hk3ds::MonomonRoomDraw monomonDraw;
         game.monomon.capture(monomonDraw);
         HKPSP_PROFILE(const unsigned actorQuadsBefore=unsigned(list.quads.size());)
@@ -2144,9 +2150,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             appendSpiritProjectile(list,spiritArt,spiritPage,spirit,game.presentationTime(),camera);
         HKPSP_GPU_PASS(list,Actors,(appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::AfterForeground),
             appendFury(list,*actorArt,game,camera,true),appendSceneEnemiesOver(list,sceneEnemyArt,actorArt->crawler,camera)));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_GPU_PASS(list,Lights,appendLight(list,lights,lighting,pose,camera,game.simulation.hero.facingRight,lightPage,1,game.darkness.scale()));
+#if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
         submitPass();
+#endif
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,true));
         submitPass();
         HKPSP_GPU_PASS(list,Grade,appendCameraGrade(list));
