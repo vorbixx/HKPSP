@@ -425,9 +425,12 @@ bool projectRoomQuad(const RoomQuadCache& cached,hk3ds::Vec2 camera,float focal,
     HKPSP_PROFILE(if(!visible)++perf::current[perf::RejectFrustum];)
     return visible;
 }
-static void applyRoomAmbient(const DrawList& list,Quad& q,std::uint32_t owner){
+bool roomOwnerLit(const DrawList& list,std::uint32_t owner){
+    return list.roomLitOwners&&std::binary_search(list.roomLitOwners->begin(),list.roomLitOwners->end(),owner);
+}
+void applyRoomAmbient(const DrawList& list,Quad& q,std::uint32_t owner){
     // room_renderer.cpp:601-603: unlit haze/particles retain authored tint.
-    if(list.roomLitOwners&&std::binary_search(list.roomLitOwners->begin(),list.roomLitOwners->end(),owner))
+    if(roomOwnerLit(list,owner))
         for(unsigned i=0;i<3;++i)q.rgba[i]=std::clamp(q.rgba[i]*list.roomAmbient[i],0.f,1.f);
 }
 void reorderRoomTail(DrawList& list,std::size_t first){

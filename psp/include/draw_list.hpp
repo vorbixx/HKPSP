@@ -191,6 +191,8 @@ inline void applyRoomTint(Quad& q,std::uint32_t tint){
     if(tint==0xffffffu)return;
     q.rgba[0]*=float(tint&0xff)/255.f;q.rgba[1]*=float(tint>>8&0xff)/255.f;q.rgba[2]*=float(tint>>16&0xff)/255.f;
 }
+bool roomOwnerLit(const DrawList& list,std::uint32_t owner);
+void applyRoomAmbient(const DrawList& list,Quad& q,std::uint32_t owner);
 void appendRoom(DrawList& list,const hk3ds::RoomVisualBank& bank,hk3ds::Vec2 camera,
                 float seconds,bool behindHero,bool background,
                 float (*visibility)(unsigned,void*)=nullptr,void* context=nullptr,

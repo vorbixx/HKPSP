@@ -653,6 +653,8 @@ public:
                    nullptr,nullptr,[](unsigned owner,void*){return tintIndex->tintOf(owner);});
 #endif
         if(worldGeometry){
+            geScene.scratch.cpu.roomLitOwners=list.roomLitOwners;
+            geScene.scratch.cpu.roomAmbient=list.roomAmbient;
             appendRoomGe(geScene.scratch,passes[p].ge,room,camera,seconds,candidates,selection,
                          split,afterSplit,particles,0,list.nextOrder());
             geScene.append(list,passes[p].ge);
