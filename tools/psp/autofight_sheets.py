@@ -21,6 +21,8 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[2]
 SWEEP = Path(os.environ.get('HKPSP_SWEEP_FRAMES', 'reference-frames/sweep-v1'))
 W, H, LABEL = 480, 272, 18
+# Half extents of the original camera view in world units (16:9 at the sweep camera distance).
+VIEW_X, VIEW_Y = 14.0, 7.8
 
 
 def nearest_view(room, x, y):
@@ -73,11 +75,15 @@ def main():
         by_kind[row['kind'].split(' (')[0].strip()].append(row)
     picks = []
     for kind, owners in sorted(by_kind.items()):
-        owners.sort(key=lambda r: (r['dead'] != '1', r['hits'] == '0', r['room']))
-        row = owners[0]
+        # Prefer an owner whose start lies inside an original sweep view, so the original frame shows it.
+        def rank(r):
+            v = nearest_view(r['room'], float(r['x']), float(r['y']))
+            inside = v is not None and abs(v[2] - float(r['x'])) < VIEW_X and abs(v[3] - float(r['y'])) < VIEW_Y
+            return (r['dead'] != '1', not inside, r['hits'] == '0', r['room']), v, inside
+        ranked = sorted((rank(r) + (r,) for r in owners), key=lambda t: t[0])
+        _, view, inside, row = ranked[0]
         verdict = 'killed' if row['dead'] == '1' else 'hit-not-killed' if row['hits'] != '0' else 'never-hit'
-        view = nearest_view(row['room'], float(row['x']), float(row['y']))
-        picks.append((verdict, kind, row, view))
+        picks.append((verdict if inside else verdict + ' (enemy outside every original view)', kind, row, view))
     picks.sort(key=lambda p: (p[0] != 'killed', p[0], p[1]))
 
     def job(index, pick):
@@ -91,7 +97,7 @@ def main():
     with cf.ThreadPoolExecutor(args.jobs) as pool:
         folders = dict(pool.map(lambda p: job(*p), enumerate(picks)))
     with open(out / 'index.tsv', 'w', encoding='utf-8') as index:
-        index.write('sheet\tkind\tverdict\troom\towner\thp\toriginal\n')
+        index.write('sheet\tkind\tverdict\troom\towner\thp\toriginal\n')  # verdict notes when the original cannot show the enemy
         for start in range(0, len(picks), 6):
             chunk = picks[start:start + 6]
             sheet = Image.new('RGB', (W * 3, (H + LABEL) * len(chunk)), (0, 0, 0))
