@@ -307,9 +307,13 @@ def packaged_object_section(path, target):
     sizes = {b'HRB1': 16, b'HRB2': 20, b'HRL1': 8, b'HRX1': 8, b'HRT1': 8,
              b'HRS1': 48, b'HRC1': 16, b'HRG1': 20,
              b'HRE1': HEAD.size + 4 * (FLOATS + 5 * SAMPLES)}
-    if len(data) < 8 or data[:4] != b'HRO2':
+    record_size = {b'HRO2': 76, b'HRO3': 84}.get(data[:4])
+    if len(data) < 8 or record_size is None:
         raise ValueError(f'Invalid room object table: {path}')
-    object_end = 8 + 76 * struct.unpack_from('<I', data, 4)[0]
+    object_count = struct.unpack_from('<I', data, 4)[0]
+    object_end = 8 + record_size * object_count
+    if object_end > len(data):
+        raise ValueError(f'Truncated room object table: {path}')
     offset = object_end
     while offset + 8 <= len(data):
         tag, count = struct.unpack_from('<4sI', data, offset)
@@ -319,8 +323,9 @@ def packaged_object_section(path, target):
             if count > (len(data) - offset) // stride:
                 raise ValueError(f'Truncated object section {tag!r}: {path}')
             owners = {struct.unpack_from('<I', data, offset + stride * index)[0] for index in range(count)}
-            pooled = {struct.unpack_from('<I', data, pos)[0] for pos in range(8, object_end, 76)
-                      if data[pos + 40] & 128}
+            flags_offset = 40 if data[:4] == b'HRO2' else 48
+            pooled = {struct.unpack_from('<I', data, pos)[0] for pos in range(8, object_end, record_size)
+                      if data[pos + flags_offset] & 128}
             return owners, pooled
         if tag == b'HRP1':
             for _ in range(count):

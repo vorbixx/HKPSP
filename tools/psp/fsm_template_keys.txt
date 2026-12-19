@@ -1,4 +1,5 @@
 # FsmTemplate assets the room FSMs run (<asset file>-<path id>), game build 22529139; read by export_fsm_templates_unitypy.py
+sharedassets399.assets-143
 resources.assets-20517
 resources.assets-20525
 resources.assets-20526
@@ -99,9 +100,14 @@ sharedassets138.assets-119
 sharedassets148.assets-149
 sharedassets168.assets-44
 sharedassets176.assets-170
+sharedassets180.assets-70
+sharedassets180.assets-71
+sharedassets180.assets-72
+sharedassets180.assets-73
 sharedassets218.assets-212
 sharedassets228.assets-49
 sharedassets236.assets-58
+sharedassets238.assets-35
 sharedassets248.assets-43
 sharedassets248.assets-44
 sharedassets270.assets-28
@@ -115,11 +121,13 @@ sharedassets334.assets-89
 sharedassets344.assets-101
 sharedassets344.assets-102
 sharedassets348.assets-57
+sharedassets361.assets-144
 sharedassets385.assets-6
 sharedassets389.assets-96
 sharedassets389.assets-97
 sharedassets389.assets-98
 sharedassets391.assets-266
+sharedassets392.assets-118
 sharedassets394.assets-456
 sharedassets409.assets-103
 sharedassets409.assets-104

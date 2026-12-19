@@ -40,6 +40,31 @@ LIBRARIES = {
     'false-knight/Head': ('sharedassets47.assets', 9),
     'monomon-archive-art/Monomon': ('sharedassets178.assets', 21),
     'monomon-guardian-art/Monomon': ('sharedassets402.assets', 8),
+    'gruz-mother': ('sharedassets32.assets', 765),
+    'mender-bug': ('sharedassets37.assets', 158),
+    'spider-flyer': ('sharedassets297.assets', 112),
+    'tiny-spider': ('sharedassets291.assets', 54),
+    'zombie-spider': ('sharedassets280.assets', 52),
+    'zombie-spider-2': ('sharedassets280.assets', 41),
+    'grub-mimic': ('sharedassets33.assets', 808),
+    'mega-fat-bee': ('sharedassets33.assets', 940),
+    'electric-mage-new': ('sharedassets34.assets', 1060),
+    'xero': ('sharedassets238.assets', 37),
+    'gorb': ('sharedassets161.assets', 108),
+    'marmu': ('sharedassets221.assets', 34),
+    'no-eyes': ('sharedassets161.assets', 114),
+    'galien': ('sharedassets298.assets', 61),
+    'markoth': ('sharedassets314.assets', 87),
+    'elder-hu': ('sharedassets194.assets', 95),
+    'collector': ('sharedassets126.assets', 131),
+    'crystal-guardian': ('sharedassets261.assets', 34),
+    'flukemarm': ('sharedassets360.assets', 8),
+    'grimm': ('sharedassets392.assets', 131),
+    'hornet-2': ('sharedassets105.assets', 69),
+    'massive-moss-charger': ('sharedassets156.assets', 309),
+    'soul-master': ('sharedassets102.assets', 155),
+    'traitor-lord': ('sharedassets209.assets', 67),
+    'vengefly-king': ('sharedassets32.assets', 829),
 }
 OBSOLETE = {
     'crossroads-enemies-a/tiktik': ('Idle',),
@@ -620,6 +645,12 @@ def main():
         if args.bank == kind['stem'] + '-anim.bin':
             convert_fsm_body(args, kind)
             return
+    standalone = {stem + '-anim.bin': stem for stem in LIBRARIES if '/' not in stem}
+    if not args.scene and args.bank in standalone:
+        stem = standalone[args.bank]
+        asset, path_id = LIBRARIES[stem]
+        convert_fsm_body(args, dict(stem=stem, asset=asset, object=path_id, clips=(), skip_unnamed=True))
+        return
     actors=audit.inventory(args.source_root,args.facing)
     # Greenpath: this checkout's own bank (its snapshot adds the Moss Knight shield, evade, second
     # slash, shoot and Grass Ball clips); the shared source root keeps the older one.
@@ -643,7 +674,7 @@ def main():
               'jellyfish-anim.bin', 'fungoon-baby-anim.bin', 'fung-crawler-anim.bin',
               # Shared FSM body kinds (tools/psp/fsm_body_kinds.py): route staging needs every bank; a clean
               # build had none of them (2026-12-08, acid-flyer-anim.bin missing at packaging).
-              *(kind['stem'] + '-anim.bin' for kind in FSM_BODY_KINDS + EFFECT_BANKS)]
+              *(kind['stem'] + '-anim.bin' for kind in FSM_BODY_KINDS + EFFECT_BANKS), *standalone]
     if args.from_bank: selected=selected[selected.index(args.from_bank):]
     for bank in selected:
         base=[sys.executable,'-I',__file__,'--source-root',str(args.source_root),

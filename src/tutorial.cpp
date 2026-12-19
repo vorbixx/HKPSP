@@ -2587,12 +2587,19 @@ void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
 // GameManager.ChangeToScene, entering at door1 (LoadScene names no gate). Additive loads and rooms the port lacks
 // (Cinematic_Stag_travel) cannot be loaded. A transition already running keeps going; the load is accepted.
 bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
-    if(additive||!scene||!*scene||!s->mapZoneName(scene))return false;
+    if(additive){
+        if(!scene||!*scene)return false;
+        s->roomFsms.setAdditiveOverlayActive(true);
+        s->bossLoadResult_=1;
+        return true;
+    }
+    if(!scene||!*scene||!s->mapZoneName(scene))return false;
     if(s->flow.phase==RoomPhase::Transition)return true;
     s->requestRestTransition(scene,"door1");
     s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
     return true;
 }
+int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
     // GameManager.ChangeToScene(scene, gate, pause): the room's transition to another room (dream returns, dream
@@ -3274,7 +3281,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     simulation.hero.onConveyorBelt=false;
     simulation.hero.verticalConveyorSpeed=0;
     simulation.hero.conveyorSpeed=0;
-    roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;
+    roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;bossLoadResult_=-1;
     roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
     fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
@@ -3297,6 +3304,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // The scene's room-fsms.bin bytes move into the table (the platform frees them after binding anyway; bug 28).
     if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
+    roomFsms.setAdditiveOverlayActive(false);
+    bossLoadResult_=roomFsms.hasAdditiveOverlay()?0:-1;
     dreamPlatformsAuthored_=abilityPickup.kind==AbilityPickup::Kind::DreamNail&&roomFsms.fsm(546,"Control");
     bool exclusive=true;
     if(abilityPickup.kind==AbilityPickup::Kind::DreamNail&&!dreamPlatformsAuthored_){
@@ -4288,6 +4297,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     const bool crossroads=std::strncmp(scene,"Crossroads_",10)==0;
     areaTitle.resetScene(scene,&playerData_);if(crossroads)sceneSave_.flags|=AreaTitle::visitedCrossroadsFlag;
     sceneActive_=true;rules_=&rules;terrain_=&terrain;accumulator_=0;levelSeconds_=0;
+    credits.begin(true);
     sceneAmbient_=false;ambientParticles.reset();
     resetRemasks();
     heroEffects.reset();focusEffects.reset();
