@@ -1194,7 +1194,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 const auto config=sharedMotes?"ambient-particles.bin":
                     "deepnest-ambient-"+std::to_string(activeScene.ambientZone)+".bin";
                 if(!game.ambientParticles.load(platform.path(config).c_str(),sharedMotes?0:~0u)||
-                   !game.ambientParticles.bindVisuals(sharedMotes?moteAtlas:game.decorEffects.visuals))
+                   !game.ambientParticles.bindVisuals(sharedMotes?moteAtlas:room,!sharedMotes))
                     throw std::runtime_error("Scene ambient binding failed: "+config+" ("+game.ambientParticles.bindFailure+")");
                 game.setSceneAmbient(true,activeScene.ambientZone);
             }else{
@@ -2092,7 +2092,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(worldActorsAdmitted){
             particles.draws=game.decorEffects.visuals.draws;
             for(auto& draw:particles.draws)draw.sprite+=particleSprite;
-            for(auto draw:game.ambientParticles.visuals.draws){
+            if(game.ambientEnabled())for(auto draw:game.ambientParticles.visuals.draws){
                 if(game.ambientParticles.visuals.usesRoomTextures){
                     if(draw.sprite>=particleSprite)throw std::runtime_error("Room particle sprite outside room atlas");
                 }else{
@@ -2119,7 +2119,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_PROFILE(cpu::change(cpu::Particles);)
         if(!worldActorsAdmitted){
             const auto& decorBank=game.decorEffects.visuals.draws;
-            const auto& ambientBank=game.ambientParticles.visuals.draws;
+            const std::vector<hk3ds::RoomDraw> emptyAmbient;
+            const auto& ambientBank=game.ambientEnabled()?game.ambientParticles.visuals.draws:emptyAmbient;
             const unsigned cut=unsigned(decorBank.size());
             struct ParticleKey {float layer,order,z;std::uint32_t owner;};
             static std::vector<ParticleKey> keys;
@@ -2266,7 +2267,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                        pose,camera,game.simulation.hero.facingRight,heroPage,presentation,game.focusEffects.healFlash()));
         }
         appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::BeforeForeground);
-        appendHeroEffects(list,hero,heroPage,game,camera);
+        if(!surveyPose)appendHeroEffects(list,hero,heroPage,game,camera);
         appendSpellShaman(list,spiritArt,spiritPage,game,camera);
         appendAbilityFlash(list,game.abilityPickup,abilityArt,abilityPage,camera);
         if(game.simulation.hero.actor!=hk3ds::Actor::Dead&&phase!=hk3ds::RoomPhase::Dead&&phase!=hk3ds::RoomPhase::HazardDeath)
