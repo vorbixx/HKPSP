@@ -152,6 +152,7 @@ class RoomIndex {
     std::vector<StalactiteDraw> stalactiteDraws;
     RoomGeCounts geCounts;
     bool worldGeometry=false;
+    const RoomTiles* roomTiles=nullptr;
     RoomGeScene geScene;
     const RoomQuadCache* cached(const Pass& pass,unsigned entry)const{
         if(entry==~0u)return nullptr;
@@ -297,7 +298,7 @@ public:
               const RoomTiles* tiles=nullptr,const WorldActorArt* actors=nullptr,bool ge=false,
               const hk3ds::RoomFsmAnimation* fsmAnimation=nullptr,bool greenpathHazards=false,
               const hk3ds::RoomBreakables* breakables=nullptr,const hk3ds::RoomFsms* fsms=nullptr):
-              worldGeometry(ge),particles(ambient){
+              worldGeometry(ge),roomTiles(tiles),particles(ambient){
 #ifdef HKPSP_ROOM_GE_OFF
         worldGeometry=false;
 #endif
@@ -452,7 +453,9 @@ public:
                     RoomQuadCache quad;
                     if(!cacheRoomQuad(room.atlas.sprites[room.draws[i].sprite],room.draws[i],p<2,room.blurSplitDepth,quad))
                         throw std::runtime_error("Static quad/pass admission changed during room load");
-                    if(worldGeometry){cache=static_cast<unsigned>(sources.size());sources.push_back({i,bounds[i]});}
+                    if(worldGeometry){cache=static_cast<unsigned>(sources.size());
+                        const auto sprite=room.draws[i].sprite;
+                        sources.push_back({i,bounds[i],roomTiles&&sprite<roomTiles->size()&&!(*roomTiles)[sprite].empty()});}
                     else {cache=static_cast<unsigned>(pass.cached.size());pass.cached.push_back(quad);}
                     geCounts.add(classifyRoomGe(quad,bounds[i],hk3ds::roomFocalLength(screenWidth,screenHeight)),&quad);
                 }
@@ -658,7 +661,7 @@ public:
             geScene.scratch.cpu.roomLitOwners=list.roomLitOwners;
             geScene.scratch.cpu.roomAmbient=list.roomAmbient;
             appendRoomGe(geScene.scratch,passes[p].ge,room,camera,seconds,candidates,selection,
-                         split,afterSplit,particles,0,list.nextOrder());
+                         split,afterSplit,particles,0,list.nextOrder(),roomTiles);
             geScene.append(list,passes[p].ge);
 #ifndef __PSP__
             DrawList actual;expandRoomGe(list,actual);

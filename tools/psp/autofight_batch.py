@@ -29,7 +29,7 @@ def run_room(host, data, out, room, steps):
     start = time.time()
     try:
         proc = subprocess.run([str(host), '--data', str(data), '--assets', 'unused', '--source', 'unused',
-                               '--room-ge', '--fast', '--frames', '2', '--every', '1', '--output', str(folder)],
+                               '--room-ge', '--autofight', '--fast', '--frames', '2', '--every', '1', '--output', str(folder)],
                               env=env, capture_output=True, text=True, errors='replace', timeout=300)
         log = proc.stdout + proc.stderr
         status = 'ok' if proc.returncode == 0 else 'stop: ' + (log.strip().splitlines() or ['exit %d' % proc.returncode])[-1][:200]

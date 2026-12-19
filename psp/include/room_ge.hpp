@@ -195,7 +195,8 @@ void expandRoomGe(const DrawList& source,DrawList& destination);
 void appendRoomGe(RoomGeFrame& out,const RoomGePlan&,const hk3ds::RoomVisualBank&,
     hk3ds::Vec2 camera,float seconds,const std::vector<RoomDrawRef>& selected,
     const RoomSelection&,const hk3ds::RoomSortBoundary* split=nullptr,bool afterSplit=false,
-    const hk3ds::RoomVisualBank* particles=nullptr,unsigned particleSprite=0,unsigned firstOrder=0);
+    const hk3ds::RoomVisualBank* particles=nullptr,unsigned particleSprite=0,unsigned firstOrder=0,
+    const RoomTiles* roomTiles=nullptr);
 const std::array<std::uint16_t,roomGeMaxQuads*6>& roomGeIndices();
 // Column-major GU projection. World z is the original, unclamped depth, not a
 // reciprocal round trip. Model and view remain identity.

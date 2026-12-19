@@ -8,7 +8,7 @@ std::array<float,2> key(const hk3ds::RoomDraw& d){return {d.values[11],d.values[
 void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisualBank& room,
     hk3ds::Vec2 camera,float seconds,const std::vector<RoomDrawRef>& selected,const RoomSelection& selection,
     const hk3ds::RoomSortBoundary* split,bool afterSplit,const hk3ds::RoomVisualBank* particles,
-    unsigned particleSprite,unsigned firstOrder){
+    unsigned particleSprite,unsigned firstOrder,const RoomTiles* roomTiles){
     if(!selection.alpha||selection.first>selection.last||selection.last>selected.size())
         throw std::invalid_argument("Invalid GE room selection");
     out.commands.clear();out.cpu.quads.clear();out.exactKeys.clear();out.cpuProjected=0;
@@ -65,6 +65,20 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
         if(split&&(!selection.splitSelected||particle)&&
            hk3ds::roomDrawBefore(d,split->layer,split->order,split->depth)==afterSplit){HKPSP_PROFILE(++perf::current[perf::RejectSplit];)continue;}
         const float alpha=particle?1:selection.alpha->at(ref.owner);if(alpha<=0){HKPSP_PROFILE(++perf::current[perf::RejectAlpha];)continue;}
+        if(!particle&&roomTiles&&d.sprite<roomTiles->size()&&!(*roomTiles)[d.sprite].empty()){
+            for(const auto& sprite:(*roomTiles)[d.sprite]){
+                hk3ds::RoomSpriteClip clip{sprite};
+                if(!pspRoomClip(sprite,d,plan.background,clip,room.blurSplitDepth))continue;
+                if(clip.homogeneousClip)throw std::runtime_error("Diagonal split-plane clipping is unsupported");
+                Quad tiled;if(!roomQuad(clip.sprite,d,camera,seconds,tiled))continue;
+                tiled.u0=sprite.x+clip.left*sprite.width;tiled.u1=sprite.x+clip.right*sprite.width;
+                tiled.v0=sprite.y+clip.top*sprite.height;tiled.v1=sprite.y+clip.bottom*sprite.height;
+                applyRoomAmbient(out.cpu,tiled,d.owner);tiled.rgba[3]*=alpha;
+                if(selection.tint)applyRoomTint(tiled,selection.tint->at(ref.owner));
+                emit(d,entry,&tiled);
+            }
+            continue;
+        }
         HKPSP_PROFILE(++perf::current[perf::RoomGeKeySearches];)
         const bool exact=std::binary_search(out.exactKeys.begin(),out.exactKeys.end(),key(d));
         if(entry!=~0u&&!exact){
