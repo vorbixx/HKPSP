@@ -78,6 +78,8 @@ public:
     virtual void endFrame()=0;
     virtual void drainDisplay(){}
     virtual bool roomGeEnabled()const{return false;}
+    // Test-only: input steers the hero at the nearest live enemy and attacks (host --autofight).
+    virtual bool autofight()const{return false;}
 };
 struct HostOptions {
     std::string assets,source,output,replay,data,save,uiReplay;
@@ -88,8 +90,9 @@ struct HostOptions {
     std::string replayStart;
     std::string replayPhase,replayDeltas;
     bool realtime=true,raster=true,capturesOnly=false;
-    bool fixedPose=false;
+    bool fixedPose=false,startPose=false;
     bool roomGe=false;
+    bool autofight=false;
     bool menus=false;
     RenderPose pose;
 };

@@ -23,13 +23,15 @@ int main(int argc,char** argv){
             if(arg=="--fast"){options.realtime=false;continue;}
             if(arg=="--menus"){options.menus=true;continue;}
             if(arg=="--room-ge"){options.roomGe=true;continue;}
+            if(arg=="--autofight"){options.autofight=true;continue;}
             if(arg=="--no-raster"){options.raster=false;continue;}
             if(arg=="--wait-for-replay-control"){options.waitForReplayControl=true;continue;}
             if(arg=="--replay-spirit-fixture"){options.replaySpiritFixture=true;continue;}
             if(arg=="--captures-only"){options.capturesOnly=true;continue;}
-            if(arg=="--pose"){
+            if(arg=="--pose"||arg=="--start-pose"){
+                if(options.fixedPose||options.startPose)throw std::runtime_error("Only one pose may be supplied");
                 if(i+4>=argc||std::string(argv[i+1])!="hero"||std::string(argv[i+3])!="camera")
-                    throw std::runtime_error("Required: --pose hero X,Y camera X,Y");
+                    throw std::runtime_error("Required: "+arg+" hero X,Y camera X,Y");
                 const auto pair=[](const std::string& text,float& x,float& y){
                     const auto comma=text.find(',');std::size_t a=0,b=0;
                     if(comma==std::string::npos)throw std::runtime_error("Pose requires X,Y");
@@ -39,7 +41,7 @@ int main(int argc,char** argv){
                 };
                 pair(argv[i+2],options.pose.heroX,options.pose.heroY);
                 pair(argv[i+4],options.pose.cameraX,options.pose.cameraY);
-                options.fixedPose=true;i+=4;continue;
+                options.fixedPose=arg=="--pose";options.startPose=!options.fixedPose;i+=4;continue;
             }
             if(i+1>=argc)throw std::runtime_error("Missing value for "+arg);
             const std::string value=argv[++i];

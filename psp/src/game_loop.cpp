@@ -42,7 +42,9 @@
 #include <unordered_map>
 #include <iostream>
 #include <fstream>  // room survey state (PSP and host)
+#include <cstdlib>
 #include <map>
+#include <set>
 #include <iomanip>
 #include <new>
 #include <optional>
@@ -689,6 +691,54 @@ private:
 #if (defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)) || defined(HKPSP_CPU_ATTRIB)
 static GameRunResult runGameConfig(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
 #else
+// Test-only autofight (host --autofight, with --start-pose so the hero is invulnerable): steer at the
+// nearest live authored enemy and slash every 12 control steps. A far target pulls the hero beside it
+// once a second, as the start pose places the hero. Ordinary play and the PSP never enable it.
+#ifndef __PSP__
+static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch){
+    auto& hero=game.simulation.hero;
+    // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
+    static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
+    if(step==0){seen.clear();skipped.clear();}
+    float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
+    game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
+                                             const hk3ds::Vec2* position,const hk3ds::Vec2*){
+        if(!active||object.health.dead||!position||skipped.count(id))return;
+        const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
+        if(d<best){best=d;target=*position;owner=id;found=true;}
+        auto& [hp,since]=seen[id];
+        if(hp!=int(object.health.hp)||!since){hp=int(object.health.hp);since=step;}
+    });
+    if(!found){latch.sample(0,0,0);return;}
+    // The 300-step budget starts when an owner becomes the target, not when it was first seen.
+    static std::uint32_t current=0;
+    if(step==0)current=0;
+    if(owner!=current){current=owner;seen[owner].second=step;}
+    if(step-seen[owner].second>300){
+        skipped.insert(owner);
+        std::cout<<"autofight: skipped owner "<<owner<<" at step "<<step<<" (hp unchanged 300 steps) hero "
+                 <<hero.position.x<<','<<hero.position.y<<" target "<<target.x<<','<<target.y
+                 <<" grounded "<<hero.contacts.ground<<" control "<<hero.controlEnabled<<" input "<<hero.inputEnabled<<"\n";
+        latch.sample(0,0,0);return;
+    }
+    float dx=target.x-hero.position.x;const float dy=target.y-hero.position.y;
+    if(step%60==0&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
+        hero.position={target.x-(dx>=0?1.5f:-1.5f),target.y+.5f};hero.velocity={};
+        dx=target.x-hero.position.x;
+    }
+    const bool attack=step%12<2;
+    float axis=std::fabs(dx)>1.4f?(dx>0?1.f:-1.f):0.f;
+    if(!attack&&axis==0&&hero.facingRight!=(dx>0))axis=dx>0?.4f:-.4f;
+    // Targets above: jump and slash up; below: jump and slash down (pogo).
+    const bool above=dy>1.f,below=dy<-1.5f;
+    std::uint16_t held=attack?hk3ds::Attack:0;
+    if((above||below)&&step%24<12)held|=hk3ds::Jump;
+    latch.sample(attack?0.f:axis,above?1.f:below?-1.f:0.f,held|(below&&attack?hk3ds::Down:0));
+}
+#else
+static void autofightInput(hk3ds::TutorialSession&,unsigned,hk3ds::InputLatch& latch){latch.sample(0,0,0);}
+#endif
+
 static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
 #endif
     HKPSP_PROFILE(perf::configStarted=perf::now();)
@@ -888,10 +938,16 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // or "<scene> at=<x> wait=<ticks>" / "<scene> at=<x>,<y> wait=<ticks>" (survey-only placement: hero x set, y kept
     // or set when given, velocity zeroed, then settle on the floor), or "<scene> pose=<x>,<y>"
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
-    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;};
+    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;};
     std::vector<SurveyWalk> surveyWalks;
     if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
+#ifdef __PSP__
         const auto path=platform.sceneRoot()+"/room-survey.txt";
+#else
+        // Host batch runs share one data folder: HKPSP_ROOM_SURVEY names each run's own survey file.
+        const char* surveyOverride=std::getenv("HKPSP_ROOM_SURVEY");
+        const auto path=surveyOverride&&*surveyOverride?std::string(surveyOverride):platform.sceneRoot()+"/room-survey.txt";
+#endif
         std::unique_ptr<FILE,decltype(&std::fclose)> input(std::fopen(path.c_str(),"rb"),&std::fclose);
         if(input){
             char line[64];
@@ -912,6 +968,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         walk={0,0,wait,true,x};
                     else if(std::sscanf(space+1,"stimulus wait=%u",&wait)==1&&wait)
                         walk.stimulus=true,walk.wait=wait;
+                    // "fight wait=N": N control steps of host autofight against the room's enemies (test only).
+                    else if(std::sscanf(space+1,"fight wait=%u",&wait)==1&&wait)
+                        walk.fight=true,walk.wait=wait;
                     else if(std::sscanf(space+1,"pose=%f,%f %c",&x,&y,&extra)==2&&std::isfinite(x)&&std::isfinite(y)&&!roomSurvey.empty())
                         walk={0,180,0,false,x,false,y,true};
                     else if(std::sscanf(space+1,"first=%f,%f %c",&x,&y,&extra)==2&&std::isfinite(x)&&std::isfinite(y)&&!roomSurvey.empty())
@@ -1637,8 +1696,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #endif
     HKPSP_DIAG_ONLY(diag::start(game);)
     struct Source {hk3ds::InputReplay* replay;Platform* platform;hk3ds::TutorialSession* game;
-        GameplayMenuGuard* guard;bool neutral;unsigned steps=0;};
+        GameplayMenuGuard* guard;bool neutral;unsigned steps=0;bool autofight=false;};
     Source source{&replay,&platform,&game,menus?&menus->guard:nullptr,menus&&menus->replay.active()};hk3ds::InputLatch input;
+    source.autofight=platform.autofight();
     std::map<std::uint32_t,unsigned> surveyOrdinals;
     struct SurveyLifetimeContext { decltype(surveyObjectState)* states; unsigned* frame; hk3ds::TutorialSession* game; std::map<std::uint32_t,unsigned>* ordinals; };
     SurveyLifetimeContext lifetime{&surveyObjectState,&source.steps,&game,&surveyOrdinals};
@@ -1654,7 +1714,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     input.bindSource(&source,[](void* context,hk3ds::InputLatch& latch){
         HKPSP_PROFILE(const auto inputRunStart=perf::runClock(perf::gameThread);const auto inputStart=perf::now();)
         auto& s=*static_cast<Source*>(context);++s.steps;
-        if(s.replay->active())s.replay->sample(latch,s.game->shopMenuOpen());
+        if(s.autofight)autofightInput(*s.game,s.steps,latch);
+        else if(s.replay->active())s.replay->sample(latch,s.game->shopMenuOpen());
         else {const auto i=s.neutral?hk3ds::Input{}:s.platform->poll();latch.sample(i.x,i.y,s.guard?s.guard->filter(i.held):i.held);}
         HKPSP_PROFILE(const auto elapsed=perf::now()-inputStart;
             perf::current[perf::Input]+=elapsed;perf::inputRun+=perf::runClock(perf::gameThread)-inputRunStart;
@@ -1839,7 +1900,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 game.setFrameCaptureActive(false);
                 game.testPinnedHeroTriggers=false;
-            }else if(frame&&(surveyWalks[frame].side||surveyWalks[frame].place||surveyWalks[frame].stimulus)){
+            }else if(frame&&(surveyWalks[frame].side||surveyWalks[frame].place||surveyWalks[frame].stimulus||surveyWalks[frame].fight)){
                 const auto& walk=surveyWalks[frame];
                 hk3ds::InputLatch walkInput;
                 if(walk.place){
@@ -1853,7 +1914,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         if(game.flow.transition)throw std::runtime_error("Room survey placement left the scene: "+std::string(game.sceneName()));
                     }
                 }
-                const unsigned ticks=walk.stimulus?900:walk.ticks+walk.wait;
+                const unsigned ticks=walk.stimulus?900:walk.fight?walk.wait:walk.ticks+walk.wait;
+                if(walk.fight){
+                    // As the start pose: in play, hero under control (a gate arrival would hold control off).
+                    game.testInvulnerable=true;game.flow.phase=hk3ds::RoomPhase::Playing;
+                    auto& h=game.simulation.hero;
+                    h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;h.velocity={};
+                }
                 for(unsigned tick=0;tick<ticks;++tick){
                     if(surveyStorageLimit){
                         surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
@@ -1881,10 +1948,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                              :(tick<walk.ticks?float(walk.side):0.f);
                     std::uint16_t held=walk.stimulus&&tick>=360&&tick<420?hk3ds::Jump:
                                        walk.stimulus&&tick>=420&&tick<480?hk3ds::Attack:0;
-                    walkInput.sample(axis,0,held);
+                    if(walk.fight)autofightInput(game,tick,walkInput);
+                    else walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
                     if(game.flow.transition){
-                        if(!walk.stimulus)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
+                        if(!walk.stimulus&&!walk.fight)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
                         surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
                                    <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
                         if(!surveyState)throw std::runtime_error("Survey state report write failed");
@@ -1922,6 +1990,20 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         surveyState<<"}";
                         separator=",";
                     }
+#ifndef __PSP__
+                    surveyState<<"},\"authored_health\":{";
+                    {
+                        const char* comma="";
+                        game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t owner,bool active,const hk3ds::CombatObject& body,
+                                                                 const hk3ds::Vec2* position,const hk3ds::Vec2*){
+                            surveyState<<comma<<'"'<<owner<<"\":["<<body.health.hp<<','<<body.health.dead<<','<<body.health.hits
+                                <<','<<active<<','<<(position?position->x:0.f)<<','<<(position?position->y:0.f)<<']';
+                            comma=",";
+                        });
+                    }
+#else
+                    surveyState<<"},\"authored_health\":{";
+#endif
                     surveyState<<"},\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}";
                     if(!std::strcmp(game.sceneName(),"Fungus1_28")){
                         surveyState<<",\"stalactites\":[";

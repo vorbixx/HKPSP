@@ -410,7 +410,9 @@ public:
     }
     double seconds()const override{return std::chrono::duration<double>(Clock::now()-started).count();}
     const RenderPose* renderPose()const override{return options.fixedPose?&options.pose:nullptr;}
+    const RenderPose* startPose()const override{return options.startPose?&options.pose:nullptr;}
     bool roomGeEnabled()const override{return options.roomGe;}
+    bool autofight()const override{return options.autofight;}
     void beginFrame()override{
 #ifdef HKPSP_GPU_ATTRIB
         coverage={};

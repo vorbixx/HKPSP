@@ -1,0 +1,112 @@
+"""Fight every enemy of every room on the host build and tabulate the outcome per kind.
+
+    python -I tools/psp/autofight_batch.py --data <data dir> --out <dir> [--rooms A,B] [--steps 1500] [--jobs 8]
+
+Each room runs alone: survey "Tutorial_01 / <Room> fight wait=<steps>" (HKPSP_ROOM_SURVEY), host
+build/psp/host/hkpsp-host.exe with an invulnerable autofight hero. Output:
+  <out>/rooms.tsv   room, status (ok | stop: message), seconds
+  <out>/owners.tsv  room, owner, kind, hp_start, hp_end, hits, dead
+  <out>/kinds.tsv   kind, rooms, owners, killed, hit_not_killed, never_hit, verdict
+"""
+import argparse
+import collections
+import concurrent.futures as cf
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_room(host, data, out, room, steps):
+    folder = out / 'rooms' / room
+    folder.mkdir(parents=True, exist_ok=True)
+    survey = folder / 'survey.txt'
+    survey.write_text(f'Tutorial_01\n{room} fight wait={steps}\n', encoding='ascii')
+    env = dict(os.environ, HKPSP_ROOM_SURVEY=str(survey))
+    start = time.time()
+    try:
+        proc = subprocess.run([str(host), '--data', str(data), '--assets', 'unused', '--source', 'unused',
+                               '--room-ge', '--fast', '--frames', '2', '--every', '1', '--output', str(folder)],
+                              env=env, capture_output=True, text=True, errors='replace', timeout=300)
+        log = proc.stdout + proc.stderr
+        status = 'ok' if proc.returncode == 0 else 'stop: ' + (log.strip().splitlines() or ['exit %d' % proc.returncode])[-1][:200]
+    except subprocess.TimeoutExpired:
+        log, status = '', 'stop: timeout 300 s'
+    (folder / 'log.txt').write_text(log, encoding='utf-8')
+    owners = {}
+    kinds = {}
+    state = folder / 'survey-state.jsonl'
+    if state.exists():
+        for line in state.open(encoding='utf-8', errors='replace'):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get('scene') != room:
+                continue
+            for owner, value in (row.get('objects') or {}).items():
+                if isinstance(value, dict) and value.get('kind'):
+                    kinds.setdefault(owner, value['kind'])
+            for owner, value in (row.get('authored_health') or {}).items():
+                hp, dead, hits = value[0], value[1], value[2]
+                first = owners.setdefault(owner, [hp, hp, 0, 0])
+                first[1], first[2], first[3] = hp, hits, dead
+    return room, status, round(time.time() - start, 1), [
+        (room, owner, kinds.get(owner, '?'), v[0], v[1], v[2], v[3]) for owner, v in owners.items()]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--data', required=True)
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--rooms', default='')
+    parser.add_argument('--steps', type=int, default=1500)
+    parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--host', default=str(ROOT / 'build/psp/host/hkpsp-host.exe'))
+    args = parser.parse_args()
+    data, out = Path(args.data), Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    rooms = [r for r in args.rooms.split(',') if r] or sorted(
+        p.name for p in (data / 'scenes').iterdir() if p.is_dir() and p.name != 'Tutorial_01')
+    results = []
+    with cf.ThreadPoolExecutor(args.jobs) as pool:
+        futures = [pool.submit(run_room, Path(args.host), data, out, room, args.steps) for room in rooms]
+        for done, future in enumerate(cf.as_completed(futures), 1):
+            results.append(future.result())
+            if done % 25 == 0:
+                print(f'{done}/{len(rooms)} rooms', flush=True)
+    results.sort()
+    with (out / 'rooms.tsv').open('w', encoding='utf-8') as f:
+        f.write('room\tstatus\tseconds\towners\n')
+        for room, status, seconds, rows in results:
+            f.write(f'{room}\t{status}\t{seconds}\t{len(rows)}\n')
+    per_kind = collections.defaultdict(lambda: dict(rooms=set(), owners=0, killed=0, hit=0, never=0))
+    with (out / 'owners.tsv').open('w', encoding='utf-8') as f:
+        f.write('room\towner\tkind\thp_start\thp_end\thits\tdead\n')
+        for _, _, _, rows in results:
+            for room, owner, kind, hp0, hp1, hits, dead in rows:
+                f.write(f'{room}\t{owner}\t{kind}\t{hp0}\t{hp1}\t{hits}\t{dead}\n')
+                base = kind.split(' (')[0].strip()
+                k = per_kind[base]
+                k['rooms'].add(room)
+                k['owners'] += 1
+                if dead:
+                    k['killed'] += 1
+                elif hits or hp1 != hp0:
+                    k['hit'] += 1
+                else:
+                    k['never'] += 1
+    with (out / 'kinds.tsv').open('w', encoding='utf-8') as f:
+        f.write('kind\trooms\towners\tkilled\thit_not_killed\tnever_hit\tverdict\n')
+        for kind, k in sorted(per_kind.items()):
+            verdict = 'killed' if k['killed'] else 'hit-not-killed' if k['hit'] else 'never-hit'
+            f.write(f"{kind}\t{len(k['rooms'])}\t{k['owners']}\t{k['killed']}\t{k['hit']}\t{k['never']}\t{verdict}\n")
+    stops = sum(1 for r in results if r[1] != 'ok')
+    print(f'{len(results)} rooms, {stops} stopped; {len(per_kind)} kinds -> {out}')
+
+
+if __name__ == '__main__':
+    main()
