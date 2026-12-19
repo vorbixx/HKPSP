@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+KEEP_STATE = False
 
 
 def run_room(host, data, out, room, steps):
@@ -54,6 +55,9 @@ def run_room(host, data, out, room, steps):
                 hp, dead, hits = value[0], value[1], value[2]
                 first = owners.setdefault(owner, [hp, hp, 0, 0, value[4], value[5]])
                 first[1], first[2], first[3] = hp, hits, dead
+    # The per-step state log is ~30 MB a room; the tables keep what the batch needs (--keep-state keeps it).
+    if state.exists() and not KEEP_STATE:
+        state.unlink()
     return room, status, round(time.time() - start, 1), [
         (room, owner, kinds.get(owner, '?'), v[0], v[1], v[2], v[3], v[4], v[5]) for owner, v in owners.items()]
 
@@ -65,8 +69,11 @@ def main():
     parser.add_argument('--rooms', default='')
     parser.add_argument('--steps', type=int, default=1500)
     parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--keep-state', action='store_true', help='Keep each room survey-state.jsonl')
     parser.add_argument('--host', default=str(ROOT / 'build/psp/host/hkpsp-host.exe'))
     args = parser.parse_args()
+    global KEEP_STATE
+    KEEP_STATE = args.keep_state
     data, out = Path(args.data), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rooms = [r for r in args.rooms.split(',') if r] or sorted(

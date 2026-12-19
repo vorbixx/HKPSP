@@ -712,7 +712,8 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         auto& [hp,since]=seen[id];
         if(hp!=int(object.health.hp)||!since){hp=int(object.health.hp);since=step;}
     });
-    if(!found){latch.sample(0,0,0);return;}
+    // No live target: keep tapping attack so open dialogue (Jump or Attack advance it) and arena intros move on.
+    if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
     static std::uint32_t current=0;
     if(step==0)current=0;
