@@ -10,6 +10,7 @@ class SceneWalls {
     friend struct SimulationStateHash;
 public:
     void bind(TerrainBank&,SceneBoolSave&,const SavedPlayerData&,DecorEffects* effects=nullptr);
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){roomFsmOwners_=query;}
     void restore(const SavedPlayerData&);
     void enter(float heroX);
     void clear(){terrain_=nullptr;saved_=nullptr;effects_=nullptr;states_.clear();changed_=false;playerData_=0;cues_={};}
@@ -46,6 +47,7 @@ private:
     std::vector<State> states_;
     unsigned playerData_=0;
     bool changed_=false;
+    RoomFsmOwnerQuery roomFsmOwners_{};
     bool breakWall(unsigned);
     void move(unsigned,Vec2);
 };

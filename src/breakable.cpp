@@ -598,6 +598,7 @@ void RoomBreakables::transform(RoomDraw& draw,PresentationTime time)const
 }
 bool RoomBreakables::testBreak(unsigned owner,const NailHit& hit)
 {
+    if(roomFsmOwners_(owner))return false;
     for(auto& actor:actors_)if(bank_.items[actor.index].owner==owner){
         if(actor.state.activation().broken)return false;
         receive(&actor,hit,HitOutcome::Damaged);return true;

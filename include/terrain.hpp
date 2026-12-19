@@ -4,6 +4,7 @@
 #include "scene_bool_save.hpp"
 #include "room_masks.hpp"
 #include "scene_lever.hpp"
+#include "room_fsms.hpp"
 #include <vector>
 #include <cstddef>
 namespace hk3ds
@@ -87,6 +88,7 @@ public:
     bool load(const char* path);
     World world() const;
     bool setEnabled(unsigned id,bool enabled);
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){roomFsmOwners_=query;}
     void fixedMotion(float seconds,Hero&,const NailBank* nails=nullptr);
     void shroomContacts(Hero&);
     void fixedLeverMotion(float seconds,const Hero&,const NailBank* nails=nullptr);
@@ -116,5 +118,12 @@ private:
     SceneBoolSave* motionSave_=nullptr;
     SavedPlayerData* motionPlayerData_=nullptr;
     bool leverChanged_=false;
+    RoomFsmOwnerQuery roomFsmOwners_{};
+    bool roomFsmOwned(const TerrainLever& lever)const{return roomFsmOwners_(lever.owner)||roomFsmOwners_(lever.gate);}
+    bool roomFsmOwned(const TerrainLift& lift)const{
+        for(const auto owner:lift.owners)if(roomFsmOwners_(owner))return true;
+        for(const auto owner:lift.chains)if(roomFsmOwners_(owner))return true;
+        return false;
+    }
 };
 }

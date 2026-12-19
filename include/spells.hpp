@@ -11,6 +11,7 @@ struct SpiritProjectile {
     float life=0,age=0;
     int direction=1;
     int damage=tuning::spiritDamage;
+    std::uint32_t castSerial=0;
     bool upgraded=false;
     Vec2 spriteScale{1.2f,1.2f};
     float speed=tuning::spiritSpeed,hitTime=tuning::spiritLife;
@@ -44,7 +45,7 @@ public:
         serial_=hero.spellSerial;
         // Soul capacity and recovery bound the number of simultaneous spirits.
         for(auto& p:actors)if(!p.active()){
-            p={};p.direction=hero.facingRight?1:-1;
+            p={};p.direction=hero.facingRight?1:-1;p.castSerial=serial_;
             p.upgraded=hero.abilities.shadeSoul;
             const auto& from=fsm[p.upgraded?1:0];
             p.damage=from.valid?from.damage:
@@ -71,7 +72,7 @@ public:
         }
     }
     void fixedUpdate(float dt,Hero& hero,CombatScene* combat,CombatScene* encounter=nullptr,CombatScene* room=nullptr,
-                     void (*geometry)(void*,Rect)=nullptr,void* geometryContext=nullptr){
+                     void (*geometry)(void*,Rect,const SpiritProjectile&)=nullptr,void* geometryContext=nullptr){
         for(auto& p:actors)if(p.active()){
             PresentationPosition::Step step(p.presentation,p.position);
             const auto before=p.position;
@@ -84,7 +85,7 @@ public:
             const Rect swept{std::min(before.x,end)+left,p.position.y+p.hitbox.bottom,
                              std::max(before.x,end)+right,p.position.y+p.hitbox.top};
             // Sweeping prevents a fast spirit skipping thin targets at 50 Hz.
-            if(geometry)geometry(geometryContext,swept);
+            if(geometry)geometry(geometryContext,swept,p);
             if(combat)combat->spellHit(swept,p.direction>0?Strike::Right:Strike::Left,p.hit,hero,p.damage);
             if(encounter)encounter->spellHit(swept,p.direction>0?Strike::Right:Strike::Left,p.encounterHit,hero,p.damage);
             if(room&&room!=combat&&room!=encounter)room->spellHit(swept,p.direction>0?Strike::Right:Strike::Left,p.roomHit,hero,p.damage);

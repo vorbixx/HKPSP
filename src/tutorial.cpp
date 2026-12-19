@@ -21,6 +21,7 @@ bool TutorialSession::checkNativeRoomOwners(const unsigned* first,const unsigned
 {
     bool exclusive=true;
     roomFsms.visitNativeOwnerConflicts(first,end,[&](unsigned target,unsigned writer,const char* fsm,const char* action){
+        if(roomFsms.hasOwnerFsm(target))return;
         exclusive=false;
         std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u writer=%u fsm=%s action=%s\n",
                      ++dualEnemyOwners,sceneName(),target,writer,fsm,action);
@@ -1077,7 +1078,11 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
                     !s.testHeroPinned_||s.testPinnedHeroTriggers);
                 s.archiveShortcut.update(float(tuning::physicsStep),s.simulation.hero,s.testHeroPinned_?nullptr:s.nails_,
                     boxBounds(s.simulation.hero.position,s.rules_->heroHurtbox));};
-            actors.spellGeometry=[](void* context,Rect swept){static_cast<TutorialSession*>(context)->sceneWalls.spell(swept);};
+            actors.spellGeometry=[](void* context,Rect swept,const SpiritProjectile& spell){
+                auto& session=*static_cast<TutorialSession*>(context);
+                session.sceneWalls.spell(swept);
+                session.roomFsmSpellHit(swept,spell);
+            };
             actors.afterPhysics=[](void* context){auto& s=*static_cast<TutorialSession*>(context);
                 if(!s.testHeroPinned_)s.terrain_->shroomContacts(s.simulation.hero);
                 if(!s.testHeroPinned_&&s.simulation.hero.superDash.flying())
@@ -1933,6 +1938,19 @@ std::uint32_t TutorialSession::RoomFsmBridge::downwardNailOverlapSerial(const Bo
 {
     return s->simulation.hero.nail.direction==Strike::Down?nailOverlapSerial(box):0;
 }
+void TutorialSession::roomFsmSpellHit(Rect swept,const SpiritProjectile& spell)
+{
+    const auto slot=std::size_t(&spell-simulation.spirits.actors.data());
+    for(auto& target:roomFsmTargets_){
+        if(!roomFsmGoverned(target.owner)||target.spellSerials[slot]==spell.castSerial)continue;
+        const auto* object=roomFsms.object(target.owner);
+        if(!object||!(object->flags&16)||!object->active||object->destroyed)continue;
+        const auto bounds=RoomFsms::colliderBounds(*object);
+        if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
+        target.spellSerials[slot]=spell.castSerial;
+        roomFsms.nailHit(target.owner,int(AttackType::Spell),spell.direction>0?0.f:180.f,spell.damage);
+    }
+}
 void TutorialSession::RoomFsmBridge::highNailBounce()
 {
     s->simulation.hero.nailContact(true,true);
@@ -2602,6 +2620,26 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
+    if(!std::strcmp(behaviour,"RuinsLift")&&!std::strcmp(method,"GetPositionY")){
+        const auto owner=fsm.owner();
+        for(const auto& lift:s->terrain_->lifts){
+            if(std::find(lift.owners.begin(),lift.owners.end(),owner)==lift.owners.end()&&
+               std::find(lift.chains.begin(),lift.chains.end(),owner)==lift.chains.end())continue;
+            const auto args=params.get("parameters");
+            const char* position=fsm.text(args.at(0));
+            float value=lift.position.y;
+            if(position&&(!std::strcmp(position,"Next Position")||!std::strcmp(position,"Destination Y"))&&!lift.stops.empty()){
+                unsigned current=0;
+                for(unsigned i=1;i<lift.stops.size();++i)
+                    if(std::fabs(lift.stops[i]-lift.position.y)<std::fabs(lift.stops[current]-lift.position.y))current=i;
+                const int next=int(current)+(lift.goingDown?1:-1);
+                value=lift.stops[std::clamp(next,0,int(lift.stops.size())-1)];
+            }
+            fsm.store(params.get("storeResult"),value);
+            return true;
+        }
+        return true;
+    }
     // GameManager.ChangeToScene(scene, gate, pause): the room's transition to another room (dream returns, dream
     // entries, cutscene rooms). Door Control and Stag Control are left to the game's own doors and stag stations,
     // which already change the room. Only a room the data holds is entered (map-zones.bin lists them), and never
@@ -3275,6 +3313,12 @@ void TutorialSession::syncFsmEnemiesOut()
 }
 bool TutorialSession::bindRoomFsms(const SceneBank& scene)
 {
+    collectibles.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
+    roomBreakables.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
+    geoVisuals.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
+    townLift.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
+    if(terrain_)terrain_->setRoomFsmOwnerQuery(roomFsmOwnerQuery());
+    sceneWalls.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
     roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
@@ -3716,9 +3760,13 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
     if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
         if(t.serial==h.nail.serial)continue;
         const auto* o=roomFsms.object(t.owner);
-        if(!o||!o->colliderOn||o->destroyed)continue;
+        // HitTaker belongs to the room object even when the FSM has just toggled its child collider
+        // during the same frame; use the authored collider membership for the nail query and let the
+        // FSM own the resulting event/state change.
+        if(!o||!(o->flags&16)||!o->active||o->destroyed)continue;
         if(o->external&&(o->flags&128)&&!std::strcmp(o->name,"Spawn Roller v2"))continue;
-        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
+        const auto bounds=RoomFsms::colliderBounds(*o);
+        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
         t.serial=h.nail.serial;
         const auto d=h.nail.direction;
         roomFsms.nailHit(t.owner,0,d==Strike::Right?0.f:d==Strike::Up?90.f:d==Strike::Left?180.f:270.f,h.effectiveNailDamage());

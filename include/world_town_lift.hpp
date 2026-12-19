@@ -4,6 +4,7 @@
 #include "world_lift_lever.hpp"
 #include "world_switch_runtime.hpp"
 #include "room_visual.hpp"
+#include "room_fsms.hpp"
 
 namespace hk3ds {
 // TLR1 is a port sidecar: all coordinates, identities and animation timing must
@@ -100,6 +101,7 @@ public:
         return bind(data,*art,*terrain,save,sceneSave,hero.position.y);
     }
     bool bound()const{return terrain_!=nullptr;}
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){roomFsmOwners_=query;}
     MineLiftLever::Phase leverPhase()const{return lever_.phase();}
     Vec2 hitOrigin()const{return data_.hitOrigin;}
     float hitDepth()const{return data_.hitDepth;}
@@ -111,16 +113,16 @@ public:
     bool openCageVisible()const{return cagePlaying_&&cageAge_<data_.cageHideSeconds;}
     MineLiftLeverEvents takeLeverEvents(){auto e=feedback_;feedback_={};return e;}
     bool moves(unsigned owner)const{
-        if(!bound())return false;
+        if(!bound()||nativeSuppressed())return false;
         return std::find(data_.owners.begin(),data_.owners.begin()+data_.ownerCount,owner)!=data_.owners.begin()+data_.ownerCount;
     }
     void presentDraw(RoomDraw& draw,PresentationTime time)const{
-        if(!bound())return;
+        if(!bound()||nativeSuppressed())return;
         if(moves(draw.owner))draw.values[5]+=motion_.presentedY(time)-data_.initialY;
         if(draw.owner==data_.closedOwner&&hidden_)draw.values[10]=0;
     }
     void beforePhysics(float dt,Hero& h,Rect){
-        if(!bound())return;
+        if(!bound()||nativeSuppressed())return;
         const bool touching=motion_.touching(h);
         Rect head=data_.headTrigger;const float delta=motion_.y()-data_.initialY;head.bottom+=delta;head.top+=delta;
         const auto b=bodyBounds(h.position);
@@ -128,9 +130,9 @@ public:
         applyLift(lift_.update(dt,h.position.y,touching&&!wasTouching_,headHit&&!wasHead_),h);
         wasTouching_=touching;wasHead_=headHit;
     }
-    void afterPhysics(Hero& h){motion_.afterPhysics(h);}
+    void afterPhysics(Hero& h){if(!nativeSuppressed())motion_.afterPhysics(h);}
     void update(float dt,Hero& h,Rect,const NailBank& nails,GameClock& clock){
-        if(!bound()||!std::isfinite(dt)||dt<0)return;
+        if(!bound()||nativeSuppressed()||!std::isfinite(dt)||dt<0)return;
         applyLever(lever_.update(dt),h);
         if(lever_.phase()==MineLiftLever::Phase::Idle&&h.nail.active&&h.nail.hitbox&&
            nailOverlaps(h,nails.shapes[nailVariant(h.nail)],data_.trigger)){
@@ -144,6 +146,10 @@ public:
         updateArt(dt);
     }
 private:
+    bool nativeSuppressed()const{
+        for(unsigned i=0;i<data_.ownerCount;++i)if(roomFsmOwners_(data_.owners[i]))return true;
+        return roomFsmOwners_(data_.closedOwner)||roomFsmOwners_(data_.openOwner);
+    }
     void applyLift(const MineLiftEvents& e,Hero& h){
         for(unsigned i=0;i<e.count;++i){
             if(e.actions[i].kind==MineLiftActionKind::HideClosedCage){hidden_=true;terrain_->setEnabled(data_.cageCollider,false);}
@@ -172,6 +178,7 @@ private:
         }
     }
     TownLiftRoomData data_;const AnimationBank* art_=nullptr;TerrainBank* terrain_=nullptr;
+    RoomFsmOwnerQuery roomFsmOwners_{};
     MineExitLift lift_;MineLiftLever lever_;MineLiftMotion motion_;RoomVisualBank bank_;
     AnimationPlayer leverPlayer_,cagePlayer_;MineLiftLeverEvents feedback_;
     unsigned hitSerial_=0;

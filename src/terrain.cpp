@@ -439,6 +439,7 @@ void TerrainBank::fixedLeverMotion(float seconds,const Hero& hero,const NailBank
 {
     if(!std::isfinite(seconds)||seconds<=0)return;
     for(auto& lever:levers){
+        if(roomFsmOwned(lever))continue;
         if(lever.state.activated){
             lever.state.update(seconds);
             // Pillar Control persists Activated on ACTIVATE, after Switch Hit's wait.
@@ -543,7 +544,8 @@ void TerrainBank::fixedMotion(float seconds,Hero& hero,const NailBank* nails)
     if(!std::isfinite(seconds)||seconds<=0)return;
     fixedLeverMotion(seconds,hero,nails);
     for(auto& lift:lifts){
-        if(lift.scripted)continue;
+        if(lift.scripted||roomFsmOwned(lift))continue;
+
         PresentationPosition::Step motionStep(lift.presentation,lift.position);
         const auto body=bodyBounds(hero.position);
         bool riding=false;
@@ -683,12 +685,12 @@ void TerrainBank::bindMotionVisuals(RoomVisualBank& room)
 }
 void TerrainBank::applyLeverCollision()
 {
-    for(const auto& lever:levers)if(!lever.state.colliderEnabled())shapes[lever.shape].enabled=false;
+    for(const auto& lever:levers)if(!roomFsmOwned(lever)&&!lever.state.colliderEnabled())shapes[lever.shape].enabled=false;
 }
 float TerrainBank::leverAlpha(unsigned owner) const
 {
     // Source controller disables the renderer after Door Open 2.
-    for(const auto& lever:levers)if(lever.gate==owner&&!lever.state.visible())return 0;
+    for(const auto& lever:levers)if(!roomFsmOwned(lever)&&lever.gate==owner&&!lever.state.visible())return 0;
     return 1;
 }
 void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time,const RoomFsms* fsms)
@@ -707,7 +709,7 @@ void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time,const
         const unsigned frame=unsigned(seconds*shroom.fps[clip]);
         present(shroom.draw,frames[clip?std::min<unsigned>(frame,frames.size()-1):frame%frames.size()]);
     }
-    for(const auto& lever:levers)if(lever.draw<room.draws.size()&&!lever.frames.empty()){
+    for(const auto& lever:levers)if(!roomFsmOwned(lever)&&lever.draw<room.draws.size()&&!lever.frames.empty()){
         const auto frame=lever.state.openingFrame(lever.firstFrames,lever.frames.size()-lever.firstFrames-(lever.state.pillar?2:1));
         present(lever.draw,lever.frames[frame]);
         if(lever.switchDraw<room.draws.size()&&!lever.switchFrames.empty()){
@@ -723,6 +725,7 @@ void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time,const
         }
     }
     for(auto& lift:lifts){
+        if(roomFsmOwned(lift))continue;
         const float y=lift.presentation.sample(lift.position,time).y;
         for(const auto& authored:lift.draws){
             auto& draw=room.draws[authored.index];

@@ -4,6 +4,7 @@
 #include "room_visual.hpp"
 #include "combat.hpp"
 #include "terrain.hpp"
+#include "room_fsms.hpp"
 namespace hk3ds
 {
 struct GrassBank;
@@ -168,6 +169,7 @@ public:
     void visualUpdate(float seconds,Vec2 camera,float aspect);
     void transform(RoomDraw&,PresentationTime)const;
     bool testBreak(unsigned owner,const NailHit&);
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){roomFsmOwners_=query;}
     void superDashContact(Rect heroBox,bool facingRight);
     unsigned brokenCount()const;
     unsigned count()const{return unsigned(bank_.items.size());}
@@ -184,6 +186,7 @@ private:
     // At most two cues per owner, with 127 admitted owners; no contact-time allocation.
     std::array<RoomBreakSoundEvent,254> soundEvents_{};
     unsigned soundSerial_=0,audioSeed_=1;
+    RoomFsmOwnerQuery roomFsmOwners_{};
     struct Visibility {unsigned owner=0,index=0;bool remnant=false;};
     std::vector<Visibility> visibility_;
     std::vector<Actor> actors_;

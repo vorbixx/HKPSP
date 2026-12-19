@@ -31,7 +31,7 @@ struct RoomActors
     // Room-owned actors may schedule nail combat themselves.
     CombatScene* spellTargets=nullptr;
     void (*beforePhysics)(void*)=nullptr;
-    void (*spellGeometry)(void*,Rect)=nullptr;
+    void (*spellGeometry)(void*,Rect,const SpiritProjectile&)=nullptr;
 };
 class Simulation
 {

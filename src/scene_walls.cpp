@@ -53,6 +53,7 @@ void SceneWalls::applyCollision(){
     if(!terrain_)return;
     for(unsigned i=0;i<states_.size();++i){
         const auto& wall=terrain_->walls[i];
+        if(roomFsmOwners_(wall.root))continue;
         const auto& state=states_[i];
         terrain_->shapes[wall.shape].enabled=!state.broken||
             (wall.kind==TerrainWall::MantisGate&&state.fade<wall.collisionDelay);
@@ -61,6 +62,7 @@ void SceneWalls::applyCollision(){
 }
 bool SceneWalls::breakWall(unsigned i){
     auto& state=states_[i];const auto& wall=terrain_->walls[i];
+    if(roomFsmOwners_(wall.root))return false;
     if(state.broken||!saved_->set({wall.scene,wall.object}))return false;
     if(wall.kind==TerrainWall::MantisGate){
         // The source lever persists Activated on the nail hit. OPEN finishes
@@ -77,6 +79,7 @@ bool SceneWalls::breakWall(unsigned i){
 }
 bool SceneWalls::hit(unsigned i,AttackType type){
     if(i>=states_.size()||terrain_->walls[i].contactFloor)return false;
+    if(roomFsmOwners_(terrain_->walls[i].root))return false;
     auto& state=states_[i];
     if(state.broken||state.deactivated||state.cooldown>0||state.delay>0)return false;
     if(terrain_->walls[i].kind==TerrainWall::MantisGate)return type==AttackType::Nail&&breakWall(i);
@@ -106,6 +109,7 @@ void SceneWalls::update(float seconds,Hero& hero,const NailBank* nails){
     if(!terrain_)return;
     for(unsigned i=0;i<states_.size();++i){
         auto& state=states_[i];const auto& wall=terrain_->walls[i];
+        if(roomFsmOwners_(wall.root))continue;
         PresentationPosition::Step step(state.presentation,state.offset);
         if(wall.kind==TerrainWall::MantisGate){
             if(state.broken){
@@ -152,6 +156,7 @@ float SceneWalls::alpha(unsigned owner) const{
     for(unsigned i=0;i<states_.size();++i){
         const auto& state=states_[i];if(!state.broken&&!state.deactivated)continue;
         const auto& wall=terrain_->walls[i];
+        if(roomFsmOwners_(wall.root))continue;
         if(wall.kind==TerrainWall::MantisGate){
             if(state.broken&&state.fade>=wall.hideDelay&&(wall.root==owner||
                std::find(wall.children.begin(),wall.children.end(),owner)!=wall.children.end()))return 0;
@@ -169,6 +174,7 @@ float SceneWalls::alpha(unsigned owner) const{
 bool SceneWalls::hidesLock(unsigned owner) const{
     if(!terrain_)return false;
     for(unsigned i=0;i<states_.size();++i)if(states_[i].broken){
+        if(roomFsmOwners_(terrain_->walls[i].root))continue;
         const auto& locks=terrain_->walls[i].locks;
         if(std::find(locks.begin(),locks.end(),owner)!=locks.end())return true;
     }
@@ -192,6 +198,7 @@ void SceneWalls::bindVisuals(RoomVisualBank& room){
 void SceneWalls::presentVisuals(RoomVisualBank& room,PresentationTime time){
     for(unsigned i=0;i<states_.size();++i){
         const auto& state=states_[i];const auto& wall=terrain_->walls[i];
+        if(roomFsmOwners_(wall.root))continue;
         if(wall.kind==TerrainWall::MantisGate)room.presentSwitches(wall.root,state.fade,state.broken);
         const auto offset=state.presentation.sample(state.offset,time);
         for(const auto& draw:state.draws){room.draws[draw.index].values[2]=draw.x+offset.x;room.draws[draw.index].values[5]=draw.y+offset.y;}

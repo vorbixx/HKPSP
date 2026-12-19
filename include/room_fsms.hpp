@@ -26,6 +26,12 @@
 
 namespace hk3ds {
 
+struct RoomFsmOwnerQuery {
+    const void* context = nullptr;
+    bool (*contains)(const void*, std::uint32_t) = nullptr;
+    bool operator()(std::uint32_t owner) const { return contains && contains(context, owner); }
+};
+
 struct RoomFsmGame {
     struct Box { float left = 0, bottom = 0, right = 0, top = 0; };
     enum Button : unsigned { Up = 1, Down = 2, Left = 4, Right = 8, Jump = 16, Attack = 32, Cast = 64, Inventory = 128 };
@@ -97,6 +103,8 @@ struct RoomFsmGame {
     // LoadLevel: SceneManager.LoadScene(scene) after Application.CanStreamedLevelBeLoaded. false: the level cannot be
     // loaded (not in the data, or additive, which the port has no second scene for); the FSM then sends failedEvent.
     virtual bool loadLevel(const char* /*scene*/, bool /*additive*/) { return false; }
+    // SceneAdditiveLoadConditional admission: -1 rejected, 0 waiting, 1 loaded.
+    virtual int bossLoadResult() const { return -1; }
     // EventRegister events (SendEventToRegister), e.g. HIDE INTERACT REMINDER.
     virtual void eventRegister(const char* /*event*/) {}
     virtual void heroControl(bool /*enabled*/) {}
@@ -246,6 +254,7 @@ public:
         std::uint8_t mark = 0;
         bool componentOff() const { return mark & 1; }
         bool componentProbe() const { return mark & 2; }
+        bool additiveOverlay() const { return mark & 128; }
         std::uint8_t components() const { return mark & 12; }
         bool teleplane() const { return mark & 16; }
         bool enemyMessageTrigger() const { return mark & 32; }  // SendEnemyMessageTrigger component
@@ -2237,6 +2246,13 @@ public:
         return false;
     }
     void broadcast(const char* event) { for (auto& s : slots_) if (s->started && runnable(*s)) s->fsm.send(event); }
+
+    bool hasAdditiveOverlay() const {
+        return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
+    }
+    void setAdditiveOverlayActive(bool active) {
+        for (const auto& object : objects_) if (object.additiveOverlay()) setActive(object.owner, active);
+    }
     template<class FindBody> void bindHitReceivers(FindBody findBody) {
         for (auto& receiver : infectedHits_) {
             auto* body = findBody(receiver.owner);
@@ -2289,27 +2305,55 @@ public:
             // HealthManager.Die (decompiled IL): ZERO HP first; hasSpecialDeath takes a NonFatalHit instead of dying.
             if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o); return; } }
         }
-        for (auto& s : slots_)
-            if (s->fsm.owner() == owner && s->started && runnable(*s)) { sender_ = nailDamager; s->fsm.send("TAKE DAMAGE"); }
-        // Trigger2dEvent with collideTag "Nail Attack" (Crossroads_06 Switch Control, levers): the slash's trigger
-        // enters the object's collider. Copied first: an event may change state and drop or add listeners.
+        // HitTaker checks the struck object, its parent and grandparent. A room FSM often owns the
+        // parent while the collider is a child (Grub Bottle / Soul Totem), so the runtime must walk
+        // that same hierarchy instead of dispatching only to the collider owner.
         std::vector<Listener> hits;
-        for (const auto& l : listeners_) if (l.kind == Listener::Nail && l.object == owner) hits.push_back(l);
+        std::uint32_t current = owner;
+        for (int depth = 0; current && depth < 3; ++depth) {
+            for (auto& s : slots_)
+                if (s->fsm.owner() == current && s->started && runnable(*s)) {
+                    sender_ = nailDamager;
+                    s->fsm.send("TAKE DAMAGE");
+                    if (attackType == 0) s->fsm.send("NAIL HIT");
+                }
+            // Trigger2dEvent with collideTag "Nail Attack" (Crossroads_06 Switch Control, levers):
+            // the slash's trigger enters the object's collider. Copy first because an event may mutate
+            // the listener list while it runs.
+            for (const auto& l : listeners_)
+                if (attackType == 0 && l.kind == Listener::Nail && l.object == current) hits.push_back(l);
+            const auto* object = find(current);
+            current = object ? object->parent : 0;
+        }
         for (const auto& l : hits) if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
     // Owners with an FSM that handles TAKE DAMAGE (Geo Rock): the objects a nail slash is tested against.
     std::vector<std::uint32_t> damageOwners() const {
         std::vector<std::uint32_t> out;
         for (const auto& s : slots_)
-            if ((s->fsm.table().find("TAKE DAMAGE") >= 0 || s->fsm.table().find("Nail Attack") >= 0) &&
+            if ((s->fsm.table().find("TAKE DAMAGE") >= 0 || s->fsm.table().find("NAIL HIT") >= 0 || s->fsm.table().find("Nail Attack") >= 0) &&
                 std::find(out.begin(), out.end(), s->fsm.owner()) == out.end())
                 out.push_back(s->fsm.owner());
         // Objects with a HealthManager (enemies the room FSMs run: Shroom Turret).
-        for (const auto& o : objects_)
+        for (const auto& o : initial_)
             if (o.hp >= 0 && !o.external && std::find(out.begin(), out.end(), o.owner) == out.end()) out.push_back(o.owner);
         // Owners listening for a slash (ReceivedDamage, Trigger2dEvent "Nail Attack").
         for (const auto& l : listeners_)
             if (l.kind == Listener::Nail && std::find(out.begin(), out.end(), l.object) == out.end()) out.push_back(l.object);
+        // HitTaker can be attached to a collider child while the room FSM is on an ancestor. Include
+        // authored colliders whose ancestor is already a damage receiver. The census runs before start().
+        const auto receivers = out.size();
+        const auto end = out.begin() + receivers;
+        std::vector<std::uint32_t> children;
+        for (const auto& o : initial_) if ((o.flags & 16) && std::find(out.begin(), end, o.owner) == end) {
+            int parent = o.parentIndex;
+            for (int depth = 0; parent >= 0 && depth < 2; ++depth) {
+                const auto& ancestor = initial_[std::size_t(parent)];
+                if (std::find(out.begin(), end, ancestor.owner) != end) { children.push_back(o.owner); break; }
+                parent = ancestor.parentIndex;
+            }
+        }
+        out.insert(out.end(), children.begin(), children.end());
         return out;
     }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
@@ -2381,6 +2425,10 @@ public:
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner) return s->fsm.stateWalkFacingConvention();
         return 0;
+    }
+    bool hasOwnerFsm(std::uint32_t owner) const {
+        for (const auto& s : slots_) if (!s->blocked && s->fsm.owner() == owner) return true;
+        return false;
     }
     FsmInstance* fsm(std::uint32_t owner, const char* fsmName) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
@@ -4589,12 +4637,37 @@ private:
                    RoomFsmGame::Attack | RoomFsmGame::Cast | RoomFsmGame::Inventory);
             return true;
         }
-        // WaitForBossLoad (decompiled): with a boss scene to load additively, sendEvent once GameManager.OnLoadedBoss
-        // fires. The PSP package holds the boss in the room itself, loaded with it: the event comes next frame.
-        // [H] whether ShouldLoadBoss is false once the boss is beaten (the action then just finishes).
+        // SceneAdditiveLoadConditional: preserve the original PlayerData gate before admitting the joined overlay.
+        if (!std::strcmp(type, "SceneAdditiveLoadConditional")) {
+            const char* scene = f.text(p.get("sceneNameToLoad"));
+            const char* alternate = f.text(p.get("altSceneNameToLoad"));
+            bool admit = true;
+            const char* boolName = f.text(p.get("needsPlayerDataBool"));
+            if (boolName && *boolName) admit = g.playerBool(boolName) == p.get("playerDataBoolValue").boolean();
+            const char* intName = f.text(p.get("needsPlayerDataInt"));
+            if (admit && intName && *intName) admit = g.playerInt(intName) == f.integer(p.get("playerDataIntValue"));
+            const auto boolTests = p.get("extraBoolTests");
+            for (unsigned i = 0; admit && i < boolTests.size(); ++i) {
+                const auto test = boolTests.at(i); const char* name = f.text(test.get("name"));
+                if (name && *name) admit = g.playerBool(name) == test.get("value").boolean();
+            }
+            const auto intTests = p.get("extraIntTests");
+            for (unsigned i = 0; admit && i < intTests.size(); ++i) {
+                const auto test = intTests.at(i); const char* name = f.text(test.get("name"));
+                if (name && *name) admit = g.playerInt(name) == f.integer(test.get("value"));
+            }
+            if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
+            if (admit && scene && *scene) g.loadLevel(scene, true);
+            else if (!admit && alternate && *alternate) g.loadLevel(alternate, true);
+            return true;
+        }
+        // WaitForBossLoad (decompiled): send its event only after the conditional additive admission succeeds;
+        // rejected loaders finish without notifying the boss FSM.
         if (!std::strcmp(type, "WaitForBossLoad")) {
             const int e = f.eventId(p.get("sendEvent"));
             if (e < 0) return true;
+            if (g.bossLoadResult() < 0) return true;
+            if (g.bossLoadResult() == 0) { defer(s, e, 0, true); return false; }
             defer(s, e, 0, true);
             return false;
         }

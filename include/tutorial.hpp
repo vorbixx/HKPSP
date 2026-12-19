@@ -440,6 +440,7 @@ private:
         void ignoreOwnColliders(std::uint32_t owner,bool on) override;
         bool freezeMoment(int type) override;
         bool loadLevel(const char* scene,bool additive) override;
+        int bossLoadResult() const override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
@@ -515,12 +516,16 @@ private:
     struct RoomInt { std::uint32_t scene=0,object=0; int value=0; };
     std::vector<RoomInt> roomInts_;
     // Objects a nail slash is tested against (Geo Rock FSMs) and the slash serial that last hit each.
-    struct RoomFsmTarget { std::uint32_t owner=0,serial=0; };
+    struct RoomFsmTarget {
+        std::uint32_t owner=0,serial=0;
+        std::array<std::uint32_t,SpiritProjectiles::capacity> spellSerials{};
+    };
     std::vector<RoomFsmTarget> roomFsmTargets_;
     // Gate index -> owner of its running Door Control FSM (0: the native door handles it).
     std::vector<std::uint32_t> fsmDoorOwners_;
     int fsmDoorGate(std::uint32_t owner) const;
     RoomFsmBridge roomFsmBridge_;
+    int bossLoadResult_=-1;
     struct KnightFsmBridge final : RoomFsmGame {
         TutorialSession* s=nullptr;
         int playerInt(const char* name) override;
@@ -598,6 +603,11 @@ private:
         return a<0?0.f:a>1?1.f:a;
     }
     bool roomFsmGoverned(unsigned owner) const { return owner<roomFsmGovernedBits_.size()&&roomFsmGovernedBits_[owner]; }
+    RoomFsmOwnerQuery roomFsmOwnerQuery() const {
+        return {this, [](const void* context, std::uint32_t owner) {
+            return static_cast<const TutorialSession*>(context)->roomFsmGoverned(owner);
+        }};
+    }
     float dungGateAlpha() const { return crossroadsBoss.locked()&&crossroadsBoss.phase!=BossPhase::Dormant?1.f:0.f; }
     std::uint32_t roomFsmRevision_=0;  // RoomFsms::revision() applyRoomFsmObjects last saw  // indexed by owner: 1 when in roomFsmHidden_
 public:
@@ -740,6 +750,7 @@ private:
     std::array<std::uint16_t,128> messageContacts_{};
     std::array<bool,RoomEntityBank::maxBuzzers> buzzerRecorded_{};
     static void floorHit(void*,const NailHit&,HitOutcome);
+    void roomFsmSpellHit(Rect swept,const SpiritProjectile& spell);
     static void combatTrace(void*,const CombatTrace&);
     double accumulator_=0;
     bool testFrameCaptureActive_=false,testHeroPinned_=false;

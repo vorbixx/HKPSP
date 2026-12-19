@@ -1,5 +1,6 @@
 #pragma once
 #include "combat.hpp"
+#include "room_fsms.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -42,6 +43,7 @@ public:
     // Roll back only the immediately preceding non-counted remember operation.
     bool undoRemember(unsigned sourceId);
     bool hides(unsigned owner) const;
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query) { roomFsmOwners_=query; }
     const CollectibleProgress& saved() const {return progress_;}
     const std::vector<PickupRecord>& records() const {return records_;}
     bool collected(unsigned index) const {return progress_.contains(records_[index].id);}
@@ -49,6 +51,7 @@ private:
     std::vector<PickupRecord> records_;
     std::array<unsigned,128> hits_{},attacks_{};
     CollectibleProgress progress_{};
+    RoomFsmOwnerQuery roomFsmOwners_{};
     void apply(Vitals& vitals,bool heal) const;
 };
 }

@@ -64,7 +64,7 @@ void GeoVisuals::reset() {
     coins_={};rocks_={};for(auto& p:chips_)p={};random_=seed_;chipRandom_=seed_^0x43484950u;if(!chipRandom_)chipRandom_=1;
     if(!bank_)return;
     for(unsigned i=0;i<config_.count;++i){auto&s=rocks_[i];const auto&r=config_.rocks[i];
-        s.hits=r.hits;s.timer=random(1.5f,4);s.draw.visible=true;s.draw.position=r.position;s.draw.depth=r.depth;s.draw.scale=r.scale;s.draw.player.play(bank_->find(r.idle));
+        s.hits=r.hits;s.timer=random(1.5f,4);s.draw.visible=!roomFsmOwners_(r.owner);s.draw.position=r.position;s.draw.depth=r.depth;s.draw.scale=r.scale;s.draw.player.play(bank_->find(r.idle));
     }
 }
 float GeoVisuals::chipRandom(float lo,float hi) {
@@ -166,6 +166,8 @@ void GeoVisuals::update(float dt,const GeoBank& geo,const Hero& hero,const NailB
         v.collision=c.collisionGeneration;v.draw.player.advance(dt);
     }
     for(unsigned i=0;i<config_.count;++i){auto&s=rocks_[i];const auto&r=config_.rocks[i];
+        s.draw.visible=!roomFsmOwners_(r.owner);
+        if(!s.draw.visible)continue;
         s.draw.position=r.position;
         // The FSM's final hit yields one control frame before Broken.
         if(s.phase==GeoRockPhase::BreakWait){s.phase=GeoRockPhase::Broken;s.draw.player.play(bank_->find(r.broken),0,true);emitChips(r.position,Strike::Up,true);}

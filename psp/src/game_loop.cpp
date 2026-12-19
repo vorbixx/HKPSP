@@ -1588,6 +1588,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(start->mortal)game.simulation.hero.vitals.soul=game.simulation.hero.vitals.maxSoul;
         // The gate entry (Entering) would walk the hero back from the gate: start already in play, as the fixed pose does.
         game.flow.phase=hk3ds::RoomPhase::Playing;
+        game.flow.fadeIn(0.f);
+        if(game.flow.transitionFade()>0.f)throw std::runtime_error("Start pose retained gate fade");
         auto& h=game.simulation.hero;
         h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;
         h.position={start->heroX,start->heroY};h.velocity={};h.facingRight=true;

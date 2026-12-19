@@ -3,6 +3,7 @@
 #include "animation.hpp"
 #include "combat.hpp"
 #include "geo.hpp"
+#include "room_fsms.hpp"
 
 namespace hk3ds {
 class DecorEffects;
@@ -73,6 +74,10 @@ public:
     // FlingObjectsFromGlobalPool of Particle Rock Small from a room FSM (Geo Rock), with the FSM's own ranges.
     void flingChips(Vec2 origin,unsigned count,float speedMin,float speedMax,float angleMin,float angleMax,
                     float variationX,float variationY);
+    void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){
+        roomFsmOwners_=query;
+        for(unsigned i=0;i<config_.count;++i)rocks_[i].draw.visible=!roomFsmOwners_(rockOwner(i));
+    }
 private:
     void emitChips(Vec2 origin,Strike direction,bool broken);
     void emit(Vec2 origin,unsigned amount,float speedMin,float speedMax,float angleMin,float angleMax,
@@ -86,6 +91,7 @@ private:
     std::array<GeoChip,chipCapacity> chips_{};
     std::uint32_t random_=0x47454f31,seed_=0x47454f31;
     std::uint32_t chipRandom_=1;
+    RoomFsmOwnerQuery roomFsmOwners_{};
     float random(float lo,float hi);
     float chipRandom(float lo,float hi);
 };

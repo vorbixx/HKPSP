@@ -73,6 +73,7 @@ bool Collectibles::update(Hero& hero,const NailBank& nails,unsigned& geo) {
     if(hero.vitals.health<=0||!hero.controlEnabled)return false;
     bool changed=false;
     for(unsigned i=0;i<records_.size();++i){const auto& r=records_[i];
+        if(roomFsmOwners_(r.owner))continue;
         if(progress_.contains(r.id)||progress_.count==CollectibleProgress::capacity)continue;
         if(r.requireHeroRange&&!overlaps(bodyBounds(hero.position),r.heroRange))continue;
         const bool struck=r.kind==PickupKind::Grub||r.kind==PickupKind::GeoDeposit;
@@ -96,6 +97,7 @@ bool Collectibles::update(Hero& hero,const NailBank& nails,unsigned& geo) {
     return changed;
 }
 bool Collectibles::hides(unsigned owner) const {
+    if(roomFsmOwners_(owner))return false;
     for(const auto& r:records_)if(progress_.contains(r.id)&&(r.owner==owner||std::find(r.visualOwners.begin(),r.visualOwners.end(),owner)!=r.visualOwners.end()))return true;
     return false;
 }
