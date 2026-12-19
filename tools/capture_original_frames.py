@@ -658,6 +658,9 @@ def capture_room_view(args):
                             'controlled 60 Hz; visual fixture only, not gameplay acceptance')
     if moment == 'fight-start':
         frame_definition = '0=source FalseyControl State 1, first grounded intro Idle; no damage or state injection; offsets at controlled 60 Hz'
+    elif moment in ('wind-up', 'shockwave'):
+        frame_definition = ('0=source ' + moment + ' (first S Attack Antic / first active Shockwave Spurt); no damage or '
+                            'state injection; invulnerable hero; offsets at controlled 60 Hz')
     elif moment:
         frame_definition = ('0=source ' + moment + '; controlled HealthManager Pure Nail damage21 '
                             'with invulnerable hero; source FSMs/physics run normally; visual fixture only')
@@ -873,6 +876,8 @@ def capture(args):
         options += ['-hk3ds-geo-rock', args.geo_rock]
     if getattr(args, 'enemy_death', False):
         options += ['-hk3ds-enemy-death']
+        if getattr(args, 'enemy_hit_damage', None):
+            options += ['-hk3ds-enemy-hit-damage', str(args.enemy_hit_damage)]
     if getattr(args, 'uumuu_blood_burst', False):
         options += ['-hk3ds-uumuu-blood-burst']
     if args.particles:
@@ -1060,8 +1065,9 @@ if __name__ == '__main__':
     p.add_argument('--stag-station', choices=('arrival','dialogue','menu','toll'), help='Source Stag presentation fixture (room view)')
     p.add_argument('--room-view', action='store_true', help='Capture a settled original room view without injecting a target event')
     p.add_argument('--mantis-challenge', action='store_true', help='Capture the live Mantis fight from the guarded source Challenge Prompt Can Talk? state; records state injection')
-    p.add_argument('--false-knight-moment', choices=('fight-start', 'armour-break', 'victory'),
-                   help='Room-view visual fixture: source grounded intro, first Stun Open or defeat flag; damage21 only after the intro')
+    p.add_argument('--false-knight-moment', choices=('fight-start', 'wind-up', 'shockwave', 'stun-start', 'armour-break', 'barrel', 'collapse', 'victory'),
+                   help='Room-view visual fixture: source grounded intro, first S Attack Antic, first live Shockwave Spurt, '
+                        'first Stun Open or defeat flag; damage21 only for armour-break / victory')
     p.add_argument('--lifeblood-heart', action='store_true', help='Prepare charm8 and let source CharmUpdate calculate its blue masks; stable Tutorial_01 only')
     p.add_argument('--gate-resources', action='store_true', help='Seed resources once and cross the actual Town left1 gate into Tutorial_01')
     p.add_argument('--hazard-point', help='Live source hazard contact x,y,z; requires --room-view and --hazard-return')
@@ -1085,6 +1091,7 @@ if __name__ == '__main__':
     p.add_argument('--interaction', choices=('tink','prompt','heal','cast1','cast2','mantis-switch','bounce-shroom'), help='Source interaction presentation fixture; physics and image effects remain active')
     p.add_argument('--geo-rock', choices=('hit', 'break'), help='Controlled source Geo Rock Hit state; seeds Hits and Attack Direction, bypassing event-sender lookup')
     p.add_argument('--enemy-death', action='store_true', help='Kill the selected ordinary HealthManager through source Nail damage and capture its physical Geo drop')
+    p.add_argument('--enemy-hit-damage', type=int, help='With --enemy-death: one ordinary Nail hit of this damage instead of a kill (hit flash, recoil)')
     p.add_argument('--uumuu-blood-burst', action='store_true', help='Isolate the source corpse Blow SpawnBlood action after death; hide corpse and pause its Death FSM (visual fixture only)')
     p.add_argument('--output-root', type=Path, help='Alternate private converted directory for reference captures')
     p.add_argument('--player-root', type=Path, help='Isolated player copy inside private converted data for worktree captures')

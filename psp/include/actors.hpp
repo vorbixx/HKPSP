@@ -57,7 +57,7 @@ void appendFocus(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::Tut
 void appendHeroEffects(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::TutorialSession&,hk3ds::Vec2);
 // Cast Vengeful Spirit projectiles with the original Ball clips (src/main.cpp:873-885).
 void appendSpiritProjectile(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::SpiritProjectile&,
-                            hk3ds::PresentationTime,hk3ds::Vec2);
+                            hk3ds::PresentationTime,hk3ds::Vec2,const hk3ds::AnimationBank&,unsigned);
 void appendSpellShaman(DrawList&,const hk3ds::AnimationBank&,unsigned,const hk3ds::TutorialSession&,hk3ds::Vec2);
 void appendDecor(hk3ds::TutorialSession&);
 }

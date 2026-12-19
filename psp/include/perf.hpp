@@ -312,6 +312,7 @@ inline void write(){
 }
 }
 #define HKPSP_PROFILE(...) __VA_ARGS__
+#define HKPSP_PROFILE_ACTIVE 1
 #else
 #define HKPSP_PROFILE(...)
 #endif

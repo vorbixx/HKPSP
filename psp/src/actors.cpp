@@ -428,7 +428,8 @@ void appendHeroEffects(DrawList& list,const hk3ds::AnimationBank& bank,unsigned 
     if(death.bodyVisible()){ActorPose p;p.position=death.origin;p.scale.x=facing;appendActor(list,bank,death.body,p,camera,page);}
 }
 void appendSpiritProjectile(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page,
-                            const hk3ds::SpiritProjectile& spirit,hk3ds::PresentationTime time,hk3ds::Vec2 camera){
+                            const hk3ds::SpiritProjectile& spirit,hk3ds::PresentationTime time,hk3ds::Vec2 camera,
+                            const hk3ds::AnimationBank& hero,unsigned heroPage){
     // main.cpp:873-885: the spirit flies at worldPpu (the ActorPose default depth .004 gives
     // focal/38.104), mirrored by direction and scaled by renderScale. Its alpha is opacity().
     if(!spirit.active())return;
@@ -439,12 +440,24 @@ void appendSpiritProjectile(DrawList& list,const hk3ds::AnimationBank& bank,unsi
     const float d=float(spirit.direction);const auto scale=spirit.renderScale();
     ActorPose pose;pose.position=spirit.renderPosition(time);pose.scale={d*scale.x,scale.y};pose.alpha=spirit.opacity();
     appendActor(list,bank,player,pose,camera,page);
+    const hk3ds::Vec2 caster{spirit.position.x-d*(spirit.speed*spirit.age+1.2f),spirit.position.y};
+    if(const auto* light=hero.find("Focus FX Flash")){
+        hk3ds::AnimationPlayer glow;glow.play(light);
+        const auto illuminate=[&](hk3ds::Vec2 center,float size,float alpha){
+            ActorPose lamp;lamp.position=center;lamp.scale={d*size,size};lamp.depth=.01f;
+            constexpr float bakedFlashAlpha=132.f/255.f;
+            lamp.alpha=alpha/bakedFlashAlpha;lamp.material=hk3ds::RoomMaterial::Screen;
+            appendActor(list,hero,glow,lamp,camera,heroPage);
+        };
+        illuminate(caster,10.f,.234f*(1.f-spirit.age));
+        illuminate({pose.position.x+d*.64f,pose.position.y-.42f},2.95f,.234f);
+    }
     const auto* blast=bank.find(spirit.upgraded?"Shade Soul Blast":"Spirit Blast");
     if(!blast||blast->fps<=0||spirit.age*blast->fps>=blast->count)return;
     hk3ds::AnimationPlayer flash;flash.play(blast);flash.advance(spirit.age);
     ActorPose launch;
-    launch.position={spirit.position.x-d*spirit.speed*spirit.age,spirit.position.y};
-    launch.scale={d*spirit.spriteScale.x,spirit.spriteScale.y};
+    launch.position={caster.x+d*1.13f,caster.y};
+    launch.scale={d*2.f,2.f};
     appendActor(list,bank,flash,launch,camera,page);
 }
 void appendSpellShaman(DrawList& list,const hk3ds::AnimationBank& bank,unsigned page,

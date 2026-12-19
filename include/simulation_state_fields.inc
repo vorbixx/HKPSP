@@ -1556,7 +1556,7 @@
         add(v.random_);
         add(v.boss_);
         add(v.c_);
-        add(v.elder_);
+        add(v.elders_);
         add(v.guard_);
         add(v.spitters_);
         add(v.flyers_);

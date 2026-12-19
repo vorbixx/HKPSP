@@ -2192,7 +2192,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_GPU_PASS(list,Near,roomIndex->append(list,room,camera,game.levelSeconds(),3,visibility,&game,&vignetteSplit,false));
         submitPass();
         for(const auto& spirit:game.simulation.spirits.actors)
-            appendSpiritProjectile(list,spiritArt,spiritPage,spirit,game.presentationTime(),camera);
+            appendSpiritProjectile(list,spiritArt,spiritPage,spirit,game.presentationTime(),camera,hero,heroPage);
         HKPSP_GPU_PASS(list,Actors,(appendFocus(list,hero,heroPage,game,camera,hk3ds::FocusDrawPass::AfterForeground),
             appendFury(list,*actorArt,game,camera,true),appendSceneEnemiesOver(list,sceneEnemyArt,actorArt->crawler,camera)));
 #if defined(HKPSP_PERF) || defined(HKPSP_GPU_ATTRIB) || defined(HKPSP_DIAG)
@@ -2338,7 +2338,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         // Exactly two control updates per locked 30 Hz presentation. Physics retains
         // its own shared fixed-step accumulator; no host wall-clock enters the rules.
         HKPSP_PROFILE(const auto simulationRun=perf::runClock(perf::gameThread);const auto simulationStart=perf::now();)
-#ifdef HKPSP_SIM_TRACE
+#if defined(HKPSP_SIM_TRACE) && !defined(HKPSP_PROFILE_ACTIVE) // profile builds declare the same rows below
         hk3ds::PerformanceObservation::Ticks simulationTimes{};
         hk3ds::PerformanceObservation::Work simulationWork{};
         hk3ds::performanceObservation.row=&simulationTimes;

@@ -120,7 +120,14 @@ GuState<float,float> scaleState;
 GuState<int,int,int,unsigned,unsigned> blendState;
 GuState<int,int> functionState,filterState;
 GuState<unsigned> environmentState;
+bool triangleFormatActive=false;
+inline int triangleFormat(){
+    if(triangleFormatActive)return 0;
+    triangleFormatActive=true;
+    return GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D;
+}
 void resetState(){
+    triangleFormatActive=false;
     modeState.valid=clutState.valid=imageState.valid=scaleState.valid=false;
     blendState.valid=functionState.valid=filterState.valid=environmentState.valid=false;
 }
@@ -148,7 +155,7 @@ void texFlush(){
 alignas(64) constexpr auto gradeStrips=cameraGradeStrips<Vertex>();
 static_assert(sizeof(gradeStrips)==4320,"Grade strip budget changed");
 void drawGradeStrips(){
-    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,
+    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,triangleFormat(),
         gradeStrips.size(),nullptr,gradeStrips.data());
     HKPSP_PROFILE(perf::current[perf::Triangles]+=gradeStrips.size()/3;++cpu::drawCalls;)
 }
@@ -211,7 +218,7 @@ void beginTriangles(unsigned count){
 void flushTriangles(){
     if(directVertices){
         if(directCount!=directCapacity)throw std::runtime_error("Incomplete GU vertex run");
-        HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,
+        HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,triangleFormat(),
             directCount,nullptr,directVertices);HKPSP_PROFILE(++cpu::drawCalls;)
         HKPSP_PROFILE(if(directRoom)++perf::current[perf::RoomRunsDrawn];directRoom=false;)
         directVertices=nullptr;directCount=directCapacity=0;
@@ -219,7 +226,7 @@ void flushTriangles(){
     if(pending.empty())return;
     auto* target=static_cast<Vertex*>(guMemory(pending.size()*sizeof(Vertex)));
     std::memcpy(target,pending.data(),pending.size()*sizeof(Vertex));
-    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,
+    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,triangleFormat(),
         pending.size(),nullptr,target);HKPSP_PROFILE(++cpu::drawCalls;)pending.clear();
     HKPSP_PROFILE(if(pendingRoom)++perf::current[perf::RoomRunsDrawn];pendingRoom=false;)
 }
@@ -350,7 +357,7 @@ void triangle(const Quad& q,const std::array<unsigned,3>& ids,unsigned tint){
         const float t=clipped?originV+v.vz*z:(id>=2?q.v1:q.v0);
         vertices[written++]={u,t,tint,v.x*z,v.y*z,z};
     }
-    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,
+    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,triangleFormat(),
                    verticesCount,nullptr,vertices);
 }
 #endif
@@ -377,7 +384,7 @@ void screenTriangle(const Quad& q,const std::array<unsigned,3>& ids){
     for(unsigned j=1;j+1<count;++j)for(auto k:{0u,j,j+1}){
         const auto p=polygon[k];vertices[written++]={p.x,p.y,0xffffffff,p.x,p.y,1};
     }
-    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,written,nullptr,vertices);
+    HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_TRIANGLES,triangleFormat(),written,nullptr,vertices);
     HKPSP_PROFILE(perf::current[perf::Triangles]+=count-2;)
 #ifndef HKPSP_GPU_ATTRIB
     HKPSP_PROFILE(++cpu::drawCalls;)
@@ -398,7 +405,7 @@ void spriteScreenTriangle(const Quad& q,const std::array<unsigned,3>& ids,unsign
 #ifndef HKPSP_GPU_ATTRIB
         HKPSP_PROFILE(++cpu::drawCalls;)
 #endif
-        sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,run.count,nullptr,run.data);
+        sceGuDrawArray(GU_TRIANGLES,triangleFormat(),run.count,nullptr,run.data);
         return;
     }
     run.ready=true;
@@ -426,7 +433,7 @@ void spriteScreenTriangle(const Quad& q,const std::array<unsigned,3>& ids,unsign
         const auto& c=polygon[k];vertices[written++]={c.u,c.v,tint,c.x,c.y,1};
     }
     run.data=vertices;run.count=written;
-    sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,written,nullptr,vertices);
+    sceGuDrawArray(GU_TRIANGLES,triangleFormat(),written,nullptr,vertices);
     HKPSP_PROFILE(perf::current[perf::Triangles]+=count-2;)
 #ifndef HKPSP_GPU_ATTRIB
     HKPSP_PROFILE(++cpu::drawCalls;)
@@ -587,6 +594,7 @@ class Psp final:public Platform {
             auto* v=static_cast<Vertex*>(guMemory(2*sizeof(Vertex)));
             v[0]={0,0,0xffffffff,0,0,0};
             v[1]={screenWidth,screenHeight,0xffffffff,screenWidth,screenHeight,0};
+            triangleFormatActive=false;
             HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_SPRITES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,2,nullptr,v);
             perf::current[perf::Triangles]+=2;
         }else if(c.strip){
@@ -1219,6 +1227,7 @@ public:
 #endif
             (void)gradeVram();stateCommand(sceGuDrawBufferList,GU_PSM_8888,reinterpret_cast<void*>(2*bufferBytes),stride);
         }
+        triangleFormatActive=false;
         stateCommand(sceGuClearColor,0xff000000);sceGuClear(GU_COLOR_BUFFER_BIT);
         gradeReady=false;
         usedLinear=0;
@@ -1472,6 +1481,7 @@ public:
                     // GE command CLEARMODE (0xd3), exactly the stencil-only mode
                     // used by sceGuClear, with our own per-rectangle colours.
                     stateCommand(sceGuSendCommandi,0xd3,1|(GU_STENCIL_BUFFER_BIT<<8));
+                    triangleFormatActive=false;
                     HKPSP_DIAG_ONLY(diag::draw();)sceGuDrawArray(GU_SPRITES,GU_COLOR_8888|GU_VERTEX_16BIT|GU_TRANSFORM_2D,
                         count*2,nullptr,vertices);
                     stateCommand(sceGuSendCommandi,0xd3,0);
@@ -1651,6 +1661,7 @@ public:
 #ifndef HKPSP_GPU_ATTRIB
             if(item.world()){
                 flushTriangles();previousState=nullptr;
+                triangleFormatActive=false;
                 drawRoomGe(item.plan->buffers,*item.run,tint);
             }else if(roomEmission()){
                 // Vertex colour may vary without changing GE state. LinearLight
@@ -1769,6 +1780,7 @@ public:
         waitFlip();
         stateCommand(sceGuDrawBufferList,GU_PSM_8888,drawOffset,stride);
         gradeReady=true;
+        triangleFormatActive=false;
         stateCommand(sceGuClearColor,0xff000000);sceGuClear(GU_COLOR_BUFFER_BIT);
         stateCommand(sceGuEnable,GU_TEXTURE_2D);
         stateCommand(sceGuDisable,GU_BLEND);
@@ -1778,6 +1790,7 @@ public:
         auto* vertices=static_cast<Vertex*>(guMemory(2*sizeof(Vertex)));
         vertices[0]={0,0,0xffffffff,0,top,0};
         vertices[1]={width,height,0xffffffff,screenWidth,screenHeight-top,0};
+        triangleFormatActive=false;
         sceGuDrawArray(GU_SPRITES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,
                        2,nullptr,vertices);
         stateCommand(sceGuEnable,GU_BLEND);

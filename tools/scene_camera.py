@@ -17,10 +17,14 @@ def additive_camera_rows(source):
     path = source / 'false-knight-additive.json'
     if not path.is_file():
         return []
-    from convert_room_visuals import additive_owner_id
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'psp'))
+    import additive_levels
     additive = json.loads(path.read_text())
     level = additive['source_scene']
     root = source / 'visuals' / level
+    # The camera locks carry their room-table ids (base + path id), the ids Battle Control activates them by.
+    base = next(b for lvl, _f, b in additive_levels.levels(source / 'visuals') if lvl == level)
     objects = additive['scene_objects']
     transforms = {c['id']: o for o in objects for c in o['components'] if c['type'] == 'Transform'}
     rows = []
@@ -47,7 +51,7 @@ def additive_camera_rows(source):
                 continue
             rows.append((dict(go=f'{level}-{obj["id"]}.json', owners=owners, chain=chain,
                               collider=f'{level}-{collider["id"]}.json', type='BoxCollider2D',
-                              components=[{'CameraLockArea': direct}]), root, additive_owner_id(obj['id'])))
+                              components=[{'CameraLockArea': direct}]), root, base + obj['id']))
     return rows
 
 
