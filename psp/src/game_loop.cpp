@@ -1194,7 +1194,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 const auto config=sharedMotes?"ambient-particles.bin":
                     "deepnest-ambient-"+std::to_string(activeScene.ambientZone)+".bin";
                 if(!game.ambientParticles.load(platform.path(config).c_str(),sharedMotes?0:~0u)||
-                   !game.ambientParticles.bindVisuals(sharedMotes?moteAtlas:room,!sharedMotes))
+                   !game.ambientParticles.bindVisuals(sharedMotes?moteAtlas:game.decorEffects.visuals))
                     throw std::runtime_error("Scene ambient binding failed: "+config+" ("+game.ambientParticles.bindFailure+")");
                 game.setSceneAmbient(true,activeScene.ambientZone);
             }else{

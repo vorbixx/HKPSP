@@ -2287,8 +2287,16 @@ public:
     // damage: the hero's nail damage, taken from a HealthManager's hp (its death switches the object off).
     void nailHit(std::uint32_t owner, int attackType, float direction, int damage = 0) {
         attackType_ = attackType; attackDirection_ = direction;
-        // An external body (an enemy on the shared FSM body) keeps its HealthManager hp in the game's combat object,
-        // which the game copies here: subtracting again here halved every such enemy's hp.
+        // An external body (an enemy on the shared FSM body) keeps its HealthManager hp in the game's combat object.
+        // Route the hit through that responder instead of mutating the room-table copy or leaving the body at its
+        // initial one-HP floor; the responder also owns the generic death transition.
+        if (auto* o = find(owner); o && o->external && damage > 0 && game_) {
+            RoomFsmGame::Hit hit{};
+            hit.source = nailDamager; hit.attackType = attackType; hit.damage = damage;
+            hit.cardinal = int(std::floor(direction / 90.f + .5f)) & 3; hit.direction = direction;
+            hit.magnitude = 1.f; hit.multiplier = 1.f;
+            game_->hitObject(owner, hit);
+        }
         if (auto* o = find(owner); o && !o->external && (o->hp >= 0 || o->specialDeath) && !o->dead && !o->invincible && damage > 0) {
             if (attackType == int(AttackType::Acid) && o->ignoreAcid) return;
             particles_.playHit(owner, o->x, o->y, direction);
