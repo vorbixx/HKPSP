@@ -117,6 +117,12 @@ public:
             else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
             else if(isFsmBodyKind(slot.kind))motion(fsmBodies_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Wandering&&slot.kind<=SceneEnemyKind::Goam)motion(b_[slot.actor]);
+            // Other kinds (native bosses and controllers): the centre of the hurt bounds.
+            Vec2 centre{};
+            if(!position){
+                const auto& b=objects_[index].bounds;
+                if(b.right>b.left){centre={(b.left+b.right)*.5f,(b.bottom+b.top)*.5f};position=&centre;}
+            }
             visit(slot.owner,slot.active,objects_[index],position,velocity);
         }
     }

@@ -52,10 +52,10 @@ def run_room(host, data, out, room, steps):
                     kinds.setdefault(owner, value['kind'])
             for owner, value in (row.get('authored_health') or {}).items():
                 hp, dead, hits = value[0], value[1], value[2]
-                first = owners.setdefault(owner, [hp, hp, 0, 0])
+                first = owners.setdefault(owner, [hp, hp, 0, 0, value[4], value[5]])
                 first[1], first[2], first[3] = hp, hits, dead
     return room, status, round(time.time() - start, 1), [
-        (room, owner, kinds.get(owner, '?'), v[0], v[1], v[2], v[3]) for owner, v in owners.items()]
+        (room, owner, kinds.get(owner, '?'), v[0], v[1], v[2], v[3], v[4], v[5]) for owner, v in owners.items()]
 
 
 def main():
@@ -85,10 +85,10 @@ def main():
             f.write(f'{room}\t{status}\t{seconds}\t{len(rows)}\n')
     per_kind = collections.defaultdict(lambda: dict(rooms=set(), owners=0, killed=0, hit=0, never=0))
     with (out / 'owners.tsv').open('w', encoding='utf-8') as f:
-        f.write('room\towner\tkind\thp_start\thp_end\thits\tdead\n')
+        f.write('room\towner\tkind\thp_start\thp_end\thits\tdead\tx\ty\n')
         for _, _, _, rows in results:
-            for room, owner, kind, hp0, hp1, hits, dead in rows:
-                f.write(f'{room}\t{owner}\t{kind}\t{hp0}\t{hp1}\t{hits}\t{dead}\n')
+            for room, owner, kind, hp0, hp1, hits, dead, x, y in rows:
+                f.write(f'{room}\t{owner}\t{kind}\t{hp0}\t{hp1}\t{hits}\t{dead}\t{x}\t{y}\n')
                 base = kind.split(' (')[0].strip()
                 k = per_kind[base]
                 k['rooms'].add(room)
