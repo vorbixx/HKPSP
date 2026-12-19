@@ -2829,9 +2829,13 @@ void TutorialSession::bindFsmEnemies()
             o->scaleX=fb->scale.x;o->scaleY=fb->scale.y;
             if(o->box.right>o->box.left&&o->box.top>o->box.bottom)
                 fb->local={o->box.left-o->x,o->box.bottom-o->y,o->box.right-o->x,o->box.top-o->y};
-            if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hasHealth()){
-                co->health.ignoreAcid|=o->ignoreAcid;
-                if(o->hp>0){co->health.hp=o->hp;co->health.specialDeath=o->specialDeath;}}
+            if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
+                // Bind from the serialized HealthManager row, not the live FSM object: a room-entry reset can already
+                // have replaced the live one when this attaches the shared body (bosses read hp 1 from it).
+                const auto* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
+                if(h->hasHealth()){
+                    co->health.ignoreAcid|=h->ignoreAcid;
+                    if(h->hp>0){co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;}}}
             e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
         // (syncFsmEnemiesIn), as the Greenpath kinds are.
