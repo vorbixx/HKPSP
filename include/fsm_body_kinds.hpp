@@ -70,6 +70,7 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"centipede-hatcher",{"Centipede Hatcher",nullptr},{"Centipede Hatcher",nullptr},{}},  // Deepnest_26
     {"zombie-hive",{"Zombie Hive",nullptr},{"Hive Zombie",nullptr},{0.85f,-4.f,4.f,"Run","Turn"}},  // Hive_01
     {"big-bee",{"Big Bee",nullptr},{"Big Bee",nullptr},{}},  // Hive_03
+    {"mega-fat-bee",{"Mega Fat Bee","Mega Fat Bee (1)"},{"FSM","Fatty Fly Attack","Set Rage","fat fly bounce"},{}},  // Room_Colosseum_Silver
     {"lesser-mawlek",{"Lesser Mawlek",nullptr},{"Lesser Mawlek",nullptr},{1.f}},  // Abyss_17
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
     // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
