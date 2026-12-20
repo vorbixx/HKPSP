@@ -1516,7 +1516,7 @@ public:
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0; pressed_ = 0;
         traced_ = 0; frame_ = 0; for (auto& s : slots_) s->traceState = ~0u;
         battleLinks_ = initialBattle_;
-        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
+        motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); menuInputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioWaits_.clear(); clipOverrides_.clear(); delayedPlays_.clear(); audioInState_.clear();
         for (unsigned index = 0; index < animClips_.size(); ++index) {
             const auto& clip = animClips_[index];
@@ -1545,6 +1545,7 @@ public:
             s->started = s->saved = false;
             s->activatorBlocked = false;
             s->fsm.resetVariables();
+            s->variablesInitialized = true;
         }
         for (auto& activator : fsmActivators_) {
             activator.active = false;
@@ -1610,6 +1611,11 @@ public:
         for (auto& in : listening) {
             if (in.gen != in.slot->fsm.generation() || !runnable(*in.slot)) continue;
             inputs_.push_back(in); checkInput(*in.slot, in.p, in.button);
+        }
+        auto& menuListening = menuInputScratch_; menuListening.clear(); menuListening.swap(menuInputs_);
+        for (auto& in : menuListening) {
+            if (in.gen != in.slot->fsm.generation() || !runnable(*in.slot)) continue;
+            menuInputs_.push_back(in); checkMenuInput(*in.slot, in.p);
         }
         for (auto& s : slots_) {
             if (!runnable(*s)) continue;
@@ -2158,7 +2164,7 @@ public:
         const int k = indexOf(initial_, owner);
         if (!hit || k < 0 || objects_.size() != initial_.size()) return false;
         objects_[std::size_t(k)] = initial_[std::size_t(k)];
-        hit->blocked = false; begin(*hit); hit->blocked = true;
+        hit->blocked = false; hit->variablesInitialized = false; begin(*hit); hit->blocked = true;
         return true;
     }
     // GameObject.SetActive from the game's own code (GameCameras.StartScene switches HudCamera on in gameplay scenes).
@@ -2415,6 +2421,11 @@ public:
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.state();
         return nullptr;
+    }
+    bool shopMenuOpen() const {
+        for (const auto& s : slots_)
+            if (!std::strcmp(s->fsm.name(), "shop_control") && !std::strcmp(s->fsm.state(), "Open")) return true;
+        return false;
     }
     float stateTimeout(std::uint32_t owner, const char* fsmName = nullptr) const {
         for (const auto& s : slots_)
@@ -2770,7 +2781,7 @@ private:
         int objectIndex = -1;  // the owner in objects_ (-1: not in the table)
         bool activatorBlocked = false;
         bool blocked = false;  // the owner or an ancestor is disabled (run natively)
-        bool started = false, saved = false;
+        bool started = false, saved = false, variablesInitialized = false;
         unsigned traceState = ~0u;  // last state the test trace recorded
     };
     struct TraceRow { unsigned frame, slot, state; int event; float heroY; };
@@ -2885,7 +2896,10 @@ private:
     void begin(Slot& s) {
         if (s.activatorBlocked) return;
         s.started = true;
-        s.fsm.resetVariables();
+        if (!s.variablesInitialized) {
+            s.fsm.resetVariables();
+            s.variablesInitialized = true;
+        }
         auto* v = s.activated();
         const char* n = ownerName(s);
         if (v && v->type == 'b' && n && game_->sceneBool(n)) { v->i = 1; s.saved = true; }
@@ -2952,6 +2966,7 @@ private:
         if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, owner, spawner, objects_[std::size_t(root)].parent, true);
         for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) {
             s->started = s->saved = false;
+            s->variablesInitialized = false;
             // runnable() is false for an FSM DestroySelf stopped; the fresh instance runs regardless.
             if (!s->blocked && (s->objectIndex >= 0 ? activeAt(s->objectIndex) : activeInHierarchy(s->fsm.owner()))) begin(*s);
         }
@@ -3636,6 +3651,10 @@ private:
             }
             const char* tag = f.text(p.get("withTag"));
             if (!o && (!name || !*name) && tag && !std::strcmp(tag, "CameraParent")) { f.storeObject(p.get("store"), cameraParent); return true; }
+            if (!o && (!name || !*name) && tag && *tag && std::strcmp(tag, "Untagged"))
+                for (auto& candidate : objects_)
+                    if (!candidate.destroyed && tagOf(candidate.owner) &&
+                        !std::strcmp(tagOf(candidate.owner), tag)) { o = &candidate; break; }
             f.storeObject(p.get("store"), o ? o->owner : 0); return true;
         }
         if (!std::strcmp(type, "PreSpawnGameObjects")) {
@@ -4352,6 +4371,42 @@ private:
         if (!std::strcmp(type, "GetPlayerDataString")) {
             const char* name = f.text(p.get("stringName"));
             if (const char* v = name ? game_->playerString(name) : nullptr) f.storeString(p.get("storeValue"), v);
+            return true;
+        }
+        if (!std::strcmp(type, "SetPlayerDataString")) {
+            const char* name = f.text(p.get("stringName"));
+            const char* value = f.text(p.get("value"));
+            if (name && *name) game_->setPlayerString(name, value ? value : "");
+            return true;
+        }
+        if (!std::strcmp(type, "GetPlayerDataInt")) {
+            const char* name = f.text(p.get("intName"));
+            if (name && *name) f.storeInt(p.get("storeValue"), game_->playerInt(name));
+            return true;
+        }
+        if (!std::strcmp(type, "SetPlayerDataInt")) {
+            const char* name = f.text(p.get("intName"));
+            if (name && *name) game_->setPlayerInt(name, f.integer(p.get("value")));
+            return true;
+        }
+        if (!std::strcmp(type, "GetPlayerDataBool")) {
+            const char* name = f.text(p.get("boolName"));
+            if (name && *name) f.storeInt(p.get("storeValue"), game_->playerBool(name));
+            return true;
+        }
+        if (!std::strcmp(type, "SetPlayerDataBool")) {
+            const char* name = f.text(p.get("boolName"));
+            if (name && *name) game_->setPlayerBool(name, f.flag(p.get("value")));
+            return true;
+        }
+        if (!std::strcmp(type, "GetPlayerDataFloat")) {
+            const char* name = f.text(p.get("floatName"));
+            if (name && *name) f.store(p.get("storeValue"), game_->playerFloat(name));
+            return true;
+        }
+        if (!std::strcmp(type, "SetPlayerDataFloat")) {
+            const char* name = f.text(p.get("floatName"));
+            if (name && *name) game_->setPlayerFloat(name, f.num(p.get("value")));
             return true;
         }
         if (!std::strcmp(type, "GetLanguageString")) {
@@ -5701,6 +5756,12 @@ private:
             const auto go = obj("target");
             if (go && !trackFind(go)) tracks_.push_back({go, 0u});
             return true;
+        }
+        if (!std::strcmp(type, "ListenForMenuActions")) {
+            checkMenuInput(s, p);
+            if (p.get("stateEntryOnly").boolean()) return true;
+            menuInputs_.push_back({&s, s.fsm.generation(), p});
+            return false;
         }
         // ListenFor* (decompiled ListenForCast): on entry and every frame until the state exits (once with
         // stateEntryOnly), unless activeBool is false: wasPressed, wasReleased, isPressed and isNotPressed events, and
@@ -8077,6 +8138,8 @@ private:
     }
     struct InputListen { Slot* slot; unsigned gen; FsmTable::Value p; unsigned button; };
     std::vector<InputListen> inputs_, inputScratch_;
+    struct MenuInputListen { Slot* slot; unsigned gen; FsmTable::Value p; };
+    std::vector<MenuInputListen> menuInputs_, menuInputScratch_;
     unsigned held_ = 0, released_ = 0;
     void checkInput(Slot& s, FsmTable::Value p, unsigned b) {
         auto& f = s.fsm;
@@ -8087,6 +8150,13 @@ private:
         if (b && (released_ & b)) fire("wasReleased");
         fire(down ? "isPressed" : "isNotPressed");
         if (FsmInstance::given(p.get("isPressedBool"))) f.store(p.get("isPressedBool"), down ? 1.f : 0.f);
+    }
+    void checkMenuInput(Slot& s, FsmTable::Value p) {
+        auto& f = s.fsm;
+        if (FsmInstance::given(p.get("activeBool")) && !f.flag(p.get("activeBool"))) return;
+        const auto fire = [&](const char* k) { const int e = f.eventId(p.get(k)); if (e >= 0) defer(s, e, 0, false); };
+        if (pressed_ & RoomFsmGame::Jump) fire("submitPressed");
+        if (!(p.get("ignoreAttack").boolean()) && (pressed_ & RoomFsmGame::Attack)) fire("cancelPressed");
     }
     struct Shake { Slot* slot; unsigned gen; std::uint32_t go; float ex, ey, duration, timer, clock, next, fps, sx, sy; bool loop; int stop;
                    bool done = false; };

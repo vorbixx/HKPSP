@@ -25,7 +25,7 @@ void Resting::applyCharms(Hero& h) const {
     for(unsigned i=0;i<13;++i)*fields[i]=(bits&(1u<<i))!=0;
 }
 const char* Resting::charmLabel() const {return names[selection%charmCount];}
-bool Resting::update(const Input& in,Hero& h,const std::vector<RestPoint>& points,const char* scene,float seconds,unsigned* geo,SavedPlayerData* playerData,unsigned blockedStations){
+bool Resting::update(const Input& in,Hero& h,const std::vector<RestPoint>& points,const char* scene,float seconds,unsigned* geo,SavedPlayerData* playerData,unsigned blockedStations,bool blockBenches){
     const int direction=vertical(in.y);const bool move=direction&&direction!=vertical_;vertical_=direction;
     if(h.actor==Actor::Dead){leave();return false;}
     const bool stationChanged=updateStation(in,h,seconds,geo,playerData);
@@ -56,6 +56,7 @@ bool Resting::update(const Input& in,Hero& h,const std::vector<RestPoint>& point
     if(h.actor==Actor::Damage||!h.contacts.ground)return false;
     for(unsigned i=0;i<points.size();++i){
         const auto& p=points[i];
+        if(blockBenches&&p.kind==0)continue;
         if(station.present&&p.kind)continue;
         if(p.kind&&(p.station>=32||(blockedStations&(1u<<p.station))))continue;
         if(std::abs(h.position.x-p.position.x)<3&&std::abs(h.position.y-p.position.y)<4){nearby=int(i);break;}

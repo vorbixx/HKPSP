@@ -8,6 +8,7 @@
 #include "map_view.hpp"
 #include "performance_sections.hpp"
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 namespace hk3ds
@@ -1038,9 +1039,11 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             if(routeTolls.kind==1&&cityToll.bound()&&!routeTolls.paid&&playerData_.get("cityLift1")){
                 routeTolls.paid=true;routeTolls.updateArt();
             }
-            routeTolls.step(float(tuning::controlStep),*terrain_);
-            if(routeTolls.kind==1&&cityToll.bound()&&routeTolls.paid&&!routeTolls.art.visible)
-                routeTolls.opened=true;
+            if(!roomFsmsDriveDialogue()){
+                routeTolls.step(float(tuning::controlStep),*terrain_);
+                if(routeTolls.kind==1&&cityToll.bound()&&routeTolls.paid&&!routeTolls.art.visible)
+                    routeTolls.opened=true;
+            }
             if(cartographer.locked()){
                 updateCartographer(float(tuning::controlStep),input.consume());
                 continue;
@@ -1133,13 +1136,16 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             {PerformanceScope timing(PerformanceSection::SimParticles);heroEffects.update(simulation.scaledSeconds,simulation.hero);}
             updateWorldQuest(simulation.scaledSeconds);
         cityCrestDust.update(simulation.scaledSeconds,cityCrest.sounds(),cityCrest.y());
-            updateSlyShop(simulation.hero.input);
-            updateRouteToll(simulation.hero.input);
+            const bool roomFsmOwnsServices=!roomFsms.empty()&&!enemyOnlyFsms_;
+            if(!roomFsmOwnsServices){
+                updateSlyShop(simulation.hero.input);
+                updateRouteToll(simulation.hero.input);
+            }
             updateCityGate(simulation.hero.input);
             if(cityGate.menu.open||cityGate.phase==CityGate::Phase::Insert)continue;
             if(routeTolls.menu.open)continue;
             if(slyShop.open)continue;
-            updateCartographer(float(tuning::controlStep),simulation.hero.input);
+            if(!roomFsmOwnsServices)updateCartographer(float(tuning::controlStep),simulation.hero.input);
             if(cartographer.locked()){updateAmbient(simulation.scaledSeconds);continue;}
             geo=std::min(9999999u,geo+greenpath.geoReleased);greenpath.geoReleased=0;
             if((bossFlags_|greenpath.savedFlags())!=bossFlags_){
@@ -1604,12 +1610,16 @@ void TutorialSession::updateResting(const Input& command){
     // FSM1077 owns the Crossroads bell until its toll completes. Do not let
     // the generic Resting adapter open the travel menu on the same UP press.
     if(stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")&&stagToll.blocksResting())return;
+    const bool roomFsmBench=std::any_of(roomFsms.loadedObjects().begin(),roomFsms.loadedObjects().end(),[&](const auto& object){
+        return !std::strcmp(object.name,"BoneBench")||!std::strcmp(object.name,"RestBench");
+    });
     const auto equipped=resting.saved.equippedCharms;
     const bool wasSitting=resting.sitting;
     unsigned blockedStations=stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")&&
         stagToll.phase()!=StagStationToll::Phase::Open?1u<<StagStationToll::station:0;
     if(stagLever.blocksResting())blockedStations|=1u<<StagStationLever::station;
-    if(resting.update(command,simulation.hero,rules_->restPoints,sceneName(),simulation.scaledSeconds,&geo,&playerData_,blockedStations))++saveRevision;
+    if(roomFsmsDriveStag())blockedStations=~0u;
+    if(resting.update(command,simulation.hero,rules_->restPoints,sceneName(),simulation.scaledSeconds,&geo,&playerData_,blockedStations,roomFsmBench))++saveRevision;
     if(!wasSitting&&resting.sitting){
         enemyLife.resetSemiPersistent();
         if(cartographer.progress.mapVisited())++saveRevision;
@@ -2282,6 +2292,16 @@ float TutorialSession::hudBlanker() const
 }
 void TutorialSession::KnightFsmBridge::cameraParentEvent(const char* event){s->sendCameraParent(event);}
 void TutorialSession::KnightFsmBridge::cameraToHero(){s->flow.snapCameraToHero(s->simulation.hero);}
+static bool applyHeroGeo(unsigned& geo,const char* method,FsmInstance& fsm,FsmTable::Value params)
+{
+    const bool take=!std::strcmp(method,"TakeGeo");
+    if(!take&&std::strcmp(method,"AddGeo"))return false;
+    const auto arg=params.get("parameters").at(0);
+    const int value=arg.get("var").valid()?fsm.integer(arg):int(arg.get("i").valid()?arg.get("i").number():arg.get("f").number());
+    const unsigned amount=unsigned(std::max(0,value));
+    geo=take?geo-std::min(geo,amount):std::min(9999999u,geo+amount);
+    return true;
+}
 bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
     // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
@@ -2309,6 +2329,7 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     // HeroController methods Spell Control calls (decompiled 2026-12-05).
     auto& h=s->simulation.hero;
     const auto arg=[&]{const auto a=params.get("parameters").at(0);return a.get("var").valid()?fsm.num(a):float(a.get("f").number());};
+    if(applyHeroGeo(s->geo,method,fsm,params))return true;
     if(!std::strcmp(method,"CanFocus")){fsm.store(params.get("storeResult"),h.canFocus()?1.f:0.f);return true;}
     if(!std::strcmp(method,"CanCast")){fsm.store(params.get("storeResult"),h.canCast()?1.f:0.f);return true;}
     // GetState(name): HeroControllerStates field. Spell Control reads wallSliding (Wallside?: a cast from a wall flips the
@@ -2554,13 +2575,21 @@ void TutorialSession::RoomFsmBridge::managerMessage(ManagerMessage message)
     }
     }
 }
-int TutorialSession::mapZoneId(const char* scene) const
+int TutorialSession::mapZoneId(const char* scene,const char** canonical) const
 {
     if(!scene||mapZones_.size()<8)return -1;
     std::uint32_t count=0;std::memcpy(&count,mapZones_.data()+4,4);
     for(std::uint32_t i=0;i<count;++i){
         const char* row=reinterpret_cast<const char*>(mapZones_.data()+8+36*std::size_t(i));
-        if(std::strncmp(row,scene,32))continue;
+        bool match=true;
+        for(std::size_t j=0;j<32;++j){
+            const unsigned char a=static_cast<unsigned char>(row[j]);
+            const unsigned char b=static_cast<unsigned char>(scene[j]);
+            if(!b){ if(a)match=false; break; }
+            if(std::tolower(a)!=std::tolower(b)){match=false;break;}
+        }
+        if(!match)continue;
+        if(canonical)*canonical=row;
         std::uint32_t zone=0;std::memcpy(&zone,row+32,4);
         return zone<=0x7fffffffu?int(zone):-1;
     }
@@ -2587,11 +2616,33 @@ const char* TutorialSession::RoomFsmBridge::playerString(const char* name)
     if(!std::strcmp(name,"shadeScene"))return s->shadePresent_?s->resting.saved.shadeScene:"None";
     if(!std::strcmp(name,"shadeMapZone"))return s->shadePresent_?s->mapZoneName(s->resting.saved.shadeScene):nullptr;
     if(!std::strcmp(name,"dreamReturnScene"))return s->dreamReturnScene_[0]?s->dreamReturnScene_:nullptr;
+    for(const auto& value:strings)if(value.name[0]&&!std::strcmp(value.name,name))return value.value;
     return nullptr;
 }
 void TutorialSession::RoomFsmBridge::setPlayerInt(const char* name,int value)
 {
     if(s->playerData_.get(name)!=value)s->setPlayerData(name,value);
+}
+void TutorialSession::RoomFsmBridge::setPlayerString(const char* name,const char* value)
+{
+    if(!name||!*name)return;
+    if(!std::strcmp(name,"dreamReturnScene")){
+        if(!validSceneIdentifier(value?value:"",true))return;
+        wroteDreamReturn=true;
+        std::snprintf(s->dreamReturnScene_,sizeof(s->dreamReturnScene_),"%s",value?value:"");
+        return;
+    }
+    if(!std::strcmp(name,"respawnScene")&&value&&*value)
+        std::snprintf(s->resting.saved.benchScene,sizeof(s->resting.saved.benchScene),"%s",value);
+    if(!std::strcmp(name,"respawnMarkerName")&&value&&*value)
+        for(const auto& object:s->roomFsms.loadedObjects())if(!std::strcmp(object.name,value)){
+            s->resting.saved.benchX=object.x;s->resting.saved.benchY=object.y;break;
+        }
+    for(auto& entry:strings)if(!entry.name[0]||!std::strcmp(entry.name,name)){
+        std::snprintf(entry.name,sizeof(entry.name),"%s",name);
+        std::snprintf(entry.value,sizeof(entry.value),"%s",value?value:"");
+        return;
+    }
 }
 void TutorialSession::RoomFsmBridge::conversation(const char* sheet,const char* key)
 {
@@ -2629,6 +2680,31 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
+    if(!std::strcmp(behaviour,"ShopMenuStock")&&!std::strcmp(s->sceneName(),"Room_shop")){
+        const bool stockLeft=!std::strcmp(method,"StockLeft");
+        if(stockLeft||!std::strcmp(method,"GetItemCount")){
+            unsigned count=0;
+            for(unsigned index=0;index<slyItems.size();++index)if(s->slyStockVisible(index))++count;
+            fsm.storeInt(params.get("storeResult"),stockLeft?int(count!=0):int(count));
+            return true;
+        }
+        if(!std::strcmp(method,"GetYDistance")){fsm.storeInt(params.get("storeResult"),1);return true;}
+        const auto arguments=params.get("parameters");
+        if(!arguments.valid()||arguments.size()<1)return false;
+        const int index=fsm.integer(arguments.at(0));
+        if(index<0||unsigned(index)>=slyItems.size())return false;
+        const auto& item=slyItems[unsigned(index)];
+        if(!std::strcmp(method,"GetNameConvo")){fsm.storeString(params.get("storeResult"),item.name);return true;}
+        if(!std::strcmp(method,"GetDescConvo")){fsm.storeString(params.get("storeResult"),item.description);return true;}
+        if(!std::strcmp(method,"GetPlayerDataBoolName")){fsm.storeString(params.get("storeResult"),item.flag);return true;}
+        if(!std::strcmp(method,"GetCost")){fsm.storeInt(params.get("storeResult"),int(item.price));return true;}
+        if(!std::strcmp(method,"GetItemSprite")){fsm.storeObject(params.get("storeResult"),0);return true;}
+        if(!std::strcmp(method,"GetItemSpriteScale")){fsm.storeInt(params.get("storeResult"),1);return true;}
+        if(!std::strcmp(method,"GetSpecialType")){fsm.storeInt(params.get("storeResult"),int(item.reward));return true;}
+        if(!std::strcmp(method,"GetRelicNumber")||!std::strcmp(method,"GetNotchCost")||
+           !std::strcmp(method,"GetCharmsRequired")){fsm.storeInt(params.get("storeResult"),0);return true;}
+        if(!std::strcmp(method,"CanBuy")){fsm.storeInt(params.get("storeResult"),s->geo>=item.price);return true;}
+    }
     if(!std::strcmp(behaviour,"RuinsLift")&&!std::strcmp(method,"GetPositionY")){
         const auto owner=fsm.owner();
         for(const auto& lift:s->terrain_->lifts){
@@ -2669,6 +2745,7 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
         return true;
     }
     if(std::strcmp(behaviour,"HeroController"))return false;
+    if(applyHeroGeo(s->geo,method,fsm,params))return true;
     if(!std::strcmp(method,"CanInteract")){fsm.storeInt(params.get("storeResult"),heroCanInteract(s->simulation.hero));return true;}
     // CanInspect (inspect FSM, Shiny Item pickup: Can Inspect? cancelled every Up press while it was unknown, so no
     // item could be picked up on room FSMs). Decompiled HeroController.CanInspect (2026-12-04): not paused, not
@@ -2701,9 +2778,11 @@ void TutorialSession::RoomFsmBridge::cameraFade(std::uint32_t owner,bool out)
 // Door Control / Change Scene. Gates to rooms the port does not have keep their FSM off (bindRoomFsms).
 void TutorialSession::RoomFsmBridge::sceneTransition(std::uint32_t owner,const char* scene,const char* gate,float entryDelay)
 {
+    if(!scene||!*scene)return;
+    s->mapZoneId(scene,&scene);
     const int index=s->fsmDoorGate(owner);
-    if(index<0)return;
-    s->flow.beginFsmDoor(unsigned(index),scene,gate,entryDelay,s->simulation.hero);
+    if(index>=0)s->flow.beginFsmDoor(unsigned(index),scene,gate,entryDelay,s->simulation.hero);
+    else s->requestRestTransition(scene,gate&&*gate?gate:"door1");
     s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
 }
 int TutorialSession::RoomFsmBridge::sceneInt(const char* object,int fallback)
@@ -3416,18 +3495,6 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }
-    // The native Resting adapter owns benches (sit, save, charms, map, stag menu). The BoneBench FSM now runs its
-    // sit path (GetState onGround, iTweenMoveTo, Translate), so on the same Up press both would move the hero.
-    for(const auto& o:roomFsms.loadedObjects())if(!std::strcmp(o.name,"BoneBench")||!std::strcmp(o.name,"RestBench"))roomFsms.disable(o.owner);
-    // The native stag (Resting StagPhase: bell, arrival, toll, travel menu, ride) owns the station's Stag. Its Stag Control
-    // FSM would ring and leave by LoadLevel Cinematic_Stag_travel, a scene the port replaces with the native ride.
-    for(const auto& o:roomFsms.loadedObjects())if(roomFsms.fsm(o.owner,"Stag Control"))roomFsms.disable(o.owner);
-    // The native route toll (routeTolls: prompt, payment, gate art and terrain) owns Fungus1_31, Mines_33 and
-    // Crossroads_49b. Their Toll Machine FSM opened a second "Insert Geo?" yes/no box after the native payment,
-    // took the hero's control and never gave it back, and the Toll Gate FSM fought the native gate art (user
-    // 2026-12-06). Rooms without a native toll keep the FSMs.
-    if(routeTolls.active())for(const auto& o:roomFsms.loadedObjects())
-        if(roomFsms.fsm(o.owner,"Toll Machine")||roomFsms.fsm(o.owner,"Toll Gate"))roomFsms.disable(o.owner);
     if(!std::strcmp(sceneName(),"Crossroads_49")||!std::strcmp(sceneName(),"Crossroads_49b"))for(const auto& object:roomFsms.loadedObjects()){
         if(!std::strcmp(object.name,"elev_main")||!std::strcmp(object.name,"Toll Machine Lift"))
             roomFsms.disable(object.owner);
@@ -4338,8 +4405,7 @@ void TutorialSession::placeAuthoredRespawn()
 }
 void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,const char* scene,const char* gate)
 {
-    // Entering a dream from a waking room: that room is where the dream returns (PlayerData.dreamReturnScene).
-    if(scene&&!std::strncmp(scene,"Dream_",6)&&sceneActive_&&std::strncmp(sceneName(),"Dream_",6))
+    if(!roomFsmBridge_.wroteDreamReturn&&scene&&!std::strncmp(scene,"Dream_",6)&&sceneActive_&&std::strncmp(sceneName(),"Dream_",6))
         std::snprintf(dreamReturnScene_,sizeof dreamReturnScene_,"%s",sceneName());
     // The loader may already have released the departing SceneBank's gates.
     const float entryPause=flow.departureEntryPause();

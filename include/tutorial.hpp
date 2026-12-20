@@ -261,7 +261,7 @@ public:
     bool worldQuestInteraction(WorldQuestInteraction);
     // The shop actor uses the same source Idle as rescued Sly, with its shop transform.
     bool slyShopVisible() const {return !std::strcmp(sceneName(),"Room_shop")&&playerData_.get("slyRescued");}
-    bool shopMenuOpen() const {return slyShop.open||routeTolls.menu.open||cityGate.menu.open;}
+    bool shopMenuOpen() const {return slyShop.open||routeTolls.menu.open||cityGate.menu.open||roomFsms.shopMenuOpen();}
     AnimationPlayer slyShopAnimation;
     WorldQuests worldQuests;
     WorldQuests tiso;
@@ -300,7 +300,7 @@ public:
     bool loadMapZones(std::vector<std::uint8_t> bytes);
     // GlobalEnums.MapZone name of a room's zone ("CROSSROADS"); nullptr when the room is not in the table.
     const char* mapZoneName(const char* scene) const;
-    int mapZoneId(const char* scene) const;
+    int mapZoneId(const char* scene,const char** canonical=nullptr) const;
     const char* lastRoomConversation() const {return roomFsmBridge_.last;}
     // Diagnostic fixture uses the ordinary transition loader, without grants.
     bool testWorldQuestRoom() {
@@ -468,6 +468,7 @@ private:
         int sceneDarkness() const override { return s->lightingConfig_ ? s->lightingConfig_->sceneDarkness : 0; }
         const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
+        void setPlayerString(const char* name,const char* value) override;
         void conversation(const char* sheet,const char* key) override;
         void conversationYN(const char* sheet,const char* key) override;
         void dialogueCentred(bool centred) override {s->dialogueCentred=centred;}
@@ -479,6 +480,9 @@ private:
         // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y); not saved yet.
         struct Float { char name[32]{}; float value=0; };
         std::array<Float,8> floats{};
+        struct String { char name[32]{}; char value[64]{}; };
+        std::array<String,8> strings{};
+        bool wroteDreamReturn=false;
         float playerFloat(const char* name) override;
         void setPlayerFloat(const char* name,float value) override;
         void cameraFade(std::uint32_t owner,bool out) override;
@@ -642,6 +646,7 @@ public:
     // the room-FSM dialogue path stays off (roomFsmsDriveDialogue).
     bool bindEnemyOnlyFsms(const std::vector<std::uint8_t>& fsms,const std::vector<std::uint8_t>& objects);
     bool roomFsmsDriveDialogue()const{return !roomFsms.empty()&&!enemyOnlyFsms_;}
+    bool roomFsmsDriveStag()const{return roomFsmsDriveDialogue()&&roomFsms.hasFsmNamed("Stag Control");}
 private:
     // Children of an FSM-run enemy (Attack Range, Alert Range, TileDetector): their table boxes follow the body, as
     // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.

@@ -53,7 +53,7 @@ public:
     bool stationHasNextPage() const {return dialoguePage_+1<dialogueCount();}
     Vec2 presentedStag(PresentationTime time) const {return stagHistory.sample(stagPosition,time);}
     // Returns true when a persistent event changed. Travel is consumed by the loader.
-    bool update(const Input&,Hero&,const std::vector<RestPoint>&,const char* scene,float seconds=1.f/60,unsigned* geo=nullptr,SavedPlayerData* playerData=nullptr,unsigned blockedStations=0);
+    bool update(const Input&,Hero&,const std::vector<RestPoint>&,const char* scene,float seconds=1.f/60,unsigned* geo=nullptr,SavedPlayerData* playerData=nullptr,unsigned blockedStations=0,bool blockBenches=false);
     int takeTravel(){const int result=travel_;travel_=-1;return result;}
     void leave(){sitting=travelMenu=charmMenu=prompt=false;nearby=-1;travel_=-1;vertical_=0;standPosition_={};station={};stagPhase=StagPhase::Hidden;stagAnimation={};tollPrompt=bellPrompt=talkPrompt=false;}
     void applyCharms(Hero&) const;
