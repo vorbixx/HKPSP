@@ -97,7 +97,9 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"grey-prince-zote",{"Grey Prince",nullptr},{"Control"},{}} ,
     {"hollow-knight",{"Hollow Knight Boss",nullptr},{"Control","Dreamnail Reject","Phase Control","Stun Control"},{}} ,
     {"broken-vessel",{"Infected Knight",nullptr},{"FSM","IK Control","Shake Projectiles L","Shake Projectiles R","Shake Projectiles U","Shake Token Control","Spawn Balloon","Stun Control"},{}},
-    {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}}
+    {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}},
+    {"vengefly-king",{"Giant Buzzer","Giant Buzzer Col"},{"Big Buzzer","Encounter Control","FSM"},{}},
+    {"grimm",{"Grimm Boss",nullptr},{"Constrain Y","Control","Stun","constrain_x"},{}}
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 // Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same

@@ -1540,6 +1540,7 @@ public:
         battleLinks_ = initialBattle_;
         motors_.clear(); accels_.clear(); poolFills_.clear(); shakes_.clear(); inputs_.clear(); menuInputs_.clear(); heroWaits_.clear(); sides_.clear(); contacts2d_.clear(); recoils_ = recoilsInit_; animPlays_.clear(); liftChains_.clear(); buzzes_.clear(); repeats_.clear(); floatEases_.clear(); jitters_.clear(); inState_.clear(); scaleTweens_.clear(); spins_.clear(); forces_.clear(); contacts_.clear(); hitTraced_ = 0; fixed_ = 0;
         tracks_ = tracksInit_; trackChecks_.clear(); footsteps_.clear(); audioWaits_.clear(); clipOverrides_.clear(); delayedPlays_.clear(); audioInState_.clear();
+        grimmBalls_.clear();
         for (unsigned index = 0; index < animClips_.size(); ++index) {
             const auto& clip = animClips_[index];
             if (clip.state[0] == '@' && find(clip.owner)) animPlays_.push_back({clip.owner, index, 0, true});
@@ -1782,6 +1783,16 @@ public:
                 spinAction(*sp.slot, sp.type, sp.p, true);
                 spins_.push_back(sp);
             }
+            for (auto& ball : grimmBalls_) {
+                auto* projectile = find(ball.owner);
+                if (!projectile || !projectile->active || projectile->destroyed || ball.shrink >= 0) continue;
+                if (ball.elapsed >= 10.f) { ball.shrink = 0; continue; }
+                queueForce(ball.owner, ball.force, 0);
+                ball.elapsed += fixedStep;
+                const float offset = ball.height * std::sin(1.570796327f * std::min(1.f, ball.elapsed / .7f));
+                projectile->y += offset - ball.offset;
+                ball.offset = offset;
+            }
             for (const auto& q : forces_) if (Object* o = find(q.owner)) {
                 const Body* bd = body(q.owner);
                 const float mass = bd && bd->mass > 0 ? bd->mass : 1.f;
@@ -1843,6 +1854,23 @@ public:
             for (auto& w : heroWaits_) if (w.gen == w.slot->fsm.generation()) deferred_.push_back(w);
             heroWaits_.clear();
         }
+        for (std::size_t index = 0; index < grimmBalls_.size();) {
+            auto& ball = grimmBalls_[index];
+            auto* projectile = find(ball.owner);
+            if (projectile && projectile->active && !projectile->destroyed) {
+                if (ball.shrink < 0 && std::find(terrainEnter_.begin(), terrainEnter_.end(), ball.owner) != terrainEnter_.end())
+                    ball.shrink = 0;
+                if (ball.shrink < 0) { ++index; continue; }
+                projectile->colliderOn = false;
+                projectile->vx *= .85f; projectile->vy *= .85f;
+                ball.shrink += dt;
+                projectile->scaleX = projectile->scaleY = std::max(0.f, 1.f - 2.f * ball.shrink);
+                projectile->changed = true;
+                if (ball.shrink < .5f) { ++index; continue; }
+                recycle(ball.owner);
+            }
+            grimmBalls_[index] = grimmBalls_.back(); grimmBalls_.pop_back();
+        }
         auto& due = dueScratch_; due.clear(); due.swap(deferred_);
         for (auto& d : due) {
             if (d.gen != d.slot->fsm.generation()) continue;
@@ -1850,7 +1878,14 @@ public:
                 const auto* actor = find(d.animator);
                 if (!actor || actor->clipPaused || actor->clipPlays != d.play) continue;
             }
-            d.time -= dt;
+            if (d.mecanim) {
+                if (!d.waited) { d.waited = true; deferred_.push_back(d); continue; }
+                const auto playing = std::find_if(animPlays_.begin(), animPlays_.end(),
+                    [&d](const AnimPlay& play) { return play.owner == d.mecanim; });
+                if (playing == animPlays_.end()) continue;
+                d.time = animClips_[playing->clip].length;
+                d.mecanim = 0;
+            } else d.time -= dt;
             if (d.time > 0) { deferred_.push_back(d); continue; }
             const char* e = d.event >= 0 ? table_->string(unsigned(d.event)) : nullptr;
             if (d.pending) d.slot->fsm.finishAction(e);
@@ -2327,6 +2362,31 @@ public:
         for (const auto& l : hits)
             if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
+    static bool additiveIntTest(int type, int actual, int expected) {
+        switch (type) {
+        case 0: return actual == expected;
+        case 1: return actual < expected;
+        case 2: return actual > expected;
+        case 3: return actual != expected;
+        case 4: return actual <= expected;
+        case 5: return actual >= expected;
+        default: return false;
+        }
+    }
+#ifndef __PSP__
+    bool arenaEntryTarget(float& x) {
+        for (const auto& listener : listeners_) {
+            if (listener.kind != Listener::Enter || !listener.forward || std::strcmp(listener.forward, "HERO CENTRE") ||
+                listener.gen != listener.slot->fsm.generation() || !runnable(*listener.slot)) continue;
+            const auto* trigger = find(listener.object);
+            if (!trigger || !trigger->colliderOn || !activeInHierarchy(trigger->owner)) continue;
+            const auto bounds = worldBox(*trigger);
+            x = (bounds.left + bounds.right) * .5f;
+            return true;
+        }
+        return false;
+    }
+#endif
     bool dreamNailTarget(float& x, float& y) {
         for (const auto& listener : listeners_) {
             if (listener.kind != Listener::DreamNail || !listener.slot || !runnable(*listener.slot)) continue;
@@ -2846,7 +2906,9 @@ private:
         for (auto& tracker : enemyTrackers_) for (auto source : tracker.spawners)
             if (source == spawner) tracker.enemies.push_back(enemy);
     }
-    struct Deferred { Slot* slot; unsigned gen; int event; float time; bool pending; std::uint32_t animator = 0, play = 0; };
+    struct Deferred { Slot* slot; unsigned gen; int event; float time; bool pending; std::uint32_t animator = 0, play = 0, mecanim = 0; bool waited = false; };
+    struct GrimmBall { std::uint32_t owner; float force, height, elapsed = 0, offset = 0, shrink = -1; };
+    std::vector<GrimmBall> grimmBalls_;
     // iTweenMoveTo/MoveBy: linear move over time; the action finishes when the move ends (dropped on state exit).
     // fade: iTweenFadeTo, fx -> tx is the alpha (fy, ty unused).
     // detached: the tween belongs to a component (ColorFader), not to the action, so it neither stops on state exit nor
@@ -4053,6 +4115,16 @@ private:
         }
         // FireAtTarget (decompiled): velocity = speed toward target + position, the angle spread by Random.Range(-spread,
         // spread) when given; everyFrame repeats it each fixed step.
+        if (!std::strcmp(type, "FireGrimmBall")) {
+            const auto owner = f.object(p.get("storedObject"));
+            if (auto* projectile = find(owner)) {
+                for (const auto& ball : grimmBalls_) if (ball.owner == owner) return true;
+                projectile->colliderOn = true;
+                projectile->scaleX = projectile->scaleY = 1.f;
+                grimmBalls_.push_back({owner, f.num(p.get("force")), f.num(p.get("tweenY")) + range(-.2f, .2f)});
+            }
+            return true;
+        }
         if (!std::strcmp(type, "FireAtTarget")) {
             if (auto* o = find(obj("gameObject"))) {
                 float px = 0, py = 0, pz = 0; f.vec(p.get("position"), px, py, pz);
@@ -4734,18 +4806,26 @@ private:
             const char* alternate = f.text(p.get("altSceneNameToLoad"));
             bool admit = true;
             const char* boolName = f.text(p.get("needsPlayerDataBool"));
-            if (boolName && *boolName) admit = g.playerBool(boolName) == p.get("playerDataBoolValue").boolean();
+            const auto flag = [](FsmTable::Value value, bool fallback = false) {
+                return value.boolean(value.number(fallback ? 1.f : 0.f) != 0);
+            };
+            if (boolName && *boolName) admit = g.playerBool(boolName) == flag(p.get("playerDataBoolValue"));
             const char* intName = f.text(p.get("needsPlayerDataInt"));
-            if (admit && intName && *intName) admit = g.playerInt(intName) == f.integer(p.get("playerDataIntValue"));
+            if (admit && intName && *intName)
+                admit = (g.playerInt(intName) == f.integer(p.get("playerDataIntValue"))) == flag(p.get("isIntValue"), true);
             const auto boolTests = p.get("extraBoolTests");
             for (unsigned i = 0; admit && i < boolTests.size(); ++i) {
-                const auto test = boolTests.at(i); const char* name = f.text(test.get("name"));
-                if (name && *name) admit = g.playerBool(name) == test.get("value").boolean();
+                const auto test = boolTests.at(i);
+                const char* name = f.text(test.get("playerDataBool").valid() ? test.get("playerDataBool") : test.get("name"));
+                if (name && *name) admit = g.playerBool(name) == flag(test.get("value"));
             }
             const auto intTests = p.get("extraIntTests");
             for (unsigned i = 0; admit && i < intTests.size(); ++i) {
-                const auto test = intTests.at(i); const char* name = f.text(test.get("name"));
-                if (name && *name) admit = g.playerInt(name) == f.integer(test.get("value"));
+                const auto test = intTests.at(i);
+                const char* name = f.text(test.get("playerDataInt").valid() ? test.get("playerDataInt") : test.get("name"));
+                const char* other = f.text(test.get("otherPlayerDataInt"));
+                const int expected = other && *other ? g.playerInt(other) : f.integer(test.get("value"));
+                if (name && *name) admit = additiveIntTest(f.integer(test.get("testType")), g.playerInt(name), expected);
             }
             if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
             if (admit && scene && *scene) g.loadLevel(scene, true);
@@ -5116,6 +5196,16 @@ private:
         // AnimatorPlay (decompiled): Animator.Play(stateName, layer, normalizedTime) on the object. A state whose clip is
         // in HRA1 (Ruins2_11_b Love Door Open) plays it from normalizedTime * length; other Animators (Greenpath
         // grass_control: those objects are inactive in the original scenes, so their FSMs never run) draw nothing here.
+        if (!std::strcmp(type, "AnimatorPlayStateWait")) {
+            const auto target = obj("target");
+            const char* state = f.text(p.get("stateName"));
+            for (const auto& clip : animClips_) if (target && clip.owner == target && state && !std::strcmp(state, clip.state)) {
+                playMecanim(target, state);
+                deferred_.push_back({&s, s.fsm.generation(), f.eventId(p.get("finishEvent")), 0, false, 0, 0, target});
+                break;
+            }
+            return false;
+        }
         if (!std::strcmp(type, "AnimatorPlay")) {
             playMecanim(obj("gameObject"), f.text(p.get("stateName")),
                          given(p.get("normalizedTime")) ? f.num(p.get("normalizedTime")) : 0.f);

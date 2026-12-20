@@ -191,6 +191,8 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Grey Prince"))return SceneEnemyKind::GreyPrinceZote;
     if(prefab(name,"Hollow Knight Boss"))return SceneEnemyKind::HollowKnight;
     if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
+    if(prefab(name,"Giant Buzzer")||prefab(name,"Giant Buzzer Col"))return SceneEnemyKind::VengeflyKing;
+    if(prefab(name,"Grimm Boss"))return SceneEnemyKind::Grimm;
     return SceneEnemyKind::Unsupported;
 }
 void SceneEnemies::clear(){

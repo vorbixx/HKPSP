@@ -1064,7 +1064,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
         platform.preloadRoomPages(textures,scene,startup);
     };
-    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false){
+    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false,[[maybe_unused]] bool fight=false){
         if(!hk3ds::validSceneIdentifier(gate.scene)||(!survey&&!hk3ds::validGateIdentifier(gate.entry)))
             throw std::runtime_error("Invalid scene transition");
         const bool returning=std::strcmp(gate.scene,"Tutorial_01")==0;
@@ -1228,6 +1228,22 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 if(!dreamArrival->set("maskToBreak",2)||!dreamArrival->set("dreamReturnScene",1))
                     throw std::runtime_error("Room survey could not set Monomon's cutscene arrival");
             }
+#ifndef __PSP__
+            if(fight){
+                const auto& bytes=activeScene.roomFsms;
+                const auto references=[&](const char* field){
+                    return std::search(bytes.begin(),bytes.end(),field,field+std::strlen(field))!=bytes.end();
+                };
+                if(references("grimmChildLevel")&&references("flamesRequired")&&references("equippedCharm_40")){
+                    if(!game.setPlayerData("metGrimm",1)||!game.setPlayerData("equippedCharm_40",1)||
+                       !game.setPlayerData("killedGrimm",0)||!game.setPlayerData("grimmChildLevel",2)||
+                       !game.setPlayerData("flamesRequired",3)||!game.setPlayerData("flamesCollected",3))
+                        throw std::runtime_error("Cannot prepare survey flame quest save");
+                }
+                if(references("flukeMotherDefeated")&&!game.setPlayerData("flukeMotherDefeated",0))
+                    throw std::runtime_error("Cannot prepare survey undefeated save");
+            }
+#endif
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
             if(!game.bindSceneEnemies(activeScene,platform.sceneEnemyRoot().c_str(),dreamArrival.get(),!sourceCityGate))
                 throw std::runtime_error("Scene enemies failed: "+std::string(gate.scene)+" ("+game.sceneBindFailure+")");
@@ -1865,7 +1881,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         pendingEvent=false;
         const bool watchEvent=!capturedEvent&&captureEvent!=CaptureEvent::None;
         const unsigned beforeEvent=watchEvent?eventCounter():0;
-        if(surveying&&frame)loadScene(roomSurvey[frame],true);
+        if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
         unsigned surveyEntryTicks=0;
         if(surveying){
@@ -1944,6 +1960,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     auto& h=game.simulation.hero;
                     h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;h.velocity={};
                 }
+#ifndef __PSP__
+                bool enteringArena=walk.fight;
+                unsigned entrySteps=0;
+#endif
                 for(unsigned tick=0;tick<ticks;++tick){
                     if(surveyStorageLimit){
                         surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
@@ -1971,7 +1991,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                              :(tick<walk.ticks?float(walk.side):0.f);
                     std::uint16_t held=walk.stimulus&&tick>=360&&tick<420?hk3ds::Jump:
                                        walk.stimulus&&tick>=420&&tick<480?hk3ds::Attack:0;
-                    if(walk.fight)autofightInput(game,tick,walkInput,walk.dream);
+                    if(walk.fight){
+#ifndef __PSP__
+                        float centre=0;
+                        if(enteringArena&&game.roomFsms.arenaEntryTarget(centre)&&
+                           std::fabs(centre-game.simulation.hero.position.x)>.5f){
+                            walkInput.sample(centre>game.simulation.hero.position.x?1.f:-1.f,0,0);
+                            ++entrySteps;
+                        }else{
+                            enteringArena=false;
+                            autofightInput(game,tick-entrySteps,walkInput,walk.dream);
+                        }
+#else
+                        autofightInput(game,tick,walkInput,walk.dream);
+#endif
+                    }
                     else walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
                     if(game.flow.transition){
