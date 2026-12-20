@@ -1194,6 +1194,18 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(!std::strcmp(gate.scene,"Town")&&activeScene.roomFsms.empty()&&!game.tiso.load(platform.path("tiso.bin").c_str()))
                 throw std::runtime_error("Town Tiso table missing or invalid");
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
+#ifndef __PSP__
+            if(fight){
+                if(!game.setPlayerData("hornetOutskirtsDefeated",1)||!game.setPlayerData("encounteredHornet",0)||
+                   !game.setPlayerData("crystalGuardianDefeated",0)||!game.setPlayerData("killedCrystalGuardian",0)||
+                   !game.setPlayerData("enragedGuardianDefeated",0)||!game.setPlayerData("killedEnragedGuardian",0)||
+                   !game.setPlayerData("noskDefeated",0)||!game.setPlayerData("killedNosk",0)||
+                   !game.setPlayerData("killedTraitorLord",0)||!game.setPlayerData("newDataTraitorLord",1)||
+                   !game.setPlayerData("collectorDefeated",0)||!game.setPlayerData("killedJarCollector",0)||
+                   !game.setPlayerData("newDataJarCollector",1))
+                    throw std::runtime_error("Cannot prepare survey boss save");
+            }
+#endif
             game.enterScene(activeScene.rules,terrain,gate.scene,gate.entry);
             if(game.areaTitle.originalRegionLayout())
                 regionTitleArt=animationPages.load(platform,textures,"region-title.bin","region-title");
@@ -1243,9 +1255,17 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 if(references("flukeMotherDefeated")&&!game.setPlayerData("flukeMotherDefeated",0))
                     throw std::runtime_error("Cannot prepare survey undefeated save");
+                if(!std::strcmp(gate.scene,"Mines_32")&&!game.setPlayerData("defeatedMegaBeamMiner",1))
+                    throw std::runtime_error("Cannot prepare survey Crystal Guardian victory save");
             }
 #endif
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
+#ifndef __PSP__
+            if(fight){
+                game.roomFsms.setAdditiveOverlayActive(true);
+                game.roomFsms.update(0);
+            }
+#endif
             if(!game.bindSceneEnemies(activeScene,platform.sceneEnemyRoot().c_str(),dreamArrival.get(),!sourceCityGate))
                 throw std::runtime_error("Scene enemies failed: "+std::string(gate.scene)+" ("+game.sceneBindFailure+")");
             if(!std::strcmp(gate.scene,"Fungus1_28")&&
@@ -2006,8 +2026,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #else
                         autofightInput(game,tick,walkInput,walk.dream);
 #endif
-                    }
-                    else walkInput.sample(axis,0,held);
+
+                    }else walkInput.sample(axis,0,held);
+
                     game.advance(step,walkInput);
                     if(game.flow.transition){
                         if(!walk.stimulus&&!walk.fight)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));

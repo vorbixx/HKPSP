@@ -194,8 +194,16 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Grey Prince"))return SceneEnemyKind::GreyPrinceZote;
     if(prefab(name,"Hollow Knight Boss"))return SceneEnemyKind::HollowKnight;
     if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
+
+    if(prefab(name,"Crystal Guardian"))return SceneEnemyKind::CrystalGuardian;
+    if(prefab(name,"Enraged Crystal Guardian"))return SceneEnemyKind::EnragedGuardian;
+    if(prefab(name,"Traitor Lord")||prefab(name,"Mantis Traitor Lord"))return SceneEnemyKind::TraitorLord;
+    if(prefab(name,"Collector")||prefab(name,"Jar Collector"))return SceneEnemyKind::Collector;
+    if(prefab(name,"Hornet Boss 1")||prefab(name,"Hornet Boss 2"))return SceneEnemyKind::Hornet2;
+
     if(prefab(name,"Giant Buzzer")||prefab(name,"Giant Buzzer Col"))return SceneEnemyKind::VengeflyKing;
     if(prefab(name,"Grimm Boss"))return SceneEnemyKind::Grimm;
+
     return SceneEnemyKind::Unsupported;
 }
 void SceneEnemies::clear(){

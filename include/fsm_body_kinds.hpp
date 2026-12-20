@@ -1,5 +1,6 @@
 #pragma once
 #include <cstring>
+#include <initializer_list>
 // Enemies with no native code: their original FSM drives one shared body (SceneEnemies::FsmBody). One row per kind;
 // its SceneEnemyKind sits between CeilingDropper and GruzMother in the same order (static_assert in scene_enemies.hpp)
 // and tools/psp/fsm_body_kinds.py lists the same kinds for the table builder, the bank converter and the stager.
@@ -10,7 +11,7 @@ namespace hk3ds {
 struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
-    const char* prefabs[3];  // scene.bin prefab names
+    const char* prefabs[4];  // scene.bin prefab names
     const char* fsms[8];     // its FSMs the game runs (kept in the room table)
     FsmBodyConfig config;
 };
@@ -52,9 +53,9 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"acid-flyer",{"Acid Flyer",nullptr},{"Acid Flyer","Tween"},{}},  // Acid Flyer, 1 rooms (Fungus1_09)
     {"fat-fly",{"Fat Fly",nullptr},{"Fatty Fly Attack","fat fly bounce"},{}},  // Fat Fly, 2 rooms (Fungus1_19)
     {"plant-turret",{"Plant Turret","Plant Turret Right"},{"Plant Turret",nullptr},{}},  // Plant Turret, 3 rooms (Fungus1_11)
-    {"mantis-heavy",{"Mantis Heavy","Mantis Heavy Spawn","Mantis"},{"Mantis",nullptr},{1.0f}},  // Mantis Heavy / Mantis, 14 rooms (Fungus2_12)
+    {"mantis-heavy",{"Mantis Heavy","Mantis Heavy Spawn","Mantis","Mantis Traitor Lord"},{"Mantis",nullptr},{1.0f}},  // Mantis Heavy variants
     {"crystal-crawler",{"Crystal Crawler",nullptr},{"Crawler","Hit Crystals"},{1.0f}},  // Crystal Crawler, 8 rooms (Mines_02)
-    {"beam-miner",{"Zombie Beam Miner",nullptr},{"Beam Miner",nullptr},{1.0f,-7.0f,7.0f,"Run","Turn"}},  // Zombie Beam Miner, 4 rooms (Mines_23)
+    {"beam-miner",{"Zombie Beam Miner","Mega Zombie Beam Miner (1)","Zombie Beam Miner Rematch"},{"Beam Miner",nullptr},{1.0f,-7.0f,7.0f,"Run","Turn"}},  // Zombie Beam Miner variants
     {"royal-zombie",{"Royal Zombie 1",nullptr},{"Attack",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Royal Zombie 1, 9 rooms (Ruins1_27)
     {"royal-zombie-fat",{"Royal Zombie Fat",nullptr},{"Attack",nullptr},{1.0f,-1.0f,1.0f,"Walk","Turn"}},  // Royal Zombie Fat, 8 rooms (Ruins2_01)
     {"mage-balloon",{"Mage Balloon",nullptr},{"Control",nullptr},{}},  // Mage Balloon, 4 rooms (Ruins1_30)
@@ -99,8 +100,16 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"hollow-knight",{"Hollow Knight Boss",nullptr},{"Control","Dreamnail Reject","Phase Control","Stun Control"},{}} ,
     {"broken-vessel",{"Infected Knight",nullptr},{"FSM","IK Control","Shake Projectiles L","Shake Projectiles R","Shake Projectiles U","Shake Token Control","Spawn Balloon","Stun Control"},{}},
     {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}},
+
+    {"crystal-guardian",{"Crystal Guardian",nullptr},{"Control","Stun Control",nullptr},{}},
+    {"enraged-guardian",{"Enraged Crystal Guardian",nullptr},{"Control","Stun Control",nullptr},{}},
+    {"traitor-lord",{"Traitor Lord",nullptr},{"Control","Stun Control",nullptr},{}},
+    {"collector",{"Collector","Jar Collector"},{"Control",nullptr},{}},
+
+    {"hornet-2",{"Hornet Boss 1","Hornet Boss 2"},{"Control","Stun Control",nullptr},{}} ,
     {"vengefly-king",{"Giant Buzzer","Giant Buzzer Col"},{"Big Buzzer","Encounter Control","FSM"},{}},
     {"grimm",{"Grimm Boss",nullptr},{"Constrain Y","Control","Stun","constrain_x"},{}}
+
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 // Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same
