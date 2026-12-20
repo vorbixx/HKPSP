@@ -3481,7 +3481,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     const auto runsFsmBody=[&](std::uint32_t owner){
         for(const auto& k:fsmBodyKinds)for(const char* f:k.fsms)if(f&&roomFsms.fsm(owner,f))return true;
         return false;};
-    for(const auto& e:scene.enemies){
+    for(const auto& e:sceneEnemies.spawns()){
         if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
         roomFsms.disable(e.owner);
     }

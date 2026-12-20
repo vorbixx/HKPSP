@@ -232,6 +232,7 @@ public:
     bool takeFreeze(){auto f=freeze_;freeze_=false;return f;}
     std::uint32_t savedFlags()const{return flags_;}
     const SceneSpawn* bossSpawn()const;
+    const std::vector<SceneSpawn>& spawns()const{return spawns_;}
     Rect arenaFor(const SceneSpawn&,const World&)const;
     World world(const World&,const CrossroadsBoss&);
     bool hides(unsigned owner,const CrossroadsBoss&)const;

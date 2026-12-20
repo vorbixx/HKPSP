@@ -175,7 +175,16 @@ public:
         if(!bindRoomFsms(scene)){
             std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
         placeAuthoredRespawn();
-        if(!sceneEnemies.bind(scene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
+        SceneBank enemyScene=scene;
+        for(const auto& object:roomFsms.loadedObjects()){
+            if(!object.additiveOverlay()||std::any_of(enemyScene.enemies.begin(),enemyScene.enemies.end(),[&](const auto& spawn){return spawn.owner==object.owner;}))continue;
+            const auto kind=sceneEnemyKind(object.name);
+            if(!isFsmBodyKind(kind))continue;
+            SceneSpawn spawn{};spawn.owner=object.owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",object.name);
+            spawn.position={object.x,object.y};spawn.scale={object.scaleX,object.scaleY};spawn.active=true;spawn.saveActive=true;
+            enemyScene.enemies.push_back(spawn);
+        }
+        if(!sceneEnemies.bind(enemyScene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
                                  watcherProgress,sceneSave_.conditional.nailSmithUpgrades,sceneName(),&enemyLife,&activation_,&sceneSave_.sceneBools,playerData_.get("defeatedMantisLords")!=0,BrokenVesselProgress::read(playerData_),playerData_.get("openedCityGate")!=0,!roomFsms.empty(),&roomFsms)){std::snprintf(enemyFailure_,sizeof(enemyFailure_),"enemies, scene_enemies.cpp:%d",sceneEnemies.failLine);return fail(enemyFailure_);}
         startRoomFsms();
         if(dualEnemyOwners)return fail("dual enemy ownership");

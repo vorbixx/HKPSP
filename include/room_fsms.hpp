@@ -897,7 +897,7 @@ public:
                 std::memcpy(x.name, objects.data() + o + tail + 4, 31); x.name[31] = 0;
                 x.angle = float(unsigned(objects[o + tail + 1]) | unsigned(objects[o + tail + 2]) << 8) / 100.f;
                 x.waveAccelStart = (x.flags & 64) ? float(objects[o + tail + 3]) / 10.f : 0.f;
-                x.mark = std::uint8_t(objects[o + record - 1] & 127);
+                x.mark = std::uint8_t(objects[o + record - 1]);
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
             std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });
@@ -4830,6 +4830,7 @@ private:
             if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
             if (admit && scene && *scene) g.loadLevel(scene, true);
             else if (!admit && alternate && *alternate) g.loadLevel(alternate, true);
+
             return true;
         }
         // WaitForBossLoad (decompiled): send its event only after the conditional additive admission succeeds;
