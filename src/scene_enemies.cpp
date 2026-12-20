@@ -51,13 +51,20 @@ bool isJellyfish(SceneEnemyKind kind){
 }
 }  // namespace
 unsigned fsmBodyIndex(SceneEnemyKind k){
-    static unsigned short rows[256];static bool ready=false;
+    static unsigned short rows[256];static bool ready=false,building=false;
+    // sceneEnemyKind may ask for rows while the map is being built from it: answer those calls with the
+    // positional row (generic kinds follow fsmBodyKinds from row 1) instead of recursing.
+    if(building){
+        const unsigned row=unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper)+1u;
+        return row<fsmBodyKindCount?row:0;
+    }
     if(!ready){
+        building=true;
         for(auto& row:rows)row=0xffff;
         for(unsigned i=0;i<fsmBodyKindCount;++i)
             for(const char* prefab:fsmBodyKinds[i].prefabs)
                 if(prefab){auto& row=rows[unsigned(sceneEnemyKind(prefab))&255];if(row==0xffff)row=(unsigned short)i;}
-        ready=true;
+        ready=true;building=false;
     }
     const unsigned row=rows[unsigned(k)&255];
     return row==0xffff?0:row;
