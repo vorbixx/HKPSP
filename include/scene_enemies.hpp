@@ -19,15 +19,42 @@ namespace hk3ds {
 class RoomFsms;
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2 };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2, MossKnightFat, ParasiteBalloon };
 bool usesEnemyB(SceneEnemyKind kind);
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
-inline bool isFsmBodyKind(SceneEnemyKind k){return (k==SceneEnemyKind::Hatchling||k==SceneEnemyKind::Mother||k==SceneEnemyKind::Jellyfish||k==SceneEnemyKind::Mawlek||k==SceneEnemyKind::GruzMother||k==SceneEnemyKind::BrokenVessel||k==SceneEnemyKind::Nosk||k==SceneEnemyKind::HiveKnight||k==SceneEnemyKind::GodTamer||k==SceneEnemyKind::GreyPrinceZote||k==SceneEnemyKind::HollowKnight||k==SceneEnemyKind::SoulMaster||k==SceneEnemyKind::CrystalGuardian||k==SceneEnemyKind::EnragedGuardian||k==SceneEnemyKind::TraitorLord||k==SceneEnemyKind::Collector||k==SceneEnemyKind::VengeflyKing||k==SceneEnemyKind::Grimm||k==SceneEnemyKind::Hornet2)||(k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||k==SceneEnemyKind::ZombieGuard||k==SceneEnemyKind::Brawler||k==SceneEnemyKind::Baldur||usesSharedEncounterBank(k);}
+inline constexpr SceneEnemyKind fsmBodySceneKinds[]={
+    SceneEnemyKind::Jellyfish, SceneEnemyKind::CeilingDropper, SceneEnemyKind::MossFlyer, SceneEnemyKind::ZombieMiner,
+    SceneEnemyKind::SpiderMini, SceneEnemyKind::CrystalFlyer, SceneEnemyKind::BabyCentipede, SceneEnemyKind::SlashSpider,
+    SceneEnemyKind::BeeStinger, SceneEnemyKind::BeeHatchling, SceneEnemyKind::Flukeman, SceneEnemyKind::FlukeFly,
+    SceneEnemyKind::Inflater, SceneEnemyKind::HeavyFlyer, SceneEnemyKind::LazyFlyer, SceneEnemyKind::MinesCrawler,
+    SceneEnemyKind::LazerBug, SceneEnemyKind::MushroomTurret, SceneEnemyKind::MushroomBaby, SceneEnemyKind::MushroomRoller,
+    SceneEnemyKind::MantisFlyer, SceneEnemyKind::Mage, SceneEnemyKind::MageBlob, SceneEnemyKind::PlantTrap,
+    SceneEnemyKind::RoyalZombieCoward, SceneEnemyKind::GreatShieldZombie, SceneEnemyKind::GardenZombie, SceneEnemyKind::GraveZombie,
+    SceneEnemyKind::BurstingZombie, SceneEnemyKind::FlipHopper, SceneEnemyKind::ZombieFungus, SceneEnemyKind::MossmanRunner,
+    SceneEnemyKind::AcidFlyer, SceneEnemyKind::FatFly, SceneEnemyKind::PlantTurret, SceneEnemyKind::MantisHeavy,
+    SceneEnemyKind::CrystalCrawler, SceneEnemyKind::BeamMiner, SceneEnemyKind::RoyalZombie, SceneEnemyKind::RoyalZombieFat,
+    SceneEnemyKind::MageBalloon, SceneEnemyKind::MageKnight, SceneEnemyKind::SpittingZombie, SceneEnemyKind::BurstingBouncer,
+    SceneEnemyKind::ZombieShield, SceneEnemyKind::AngryBuzzer, SceneEnemyKind::Hopper, SceneEnemyKind::GiantHopper,
+    SceneEnemyKind::SuperSpitter, SceneEnemyKind::BlowFly, SceneEnemyKind::CentipedeHatcher, SceneEnemyKind::ZombieHive,
+    SceneEnemyKind::BigBee, SceneEnemyKind::MegaFatBee, SceneEnemyKind::LesserMawlek, SceneEnemyKind::MawlekTurret,
+    SceneEnemyKind::FalseKnightBody, SceneEnemyKind::Hatchling, SceneEnemyKind::Mother, SceneEnemyKind::GhostWarriorGorb,
+    SceneEnemyKind::GhostWarriorGalien, SceneEnemyKind::GhostWarriorElderHu, SceneEnemyKind::GhostWarriorMarkoth,
+    SceneEnemyKind::GhostWarriorMarmu, SceneEnemyKind::GhostWarriorNoEyes, SceneEnemyKind::GhostWarriorXero,
+    SceneEnemyKind::MassiveMossCharger, SceneEnemyKind::FlukeMother, SceneEnemyKind::GruzMother, SceneEnemyKind::Mawlek,
+    SceneEnemyKind::Leaping, SceneEnemyKind::ZombieGuard, SceneEnemyKind::Brawler, SceneEnemyKind::Baldur,
+    SceneEnemyKind::Nosk, SceneEnemyKind::HiveKnight, SceneEnemyKind::GodTamer, SceneEnemyKind::GreyPrinceZote,
+    SceneEnemyKind::HollowKnight, SceneEnemyKind::BrokenVessel, SceneEnemyKind::SoulMaster, SceneEnemyKind::CrystalGuardian,
+    SceneEnemyKind::EnragedGuardian, SceneEnemyKind::TraitorLord, SceneEnemyKind::Collector, SceneEnemyKind::Hornet2,
+    SceneEnemyKind::VengeflyKing, SceneEnemyKind::Grimm, SceneEnemyKind::MossKnightFat, SceneEnemyKind::ParasiteBalloon,
+};
+inline bool isFsmBodyKind(SceneEnemyKind k){
+    for(auto entry:fsmBodySceneKinds)if(entry==k)return true;
+    return k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k);
+}
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
-static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+23==fsmBodyKindCount);
-
-
+static_assert(sizeof(fsmBodySceneKinds)/sizeof(fsmBodySceneKinds[0])==fsmBodyKindCount);
+// The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp).
 // The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp), so rows may be
 // inserted anywhere without shifting another kind onto the wrong bank.
 unsigned fsmBodyIndex(SceneEnemyKind k);

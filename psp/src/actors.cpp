@@ -154,8 +154,12 @@ namespace {
 constexpr const char* sceneEnemyBaseStems[15]={"","tiktik","gruzzer","vengefly","aspid-hatchling","enemy-b","enemy-c","","elder-baldur","zombie-guard","spitter","fungus-flyer","jellyfish","fungoon-baby","fung-crawler"};
 // Slots 15 on: the FSM body kinds, then the pooled prefab effect banks (include/fsm_body_kinds.hpp).
 const char* sceneEnemyStem(unsigned i){
-    return i<15?sceneEnemyBaseStems[i]:i<15+hk3ds::fsmBodyKindCount?hk3ds::fsmBodyKinds[i-15].stem:
-           hk3ds::fsmEffectBanks[i-15-hk3ds::fsmBodyKindCount];}
+    const unsigned bodyStart=15, bodyEnd=bodyStart+hk3ds::fsmBodyLegacyKindCount;
+    if(i<bodyStart)return sceneEnemyBaseStems[i];
+    if(i<bodyEnd)return hk3ds::fsmBodyKinds[i-bodyStart].stem;
+    const unsigned effectEnd=bodyEnd+hk3ds::fsmEffectBankCount;
+    return i<effectEnd?hk3ds::fsmEffectBanks[i-bodyEnd]:"";
+}
 }
 void SceneEnemyArt::clear(){
     for(auto& bank:banks)bank=ActorAtlas{};

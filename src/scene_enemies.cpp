@@ -51,20 +51,12 @@ bool isJellyfish(SceneEnemyKind kind){
 }
 }  // namespace
 unsigned fsmBodyIndex(SceneEnemyKind k){
-    static unsigned short rows[256];static bool ready=false,building=false;
-    // sceneEnemyKind may ask for rows while the map is being built from it: answer those calls with the
-    // positional row (generic kinds follow fsmBodyKinds from row 1) instead of recursing.
-    if(building){
-        const unsigned row=unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper)+1u;
-        return row<fsmBodyKindCount?row:0;
-    }
+    static unsigned short rows[256];static bool ready=false;
     if(!ready){
-        building=true;
         for(auto& row:rows)row=0xffff;
         for(unsigned i=0;i<fsmBodyKindCount;++i)
-            for(const char* prefab:fsmBodyKinds[i].prefabs)
-                if(prefab){auto& row=rows[unsigned(sceneEnemyKind(prefab))&255];if(row==0xffff)row=(unsigned short)i;}
-        ready=true;building=false;
+            rows[unsigned(fsmBodySceneKinds[i])]=static_cast<unsigned short>(i);
+        ready=true;
     }
     const unsigned row=rows[unsigned(k)&255];
     return row==0xffff?0:row;
@@ -76,7 +68,7 @@ unsigned asset(SceneEnemyKind k){
     if(usesSharedEncounterBank(k))return 6;
     if(k==SceneEnemyKind::FungoonBaby)return 13;
     if(k==SceneEnemyKind::FungCrawler)return 14;
-    if(isFsmBodyKind(k))return 15+fsmBodyIndex(k);
+    if(isFsmBodyKind(k))return fsmBodyBankSlot(fsmBodyKinds[fsmBodyIndex(k)].stem);
     if(isJellyfish(k))return 12;
     if(k==SceneEnemyKind::ZombieGuard)return 9;
     if(k==SceneEnemyKind::Spitter)return 10;
@@ -130,7 +122,9 @@ bool elderPlaced(const char* scene,unsigned owner){
 }
 SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
     const auto k=sceneEnemyKind(e.prefab);
+    if(prefab(e.prefab,"Tiny Spider"))return SceneEnemyKind::Unsupported;
     if(k==SceneEnemyKind::ZombieGuard&&(std::strcmp(scene,"Crossroads_21")||e.owner!=1207))return SceneEnemyKind::Unsupported;
+    if(isFsmBodyKind(k)&&!fsmBodyBankSlot(fsmBodyKinds[fsmBodyIndex(k)].stem))return SceneEnemyKind::Unsupported;
     // Other Blocker instances need their own source placement/range audit.
     if(k==SceneEnemyKind::ElderBaldur){
         if(!elderPlaced(scene,e.owner))return SceneEnemyKind::Unsupported;
@@ -173,11 +167,15 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Fluke Mother"))return SceneEnemyKind::FlukeMother;
     if(prefab(name,"Mage Balloon"))return SceneEnemyKind::MageBalloon;
     if(prefab(name,"Hopper"))return SceneEnemyKind::Hopper;
-    for(unsigned index=unsigned(SceneEnemyKind::CeilingDropper);index<unsigned(SceneEnemyKind::GruzMother);++index){
-        const auto kind=SceneEnemyKind(index);
-        for(const char* entry:fsmBodyKinds[fsmBodyIndex(kind)].prefabs)
-            if(entry&&prefab(name,entry))return kind;
-    }
+    if(prefab(name,"Colosseum_Miner"))return SceneEnemyKind::ZombieMiner;
+    if(prefab(name,"Zombie Beam Miner Rematch"))return SceneEnemyKind::BeamMiner;
+    if(prefab(name,"Spider Flyer")||prefab(name,"Tiny Spider")||prefab(name,"Zombie Spider"))return SceneEnemyKind::SpiderMini;
+    if(prefab(name,"Ruins Flying Sentry Javelin"))return SceneEnemyKind::FlyingSentry;
+    if(prefab(name,"Moss Knight Fat"))return SceneEnemyKind::MossKnightFat;
+    if(prefab(name,"Parasite Balloon"))return SceneEnemyKind::ParasiteBalloon;
+    for(unsigned index=0;index<fsmBodyLegacyKindCount;++index)
+        for(const char* entry:fsmBodyKinds[index].prefabs)
+            if(entry&&prefab(name,entry))return fsmBodySceneKinds[index];
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -307,9 +305,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     if(used_[14]){
         std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return (failLine=__LINE__,false);
     }
-    for(unsigned i=0;i<fsmBodyKindCount;++i)if(used_[15+i]){
+    for(unsigned i=0;i<fsmBodyLegacyKindCount;++i)if(used_[fsmBodyBankSlot(fsmBodyKinds[i].stem)]){
         std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,fsmBodyKinds[i].stem);
-        if(!banks_[14+i].load(path))return (failLine=__LINE__,false);
+        if(!banks_[fsmBodyBankSlot(fsmBodyKinds[i].stem)-1].load(path))return (failLine=__LINE__,false);
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
@@ -1529,9 +1527,10 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
     hero.resolveEnemyContacts();
 }
 bool SceneEnemies::bindPoolEffect(const char* root,std::uint32_t owner,const char* stem,const char* clip){
+    if(!std::strcmp(stem,"moss-knight-fat")||!std::strcmp(stem,"parasite-balloon"))return false;
     unsigned slot=0;
-    for(unsigned i=0;i<fsmBodyKindCount&&!slot;++i)if(!std::strcmp(fsmBodyKinds[i].stem,stem))slot=15+i;
-    for(unsigned i=0;i<fsmEffectBankCount&&!slot;++i)if(!std::strcmp(fsmEffectBanks[i],stem))slot=15+fsmBodyKindCount+i;
+    slot=fsmBodyBankSlot(stem);
+    if(!slot)slot=fsmEffectBankSlot(stem);
     if(!slot)return false;
     if(!used_[slot]){
         char path[256];std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,stem);
