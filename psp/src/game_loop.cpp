@@ -727,7 +727,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
     static std::uint32_t current=0;
     if(step==0)current=0;
-    if(owner!=current){current=owner;seen[owner].second=step;}
+    if(owner!=current||!hero.controlEnabled||!hero.inputEnabled){current=owner;seen[owner].second=step;}
     if(step-seen[owner].second>300){
         skipped.insert(owner);
         const auto* combat=game.sceneEnemies.combatObject(owner);
