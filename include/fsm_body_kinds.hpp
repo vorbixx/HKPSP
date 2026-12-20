@@ -10,7 +10,7 @@ namespace hk3ds {
 struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
-    const char* prefabs[2];  // scene.bin prefab names
+    const char* prefabs[3];  // scene.bin prefab names
     const char* fsms[8];     // its FSMs the game runs (kept in the room table)
     FsmBodyConfig config;
 };
@@ -18,7 +18,7 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"jellyfish",{"Jellyfish",nullptr},{"Jellyfish",nullptr},{}},
     {"ceiling-dropper",{"Ceiling Dropper",nullptr},{"Ceiling Dropper",nullptr},{}},
     {"moss-flyer",{"Moss Flyer",nullptr},{"Moss Flyer",nullptr},{}},
-    {"zombie-miner",{"Zombie Miner","Zombie Miner 1"},{"Zombie Miner",nullptr},{1,-5,5,"Run","Turn"}},
+    {"zombie-miner",{"Zombie Miner","Zombie Miner 1","Zombie Myla"},{"Zombie Miner",nullptr},{1,-5,5,"Run","Turn"}},
     {"spider-mini",{"Spider Mini",nullptr},{"Spider","Shoot"},{}},
     {"crystal-flyer",{"Crystal Flyer",nullptr},{"Crystal Flyer",nullptr},{}},
     // Baby Centipede (Deepnest): Centipede and Dig Decision mark it here; Attack Decision and Dig Away run too
@@ -52,7 +52,7 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"acid-flyer",{"Acid Flyer",nullptr},{"Acid Flyer","Tween"},{}},  // Acid Flyer, 1 rooms (Fungus1_09)
     {"fat-fly",{"Fat Fly",nullptr},{"Fatty Fly Attack","fat fly bounce"},{}},  // Fat Fly, 2 rooms (Fungus1_19)
     {"plant-turret",{"Plant Turret","Plant Turret Right"},{"Plant Turret",nullptr},{}},  // Plant Turret, 3 rooms (Fungus1_11)
-    {"mantis-heavy",{"Mantis Heavy",nullptr},{"Mantis",nullptr},{1.0f}},  // Mantis Heavy, 9 rooms (Fungus3_10)
+    {"mantis-heavy",{"Mantis Heavy","Mantis Heavy Spawn","Mantis"},{"Mantis",nullptr},{1.0f}},  // Mantis Heavy / Mantis, 14 rooms (Fungus2_12)
     {"crystal-crawler",{"Crystal Crawler",nullptr},{"Crawler","Hit Crystals"},{1.0f}},  // Crystal Crawler, 8 rooms (Mines_02)
     {"beam-miner",{"Zombie Beam Miner",nullptr},{"Beam Miner",nullptr},{1.0f,-7.0f,7.0f,"Run","Turn"}},  // Zombie Beam Miner, 4 rooms (Mines_23)
     {"royal-zombie",{"Royal Zombie 1",nullptr},{"Attack",nullptr},{1.0f,-1.5f,1.5f,"Walk","Turn"}},  // Royal Zombie 1, 9 rooms (Ruins1_27)

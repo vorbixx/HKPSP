@@ -151,9 +151,9 @@ bool usesEnemyB(SceneEnemyKind kind){
 }
 SceneEnemyKind sceneEnemyKind(const char* name){
     if(!name)return SceneEnemyKind::Unsupported;
-    if(prefab(name,"Crawler"))return SceneEnemyKind::Crawler;
+    if(prefab(name,"Crawler")||prefab(name,"Crawler Fixed"))return SceneEnemyKind::Crawler;
     if(prefab(name,"Hatcher Baby Spawner"))return SceneEnemyKind::Hatchling;
-    for(unsigned i=0;i<4;++i)if(prefab(name,crossroadsEnemyRegistry[i].prefab))return SceneEnemyKind(unsigned(SceneEnemyKind::Tiktik)+i);
+    for(unsigned i=0;i<4;++i)if(prefab(name,crossroadsEnemyRegistry[i].prefab)||(i==2&&prefab(name,"Buzzer 2")))return SceneEnemyKind(unsigned(SceneEnemyKind::Tiktik)+i);
     for(unsigned i=0;i<4;++i)if(prefab(name,enemyBRegistry[i].prefab))return SceneEnemyKind(unsigned(SceneEnemyKind::Wandering)+i);
     if(prefab(name,"Zombie Runner Sp"))return SceneEnemyKind::Wandering;
     if(prefab(name,"Zombie Hornhead Sp"))return SceneEnemyKind::Hornhead;
@@ -168,11 +168,14 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Jellyfish Baby Inert"))return SceneEnemyKind::JellyfishInert;
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
-    constexpr unsigned first=unsigned(SceneEnemyKind::CeilingDropper);
-    for(unsigned id=first;id<unsigned(SceneEnemyKind::GruzMother);++id){
-        const auto kind=SceneEnemyKind(id);
-        const unsigned row=id-first+1+(kind>SceneEnemyKind::FalseKnightBody?2u:0u);
-        for(const char* entry:fsmBodyKinds[row].prefabs)
+    if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
+    if(prefab(name,"Mega Moss Charger"))return SceneEnemyKind::MassiveMossCharger;
+    if(prefab(name,"Fluke Mother"))return SceneEnemyKind::FlukeMother;
+    if(prefab(name,"Mage Balloon"))return SceneEnemyKind::MageBalloon;
+    if(prefab(name,"Hopper"))return SceneEnemyKind::Hopper;
+    for(unsigned index=unsigned(SceneEnemyKind::CeilingDropper);index<unsigned(SceneEnemyKind::GruzMother);++index){
+        const auto kind=SceneEnemyKind(index);
+        for(const char* entry:fsmBodyKinds[fsmBodyIndex(kind)].prefabs)
             if(entry&&prefab(name,entry))return kind;
     }
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
@@ -184,10 +187,10 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Giant Fly"))return SceneEnemyKind::GruzMother;
     if(prefab(name,"False Knight New"))return SceneEnemyKind::FalseKnight;
     if(prefab(name,"Dung Defender"))return SceneEnemyKind::DungDefender;
-    if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
+
     if(prefab(name,"Mimic Spider"))return SceneEnemyKind::Nosk;
     if(prefab(name,"Hive Knight"))return SceneEnemyKind::HiveKnight;
-    if(prefab(name,"Lobster Lancer")||prefab(name,"Lobster")||prefab(name,"Lancer"))return SceneEnemyKind::GodTamer;
+    if(prefab(name,"Lobster")||prefab(name,"Lobster Lancer"))return SceneEnemyKind::GodTamer;
     if(prefab(name,"Grey Prince"))return SceneEnemyKind::GreyPrinceZote;
     if(prefab(name,"Hollow Knight Boss"))return SceneEnemyKind::HollowKnight;
     if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
@@ -316,7 +319,6 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     return restart(terrain,flags);
 }
 bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
-    ownership_.clear();
     audioSerials_={};audioSeconds_=0;
     battle.restart();
     count_=geo_=unsupported=0;flags_=flags;freeze_=false;mawlekStarted_=false;mawlek_=EnemyCEncounter::capacity;
@@ -444,10 +446,6 @@ bool SceneEnemies::bindCombat(){
             c_.objects[slot.actor]:objects_[index];
         object.bigBouncer=room_->bigBouncer(slot.owner);
     }
-    for(unsigned index=0;index<count_;++index){
-        const auto& slot=slots_[index];
-        if(slot.active&&slot.owner&&!ownership_.bind(slot.owner,&objects_[index]))return false;
-    }
     return combat_.bind(objects_.data(),combatObjectCount(),nails_);
 }
 unsigned SceneEnemies::combatObjectCount() const{
@@ -466,7 +464,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(spawn>=spawns_.size())return false;
     const auto& e=spawns_[spawn];const auto k=placementKind(e,scene_);
     if(k==SceneEnemyKind::Unsupported)return true;
-    if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))return false;
+    if(k>=SceneEnemyKind::GruzMother)return false;
     if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
     if(k==SceneEnemyKind::Mawlek&&(flags_&TutorialSave::mawlekFlag))return true;
     const auto& reward=rewardFor(e,k);
@@ -527,6 +525,8 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             if(box.right>box.left&&box.top>box.bottom)
                 body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
             objects_[slotIndex].bounds=body.bounds();
+            object->applyBodyHealth(objects_[slotIndex].health);
+            if(!object->active)room_->setActive(e.owner,true);
         }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -608,17 +608,16 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
                         mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;mawlekArena_={};
                     }
                 }
-                else if(slot.kind<SceneEnemyKind::GruzMother||isFsmBodyKind(slot.kind))objects_[i].colliderEnabled=false;
+                else if(slot.kind<SceneEnemyKind::GruzMother)objects_[i].colliderEnabled=false;
                 break;
             }
-            const auto kind=sceneEnemyKind(e.prefab);
-            if(kind>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(kind))boss_->reset();
-        }else if(const auto kind=sceneEnemyKind(e.prefab);kind>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(kind)){
+            if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother)boss_->reset();
+        }else if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother){
             const auto* boss=bossSpawn();
             if(!boss)return false;
-            const auto nativeKind=sceneEnemyKind(boss->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
+            const auto kind=sceneEnemyKind(boss->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
                 sceneEnemyKind(boss->prefab)==SceneEnemyKind::GruzMother?CrossroadsBossKind::GruzMother:CrossroadsBossKind::FalseKnight;
-            if(!boss_->bind(nativeKind,arenaFor(*boss,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags_,cityCrestSpent_))return false;
+            if(!boss_->bind(kind,arenaFor(*boss,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags_,cityCrestSpent_))return false;
             boss_->place(boss->position,boss->scale.x);
             e.saveActive=e.active=true;changed=true;
         }else if(!activateSpawn(spawn,terrain))return false;

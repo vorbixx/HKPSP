@@ -739,14 +739,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     }
     float dx=target.x-hero.position.x;const float dy=target.y-hero.position.y;
     if(step%60==0&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
-        hero.position={target.x-(dx>=0?1.5f:-1.5f),target.y+.5f};hero.velocity={};
+        const float approachY=dy>1.f?target.y-1.f:dy<-1.5f?target.y+1.f:target.y+.5f;
+        hero.position={target.x-(dx>=0?1.5f:-1.5f),approachY};hero.velocity={};
         dx=target.x-hero.position.x;
     }
     const bool attack=step%12<2;
     float axis=std::fabs(dx)>1.4f?(dx>0?1.f:-1.f):0.f;
     if(!attack&&axis==0&&hero.facingRight!=(dx>0))axis=dx>0?.4f:-.4f;
     // Targets above: jump and slash up; below: jump and slash down (pogo).
-    const bool above=dy>1.f,below=dy<-1.5f;
+    const bool above=dy>.25f,below=dy<-1.5f;
     std::uint16_t held=attack?hk3ds::Attack:0;
     if((above||below)&&step%24<12)held|=hk3ds::Jump;
     latch.sample(attack?0.f:axis,above?1.f:below?-1.f:0.f,held|(below&&attack?hk3ds::Down:0));

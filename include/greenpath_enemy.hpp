@@ -28,7 +28,7 @@ enum class GreenpathPhase { Idle, Move, Antic, Attack, Recover, Jump, Throw, Sph
 struct GreenpathRegistration { const char* prefab; GreenpathKind kind; };
 inline constexpr GreenpathRegistration greenpathEnemyRegistry[]={
     {"Moss Walker",GreenpathKind::Mosscreep}, {"Pigeon",GreenpathKind::Mossfly},
-    {"Moss Knight",GreenpathKind::MossKnight}, {"Mosquito",GreenpathKind::Squit},
+    {"Moss Knight",GreenpathKind::MossKnight}, {"Moss Knight Fat",GreenpathKind::MossKnight}, {"Mosquito",GreenpathKind::Squit},
     {"Lazy Flyer Enemy",GreenpathKind::Aluba}, {"Acid Walker",GreenpathKind::Durandoo},
     {"Mossman_Shaker",GreenpathKind::VolatileMosskin}, {"Moss Charger",GreenpathKind::MossCharger},
     {"Hornet Boss 1",GreenpathKind::Hornet},

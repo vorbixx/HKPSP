@@ -25,7 +25,9 @@ bool usesEnemyB(SceneEnemyKind kind);
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
 inline bool isFsmBodyKind(SceneEnemyKind k){return (k==SceneEnemyKind::Hatchling||k==SceneEnemyKind::Mother||k==SceneEnemyKind::Jellyfish||k==SceneEnemyKind::Mawlek||k==SceneEnemyKind::GruzMother||k==SceneEnemyKind::BrokenVessel||k==SceneEnemyKind::Nosk||k==SceneEnemyKind::HiveKnight||k==SceneEnemyKind::GodTamer||k==SceneEnemyKind::GreyPrinceZote||k==SceneEnemyKind::HollowKnight||k==SceneEnemyKind::SoulMaster||k==SceneEnemyKind::VengeflyKing||k==SceneEnemyKind::Grimm)||(k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||k==SceneEnemyKind::ZombieGuard||k==SceneEnemyKind::Brawler||k==SceneEnemyKind::Baldur||usesSharedEncounterBank(k);}
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
-static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+18==fsmBodyKindCount);
+static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+18==fsmBodyKindCount,
+              "One SceneEnemyKind per fsmBodyKinds row, followed by Gruz, Mawlek, Leaping, ZombieGuard, Brawler and Baldur, with Jellyfish first");
+// The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp).
 // The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp), so rows may be
 // inserted anywhere without shifting another kind onto the wrong bank.
 unsigned fsmBodyIndex(SceneEnemyKind k);
