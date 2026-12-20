@@ -3,6 +3,7 @@
 #include "uumuu_quirrel.hpp"
 #include "uumuu_audio.hpp"
 #include "uumuu_blood.hpp"
+#include "encounter_ownership.hpp"
 #include <vector>
 
 namespace hk3ds {
@@ -32,6 +33,9 @@ public:
     World world(const World&);
     void capture(UumuuRoomDraw&,PresentationTime)const;
     bool active()const{return active_;}
+    static constexpr std::uint32_t encounterOwner=0xe3000000u;
+    std::uint32_t owner()const{return encounterOwner;}
+    CombatObject* combatObject(){return active_?ownership_.object(encounterOwner):nullptr;}
     bool takeTitleRequest(){const bool value=titleRequested_;titleRequested_=false;return value;}
     bool locked()const{return active_&&encounter_.locked();}
     bool faulted()const{return faulted_;}
@@ -53,6 +57,7 @@ private:
     std::array<AnimationPlayer,UumuuMultizaps::capacity> lightningAnimations_{};
     std::array<AnimationPlayer,UumuuGates::capacity> gateAnimations_{};
     CombatScene combat_;
+    EncounterOwnershipBridge ownership_;
     std::vector<Solid> solids_;
     World recoilWorld_{};
     Vec2 recoilBody_{},recoilTransform_{};

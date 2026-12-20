@@ -453,7 +453,7 @@ float nearestSq(const CombatObject& t,Vec2 origin)
     }
     return x*x+y*y;
 }
-bool validTarget(const CombatObject& t){return t.hasHealth&&t.colliderEnabled&&!t.health.dead;}
+bool validTarget(const CombatObject& t){return t.canReceiveNailHit();}
 Vec2 centre(const CombatObject& t){return t.hitCircle?t.hitCircle->center:Vec2{(t.bounds.left+t.bounds.right)/2,(t.bounds.bottom+t.bounds.top)/2};}
 }
 void CombatScene::spawnHatchling(Vec2 at)

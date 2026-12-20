@@ -71,6 +71,7 @@ unsigned fsmBodyIndex(SceneEnemyKind k){
 }
 namespace {
 unsigned asset(SceneEnemyKind k){
+    if(k==SceneEnemyKind::GruzMother)return 7;
     if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead)return 5;
     if(usesSharedEncounterBank(k))return 6;
     if(k==SceneEnemyKind::FungoonBaby)return 13;
@@ -136,9 +137,6 @@ SceneEnemyKind placementKind(const SceneSpawn& e,const char* scene){
     }
     return k;
 }
-bool usesEnemyB(SceneEnemyKind kind){
-    return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam&&kind!=SceneEnemyKind::Wandering&&kind!=SceneEnemyKind::Hornhead)||kind==SceneEnemyKind::FungCrawler;
-}
 EnemyBConfig fungCrawlerConfig(){
     EnemyBConfig config{};
     config.hp=12;config.damage=1;config.smallGeo=2;
@@ -148,9 +146,13 @@ EnemyBConfig fungCrawlerConfig(){
     return config;
 }
 }
+bool usesEnemyB(SceneEnemyKind kind){
+    return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam&&kind!=SceneEnemyKind::Wandering&&kind!=SceneEnemyKind::Hornhead)||kind==SceneEnemyKind::FungCrawler;
+}
 SceneEnemyKind sceneEnemyKind(const char* name){
     if(!name)return SceneEnemyKind::Unsupported;
     if(prefab(name,"Crawler"))return SceneEnemyKind::Crawler;
+    if(prefab(name,"Hatcher Baby Spawner"))return SceneEnemyKind::Hatchling;
     for(unsigned i=0;i<4;++i)if(prefab(name,crossroadsEnemyRegistry[i].prefab))return SceneEnemyKind(unsigned(SceneEnemyKind::Tiktik)+i);
     for(unsigned i=0;i<4;++i)if(prefab(name,enemyBRegistry[i].prefab))return SceneEnemyKind(unsigned(SceneEnemyKind::Wandering)+i);
     if(prefab(name,"Zombie Runner Sp"))return SceneEnemyKind::Wandering;
@@ -166,9 +168,12 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Jellyfish Baby Inert"))return SceneEnemyKind::JellyfishInert;
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
-    if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
-    for(unsigned i=0;i<fsmBodyKindCount;++i)for(const char* p:fsmBodyKinds[i].prefabs)
-        if(p&&prefab(name,p))return SceneEnemyKind(unsigned(SceneEnemyKind::CeilingDropper)+i);
+    constexpr unsigned first=unsigned(SceneEnemyKind::CeilingDropper);
+    for(unsigned row=1;row<=unsigned(SceneEnemyKind::FalseKnightBody)-first+1;++row){
+        const auto kind=SceneEnemyKind(first+row-1);
+        for(const char* entry:fsmBodyKinds[row].prefabs)
+            if(entry&&prefab(name,entry))return kind;
+    }
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
     if(prefab(name,"Mawlek Body"))return SceneEnemyKind::Mawlek;
     if(prefab(name,"Mushroom Brawler"))return SceneEnemyKind::Brawler;
@@ -179,6 +184,12 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"False Knight New"))return SceneEnemyKind::FalseKnight;
     if(prefab(name,"Dung Defender"))return SceneEnemyKind::DungDefender;
     if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
+    if(prefab(name,"Mimic Spider"))return SceneEnemyKind::Nosk;
+    if(prefab(name,"Hive Knight"))return SceneEnemyKind::HiveKnight;
+    if(prefab(name,"Lobster Lancer")||prefab(name,"Lobster")||prefab(name,"Lancer"))return SceneEnemyKind::GodTamer;
+    if(prefab(name,"Grey Prince"))return SceneEnemyKind::GreyPrinceZote;
+    if(prefab(name,"Hollow Knight Boss"))return SceneEnemyKind::HollowKnight;
+    if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
     return SceneEnemyKind::Unsupported;
 }
 void SceneEnemies::clear(){
@@ -188,13 +199,13 @@ void SceneEnemies::clear(){
     count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();sentryFsmOwners_.clear();used_.fill(false);poolEffects_.clear();
     rewards_.clear();life_=nullptr;room_=nullptr;scene_[0]=0;
     elders_={};elderPlacement_=false;elderCount_=0;sceneBools_=nullptr;
-    c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
+    c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=gruzRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
     for(auto& o:objects_)o.colliderEnabled=false;
 }
 bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& nails,const AnimationBank& art,
                         const CrawlerConfig& crawler,EnemyRandom random,const World& terrain,std::uint32_t flags,CrossroadsBoss& boss,
                         WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent,bool roomFsmTableBound,RoomFsms* room){
-    clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
+    clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;gruzRoom_=std::any_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& e){return sceneEnemyKind(e.prefab)==SceneEnemyKind::GruzMother;});nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",sceneName?sceneName:"");
     sceneBools_=sceneBools;room_=room;
     {const auto placements=elderPlacements(scene_);
@@ -237,11 +248,11 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     watcherRoom_=sceneName&&!std::strcmp(sceneName,"Ruins2_03");watcherProgress_=progress;nailSmithUpgrades_=upgrades;
     mantisRoom_=!std::strcmp(scene_,"Fungus2_15");mantisDefeated_=mantisDefeated;
     brokenRoom_=!std::strcmp(scene_,"Abyss_19");brokenProgress_=brokenProgress;
-    if(watcherRoom_||mantisRoom_||brokenRoom_)used_[7]=true;
+    if(watcherRoom_||mantisRoom_||gruzRoom_)used_[7]=true;
     for(unsigned i=0;i<spawns_.size();++i){const auto& e=spawns_[i];
         const auto k=placementKind(e,scene_);
         const bool canEnable=std::find(activationSpawns_.begin(),activationSpawns_.end(),i)!=activationSpawns_.end();
-        if(k!=SceneEnemyKind::Unsupported&&k<SceneEnemyKind::GruzMother&&
+        if(k!=SceneEnemyKind::Unsupported&&(k<SceneEnemyKind::GruzMother||isFsmBodyKind(k))&&
            (enabled(e)||canEnable||battle.staged(e.owner)))used_[asset(k)]=true;
     }
     char path[256];
@@ -302,6 +313,7 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     return restart(terrain,flags);
 }
 bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
+    ownership_.clear();
     audioSerials_={};audioSeconds_=0;
     battle.restart();
     count_=geo_=unsupported=0;flags_=flags;freeze_=false;mawlekStarted_=false;mawlek_=EnemyCEncounter::capacity;
@@ -323,7 +335,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     for(const auto& e:spawns_)if(enabled(e)&&!battle.staged(e.owner)){
         const auto k=placementKind(e,scene_);
         if(k==SceneEnemyKind::Unsupported){++unsupported;continue;}
-        if(k>=SceneEnemyKind::GruzMother)continue;
+        if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))continue;
         if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))continue;
         if(k==SceneEnemyKind::Mawlek&&(flags&TutorialSave::mawlekFlag))continue;
         const auto& reward=rewardFor(e,k);
@@ -344,7 +356,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(flyerCount==flyers_.size())return (failLine=__LINE__,false);
             slot.actor=flyerCount++;
             if(!flyers_[slot.actor].bind(object,banks_[10],e.position,e.scale.x))return (failLine=__LINE__,false);
-        }else if(isJellyfish(k)){
+        }else if(isJellyfish(k)&&!isFsmBodyKind(k)){
             slot.actor=count_;
             if(!jellyfish_[count_].bind(object,banks_[11],k,e.position,e.scale.x,random_))return (failLine=__LINE__,false);
         }else if(k==SceneEnemyKind::FungoonBaby){
@@ -354,6 +366,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             slot.actor=count_;
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
             object.health.ignoreAcid=e.ignoreAcid;
+            if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyConfig(k);
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
@@ -397,23 +410,27 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     // A boss the room runs on its FSMs (False Knight, FsmBody): the native arena (gates, floor collapse, camera box)
     // of boss-room.bin stays off; the room's Battle Control, Floor Control and camera locks run it.
     if(std::any_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& spawn){return sceneEnemyKind(spawn.prefab)==SceneEnemyKind::FalseKnightBody;})&&
-       std::none_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& spawn){return sceneEnemyKind(spawn.prefab)>=SceneEnemyKind::GruzMother;}))
+       std::none_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& spawn){return sceneEnemyKind(spawn.prefab)>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(sceneEnemyKind(spawn.prefab));}))
         bossRoom_={};
     if(const auto* e=bossSpawn()){
         const auto kind=sceneEnemyKind(e->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
             sceneEnemyKind(e->prefab)==SceneEnemyKind::GruzMother?CrossroadsBossKind::GruzMother:CrossroadsBossKind::FalseKnight;
         if(!boss_->bind(kind,arenaFor(*e,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags,cityCrestSpent_))return (failLine=__LINE__,false);
         boss_->place(e->position,e->scale.x);
+        if(!ownership_.bind(e->owner,&objects_[capacity]))return (failLine=__LINE__,false);
         if(bossRoom_.authored)boss_->activationRegion(bossRoom_.trigger);
     }
     watchers.reset();
     mantis.reset();
     if(mantisRoom_&&!mantis.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,mantisDefeated_))return (failLine=__LINE__,false);
+    if(mantisRoom_)for(unsigned i=0;i<MantisLords::capacity;++i)
+        if(!ownership_.bind(mantisEncounterOwner+i,&objects_[watcherObjectBegin+i]))return (failLine=__LINE__,false);
     if(watcherRoom_){
         if(!watchers.bind(objects_.data()+watcherObjectBegin,WatcherEncounter::capacity,&banks_[6],random_,watcherProgress_,nailSmithUpgrades_))return (failLine=__LINE__,false);
+        for(unsigned i=0;i<WatcherEncounter::capacity;++i)
+            if(!ownership_.bind(watcherEncounterOwner+i,&objects_[watcherObjectBegin+i]))return (failLine=__LINE__,false);
     }
     brokenVessel.reset();
-    if(brokenRoom_&&!brokenVessel.bind(objects_.data()+watcherObjectBegin,&banks_[6],random_,brokenProgress_,WatcherEncounter::capacity))return (failLine=__LINE__,false);
     return bindCombat();
 }
 bool SceneEnemies::bindCombat(){
@@ -423,6 +440,10 @@ bool SceneEnemies::bindCombat(){
         auto& object=usesEncounterActor(slot.kind)?
             c_.objects[slot.actor]:objects_[index];
         object.bigBouncer=room_->bigBouncer(slot.owner);
+    }
+    for(unsigned index=0;index<count_;++index){
+        const auto& slot=slots_[index];
+        if(slot.active&&slot.owner&&!ownership_.bind(slot.owner,&objects_[index]))return false;
     }
     return combat_.bind(objects_.data(),combatObjectCount(),nails_);
 }
@@ -442,7 +463,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(spawn>=spawns_.size())return false;
     const auto& e=spawns_[spawn];const auto k=placementKind(e,scene_);
     if(k==SceneEnemyKind::Unsupported)return true;
-    if(k>=SceneEnemyKind::GruzMother)return false;
+    if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))return false;
     if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
     if(k==SceneEnemyKind::Mawlek&&(flags_&TutorialSave::mawlekFlag))return true;
     const auto& reward=rewardFor(e,k);
@@ -488,13 +509,14 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(!room_){objects_[slotIndex].acceptedHitReceiver=&fsmBodies_[slotIndex];
             objects_[slotIndex].onAcceptedHit=&FsmBody::acceptedHit;}
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
+        if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
         fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
-            auto& body=fsmBodies_[slotIndex];auto& health=objects_[slotIndex].health;
+            auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
             body.fsmGravity=object->gravity;
             object->scaleX=body.scale.x;object->scaleY=body.scale.y;
@@ -502,8 +524,6 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             if(box.right>box.left&&box.top>box.bottom)
                 body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
             objects_[slotIndex].bounds=body.bounds();
-            if(object->hasHealth()){health.hp=object->hp;health.specialDeath=object->specialDeath;health.ignoreAcid|=object->ignoreAcid;}
-            if(!object->active)room_->setActive(e.owner,true);
         }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -584,16 +604,17 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
                         mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;mawlekArena_={};
                     }
                 }
-                else if(slot.kind<SceneEnemyKind::GruzMother)objects_[i].colliderEnabled=false;
+                else if(slot.kind<SceneEnemyKind::GruzMother||isFsmBodyKind(slot.kind))objects_[i].colliderEnabled=false;
                 break;
             }
-            if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother)boss_->reset();
-        }else if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother){
+            const auto kind=sceneEnemyKind(e.prefab);
+            if(kind>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(kind))boss_->reset();
+        }else if(const auto kind=sceneEnemyKind(e.prefab);kind>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(kind)){
             const auto* boss=bossSpawn();
             if(!boss)return false;
-            const auto kind=sceneEnemyKind(boss->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
+            const auto nativeKind=sceneEnemyKind(boss->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
                 sceneEnemyKind(boss->prefab)==SceneEnemyKind::GruzMother?CrossroadsBossKind::GruzMother:CrossroadsBossKind::FalseKnight;
-            if(!boss_->bind(kind,arenaFor(*boss,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags_,cityCrestSpent_))return false;
+            if(!boss_->bind(nativeKind,arenaFor(*boss,terrain),objects_.data()+capacity,CrossroadsBoss::objectCapacity,nullptr,flags_,cityCrestSpent_))return false;
             boss_->place(boss->position,boss->scale.x);
             e.saveActive=e.active=true;changed=true;
         }else if(!activateSpawn(spawn,terrain))return false;
@@ -1223,14 +1244,14 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
 }
 void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const NailContact*){
     auto& body=*static_cast<FsmBody*>(context);
-    if(body.dead||body.gone)return;
+    if(body.dead||body.gone||body.recoilTime>0)return;
     switch(hit.direction){
     case Strike::Right:body.recoilDx=1;body.recoilDy=0;break;
     case Strike::Up:body.recoilDx=0;body.recoilDy=1;break;
     case Strike::Left:body.recoilDx=-1;body.recoilDy=0;break;
     case Strike::Down:body.recoilDx=0;body.recoilDy=-1;break;
     }
-    body.recoilSpeed=15.f*(hit.recoilMultiplier>0?hit.recoilMultiplier:1.f);
+    body.recoilSpeed=15.f*hit.recoilMultiplier;
     body.recoilTime=.15f;
 }
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
@@ -1276,7 +1297,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     animation.advance(dt);
     for(auto& part:parts)if(part.owner&&part.animation.clip)part.animation.advance(dt);
     if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))
-        hero.takeDamage(1,position.x<hero.position.x?-1:1);
+        hero.takeDamage(contactDamage<0?1:contactDamage,position.x<hero.position.x?-1:1);
 }
 // Walker (decompiled Walker.cs, Assembly-CSharp). Start: currentFacing from localScale.x * rightScale, then
 // WaitingForConditions. Update runs from step() once per frame before the body moves.
@@ -1475,9 +1496,9 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
         else if(s.kind==SceneEnemyKind::ZombieGuard&&!isFsmBodyKind(s.kind))guard_.step(objects_[i],banks_[8],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::Spitter)spitters_[s.actor].step(objects_[i],banks_[9],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::FungusFlyer)flyers_[s.actor].step(objects_[i],banks_[10],random_,dt,hero,terrain);
-        else if(isJellyfish(s.kind))jellyfish_[s.actor].step(objects_[i],banks_[11],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::FungoonBaby)fungoonBabies_[s.actor].step(objects_[i],banks_[12],random_,dt,hero,terrain);
         else if(isFsmBodyKind(s.kind))fsmBodies_[s.actor].step(objects_[i],dt,hero,terrain);
+        else if(isJellyfish(s.kind))jellyfish_[s.actor].step(objects_[i],banks_[11],random_,dt,hero,terrain);
         else if(s.kind==SceneEnemyKind::Crawler){auto& a=crawlers_[s.actor];a.fixedUpdate(dt,terrain);a.afterPhysics(terrain);a.contactHero(hero);}
         else if(s.kind<=SceneEnemyKind::Hatchling){auto& a=a_[s.actor];a.fixedUpdate(dt,hero,terrain);a.contactHero(hero);}
         else if(usesEnemyB(s.kind)){auto& a=b_[s.actor];a.fixedUpdate(dt,hero.position,terrain);a.contactHero(hero);}
@@ -1488,7 +1509,7 @@ void SceneEnemies::fixedUpdate(float dt,Hero& hero,const World& terrain,bool fro
     }
     if(!frozen&&watchers.active())watchers.fixedUpdate(dt,hero,world(terrain,*boss_));
     if(!frozen&&mantis.active())mantis.fixedUpdate(dt,hero);
-    if(!frozen&&brokenVessel.active())brokenVessel.fixedUpdate(dt,hero,world(terrain,*boss_));
+
     combat_.fixedUpdate(hero);
     hero.resolveEnemyContacts();
 }
@@ -1561,13 +1582,14 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
         if(!frozen)mantis.update(dt);
         mantisDefeated_=mantis.victoryEarned();
     }
-    if(brokenVessel.active()){if(!frozen)brokenVessel.update(dt);brokenProgress_=brokenVessel.progress();}
+
     if(watchers.active()){
         if(!frozen)watchers.update(dt);
         watcherProgress_=watchers.progress();
     }
     for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
         if(!s.active)continue;
+        if(s.kind==SceneEnemyKind::Mawlek&&objects_[i].health.dead)flags_|=TutorialSave::mawlekFlag;
         if(s.kind==SceneEnemyKind::ElderBaldur){
             auto& elder=elders_[s.actor];
             if(!frozen)elder.update(dt);
@@ -1609,7 +1631,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
                 actor.animation.play(banks_[12].require("Death"),0,true);
                 killed(s,actor.position,actor.scaleX);requestKillFreeze(s.owner);
             }
-        }else if(isJellyfish(s.kind)){
+        }else if(isJellyfish(s.kind)&&!isFsmBodyKind(s.kind)){
             auto& actor=jellyfish_[s.actor];
             if(objects_[i].health.dead){
                 switch(actor.phase){
@@ -1793,7 +1815,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
                 out.actors[out.count++]=effect;
             }
         }
-        else if(isJellyfish(s.kind)){
+        else if(isJellyfish(s.kind)&&!isFsmBodyKind(s.kind)){
             const auto& actor=jellyfish_[s.actor];
             if(!actor.animation.clip)continue;
             d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);d.scaleX=actor.scaleX;
@@ -1805,16 +1827,15 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
         }
         else if(isFsmBodyKind(s.kind)){
             const auto& actor=fsmBodies_[s.actor];
-            if(actor.gone||!actor.animation.clip)continue;
+            if(actor.gone)continue;
             d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);
             d.scaleX=actor.scale.x;d.scaleY=actor.scale.y;d.rotation=actor.angle*.017453293f;
             d.flash=actor.flashCurrent;d.flashRgb=actor.flashRgb;
             // Child parts (False Knight Head): drawn at the child's table position, in front of or behind the body by
             // their local z (Unity draws the nearer tk2d mesh last).
             // Parts behind the body (local z > 0) go first; the nearer ones follow the body (below).
-            for(const auto& part:actor.parts)if(part.show&&part.depth>0&&out.count+1<out.actors.size()){
-                SceneEnemyDraw p=d;p.animation=part.animation;p.position=part.position;
-                p.scaleX=part.scaleX;p.scaleY=std::fabs(part.scaleX)*(d.scaleY<0?-1.f:1.f);p.rotation=0;out.actors[out.count++]=p;}
+            out.appendBody(d,actor.show,actor.parts);
+            continue;
         }
         else if(s.kind==SceneEnemyKind::Crawler){const auto& a=crawlers_[s.actor];if(!a.visible())continue;
             if(a.alive()){d.flash=a.flash.flashCurrent;d.flashRgb=a.flash.flashRgb;}
@@ -1829,10 +1850,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
                 out.cOwners[s.actor]=s.owner;
             continue;
         }
-        out.actors[out.count++]=d;
-        if(isFsmBodyKind(s.kind))for(const auto& part:fsmBodies_[s.actor].parts)if(part.show&&part.depth<=0&&out.count<out.actors.size()){
-            SceneEnemyDraw p=d;p.animation=part.animation;p.position=part.position;
-            p.scaleX=part.scaleX;p.scaleY=std::fabs(part.scaleX)*(d.scaleY<0?-1.f:1.f);p.rotation=0;out.actors[out.count++]=p;}
+        if(out.count<out.actors.size())out.actors[out.count++]=d;
     }
     if(!isFsmBodyKind(SceneEnemyKind::ZombieGuard)&&guard_.phase!=ZombieGuard::Phase::Dead&&guard_.swipe.clip&&!guard_.swipe.complete&&out.count<out.actors.size()){
         SceneEnemyDraw effect;
@@ -1847,28 +1865,6 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
             effect.bank=9;effect.animation=spurt.animation;effect.position=spurt.position;
             effect.scaleX=index==0?-1.f:1.f;
             out.actors[out.count++]=effect;
-        }
-    }
-    if(brokenVessel.visible()){
-        SceneEnemyDraw d;d.bank=7;d.position=brokenVessel.renderPosition(time);d.scaleX=brokenVessel.artScale();d.animation=brokenVessel.animation;
-        out.actors[out.count++]=d;
-    }
-    if(brokenVessel.active()){
-        const auto append=[&](const auto& pool,bool balloons){for(const auto& a:pool)if(a.active()){
-            SceneEnemyDraw d;d.bank=7;d.position=a.renderPosition(time);d.scaleX=d.scaleY=a.scale;d.animation=a.animation;
-            if(balloons)d.scaleX=a.artScale();
-            out.actors[out.count++]=d;
-        }};
-        append(brokenVessel.projectiles,false);append(brokenVessel.balloons,true);
-        for(const auto& a:brokenVessel.scuttlers)if(a.active()&&out.count<out.actors.size()){
-            SceneEnemyDraw d;d.bank=7;d.position=a.renderPosition(time);d.scaleY=a.scale;
-            d.scaleX=a.artScale();d.animation=a.animation;
-            if(a.state==5){
-                d.scaleX=a.facing*a.scale*broken_vessel_data::splashScaleX;
-                d.scaleY=a.scale*broken_vessel_data::splashScaleY;
-                d.rotation=a.rotation+a.facing*broken_vessel_data::splashRotation;
-            }
-            out.actors[out.count++]=d;
         }
     }
     for(unsigned ei=0;ei<elderCount_;++ei){const auto& elder=elders_[ei];
@@ -1921,7 +1917,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     }
 }
 const SceneSpawn* SceneEnemies::bossSpawn()const{
-    for(const auto& e:spawns_)if(enabled(e)&&sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother)return &e;
+    for(const auto& e:spawns_)if(enabled(e)&&sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(sceneEnemyKind(e.prefab)))return &e;
     return nullptr;
 }
 Rect SceneEnemies::arenaFor(const SceneSpawn& e,const World& terrain)const{
@@ -1943,15 +1939,15 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
         using namespace broken_vessel_data;
         solids_.clear();if(terrain.count)solids_.insert(solids_.end(),terrain.solids,terrain.solids+terrain.count);
         solids_.push_back({BrokenVesselEncounter::gate()});
-        result.solids=solids_.data();result.count=terrain.count+(brokenVessel.locked()?1:0);
+        result.solids=solids_.data();result.count=terrain.count+(brokenVesselLocked()?1:0);
         if(terrain.shapeCount){
             std::copy(terrain.shapes,terrain.shapes+terrain.shapeCount,lockShapes_.begin());
             for(unsigned i=0;i<terrain.shapeCount;++i){
                 auto& shape=lockShapes_[i];
                 if(contains(gateColliders,shape.id))shape.enabled=false;
-                if(contains(doorColliders,shape.id)&&brokenVessel.exitOpen())shape.enabled=false;
+                if(contains(doorColliders,shape.id)&&brokenVesselExitOpen())shape.enabled=false;
             }
-            auto& shape=lockShapes_[terrain.shapeCount];shape.bounds=BrokenVesselEncounter::gate();shape.enabled=brokenVessel.locked();
+            auto& shape=lockShapes_[terrain.shapeCount];shape.bounds=BrokenVesselEncounter::gate();shape.enabled=brokenVesselLocked();
             const auto r=shape.bounds;auto* v=lockVertices_.data()+shape.first;
             v[0]={r.left,r.bottom};v[1]={r.right,r.bottom};v[2]={r.right,r.top};v[3]={r.left,r.top};
             result.shapes=lockShapes_.data();result.shapeCount=terrain.shapeCount+1;result.vertices=lockVertices_.data();
@@ -2021,10 +2017,13 @@ World SceneEnemies::world(const World& terrain,const CrossroadsBoss& boss){
 void SceneEnemies::updateGateFsms(float dt){
     if(gateFsms_.empty())return;
     // Battle Scene / Battle Control: BG CLOSE when the boss fight starts, BG OPEN after End Wait (2 s) once won.
+    bool gruzAlive=false,gruzDead=false;
+    for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::GruzMother){gruzAlive=!objects_[i].health.dead;gruzDead=objects_[i].health.dead;break;}
     if(boss_&&boss_->active()){
         if(gateFsmStage_==0&&boss_->phase!=BossPhase::Dormant&&boss_->locked()){gateFsmStage_=1;gateFsms_.event("BG CLOSE");}
         if(gateFsmStage_==1&&boss_->phase==BossPhase::Defeated){gateFsmStage_=2;gateFsmOpenWait_=2;}
-    }
+    }else if(gruzAlive&&gateFsmStage_==0){gateFsmStage_=1;gateFsms_.event("BG CLOSE");}
+    if(gruzDead&&gateFsmStage_==1){gateFsmStage_=2;gateFsmOpenWait_=2;}
     if(gateFsmStage_==2&&dt>0){gateFsmOpenWait_-=dt;if(gateFsmOpenWait_<=0){gateFsmStage_=3;gateFsms_.event("BG OPEN");}}
     if(dt>0)gateFsms_.update(dt);
     gateFsmBits_=0;
@@ -2061,7 +2060,7 @@ bool SceneEnemies::hides(unsigned owner,const CrossroadsBoss& boss)const{
     if(brokenRoom_){
         using namespace broken_vessel_data;
         return contains(bossOwners,owner)||(contains(gateOwners,owner)&&!brokenVessel.locked())||
-               (contains(doorOwners,owner)&&brokenVessel.exitOpen());
+               (contains(doorOwners,owner)&&brokenVesselExitOpen());
     }
     for(unsigned ei=0;ei<elderCount_;++ei){
         const auto at=elderPlacements(scene_).at[ei];

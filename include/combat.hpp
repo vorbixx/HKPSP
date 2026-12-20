@@ -103,6 +103,7 @@ struct CombatObject
     bool receivesAreaHits = false; // Non-health source Hit/trigger receivers, such as breakable decor.
     bool nonBouncer = false, bigBouncer = false, bounceShroom = false;
     EnemyHealth health{};
+    bool canReceiveNailHit() const { return hasHealth && colliderEnabled && !health.dead; }
     void* receiver = nullptr;
     void (*onHit)(void*, const NailHit&, HitOutcome) = nullptr;
     void* acceptedHitReceiver = nullptr;

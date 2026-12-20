@@ -720,8 +720,10 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(owner!=current){current=owner;seen[owner].second=step;}
     if(step-seen[owner].second>300){
         skipped.insert(owner);
+        const auto* combat=game.sceneEnemies.combatObject(owner);
         std::cout<<"autofight: skipped owner "<<owner<<" at step "<<step<<" (hp unchanged 300 steps) hero "
                  <<hero.position.x<<','<<hero.position.y<<" target "<<target.x<<','<<target.y
+                 <<" collider "<<(combat&&combat->colliderEnabled)
                  <<" grounded "<<hero.contacts.ground<<" control "<<hero.controlEnabled<<" input "<<hero.inputEnabled<<"\n";
         latch.sample(0,0,0);return;
     }
@@ -1229,7 +1231,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             // 2026-11-21 (boss-uumuu Monomon review): door_dreamReturn is a customFade door, so RoomFlow keeps the
             // blanker black for its source owner (src/room.cpp:447). No owner releases it on the PSP, and the
             // Archives stayed black after Monomon's dream (and on a save restored at that gate). Fade in here.
-            if(dreamArrival||!std::strcmp(gate.entry,"door_dreamReturn"))game.flow.fadeIn();
+            const auto* arrival=game.flow.entryGate();
+            const bool surveyCustomFade=survey&&arrival&&(arrival->flags&hk3ds::RoomGate::CustomFade);
+            if(dreamArrival||surveyCustomFade||!std::strcmp(gate.entry,"door_dreamReturn"))game.flow.fadeIn();
             sceneEnemyArt.load(platform,textures,animationPages,game.sceneEnemies);
             enemyParticleArt.load(platform,textures,animationPages,game,gate.scene);
             // Item icons (the room FSM item message): loaded with the room, not mid-frame; only rooms with a shiny.
@@ -1964,9 +1968,15 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         if(!surveyState)throw std::runtime_error("Survey state report write failed");
                         break;
                     }
+#ifndef __PSP__
+                    if(walk.fight&&tick%60&&tick+1<ticks)continue;
+#endif
                     surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
                     std::string separator;
                     for(const auto& object:game.roomFsms.objects()){
+#ifndef __PSP__
+                        if(walk.fight&&!game.sceneEnemies.combatObject(object.owner))continue;
+#endif
                         const auto* state=game.roomFsms.state(object.owner);
                         const float timeout=game.roomFsms.stateTimeout(object.owner);
                         const bool active=game.roomFsms.surveyActive(object.owner);

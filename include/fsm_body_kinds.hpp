@@ -7,7 +7,7 @@
 namespace hk3ds {
 // What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
 // the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
-struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;};
+struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
     const char* prefabs[2];  // scene.bin prefab names
@@ -15,6 +15,7 @@ struct FsmBodyKind{
     FsmBodyConfig config;
 };
 inline constexpr FsmBodyKind fsmBodyKinds[]={
+    {"jellyfish",{"Jellyfish",nullptr},{"Jellyfish",nullptr},{}},
     {"ceiling-dropper",{"Ceiling Dropper",nullptr},{"Ceiling Dropper",nullptr},{}},
     {"moss-flyer",{"Moss Flyer",nullptr},{"Moss Flyer",nullptr},{}},
     {"zombie-miner",{"Zombie Miner","Zombie Miner 1"},{"Zombie Miner",nullptr},{1,-5,5,"Run","Turn"}},
@@ -73,8 +74,19 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
     // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
     {"false-knight",{"False Knight New",nullptr},{"FalseyControl","Check Health"},{}},
+    {"hatcher-baby",{"Hatcher Baby Spawner","Hatcher Baby"},{"Control",nullptr},{}},
+    {"aspid-mother",{"Hatcher",nullptr},{"Hatcher",nullptr},{}},
+    {"gruz-mother",{"Giant Fly",nullptr},{"Big Fly Control","bouncer_control"},{}},
+    {"brooding-mawlek",{"Mawlek Body",nullptr},{"Mawlek Control",nullptr},{0,0,0,nullptr,nullptr,true}},
     {"leaping",{"Zombie Leaper",nullptr},{"Zombie Leap",nullptr},{.8f}},
     {"zombie-guard",{"Zombie Guard",nullptr},{"Zombie Guard",nullptr},{1.f}},
+    {"brawler",{"Mushroom Brawler",nullptr},{"Shroom Brawler","Slam Effects"},{1.f}},
+    {"baldur",{"Roller",nullptr},{"Roller",nullptr},{1.f}},
+    {"nosk",{"Mimic Spider",nullptr},{"Climb","Glob Audio","Mimic Spider","constrain_x"},{}} ,
+    {"hive-knight",{"Hive Knight",nullptr},{"Control","FSM","Stun Control"},{}} ,
+    {"god-tamer",{"Lobster","Lancer"},{"Control","Death Detect","Glob Audio"},{}} ,
+    {"grey-prince-zote",{"Grey Prince",nullptr},{"Control"},{}} ,
+    {"hollow-knight",{"Hollow Knight Boss",nullptr},{"Control","Dreamnail Reject","Phase Control","Stun Control"},{}} ,
     {"broken-vessel",{"Infected Knight",nullptr},{"FSM","IK Control","Shake Projectiles L","Shake Projectiles R","Shake Projectiles U","Shake Token Control","Spawn Balloon","Stun Control"},{}},
     {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}}
 };
@@ -92,6 +104,7 @@ struct WalkerConfig{const char* idleClip;const char* turnClip;const char* walkCl
 struct FsmBodyWalkerKind{const char* stem;WalkerConfig walker;};
 inline constexpr WalkerConfig sentryWalker{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false};
 inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
+    {"brooding-mawlek",{"Body Idle","Idle Turn","Body Walk",.5f,true,false,1,3,1,3,true,-1.25f,true,0,0,false,0,-3,3,false,true,false,false}},
     {"flukeman",{"Idle",nullptr,"Walk",0.0f,false,true,2.0f,1.5f,2.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-3.0f,3.0f,false,true,false,false}},
     {"royal-zombie-coward",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,65,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,true}},
     {"great-shield-zombie",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,false,1.0f,false,0,1.0f,false,0.0f,-4.0f,4.0f,false,true,false,true}},
@@ -120,6 +133,9 @@ struct FsmBodyPartShape{const char* root;const char* child;float scale,z;};
 inline constexpr FsmBodyPartShape fsmBodyPartShapes[]={
     {"False Knight New","Head",1.f,-.001f},
     {"False Knight New","Death Head",.75f,-.0005f},
+    {"Mawlek Body","Mawlek Head",1.f,.001f},
+    {"Mawlek Body","Mawlek Arm L",-1.f,.01f},
+    {"Mawlek Body","Mawlek Arm R",1.f,.01f},
 };
 inline FsmBodyPartShape fsmBodyPartShape(const char* root,const char* child){
     for(const auto& k:fsmBodyPartShapes)if(!std::strcmp(k.root,root)&&!std::strcmp(k.child,child))return k;

@@ -265,6 +265,13 @@ public:
         bool specialDeath = false;  // HealthManager.hasSpecialDeath (HRH1 flags bit 0)
         bool ignoreAcid = false;
         bool hasHealth() const { return hp >= 0 || specialDeath; }
+        void applyBodyHealth(EnemyHealth& health) const {
+            if (!hasHealth()) return;
+            health.hp = hp;
+            health.specialDeath = specialDeath;
+            health.ignoreAcid |= ignoreAcid;
+        }
+        bool canDieInstantly() const { return !dead && (hasHealth() || external); }
         std::uint8_t hitFlash = 0;  // the hit-effect receiver's SpriteFlash (HRH1 flags bits 1-2; SceneEnemies::FsmBody)
         // HealthManager.damageOverride (SetDamageOverride): SubtractHealth then takes 1 whatever the damage.
         bool damageOverride = false;
@@ -1407,8 +1414,23 @@ public:
         }
         return false;
     }
+    bool objectActive(const Object& object) const {
+        return object.active && !object.destroyed && activeAt(object.parentIndex);
+    }
+    bool wakeRegionActive(const Object& body, const RoomFsmGame::Box& target) const {
+        bool hasRegion = false;
+        for (const auto& child : objects_) {
+            if (child.parent != body.owner || std::strcmp(child.name, "Wake Region")) continue;
+            hasRegion = true;
+            if (child.colliderOn && objectActive(child) && overlap(child.box, target)) return true;
+        }
+        return !hasRegion && objectActive(body);
+    }
     bool solidInHierarchy(const Object& object) const {
         return object.solid() && activeAt(int(&object - objects_.data()));
+    }
+    bool canDamageHero(const Object& object) const {
+        return object.damageHero > 0 && object.colliderOn && activeAt(int(&object - objects_.data()));
     }
     std::size_t bytes() const { return table_ ? table_->bytes() + initial_.size() * 2 * sizeof(Object) : 0; }
 
@@ -2137,7 +2159,10 @@ public:
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {
         bool sent = false;
         for (auto& s : slots_)
-            if (s->fsm.owner() == owner && s->started && runnable(*s) && !std::strcmp(s->fsm.name(), fsmName)) sent = s->fsm.send(event) || sent;
+            if (s->fsm.owner() == owner && runnable(*s) && !std::strcmp(s->fsm.name(), fsmName)) {
+                if (!s->started) begin(*s);
+                sent = s->fsm.send(event) || sent;
+            }
         return sent;
     }
     // Some loaded FSM has this name (a native owner of the same object yields to it: Fungus2_04 Mantis Gate).
@@ -2245,13 +2270,19 @@ public:
     }
     // An event to the running FSMs of one object (HealthManager TOOK DAMAGE to an enemy run on its FSM).
     void sendTo(std::uint32_t owner, const char* event) {
-        for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) s->fsm.send(event);
+        for (auto& s : slots_) if (s->fsm.owner() == owner && runnable(*s)) {
+            if (!s->started) begin(*s);
+            s->fsm.send(event);
+        }
     }
     bool acceptsEvents(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
     }
-    void broadcast(const char* event) { for (auto& s : slots_) if (s->started && runnable(*s)) s->fsm.send(event); }
+    void broadcast(const char* event) { for (auto& s : slots_) if (runnable(*s)) {
+        if (!s->started) begin(*s);
+        s->fsm.send(event);
+    } }
 
     bool hasAdditiveOverlay() const {
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
@@ -2319,55 +2350,27 @@ public:
             // HealthManager.Die (decompiled IL): ZERO HP first; hasSpecialDeath takes a NonFatalHit instead of dying.
             if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o); return; } }
         }
-        // HitTaker checks the struck object, its parent and grandparent. A room FSM often owns the
-        // parent while the collider is a child (Grub Bottle / Soul Totem), so the runtime must walk
-        // that same hierarchy instead of dispatching only to the collider owner.
+        for (auto& s : slots_)
+            if (s->fsm.owner() == owner && s->started && runnable(*s)) { sender_ = nailDamager; s->fsm.send("TAKE DAMAGE"); }
+        // Trigger2dEvent with collideTag "Nail Attack" (Crossroads_06 Switch Control, levers): the slash's trigger
+        // enters the object's collider. Copied first: an event may change state and drop or add listeners.
         std::vector<Listener> hits;
-        std::uint32_t current = owner;
-        for (int depth = 0; current && depth < 3; ++depth) {
-            for (auto& s : slots_)
-                if (s->fsm.owner() == current && s->started && runnable(*s)) {
-                    sender_ = nailDamager;
-                    s->fsm.send("TAKE DAMAGE");
-                    if (attackType == 0) s->fsm.send("NAIL HIT");
-                }
-            // Trigger2dEvent with collideTag "Nail Attack" (Crossroads_06 Switch Control, levers):
-            // the slash's trigger enters the object's collider. Copy first because an event may mutate
-            // the listener list while it runs.
-            for (const auto& l : listeners_)
-                if (attackType == 0 && l.kind == Listener::Nail && l.object == current) hits.push_back(l);
-            const auto* object = find(current);
-            current = object ? object->parent : 0;
-        }
+        for (const auto& l : listeners_) if (l.kind == Listener::Nail && l.object == owner) hits.push_back(l);
         for (const auto& l : hits) if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
     // Owners with an FSM that handles TAKE DAMAGE (Geo Rock): the objects a nail slash is tested against.
     std::vector<std::uint32_t> damageOwners() const {
         std::vector<std::uint32_t> out;
         for (const auto& s : slots_)
-            if ((s->fsm.table().find("TAKE DAMAGE") >= 0 || s->fsm.table().find("NAIL HIT") >= 0 || s->fsm.table().find("Nail Attack") >= 0) &&
+            if ((s->fsm.table().find("TAKE DAMAGE") >= 0 || s->fsm.table().find("Nail Attack") >= 0) &&
                 std::find(out.begin(), out.end(), s->fsm.owner()) == out.end())
                 out.push_back(s->fsm.owner());
         // Objects with a HealthManager (enemies the room FSMs run: Shroom Turret).
-        for (const auto& o : initial_)
-            if (o.hp >= 0 && !o.external && std::find(out.begin(), out.end(), o.owner) == out.end()) out.push_back(o.owner);
+        for (const auto& o : objects_)
+            if (o.hasHealth() && std::find(out.begin(), out.end(), o.owner) == out.end()) out.push_back(o.owner);
         // Owners listening for a slash (ReceivedDamage, Trigger2dEvent "Nail Attack").
         for (const auto& l : listeners_)
             if (l.kind == Listener::Nail && std::find(out.begin(), out.end(), l.object) == out.end()) out.push_back(l.object);
-        // HitTaker can be attached to a collider child while the room FSM is on an ancestor. Include
-        // authored colliders whose ancestor is already a damage receiver. The census runs before start().
-        const auto receivers = out.size();
-        const auto end = out.begin() + receivers;
-        std::vector<std::uint32_t> children;
-        for (const auto& o : initial_) if ((o.flags & 16) && std::find(out.begin(), end, o.owner) == end) {
-            int parent = o.parentIndex;
-            for (int depth = 0; parent >= 0 && depth < 2; ++depth) {
-                const auto& ancestor = initial_[std::size_t(parent)];
-                if (std::find(out.begin(), end, ancestor.owner) != end) { children.push_back(o.owner); break; }
-                parent = ancestor.parentIndex;
-            }
-        }
-        out.insert(out.end(), children.begin(), children.end());
         return out;
     }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
@@ -2443,14 +2446,14 @@ public:
             if (s->fsm.owner() == owner) return s->fsm.stateSetsHorizontalVelocity();
         return false;
     }
+    bool hasOwnerFsm(std::uint32_t owner) const {
+        for (const auto& s : slots_) if (!s->blocked && s->fsm.owner() == owner) return true;
+        return false;
+    }
     int stateWalkFacingConvention(std::uint32_t owner) const {
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner) return s->fsm.stateWalkFacingConvention();
         return 0;
-    }
-    bool hasOwnerFsm(std::uint32_t owner) const {
-        for (const auto& s : slots_) if (!s->blocked && s->fsm.owner() == owner) return true;
-        return false;
     }
     FsmInstance* fsm(std::uint32_t owner, const char* fsmName) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
@@ -3148,8 +3151,9 @@ private:
     void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName) {
         for (auto& s : slots_) {
             const auto o = s->fsm.owner();
-            if (!s->started || !runnable(*s) || !(o == go || (children && childOf(o, go)))) continue;
+            if (!runnable(*s) || !(o == go || (children && childOf(o, go)))) continue;
             if (fsmName && *fsmName && std::strcmp(s->fsm.name(), fsmName)) continue;
+            if (!s->started) begin(*s);
             s->fsm.send(event);
         }
     }
@@ -3832,11 +3836,11 @@ private:
         if (!std::strcmp(type, "InstaDeath")) {
             // An enemy the game carries (external body) dies too when its table has no HealthManager HP (Ceiling Dropper
             // Explode: InstaDeath on itself; it stayed in play after its explosion, Waterways_08 2026-12-07).
-            if (auto* o = find(obj("target")); o && (o->hp >= 0 || o->external) && !o->dead) kill(*o);
+            if (auto* o = find(obj("target")); o && o->canDieInstantly()) kill(*o);
             return true;
         }
         if (!std::strcmp(type, "CheckInvincibility")) {
-            if (const Object* o = find(obj("target")); o && o->hp >= 0) f.store(p.get("storeValue"), o->invincible ? 1.f : 0.f);
+            if (const Object* o = find(obj("target")); o && o->hasHealth()) f.store(p.get("storeValue"), o->invincible ? 1.f : 0.f);
             return true;
         }
         // SetName (decompiled): the owner's GameObject.name (FindGameObject and PersistentBoolItem read it).
@@ -3965,12 +3969,12 @@ private:
         }
         // GetIsDead (decompiled): storeValue = HealthManager.GetIsDead() of the target (nothing without a HealthManager).
         if (!std::strcmp(type, "GetIsDead")) {
-            if (const Object* o = find(obj("target")); o && o->hp >= 0) f.store(p.get("storeValue"), o->dead ? 1.f : 0.f);
+            if (const Object* o = find(obj("target")); o && o->hasHealth()) f.store(p.get("storeValue"), o->dead ? 1.f : 0.f);
             return true;
         }
         // SetGeoDrop (decompiled): HealthManager.SetGeoSmall/Medium/Large from the values that are not None.
         if (!std::strcmp(type, "SetGeoDrop")) {
-            if (auto* o = find(obj("target")); o && o->hp >= 0) {
+            if (auto* o = find(obj("target")); o && o->hasHealth()) {
                 if (FsmInstance::given(p.get("smallGeo"))) o->geoSmall = f.integer(p.get("smallGeo"));
                 if (FsmInstance::given(p.get("mediumGeo"))) o->geoMedium = f.integer(p.get("mediumGeo"));
                 if (FsmInstance::given(p.get("largeGeo"))) o->geoLarge = f.integer(p.get("largeGeo"));
@@ -3979,7 +3983,7 @@ private:
         }
         // SetSendKilledToObject (decompiled): HealthManager.SetSendKilledToObject(killedObject) unless None.
         if (!std::strcmp(type, "SetSendKilledToObject")) {
-            if (auto* o = find(obj("target")); o && o->hp >= 0 && FsmInstance::given(p.get("killedObject")))
+            if (auto* o = find(obj("target")); o && o->hasHealth() && FsmInstance::given(p.get("killedObject")))
                 o->sendKilledTo = f.object(p.get("killedObject"));
             return true;
         }
@@ -4659,7 +4663,7 @@ private:
         // Assembly-CSharp is BossSceneController.Setup (Godhome boss scenes; the one add_OnDeath call in the assembly), so a
         // room HealthManager has none: the game hook receives the event for any subscriber the port adds.
         if (!std::strcmp(type, "SendHealthManagerDeathEvent")) {
-            if (const Object* o = find(obj("target")); o && o->hp >= 0) g.healthManagerDeathEvent(o->owner);
+            if (const Object* o = find(obj("target")); o && o->hasHealth()) g.healthManagerDeathEvent(o->owner);
             return true;
         }
         // SetDamageHeroAmount (HutongGames.PlayMaker.Actions): target's DamageHero.damageDealt = damageDealt, then Finish.
@@ -7587,7 +7591,7 @@ private:
     void tableHit(std::uint32_t go, const RoomFsmGame::Hit& h) {
         Object* o = find(go);
         // hp < 0 marks an object with no HealthManager; a hasSpecialDeath one goes below 0 and stays hittable.
-        if (!o || (o->hp < 0 && !o->specialDeath) || o->dead || h.damage <= 0) return;
+        if (!o || !o->hasHealth() || o->dead || h.damage <= 0) return;
         if (o->invincible) { sendTo(go, "BLOCKED HIT"); sendTo(h.source, "HIT LANDED"); return; }
         sendTo(h.source, "DEALT DAMAGE");
         if (h.attackType == int(AttackType::Acid) && o->ignoreAcid) return;

@@ -12,18 +12,20 @@
 #include "fsm_body_kinds.hpp"
 #include "elder_baldur.hpp"
 #include "scene_gate_fsms.hpp"
+#include "encounter_ownership.hpp"
+#include <cmath>
 
 namespace hk3ds {
 class RoomFsms;
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender, BrokenVessel, SoulMaster };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, LesserMawlek, MawlekTurret, FalseKnightBody, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster };
+bool usesEnemyB(SceneEnemyKind kind);
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
-inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||k==SceneEnemyKind::ZombieGuard||k==SceneEnemyKind::BrokenVessel||k==SceneEnemyKind::SoulMaster||usesSharedEncounterBank(k);}
+inline bool isFsmBodyKind(SceneEnemyKind k){return (k==SceneEnemyKind::Hatchling||k==SceneEnemyKind::Mother||k==SceneEnemyKind::Jellyfish||k==SceneEnemyKind::Mawlek||k==SceneEnemyKind::GruzMother||k==SceneEnemyKind::BrokenVessel||k==SceneEnemyKind::Nosk||k==SceneEnemyKind::HiveKnight||k==SceneEnemyKind::GodTamer||k==SceneEnemyKind::GreyPrinceZote||k==SceneEnemyKind::HollowKnight||k==SceneEnemyKind::SoulMaster)||(k>=SceneEnemyKind::CeilingDropper&&k<SceneEnemyKind::GruzMother)||k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||k==SceneEnemyKind::Leaping||k==SceneEnemyKind::ZombieGuard||k==SceneEnemyKind::Brawler||k==SceneEnemyKind::Baldur||usesSharedEncounterBank(k);}
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
-static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+4==fsmBodyKindCount,
-              "One SceneEnemyKind per fsmBodyKinds row, followed by Leaping, ZombieGuard, Broken Vessel and Soul Master");
+static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+16==fsmBodyKindCount);
 // The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp), so rows may be
 // inserted anywhere without shifting another kind onto the wrong bank.
 unsigned fsmBodyIndex(SceneEnemyKind k);
@@ -69,6 +71,32 @@ struct SceneEnemyRenderState {
     Rect arena{};
     EnemyCRenderState c;
     std::array<unsigned,EnemyCEncounter::capacity> cOwners{};
+    template<class Part,std::size_t Size> void appendBody(const SceneEnemyDraw& body,bool visible,const std::array<Part,Size>& parts){
+        const bool drawRoot=visible&&body.animation.clip;
+        std::array<const Part*,Size> ordered;
+        unsigned used=0;
+        for(const auto& part:parts){
+            if(!part.show||!part.animation.clip)continue;
+            unsigned index=used++;
+            while(index&&ordered[index-1]->depth<part.depth){
+                ordered[index]=ordered[index-1];
+                --index;
+            }
+            ordered[index]=&part;
+        }
+        const auto appendParts=[&](bool behind,unsigned reserve){
+            for(unsigned index=0;index<used;++index){
+                if(count+reserve>=actors.size())break;
+                const auto& part=*ordered[index];
+                if((part.depth>0)!=behind)continue;
+                auto& draw=actors[count++];draw=body;draw.animation=part.animation;draw.position=part.position;
+                draw.scaleX=part.scaleX;draw.scaleY=std::fabs(part.scaleX)*(body.scaleY<0?-1.f:1.f);draw.rotation=0;
+            }
+        };
+        appendParts(true,drawRoot?1u:0u);
+        if(drawRoot&&count<actors.size())actors[count++]=body;
+        appendParts(false,0);
+    }
 };
 // One resident room. Banks and actor storage change only at room entry.
 class SceneEnemies {
@@ -89,7 +117,7 @@ public:
     void capture(SceneEnemyRenderState&,PresentationTime)const;
     const AnimationBank& bank(unsigned i)const{return i==0?*crawlerArt_:banks_[i-1];}
     bool usesBank(unsigned i)const{return used_[i];}
-    const char* encounterArtStem()const{return mantisRoom_?"mantis":brokenRoom_?"broken-vessel":"watcher";}
+    const char* encounterArtStem()const{return gruzRoom_?"boss":mantisRoom_?"mantis":brokenRoom_?"broken-vessel":"watcher";}
     unsigned count()const{return count_;}
     // The native Brooding Mawlek's fight: started (Mawlek Control Wake) and, once started, whether it died.
     bool mawlekFight(bool& dead)const{
@@ -116,8 +144,8 @@ public:
             const Vec2* velocity=nullptr;
             const auto motion=[&](const auto& actor){position=&actor.position;velocity=&actor.velocity;};
             if(slot.kind==SceneEnemyKind::Crawler)motion(crawlers_[slot.actor]);
-            else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
             else if(isFsmBodyKind(slot.kind))motion(fsmBodies_[slot.actor]);
+            else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Wandering&&slot.kind<=SceneEnemyKind::Goam)motion(b_[slot.actor]);
             // Other kinds (native bosses and controllers): the centre of the hurt bounds.
             Vec2 centre{};
@@ -138,6 +166,10 @@ public:
     // The native Wandering Husk / Hornhead on `owner` (nullptr for other enemies).
     EnemyB* husk(std::uint32_t owner){
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&!isFsmBodyKind(slots_[i].kind)&&(slots_[i].kind==SceneEnemyKind::Wandering||slots_[i].kind==SceneEnemyKind::Hornhead))
+            return b_[slots_[i].actor].active()?&b_[slots_[i].actor]:nullptr;
+        return nullptr;}
+    EnemyB* enemyB(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&usesEnemyB(slots_[i].kind))
             return b_[slots_[i].actor].active()?&b_[slots_[i].actor]:nullptr;
         return nullptr;}
     // A scene Spitter run on its FSM, by owner: body state in, FSM drive out.
@@ -242,6 +274,9 @@ private:
     // Save-driven spawns can grow count_; encounter objects keep fixed slots.
     static constexpr unsigned watcherObjectBegin=capacity+CrossroadsBoss::objectCapacity;
     std::array<CombatObject,watcherObjectBegin+WatcherEncounter::capacity> objects_{};
+    EncounterOwnershipPool<watcherObjectBegin+WatcherEncounter::capacity> ownership_;
+    static constexpr std::uint32_t mantisEncounterOwner=0xe1000000u;
+    static constexpr std::uint32_t watcherEncounterOwner=0xe2000000u;
     std::array<AnimationBank,bankCount-1> banks_;
     std::array<bool,bankCount> used_{};
     struct PoolEffect{std::uint32_t owner=0;unsigned bank=0,serial=0,plays=0;const Clip* clip=nullptr;AnimationPlayer animation;
@@ -459,7 +494,7 @@ private:
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
         int lastHp=-1;
-        bool dead=false,gone=false;
+        bool dead=false,gone=false,show=true;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
         FsmBodyConfig config{};
@@ -470,6 +505,8 @@ private:
         static void acceptedHit(void*,const NailHit&,const NailContact*);
     };
     std::array<FsmBody,capacity> fsmBodies_{};
+    bool brokenVesselLocked()const{for(unsigned i=0;i<count_;++i)if(slots_[i].kind==SceneEnemyKind::BrokenVessel){const auto& body=fsmBodies_[slots_[i].actor];return !body.dead&&!body.gone;}return false;}
+    bool brokenVesselExitOpen()const{return !brokenVesselLocked();}
 public:
     bool pendingFsmBody(std::uint32_t owner)const{
         for(const auto& spawn:spawns_)if(spawn.owner==owner)return isFsmBodyKind(sceneEnemyKind(spawn.prefab));
@@ -513,6 +550,8 @@ public:
         if(c&&(part->plays!=plays||part->animation.clip!=c)){part->animation.play(c,frame,true);part->plays=plays;}
         part->show=show&&part->animation.clip;part->position=position;part->scaleX=scaleX;part->depth=depth;
         return part->animation.clip!=nullptr;}
+    void fsmBodyPartHide(std::uint32_t owner,std::uint32_t child){
+        if(auto* f=fsmBody(owner))for(auto& part:f->parts)if(part.owner==child){part.show=false;return;}}
     // frame: Tk2dPlayFrame (tk2dSpriteAnimator.PlayFromFrame) starts the clip there; 0 for a plain play.
     void fsmBodyClip(std::uint32_t owner,const char* clip,std::uint32_t frame=0){
         if(auto* f=fsmBody(owner))if(const auto* c=f->findClip(clip))f->animation.play(c,frame,true);}
@@ -567,7 +606,7 @@ private:
     unsigned count_=0,geo_=0,mawlek_=EnemyCEncounter::capacity;
     bool cityCrestSpent_=false;
     std::uint32_t flags_=0;
-    bool freeze_=false,mawlekStarted_=false,watcherRoom_=false,mantisRoom_=false,mantisDefeated_=false,brokenRoom_=false;
+    bool freeze_=false,mawlekStarted_=false,watcherRoom_=false,mantisRoom_=false,mantisDefeated_=false,brokenRoom_=false,gruzRoom_=false;
     // Battle gates run by their own PlayMaker FSMs (Crossroads_10, include/scene_gate_fsms.hpp). The FSM runtime
     // is not hashed; gateFsmBits_ mirrors the collider/destroyed state the simulation reads from it.
     SceneGateFsms gateFsms_;

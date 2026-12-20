@@ -6,7 +6,8 @@
 
 namespace hk3ds {
 void UumuuRoom::reset(){
-    blood_.reset();bloodClock_=0;
+    blood_.reset();
+    ownership_.clear();bloodClock_=0;
     quirrel_.reset();encounter_.reset();body_.reset();gates_.reset();
     combat_.bind(nullptr,0,nullptr);object_={};bodyArt_={};quirrelArt_={};gateArt_={};effectsArt_={};gateAnimations_={};lightningAnimations_={};
     audio_={};active_=faulted_=corpse_=titleRequested_=false;solids_.clear();gateOpenTime_={};recoilWorld_={};recoilBody_=recoilTransform_={};
@@ -49,6 +50,7 @@ bool UumuuRoom::enter(const char* root,const char* scene,const NailBank& nails,
         return std::min(hi-1,int(static_cast<UumuuRoom*>(context)->random_.range(float(lo),float(hi))));
     };
     if(!quirrel_.bind(encounter_,quirrelArt_,quirrelArt_,adapter)||!combat_.bind(&object_,1,&nails))return false;
+    if(!ownership_.bind(encounterOwner,&object_))return false;
     active_=true;return true;
 }
 // level229 Quirrel/Control and Watch audio actions. Weighted selection runs
