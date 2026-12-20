@@ -166,6 +166,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Jellyfish Baby Inert"))return SceneEnemyKind::JellyfishInert;
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
+    if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
     for(unsigned i=0;i<fsmBodyKindCount;++i)for(const char* p:fsmBodyKinds[i].prefabs)
         if(p&&prefab(name,p))return SceneEnemyKind(unsigned(SceneEnemyKind::CeilingDropper)+i);
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
@@ -177,6 +178,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Giant Fly"))return SceneEnemyKind::GruzMother;
     if(prefab(name,"False Knight New"))return SceneEnemyKind::FalseKnight;
     if(prefab(name,"Dung Defender"))return SceneEnemyKind::DungDefender;
+    if(prefab(name,"Infected Knight"))return SceneEnemyKind::BrokenVessel;
     return SceneEnemyKind::Unsupported;
 }
 void SceneEnemies::clear(){
@@ -500,7 +502,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             if(box.right>box.left&&box.top>box.bottom)
                 body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
             objects_[slotIndex].bounds=body.bounds();
-            if(object->hp>0){health.hp=object->hp;health.specialDeath=object->specialDeath;health.ignoreAcid|=object->ignoreAcid;}
+            if(object->hasHealth()){health.hp=object->hp;health.specialDeath=object->specialDeath;health.ignoreAcid|=object->ignoreAcid;}
             if(!object->active)room_->setActive(e.owner,true);
         }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};

@@ -11,7 +11,7 @@ struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullpt
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
     const char* prefabs[2];  // scene.bin prefab names
-    const char* fsms[2];     // its FSMs the game runs (kept in the room table)
+    const char* fsms[8];     // its FSMs the game runs (kept in the room table)
     FsmBodyConfig config;
 };
 inline constexpr FsmBodyKind fsmBodyKinds[]={
@@ -74,7 +74,9 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
     {"false-knight",{"False Knight New",nullptr},{"FalseyControl","Check Health"},{}},
     {"leaping",{"Zombie Leaper",nullptr},{"Zombie Leap",nullptr},{.8f}},
-    {"zombie-guard",{"Zombie Guard",nullptr},{"Zombie Guard",nullptr},{1.f}}
+    {"zombie-guard",{"Zombie Guard",nullptr},{"Zombie Guard",nullptr},{1.f}},
+    {"broken-vessel",{"Infected Knight",nullptr},{"FSM","IK Control","Shake Projectiles L","Shake Projectiles R","Shake Projectiles U","Shake Token Control","Spawn Balloon","Stun Control"},{}},
+    {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}}
 };
 inline constexpr unsigned fsmBodyKindCount=sizeof(fsmBodyKinds)/sizeof(fsmBodyKinds[0]);
 // Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same
