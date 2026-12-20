@@ -61,6 +61,13 @@ struct SceneEnemyDraw {
     bool over=false;
     unsigned owner=0;
 };
+struct FsmBodyDiagnostic {
+    bool found=false,visible=false,gone=false;
+    Vec2 position{};
+    const char* clip=nullptr;
+    std::uint32_t frame=0;
+    int page=-1;
+};
 struct SceneEnemyRenderState {
     // Pooled copies come first: the False Knight Floor rubble alone is 150 rocks.
     static constexpr unsigned capacity=320;
@@ -504,6 +511,7 @@ private:
         const std::vector<Rect>* frameBodies=nullptr;
         void initWalker(SceneEnemyKind kind,bool startInactive);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
+        void playAuthoredClip(){if(config.authoredClip)if(const Clip* c=bank?bank->find(config.authoredClip):nullptr)animation.play(c);}
         void step(CombatObject&,float,Hero&,const World&);
         static void acceptedHit(void*,const NailHit&,const NailContact*);
     };
@@ -521,6 +529,7 @@ public:
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind))return &objects_[i];
         return nullptr;}
     const FsmBody* fsmBody(std::uint32_t owner)const{return const_cast<SceneEnemies*>(this)->fsmBody(owner);}
+    FsmBodyDiagnostic fsmBodyDiagnostic(std::uint32_t owner)const;
     const AnimationBank* fsmBodyBank(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].owner==owner&&isFsmBodyKind(slots_[i].kind)&&slots_[i].bank)return &banks_[slots_[i].bank-1];
         return nullptr;}

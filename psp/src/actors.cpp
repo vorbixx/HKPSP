@@ -180,6 +180,7 @@ void appendSceneEnemiesOver(DrawList& list,SceneEnemyArt& art,const ActorAtlas& 
     if(!art.state)return;
     const auto& state=*art.state;
     for(unsigned i=0;i<state.count;++i){
+
         const auto& a=state.actors[i];
         if(!a.over||!a.animation.clip)continue;
         if(!(a.bank==0||(a.bank<SceneEnemyArt::slots&&art.ready[a.bank])))continue;
@@ -195,6 +196,17 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
     if(!art.state)return;
     auto& state=*art.state;
     g.sceneEnemies.capture(state,g.presentationTime());
+    static unsigned traceFrame=0;
+    static std::string traceScene;
+    if(survey&&traceScene!=g.sceneName()){traceScene=g.sceneName();traceFrame=0;}
+    if(survey&&traceFrame<60){
+        for(const unsigned owner:{149u,1009u}){
+            const auto d=g.sceneEnemies.fsmBodyDiagnostic(owner);
+            if(d.found)std::fprintf(survey,"fsmDraw,%u,%u,%d,%d,%d,%.4f,%.4f,%s,%u,%d\n",traceFrame,owner,
+                int(d.visible),int(!d.gone),int(d.page>=0),double(d.position.x),double(d.position.y),d.clip?d.clip:"",unsigned(d.frame),d.page);
+        }
+        ++traceFrame;
+    }
     const auto append=[&](unsigned bank,unsigned owner,const hk3ds::AnimationPlayer& animation,
                           hk3ds::Vec2 position,hk3ds::Vec2 scale,float depth,float rotation,float alpha,float flash,float tint=1,
                           std::array<float,3> flashRgb={1,1,1}){
@@ -210,6 +222,7 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
         if(survey)reportEnemyDraw(survey,g.sceneName(),owner,bank,bound,list.quads.size()-first,position,"scene");
     };
     for(unsigned i=0;i<state.count;++i){
+
         const auto& actor=state.actors[i];
         if(actor.over)continue;  // drawn after the room foreground (appendSceneEnemiesOver)
         append(actor.bank,actor.owner,actor.animation,actor.position,{actor.scaleX,actor.scaleY},actor.depth,actor.rotation,actor.alpha,

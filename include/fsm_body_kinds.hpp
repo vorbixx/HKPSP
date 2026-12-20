@@ -7,7 +7,7 @@
 namespace hk3ds {
 // What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
 // the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
-struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;};
+struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
     const char* prefabs[3];  // scene.bin prefab names
@@ -34,9 +34,9 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"lazy-flyer",{"Lazy Flyer",nullptr},{"Lazy Flyer",nullptr},{}},  // Fungus1_26
     {"mines-crawler",{"Mines Crawler",nullptr},{"Mines Crawler","Hit Crystals"},{1.0f}},  // Mines Crawler, 7 rooms (Mines_11)
     {"lazer-bug",{"Crystallised Lazer Bug",nullptr},{"Laser Bug",nullptr},{}},  // Crystallised Lazer Bug, 4 rooms (Mines_05)
-    {"mushroom-turret",{"Mushroom Turret",nullptr},{"Shroom Turret",nullptr},{}},  // Mushroom Turret, 8 rooms (Fungus2_03)
+    {"mushroom-turret",{"Mushroom Turret",nullptr},{"Shroom Turret",nullptr},{0,0,0,nullptr,nullptr,false,"Sleep"}},  // Mushroom Turret, 8 rooms (Fungus2_03)
     {"mushroom-baby",{"Mushroom Baby",nullptr},{"Shroom Mini",nullptr},{1.0f}},  // Mushroom Baby, 6 rooms (Fungus2_05)
-    {"mushroom-roller",{"Mushroom Roller",nullptr},{"Mush Roller",nullptr},{1.0f}},  // Mushroom Roller, 5 rooms (Fungus2_07)
+    {"mushroom-roller",{"Mushroom Roller",nullptr},{"Mush Roller",nullptr},{1.0f,0,0,nullptr,nullptr,false,"Sleep"}},  // Mushroom Roller, 5 rooms (Fungus2_07)
     {"mantis-flyer",{"Mantis Flyer Child",nullptr},{"Mantis Flyer",nullptr},{}},  // Mantis Flyer Child, 4 rooms (Fungus2_12)
     {"mage",{"Mage",nullptr},{"Mage",nullptr},{}},  // Mage, 7 rooms (Room_Colosseum_Gold)
     {"mage-blob",{"Mage Blob 1","Mage Blob 2"},{"Blob",nullptr},{1.0f}},  // Mage Blob 1, 5 rooms (Room_Colosseum_Gold)

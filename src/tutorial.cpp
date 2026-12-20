@@ -2943,6 +2943,20 @@ void TutorialSession::bindFsmEnemies()
             roomFsms.setExternal(e.owner);e.body=true;
 
             if(!fb){++i;continue;}
+            // A split FSM actor can keep the authored animator on a renderer child (Hollow Knight owner 470).
+            // Seed the shared body from that clip before the first sync, while authored defaults cover actors
+            // whose root starts without a Tk2d play (Mushroom Roller/Turret).
+            const char* initialClip=o->clip.empty()?nullptr:o->clip.c_str();
+            unsigned initialFrame=o->clipFrame;
+            for(const auto& child:roomFsms.loadedObjects()){
+                bool descendant=false;
+                for(auto up=child.parent;up;){
+                    if(up==e.owner){descendant=true;break;}
+                    const auto* parent=roomFsms.object(up);if(!parent)break;up=parent->parent;
+                }
+                if(!initialClip&&descendant&&child.renderer&&!child.clip.empty()){initialClip=child.clip.c_str();initialFrame=child.clipFrame;}
+            }
+            if(initialClip)sceneEnemies.fsmBodyClip(e.owner,initialClip,initialFrame);
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
             // The room table carries no transform scale (every object starts at +1); the placement does. The body's
             // object takes the placement's localScale: GetScale reads it (False Knight New -1.3, mirrored), its
@@ -3292,7 +3306,13 @@ void TutorialSession::syncFsmEnemiesOut()
                     roomFsms.sendTo(e.owner,wake?"WAKE":"SLEEP");
                 }
                 // InstaDeath, a deactivated or destroyed object (Ceiling Dropper Explode): the body dies.
-                if(o->dead||o->destroyed||(e.awake&&!o->active))sceneEnemies.fsmBodyEnd(e.owner);
+                const char* bodyState=roomFsms.state(e.owner);
+                const bool initializing=!bodyState||!std::strcmp(bodyState,"Init")||!std::strcmp(bodyState,"Dormant");
+                bool initialZeroHealth=false;
+                if(initializing)if(auto* co=sceneEnemies.fsmBodyObject(e.owner))
+                    initialZeroHealth=co->health.hp<=0&&co->health.hits==0&&!co->health.dead;
+                if(initialZeroHealth)if(auto* co=sceneEnemies.fsmBodyObject(e.owner))co->health.hp=1;
+                if(!initialZeroHealth&&(o->dead||o->destroyed||(e.awake&&!o->active)))sceneEnemies.fsmBodyEnd(e.owner);
                 else{
                     const bool walkerOwnsHorizontal=fb->ownsHorizontal();
                     if(!walkerOwnsHorizontal)fb->velocity.x=o->vx;

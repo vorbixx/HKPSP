@@ -374,6 +374,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyConfig(k);
+            fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
             fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
@@ -513,6 +514,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);
+        fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
         fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
@@ -1243,7 +1245,8 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
     }
     walkerInit(settings);
     if(startInactive)inactive=true;
-    if(clipPrefix)walkerPlay("Idle");
+    if(config.authoredClip)walkerPlay(config.authoredClip);
+    else if(clipPrefix)walkerPlay("Idle");
 }
 void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const NailContact*){
     auto& body=*static_cast<FsmBody*>(context);
@@ -1771,6 +1774,21 @@ void SceneEnemies::killed(const Slot& s,Vec2 position,float scaleX,float rotatio
     // A persistent payout requires a recorded death, including at the ledger limit.
     if(life_&&!life_->killed(scene_,s.owner,s.reward))return;
     rewards_.push(s.reward,position,scaleX,s.scaleY,rotation);
+}
+FsmBodyDiagnostic SceneEnemies::fsmBodyDiagnostic(std::uint32_t owner)const{
+    FsmBodyDiagnostic result;
+    for(unsigned i=0;i<count_;++i){
+        const auto& slot=slots_[i];
+        if(!slot.active||slot.owner!=owner||!isFsmBodyKind(slot.kind))continue;
+        const auto& body=fsmBodies_[slot.actor];
+        result.found=true;result.visible=body.show;result.gone=body.gone;result.position=body.position;
+        if(body.animation.clip){
+            result.clip=body.animation.clip->name;result.frame=body.animation.frame;
+            if(body.bank){if(const auto* sprite=body.animation.current(*body.bank))result.page=int(sprite->page);}
+        }
+        return result;
+    }
+    return result;
 }
 void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)const{
     out.count=0;
