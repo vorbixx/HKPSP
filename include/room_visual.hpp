@@ -161,6 +161,7 @@ public:
     bool loadSwitches(const char* path);
     void extendSwitchBounds(float width,float height);
     void presentSwitches(std::uint32_t trigger,float seconds,bool active);
+    void presentSwitch(const RoomSwitchAnimation& animation,float seconds,bool active);
     const RoomScaleAnimation* scaleFor(const RoomDraw& draw) const {
         return scaleCurve&&std::binary_search(scaleCurve->owners.begin(),scaleCurve->owners.end(),draw.owner)?scaleCurve.get():nullptr;
     }

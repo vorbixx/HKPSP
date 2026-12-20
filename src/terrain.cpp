@@ -695,6 +695,14 @@ float TerrainBank::leverAlpha(unsigned owner) const
 }
 void TerrainBank::presentMotion(RoomVisualBank& room,PresentationTime time,const RoomFsms* fsms)
 {
+    if(fsms&&room.switchAnimations)for(const auto& animation:*room.switchAnimations){
+        const auto owner=room.draws[animation.draws[0]].owner;
+        if(owner==animation.trigger)continue;
+        const auto* actor=fsms->object(owner);
+        if(!actor||!actor->clipPlays)continue;
+        if(actor->clip=="Lever Hit")room.presentSwitch(animation,fsms->clipElapsed(*actor),true);
+        else if(actor->clip=="Lever Activated")room.presentSwitch(animation,animation.frames.back().seconds,true);
+    }
     const auto present=[&](unsigned index,unsigned sprite){
         auto& draw=room.draws[index];
         if(draw.sprite!=sprite){

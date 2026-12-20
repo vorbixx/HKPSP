@@ -313,8 +313,11 @@ void RoomVisualBank::extendSwitchBounds(float width,float height)
 void RoomVisualBank::presentSwitches(std::uint32_t trigger,float seconds,bool active)
 {
     if(!switchAnimations)return;
-    for(const auto& animation:*switchAnimations){
-        if(animation.trigger!=trigger)continue;
+    for(const auto& animation:*switchAnimations)
+        if(animation.trigger==trigger)presentSwitch(animation,seconds,active);
+}
+void RoomVisualBank::presentSwitch(const RoomSwitchAnimation& animation,float seconds,bool active)
+{
         const auto* sprites=&animation.initial;
         if(active&&std::isfinite(seconds)){
             const auto frame=std::upper_bound(animation.frames.begin(),animation.frames.end(),seconds,
@@ -326,7 +329,6 @@ void RoomVisualBank::presentSwitches(std::uint32_t trigger,float seconds,bool ac
             draw.values[10]=sprite==emptySwitchSprite?0:animation.alpha;
             if(sprite!=emptySwitchSprite)draw.sprite=sprite;
         }
-    }
 }
 bool RoomVisualBank::load(const char* path)
 {

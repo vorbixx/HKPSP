@@ -1860,6 +1860,11 @@ void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float valu
 {
     auto& h=s->simulation.hero;
     if(!std::strcmp(function,"SoulGain")){h.vitals.gainSoul(h.charms);return;}
+    if(!std::strcmp(function,"AddGeo")){
+        const auto amount=std::isfinite(value)&&value>0?static_cast<unsigned>(value):0u;
+        if(amount){const auto before=s->geo;s->geo=std::min(9999999u,s->geo+amount);if(s->geo!=before)++s->saveRevision;}
+        return;
+    }
     // HeroController.RelinquishControl / RegainControl through SendMessage (Dream_Guardian_* Control Return Control):
     // the same as the CallMethodProper calls (heroControl).
     if(!std::strcmp(function,"RelinquishControl")){heroControl(false);return;}
@@ -1868,7 +1873,11 @@ void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float valu
         auto& v=h.vitals;++v.soulGainSerial;const int amount=int(value);
         if(v.soul+amount>v.maxSoul){if(v.reserve<v.reserveMax)v.reserve=std::min(v.reserveMax,v.reserve+amount-(v.maxSoul-v.soul));v.soul=v.maxSoul;}
         else v.soul+=amount;
+        return;
     }
+    if(!std::strcmp(function,"TakeMP")){h.vitals.soul=std::max(0,h.vitals.soul-int(value));return;}
+    if(!std::strcmp(function,"SetMPCharge")){h.vitals.soul=std::clamp(int(value),0,h.vitals.maxSoul);return;}
+    if(!std::strcmp(function,"FlipSprite")){h.facingRight=!h.facingRight;h.wallSliding=false;return;}
 }
 bool TutorialSession::RoomFsmBridge::heroState(const char* name)
 {

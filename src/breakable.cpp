@@ -458,6 +458,7 @@ void RoomBreakables::activate(Actor& actor,const NailHit& hit)
 {
     auto& room=*actor.room;
     const auto& config=room.bank_.items[actor.index];
+    if(room.roomFsmOwners_(config.owner))return;
     if(!actor.state.breakNow())return;
     actor.object->colliderEnabled=false;
     for(auto& shape:room.terrain_->shapes)

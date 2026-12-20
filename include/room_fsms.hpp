@@ -2386,6 +2386,9 @@ public:
         return index < 0 ? nullptr : &initial_[std::size_t(index)];
     }
     const Object* object(std::uint32_t owner) const { return const_cast<RoomFsms*>(this)->find(owner); }
+    float clipElapsed(const Object& object) const {
+        return (object.clipFrame ? object.clipOffset : 0.f) + (object.clipPlays != object.clipSeen ? 0.f : float(clock_ - object.clipStart));
+    }
     bool touchShakeActive(std::uint32_t owner) {
         return find(owner) && activeInHierarchy(owner);
     }
@@ -6241,9 +6244,6 @@ private:
             y = std::atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z)) * r; z = 0;
         }
         x = wrap360(x); y = wrap360(y); z = wrap360(z);
-    }
-    float clipElapsed(const Object& o) const {
-        return (o.clipFrame ? o.clipOffset : 0.f) + (o.clipPlays != o.clipSeen ? 0.f : float(clock_ - o.clipStart));
     }
     std::vector<Listener> listeners_;
     std::vector<Deferred> deferred_;
