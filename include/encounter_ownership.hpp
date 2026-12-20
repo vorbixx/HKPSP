@@ -18,6 +18,14 @@ public:
         if(count_==capacity)return false;
         bodies_[count_++]={owner,object};return true;
     }
+    bool unbind(std::uint32_t owner){
+        for(unsigned i=0;i<count_;++i)if(bodies_[i].owner==owner){
+            for(unsigned j=i+1;j<count_;++j)bodies_[j-1]=bodies_[j];
+            bodies_[--count_]={};
+            return true;
+        }
+        return false;
+    }
     unsigned count()const{return count_;}
     CombatObject* object(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(bodies_[i].owner==owner)return bodies_[i].object;

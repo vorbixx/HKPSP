@@ -269,7 +269,17 @@ public:
         return (!std::strcmp(type, "FloatMultiplyV2") || !std::strcmp(type, "FloatAddV2") || !std::strcmp(type, "FloatDivideV2")) &&
                p.get("fixedUpdate").boolean();
     }
-    const char* state() const { return t_.string(t_.state(f_.firstState + cur_).name); }
+    const char* state() const { return t_.string(t_.state(f_.firstState + cur_).name); }    std::string stateActionTypes() const {
+        const auto& st = t_.state(f_.firstState + cur_);
+        std::string result;
+        for (unsigned i = 0; i < st.acts; ++i) {
+            const auto& action = t_.action(st.firstAct + i);
+            if (!action.enabled) continue;
+            if (!result.empty()) result.push_back(',');
+            result += t_.string(action.type);
+        }
+        return result;
+    }
     bool stateSetsHorizontalVelocity() const {
         const auto& st = t_.state(f_.firstState + cur_);
         for (unsigned i = 0; i < st.acts; ++i) {

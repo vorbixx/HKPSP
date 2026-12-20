@@ -599,6 +599,7 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
             e.saveActive=e.active=false;changed=true;
             for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn&&slots_[i].active){
                 auto& slot=slots_[i];slot.active=false;
+                ownership_.unbind(slot.owner);
                 if(usesEncounterActor(slot.kind)){
                     c_.actors[slot.actor].phase=EnemyCPhase::Gone;
                     if(slot.kind==SceneEnemyKind::Mawlek&&mawlek_==slot.actor){
