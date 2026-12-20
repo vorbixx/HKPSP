@@ -24,7 +24,9 @@ inline bool isFsmBodyKind(SceneEnemyKind k){return (k>=SceneEnemyKind::CeilingDr
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
 static_assert(unsigned(SceneEnemyKind::GruzMother)-unsigned(SceneEnemyKind::CeilingDropper)+2==fsmBodyKindCount,
               "One SceneEnemyKind per fsmBodyKinds row, followed by Leaping and ZombieGuard");
-inline unsigned fsmBodyIndex(SceneEnemyKind k){return k==SceneEnemyKind::Leaping?fsmBodyKindCount-2:k==SceneEnemyKind::ZombieGuard?fsmBodyKindCount-1:unsigned(k)-unsigned(SceneEnemyKind::CeilingDropper);}
+// The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp), so rows may be
+// inserted anywhere without shifting another kind onto the wrong bank.
+unsigned fsmBodyIndex(SceneEnemyKind k);
 inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
     if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k))return {1,0,0,nullptr,nullptr};
     if(k==SceneEnemyKind::Leaping)return {.8f,0,0,nullptr,nullptr};

@@ -49,6 +49,20 @@ bool enabled(const SceneSpawn& e){
 bool isJellyfish(SceneEnemyKind kind){
     return kind>=SceneEnemyKind::Jellyfish&&kind<=SceneEnemyKind::JellyfishInert;
 }
+}  // namespace
+unsigned fsmBodyIndex(SceneEnemyKind k){
+    static unsigned short rows[256];static bool ready=false;
+    if(!ready){
+        for(auto& row:rows)row=0xffff;
+        for(unsigned i=0;i<fsmBodyKindCount;++i)
+            for(const char* prefab:fsmBodyKinds[i].prefabs)
+                if(prefab){auto& row=rows[unsigned(sceneEnemyKind(prefab))&255];if(row==0xffff)row=(unsigned short)i;}
+        ready=true;
+    }
+    const unsigned row=rows[unsigned(k)&255];
+    return row==0xffff?0:row;
+}
+namespace {
 unsigned asset(SceneEnemyKind k){
     if(k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead)return 5;
     if(usesSharedEncounterBank(k))return 6;
