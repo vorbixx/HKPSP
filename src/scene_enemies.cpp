@@ -186,6 +186,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Ruins Flying Sentry")||prefab(name,"Ruins Flying SentryB"))return SceneEnemyKind::FlyingSentry;
     if(prefab(name,"Giant Fly"))return SceneEnemyKind::GruzMother;
     if(prefab(name,"False Knight New"))return SceneEnemyKind::FalseKnight;
+    if(prefab(name,"False Knight Dream"))return SceneEnemyKind::FalseKnightBody;
     if(prefab(name,"Dung Defender"))return SceneEnemyKind::DungDefender;
 
     if(prefab(name,"Mimic Spider"))return SceneEnemyKind::Nosk;
@@ -193,8 +194,8 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Lobster")||prefab(name,"Lobster Lancer"))return SceneEnemyKind::GodTamer;
     if(prefab(name,"Grey Prince"))return SceneEnemyKind::GreyPrinceZote;
     if(prefab(name,"Hollow Knight Boss"))return SceneEnemyKind::HollowKnight;
-    if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
-
+    if(prefab(name,"Mage Lord")||prefab(name,"Mage Lord Phase2")||
+       prefab(name,"Dream Mage Lord")||prefab(name,"Dream Mage Lord Phase2"))return SceneEnemyKind::SoulMaster;
     if(prefab(name,"Crystal Guardian"))return SceneEnemyKind::CrystalGuardian;
     if(prefab(name,"Enraged Crystal Guardian"))return SceneEnemyKind::EnragedGuardian;
     if(prefab(name,"Traitor Lord")||prefab(name,"Mantis Traitor Lord"))return SceneEnemyKind::TraitorLord;

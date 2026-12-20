@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstring>
 #include <initializer_list>
 // Enemies with no native code: their original FSM drives one shared body (SceneEnemies::FsmBody). One row per kind;
@@ -11,7 +12,7 @@ namespace hk3ds {
 struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
-    const char* prefabs[4];  // scene.bin prefab names
+    std::array<const char*,4> prefabs;  // scene.bin prefab names, including name-keyed room variants
     const char* fsms[8];     // its FSMs the game runs (kept in the room table)
     FsmBodyConfig config;
 };
@@ -75,7 +76,7 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"lesser-mawlek",{"Lesser Mawlek",nullptr},{"Lesser Mawlek",nullptr},{1.f}},  // Abyss_17
     {"mawlek-turret",{"Mawlek Turret","Mawlek Turret Ceiling"},{"Mawlek Turret",nullptr},{}},  // Abyss_20
     // False Knight (Crossroads_10 level48): Rigidbody2D gravityScale 0 on the prefab; FalseyControl sets it.
-    {"false-knight",{"False Knight New",nullptr},{"FalseyControl","Check Health"},{}},
+    {"false-knight",{"False Knight New","False Knight Dream",nullptr,nullptr},{"FalseyControl","Check Health"},{}},
     {"hatcher-baby",{"Hatcher Baby Spawner","Hatcher Baby"},{"Control",nullptr},{}},
     {"aspid-mother",{"Hatcher",nullptr},{"Hatcher",nullptr},{}},
     {"gorb",{"Ghost Warrior Gorb",nullptr},{"Movement",nullptr},{}},
@@ -99,14 +100,13 @@ inline constexpr FsmBodyKind fsmBodyKinds[]={
     {"grey-prince-zote",{"Grey Prince",nullptr},{"Control"},{}} ,
     {"hollow-knight",{"Hollow Knight Boss",nullptr},{"Control","Dreamnail Reject","Phase Control","Stun Control"},{}} ,
     {"broken-vessel",{"Infected Knight",nullptr},{"FSM","IK Control","Shake Projectiles L","Shake Projectiles R","Shake Projectiles U","Shake Token Control","Spawn Balloon","Stun Control"},{}},
-    {"soul-master",{"Mage Lord","Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}},
-
+    {"soul-master",{"Mage Lord","Mage Lord Phase2","Dream Mage Lord","Dream Mage Lord Phase2"},{"Destroy If Defeated","Mage Lord","Mage Lord 2","Stun",nullptr},{}},
     {"crystal-guardian",{"Crystal Guardian",nullptr},{"Control","Stun Control",nullptr},{}},
     {"enraged-guardian",{"Enraged Crystal Guardian",nullptr},{"Control","Stun Control",nullptr},{}},
     {"traitor-lord",{"Traitor Lord",nullptr},{"Control","Stun Control",nullptr},{}},
     {"collector",{"Collector","Jar Collector"},{"Control",nullptr},{}},
 
-    {"hornet-2",{"Hornet Boss 1","Hornet Boss 2"},{"Control","Stun Control",nullptr},{}} ,
+    {"hornet-2",{"Hornet Boss 1","Hornet Boss 2"},{"Control","Stun Control",nullptr},{}},
     {"vengefly-king",{"Giant Buzzer","Giant Buzzer Col"},{"Big Buzzer","Encounter Control","FSM"},{}},
     {"grimm",{"Grimm Boss",nullptr},{"Constrain Y","Control","Stun","constrain_x"},{}}
 

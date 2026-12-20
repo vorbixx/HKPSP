@@ -3438,7 +3438,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         std::memcpy(emptyFsms.data(),"HRF1",4);
         std::memcpy(emptyFsms.data()+8,"HFT1",4);
         emptyFsms[12]=1;
-        if(!roomFsms.loadBytes(std::move(emptyFsms),scene.roomObjects)){
+        if(!roomFsms.loadBytes(std::move(emptyFsms),scene.roomObjects)||!roomFsms.loadHealth(scene.roomHealth)){
             roomFsmLoadError_=roomFsms.loadError();return false;
         }
         roomFsmStartActivation_=activation_;

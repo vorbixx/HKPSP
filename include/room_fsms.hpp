@@ -4805,10 +4805,12 @@ private:
             const char* scene = f.text(p.get("sceneNameToLoad"));
             const char* alternate = f.text(p.get("altSceneNameToLoad"));
             bool admit = true;
-            const char* boolName = f.text(p.get("needsPlayerDataBool"));
             const auto flag = [](FsmTable::Value value, bool fallback = false) {
                 return value.boolean(value.number(fallback ? 1.f : 0.f) != 0);
             };
+            const char* boolName = f.text(p.get("needsPlayerDataBool"));
+
+
             if (boolName && *boolName) admit = g.playerBool(boolName) == flag(p.get("playerDataBoolValue"));
             const char* intName = f.text(p.get("needsPlayerDataInt"));
             if (admit && intName && *intName)
