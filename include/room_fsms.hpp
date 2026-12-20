@@ -2319,6 +2319,27 @@ public:
             body->onAcceptedHit = nullptr;
         }
     }
+    void dreamNailHit() {
+        std::vector<Listener> hits;
+        for (const auto& l : listeners_)
+            if (l.kind == Listener::DreamNail && l.gen == l.slot->fsm.generation() && runnable(*l.slot) && heroInside(l.object))
+                hits.push_back(l);
+        for (const auto& l : hits)
+            if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
+    }
+    bool dreamNailTarget(float& x, float& y) {
+        for (const auto& listener : listeners_) {
+            if (listener.kind != Listener::DreamNail || !listener.slot || !runnable(*listener.slot)) continue;
+            if (position(listener.object, x, y)) return true;
+        }
+        for (const auto& slot : slots_) {
+            const char* name = slot->fsm.name();
+            const bool dream = name && (std::strstr(name, "dream") || std::strstr(name, "Dream") || std::strstr(name, "DREAM"));
+            const bool nail = name && (std::strstr(name, "nail") || std::strstr(name, "Nail") || std::strstr(name, "NAIL"));
+            if (dream && nail && position(slot->fsm.owner(), x, y)) return true;
+        }
+        return false;
+    }
     // A nail slash hit `owner` (HitTaker / damages_enemy): TAKE DAMAGE to its FSMs, sent by the slash, whose
     // damages_enemy attackType (0 nail, 2 spell) and direction (0 right, 90 up, 180 left, 270 down) they read.
     // damage: the hero's nail damage, taken from a HealthManager's hp (its death switches the object off).
@@ -2790,7 +2811,7 @@ private:
     struct TraceRow { unsigned frame, slot, state; int event; float heroY; };
     std::array<TraceRow, 96> trace_{}; unsigned traced_ = 0, frame_ = 0;
     struct Listener {
-        enum Kind { Enter, Stay, Exit, Button, Nail, Terrain } kind;
+        enum Kind { Enter, Stay, Exit, Button, Nail, DreamNail, Terrain } kind;
         Slot* slot; unsigned gen; int event; std::uint32_t object; unsigned button; bool inside;
         // SendTrigger2DEventByName: the trigger's event goes to another object's FSMs (Wake Region -> its parent).
         const char* forward = nullptr; const char* forwardFsm = nullptr; std::uint32_t forwardGo = 0; bool forwardChildren = false;
@@ -3161,7 +3182,7 @@ private:
     void listen(Slot& s, Listener::Kind kind, int event, std::uint32_t object, unsigned button) {
         if (event < 0) return;
         listeners_.push_back({kind, &s, s.fsm.generation(), event, object, button,
-                              kind != Listener::Button && kind != Listener::Nail && heroInside(object)});
+                              kind != Listener::Button && kind != Listener::Nail && kind != Listener::DreamNail && heroInside(object)});
     }
     static unsigned buttonOf(const char* name) {
         if (!std::strcmp(name, "Up")) return RoomFsmGame::Up;
@@ -5525,6 +5546,7 @@ private:
             // control of the hero at the gate and opened an empty conversation (user 2026-12-01).
             const char* tag = f.text(p.get("collideTag"));
             if (tag && !std::strcmp(tag, "Nail Attack")) { listen(s, Listener::Nail, f.eventId(p.get("sendEvent")), f.owner(), 0); return true; }
+            if (tag && !std::strcmp(tag, "Dream Attack")) { listen(s, Listener::DreamNail, f.eventId(p.get("sendEvent")), f.owner(), 0); return true; }
             const int kind = int(p.get("trigger").number());
             const auto lk = kind == 0 ? Listener::Enter : kind == 1 ? Listener::Stay : Listener::Exit;
             enemyListen(s, lk, f.eventId(p.get("sendEvent")), f.owner(), tag, f.text(p.get("collideLayer")), p.get("storeCollider"));

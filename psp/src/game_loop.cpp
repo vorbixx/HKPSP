@@ -698,11 +698,21 @@ static GameRunResult runGameConfig(Platform& platform,unsigned frames,MenuRuntim
 // nearest live authored enemy and slash every 12 control steps. A far target pulls the hero beside it
 // once a second, as the start pose places the hero. Ordinary play and the PSP never enable it.
 #ifndef __PSP__
-static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch){
+static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
     auto& hero=game.simulation.hero;
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
-    if(step==0){seen.clear();skipped.clear();}
+    static bool dreamNailed=false;
+    if(step==0){seen.clear();skipped.clear();dreamNailed=false;}
+    if(dream&&!dreamNailed){
+        float x=0,y=0;
+        if(game.roomFsms.dreamNailTarget(x,y)){
+            game.simulation.hero.position={x,y-.5f};
+            dreamNailed=true;
+            latch.sample(0,0,hk3ds::Dream);
+            return;
+        }
+    }
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
@@ -742,7 +752,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     latch.sample(attack?0.f:axis,above?1.f:below?-1.f:0.f,held|(below&&attack?hk3ds::Down:0));
 }
 #else
-static void autofightInput(hk3ds::TutorialSession&,unsigned,hk3ds::InputLatch& latch){latch.sample(0,0,0);}
+static void autofightInput(hk3ds::TutorialSession&,unsigned,hk3ds::InputLatch& latch,bool=false){latch.sample(0,0,0);}
 #endif
 
 static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
@@ -944,7 +954,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // or "<scene> at=<x> wait=<ticks>" / "<scene> at=<x>,<y> wait=<ticks>" (survey-only placement: hero x set, y kept
     // or set when given, velocity zeroed, then settle on the floor), or "<scene> pose=<x>,<y>"
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
-    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;};
+    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;bool dream=false;};
     std::vector<SurveyWalk> surveyWalks;
     if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
 #ifdef __PSP__
@@ -974,6 +984,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         walk={0,0,wait,true,x};
                     else if(std::sscanf(space+1,"stimulus wait=%u",&wait)==1&&wait)
                         walk.stimulus=true,walk.wait=wait;
+                    // "fight dream wait=N": press Dream Nail on the room's real Dream Attack listener, then autofight.
+                    else if(std::sscanf(space+1,"fight dream wait=%u",&wait)==1&&wait)
+                        walk.fight=true,walk.dream=true,walk.wait=wait;
                     // "fight wait=N": N control steps of host autofight against the room's enemies (test only).
                     else if(std::sscanf(space+1,"fight wait=%u",&wait)==1&&wait)
                         walk.fight=true,walk.wait=wait;
@@ -1958,7 +1971,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                              :(tick<walk.ticks?float(walk.side):0.f);
                     std::uint16_t held=walk.stimulus&&tick>=360&&tick<420?hk3ds::Jump:
                                        walk.stimulus&&tick>=420&&tick<480?hk3ds::Attack:0;
-                    if(walk.fight)autofightInput(game,tick,walkInput);
+                    if(walk.fight)autofightInput(game,tick,walkInput,walk.dream);
                     else walkInput.sample(axis,0,held);
                     game.advance(step,walkInput);
                     if(game.flow.transition){

@@ -22,7 +22,6 @@ bool TutorialSession::checkNativeRoomOwners(const unsigned* first,const unsigned
 {
     bool exclusive=true;
     roomFsms.visitNativeOwnerConflicts(first,end,[&](unsigned target,unsigned writer,const char* fsm,const char* action){
-        if(roomFsms.hasOwnerFsm(target))return;
         exclusive=false;
         std::fprintf(stderr,"Room load: dual_enemy_owners=%u scene=%s owner=%u writer=%u fsm=%s action=%s\n",
                      ++dualEnemyOwners,sceneName(),target,writer,fsm,action);
@@ -1081,11 +1080,7 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
                     !s.testHeroPinned_||s.testPinnedHeroTriggers);
                 s.archiveShortcut.update(float(tuning::physicsStep),s.simulation.hero,s.testHeroPinned_?nullptr:s.nails_,
                     boxBounds(s.simulation.hero.position,s.rules_->heroHurtbox));};
-            actors.spellGeometry=[](void* context,Rect swept,const SpiritProjectile& spell){
-                auto& session=*static_cast<TutorialSession*>(context);
-                session.sceneWalls.spell(swept);
-                session.roomFsmSpellHit(swept,spell);
-            };
+            actors.spellGeometry=[](void* context,Rect swept,const SpiritProjectile& spell){auto& s=*static_cast<TutorialSession*>(context);s.sceneWalls.spell(swept);s.roomFsmSpellHit(swept,spell);};
             actors.afterPhysics=[](void* context){auto& s=*static_cast<TutorialSession*>(context);
                 if(!s.testHeroPinned_)s.terrain_->shroomContacts(s.simulation.hero);
                 if(!s.testHeroPinned_&&s.simulation.hero.superDash.flying())
@@ -2946,6 +2941,7 @@ void TutorialSession::bindFsmEnemies()
         if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.pendingFsmBody(e.owner)){
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
+
             if(!fb){++i;continue;}
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
             // The room table carries no transform scale (every object starts at +1); the placement does. The body's
@@ -3401,12 +3397,6 @@ void TutorialSession::syncFsmEnemiesOut()
 }
 bool TutorialSession::bindRoomFsms(const SceneBank& scene)
 {
-    collectibles.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
-    roomBreakables.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
-    geoVisuals.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
-    townLift.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
-    if(terrain_)terrain_->setRoomFsmOwnerQuery(roomFsmOwnerQuery());
-    sceneWalls.setRoomFsmOwnerQuery(roomFsmOwnerQuery());
     roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
@@ -3836,17 +3826,14 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
     if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
         if(t.serial==h.nail.serial)continue;
         const auto* o=roomFsms.object(t.owner);
-        // HitTaker belongs to the room object even when the FSM has just toggled its child collider
-        // during the same frame; use the authored collider membership for the nail query and let the
-        // FSM own the resulting event/state change.
-        if(!o||!(o->flags&16)||!o->active||o->destroyed)continue;
+        if(!o||!o->colliderOn||o->destroyed)continue;
         if(o->external&&(o->flags&128)&&!std::strcmp(o->name,"Spawn Roller v2"))continue;
-        const auto bounds=RoomFsms::colliderBounds(*o);
-        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
+        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
         t.serial=h.nail.serial;
         const auto d=h.nail.direction;
         roomFsms.nailHit(t.owner,0,d==Strike::Right?0.f:d==Strike::Up?90.f:d==Strike::Left?180.f:270.f,h.effectiveNailDamage());
     }
+    if(available&&hasAbility(AbilityReward::DreamNail)&&h.input.isPressed(hk3ds::Dream))roomFsms.dreamNailHit();
     // Every entry path (enterScene, a save restore, a return) places the hero before the first frame; the load-time
     // update(0) runs before that. WaitForHeroInPosition waits for this first frame (2026-12-04: FSMs loaded after a
     // restore stayed in Pause in Crossroads_01/04, Fungus2_15, Fungus3_47).

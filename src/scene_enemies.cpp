@@ -169,8 +169,9 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Fungoon Baby"))return SceneEnemyKind::FungoonBaby;
     if(prefab(name,"Fung Crawler"))return SceneEnemyKind::FungCrawler;
     constexpr unsigned first=unsigned(SceneEnemyKind::CeilingDropper);
-    for(unsigned row=1;row<=unsigned(SceneEnemyKind::FalseKnightBody)-first+1;++row){
-        const auto kind=SceneEnemyKind(first+row-1);
+    for(unsigned id=first;id<unsigned(SceneEnemyKind::GruzMother);++id){
+        const auto kind=SceneEnemyKind(id);
+        const unsigned row=id-first+1+(kind>SceneEnemyKind::FalseKnightBody?2u:0u);
         for(const char* entry:fsmBodyKinds[row].prefabs)
             if(entry&&prefab(name,entry))return kind;
     }
