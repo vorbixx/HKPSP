@@ -2417,6 +2417,7 @@ public:
         }
         if (auto* o = find(owner); o && !o->external && (o->hp >= 0 || o->specialDeath) && !o->dead && !o->invincible && damage > 0) {
             if (attackType == int(AttackType::Acid) && o->ignoreAcid) return;
+            sendTo(owner, "TOOK DAMAGE");
             particles_.playHit(owner, o->x, o->y, direction);
             if (attackType != int(AttackType::RuinsWater)) {
                 const int cardinal = int(std::floor(direction / 90.f + .5f)) & 3;
