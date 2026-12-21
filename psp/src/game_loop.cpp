@@ -691,9 +691,6 @@ private:
     std::vector<MovingBounds> movingBounds;
 };
 }
-#if (defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)) || defined(HKPSP_CPU_ATTRIB)
-static GameRunResult runGameConfig(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
-#else
 // Test-only autofight (host --autofight, with --start-pose so the hero is invulnerable): steer at the
 // nearest live authored enemy and slash every 12 control steps. A far target pulls the hero beside it
 // once a second, as the start pose places the hero. Ordinary play and the PSP never enable it.
@@ -777,6 +774,10 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #else
 static void autofightInput(hk3ds::TutorialSession&,unsigned,hk3ds::InputLatch& latch,bool=false){latch.sample(0,0,0);}
 #endif
+
+#if (defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB)) || defined(HKPSP_CPU_ATTRIB)
+static GameRunResult runGameConfig(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
+#else
 
 static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRuntime* menus=nullptr) {
 #endif
