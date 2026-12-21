@@ -42,8 +42,10 @@
 #include <unordered_map>
 #include <iostream>
 #include <fstream>  // room survey state (PSP and host)
+#include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <string>
 #include <set>
 #include <iomanip>
 #include <new>
@@ -697,6 +699,22 @@ private:
 #ifndef __PSP__
 static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
     auto& hero=game.simulation.hero;
+    // HKPSP_FSM_TRACE=<file>: every FSM state change, in the original trace's columns (frame, kind, object, fsm,
+    // value) with the object's own name, for tools/psp/fsm_trace_diff.py against the original's trace.
+    static std::FILE* fsmTrace=nullptr;static bool fsmTraceOpened=false;
+    static std::map<std::pair<std::uint32_t,std::string>,std::string> fsmTraceLast;
+    if(!fsmTraceOpened){fsmTraceOpened=true;if(const char* path=std::getenv("HKPSP_FSM_TRACE"))fsmTrace=std::fopen(path,"w");}
+    if(fsmTrace){
+        if(step==0)fsmTraceLast.clear();
+        game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+            auto& last=fsmTraceLast[{owner,fsm?fsm:""}];
+            if(state&&last!=state){
+                last=state;const auto* object=game.roomFsms.object(owner);
+                std::fprintf(fsmTrace,"%u\tstate\t%u:%s\t%s\t%s\n",step,owner,object?object->name:"?",fsm?fsm:"",state);
+            }
+        });
+        if(step%60==0)std::fflush(fsmTrace);
+    }
     // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;

@@ -2516,6 +2516,10 @@ public:
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.state();
         return nullptr;
     }
+    // Every running FSM: owner, FSM name, current state (host FSM trace, tools/psp/fsm_trace_diff.py).
+    template <class F> void eachFsmState(F visit) const {
+        for (const auto& s : slots_) visit(s->fsm.owner(), s->fsm.name(), s->fsm.state());
+    }
     bool shopMenuOpen() const {
         for (const auto& s : slots_)
             if (!std::strcmp(s->fsm.name(), "shop_control") && !std::strcmp(s->fsm.state(), "Open")) return true;
