@@ -742,6 +742,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         if(hp!=object.hp||!since){hp=object.hp;since=step;}
     }
     // No live target: keep tapping attack so open dialogue (Jump or Attack advance it) and arena intros move on.
+    // Nothing to hit but an active boss challenge prompt (FSM "Challenge Start", as at the Mantis Lords): stand at it
+    // and press Up, as a player accepts the fight. Generic: any room with that authored prompt.
+    if(!found){
+        for(const auto& object:game.roomFsms.objects()){
+            if(!object.owner||!game.roomFsms.state(object.owner,"Challenge Start")||!game.roomFsms.surveyActive(object.owner))continue;
+            if(step%60==0){hero.position={object.x,object.y+.5f};hero.velocity={};}
+            latch.sample(0,step%60>=30&&step%60<34?1.f:0.f,0);return;
+        }
+    }
     if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
     static std::uint32_t current=0;
