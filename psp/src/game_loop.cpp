@@ -700,6 +700,7 @@ static GameRunResult runGameConfig(Platform& platform,unsigned frames,MenuRuntim
 #ifndef __PSP__
 static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
     auto& hero=game.simulation.hero;
+    // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
     static bool dreamNailed=false;
@@ -716,12 +717,33 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
-        if(!active||object.health.dead||!position||skipped.count(id))return;
+        if(!active||!object.canReceiveNailHit()||object.health.invincible||object.health.hp<=0||!position||skipped.count(id))return;
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
         if(hp!=int(object.health.hp)||!since){hp=int(object.health.hp);since=step;}
     });
+    // Room-FSM-only health owners (child parts such as a boss head): same rule, the game's own flags decide.
+    for(const auto& object:game.roomFsms.objects()){
+        if(!object.owner||object.hp<=0||object.dead||object.destroyed||object.invincible||!object.colliderOn||
+           skipped.count(object.owner)||game.sceneEnemies.combatObject(object.owner)||
+           !game.roomFsms.surveyActive(object.owner))continue;
+        // Only parts of a live scene enemy (a boss head); free room objects (pooled spawns parked off-room) are not.
+        bool part=false;
+        for(std::uint32_t up=object.parent;up&&!part;){
+            const auto* combat=game.sceneEnemies.combatObject(up);
+            part=combat&&!combat->health.dead;
+            const auto* parent=game.roomFsms.object(up);up=parent?parent->parent:0;
+        }
+        if(!part)continue;
+        const auto b=hk3ds::RoomFsms::colliderBounds(object);
+        const hk3ds::Vec2 aim=b.right>b.left&&b.top>b.bottom?hk3ds::Vec2{(b.left+b.right)*.5f,(b.bottom+b.top)*.5f}
+                                                             :hk3ds::Vec2{object.x,object.y};
+        const float dx=aim.x-hero.position.x,dy=aim.y-hero.position.y,d=dx*dx+dy*dy;
+        if(d<best){best=d;target=aim;owner=object.owner;found=true;}
+        auto& [hp,since]=seen[object.owner];
+        if(hp!=object.hp||!since){hp=object.hp;since=step;}
+    }
     // No live target: keep tapping attack so open dialogue (Jump or Attack advance it) and arena intros move on.
     if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
