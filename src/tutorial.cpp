@@ -1815,8 +1815,7 @@ void TutorialSession::RoomFsmBridge::nailImpact(Vec2 target,Vec2 offset,Strike d
 bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h)
 {
     CombatObject* o=s->sceneEnemies.combatObject(target);
-    bool greenpath=false;
-    if(!o){const int i=s->greenpath.slotOf(target);if(i>=0){o=&s->greenpath.objects[unsigned(i)];greenpath=true;}}
+    if(!o){const int i=s->greenpath.slotOf(target);if(i>=0)o=&s->greenpath.objects[unsigned(i)];}
     if(!o||!o->hasHealth)return false;
     if(o->health.dead||o->health.evasion>0||h.damage<=0)return true;  // Hit's entry guard: nothing happens
     static constexpr Strike cardinal[4]={Strike::Right,Strike::Up,Strike::Left,Strike::Down};
@@ -1828,7 +1827,8 @@ bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h
     if(result==HitOutcome::Ignored)return true;
     if(result==HitOutcome::Blocked){s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
     s->roomFsms.sendTo(target,"HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");
-    if(greenpath)s->roomFsms.sendTo(target,"TOOK DAMAGE");
+    s->roomFsms.sendTo(target,"TOOK DAMAGE");
+    if(result==HitOutcome::Killed||result==HitOutcome::SpecialDeath)s->roomFsms.sendTo(target,"ZERO HP");
     return true;
 }
 int* TutorialSession::RoomFsmBridge::sharedEnemyHp(std::uint32_t owner)
@@ -3216,7 +3216,9 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs, then with hasSpecialDeath a NonFatalHit
         // instead of dying (isDead stays false, so every further hit at hp <= 0 sends it again: False Knight stun).
         if(e.body)if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
-            if(injured&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
+            const int previousHp=e.hpSeen;
+            if(co->health.hp!=e.hpSeen){o->hp=co->health.hp;e.hpSeen=co->health.hp;}
+            if(injured&&previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
         }
     }
     for(auto& c:fsmEnemyChildren_){
@@ -3317,6 +3319,7 @@ void TutorialSession::syncFsmEnemiesOut()
                     const bool walkerOwnsHorizontal=fb->ownsHorizontal();
                     if(!walkerOwnsHorizontal)fb->velocity.x=o->vx;
                     fb->velocity.y=o->vy;fb->angle=o->angle;fb->contactDamage=o->damageHero;fb->fsmGravity=o->gravity;
+                    if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp!=e.hpSeen){co->health.hp=o->hp;e.hpSeen=o->hp;}
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){co->health.invincible=o->invincible;

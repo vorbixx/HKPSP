@@ -2303,11 +2303,20 @@ public:
                 defer(*c.slot, c.event[side], 0, false);
             }
     }
-    // An event to the running FSMs of one object (HealthManager TOOK DAMAGE to an enemy run on its FSM).
+    // An event to the running FSMs of one object. HealthManager target events also reach child FSMs.
     void sendTo(std::uint32_t owner, const char* event) {
-        for (auto& s : slots_) if (s->fsm.owner() == owner && runnable(*s)) {
-            if (!s->started) begin(*s);
-            s->fsm.send(event);
+        const bool healthEvent = !std::strcmp(event, "HIT") || !std::strcmp(event, "BLOCKED HIT") ||
+                                 !std::strcmp(event, "TOOK DAMAGE") || !std::strcmp(event, "ZERO HP");
+        for (auto& s : slots_) {
+            bool target = s->fsm.owner() == owner;
+            if (!target && healthEvent) {
+                const auto fsmOwner = s->fsm.owner();
+                target = childOf(fsmOwner, owner) || childOf(owner, fsmOwner);
+            }
+            if (target && runnable(*s)) {
+                if (!s->started) begin(*s);
+                s->fsm.send(event);
+            }
         }
     }
     bool acceptsEvents(std::uint32_t owner) {
@@ -2974,6 +2983,7 @@ private:
         }
         return false;
     }
+
     bool runnable(Slot& s) {
         return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked &&
                (s.objectIndex >= 0 ? activeAt(s.objectIndex) : activeInHierarchy(s.fsm.owner()));
