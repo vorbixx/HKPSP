@@ -158,7 +158,9 @@ const char* sceneEnemyStem(unsigned i){
     if(i<bodyStart)return sceneEnemyBaseStems[i];
     if(i<bodyEnd)return hk3ds::fsmBodyKinds[i-bodyStart].stem;
     const unsigned effectEnd=bodyEnd+hk3ds::fsmEffectBankCount;
-    return i<effectEnd?hk3ds::fsmEffectBanks[i-bodyEnd]:"";
+    if(i<effectEnd)return hk3ds::fsmEffectBanks[i-bodyEnd];
+    const unsigned appended=hk3ds::fsmBodyLegacyKindCount+i-effectEnd;
+    return appended<hk3ds::fsmBodyKindCount?hk3ds::fsmBodyKinds[appended].stem:"";
 }
 }
 void SceneEnemyArt::clear(){

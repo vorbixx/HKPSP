@@ -6384,6 +6384,8 @@ private:
             !std::strcmp(type, "FadeGroupDown") || !std::strcmp(type, "FadeGroupUp") ||
             !std::strcmp(type, "SpawnObjectFromGlobalPool") || !std::strcmp(type, "CreateObject") ||
             !std::strcmp(type, "SendMessage") ||
+             ((!std::strcmp(type, "AddComponent") || !std::strcmp(type, "DestroyComponent")) &&
+                 f.text(p.get("component")) && !std::strcmp(f.text(p.get("component")), "BounceShroom")) ||
             !std::strcmp(type, "SetTextMeshProText") || !std::strcmp(type, "SetSpriteRendererSprite") ||
             !std::strcmp(type, "GetVelocity2d") ||
             false)

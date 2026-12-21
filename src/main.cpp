@@ -230,7 +230,8 @@ struct SceneEnemyGraphics {
             if(i==0){renderers[i]=&crawler;continue;}
             if(i>7&&!hk3ds::roomTexturesFit(banks[i]->pageCount,linearSpaceFree())){release();return false;}
             char prefix[64];
-            const char* stem=i<5?hk3ds::crossroadsEnemyRegistry[i-1].assetStem:i==5?"enemy-b":i==6?"enemy-c":i==7?enemies.encounterArtStem():i==8?"elder-baldur":i==9?"zombie-guard":i==10?"spitter":i==11?"fungus-flyer":i==12?"jellyfish":i==13?"fungoon-baby":"fung-crawler";
+            const char* fsmStem=hk3ds::fsmBodyBankStem(i);
+            const char* stem=fsmStem?fsmStem:i<5?hk3ds::crossroadsEnemyRegistry[i-1].assetStem:i==5?"enemy-b":i==6?"enemy-c":i==7?enemies.encounterArtStem():i==8?"elder-baldur":i==9?"zombie-guard":i==10?"spitter":i==11?"fungus-flyer":i==12?"jellyfish":i==13?"fungoon-baby":"fung-crawler";
             std::snprintf(prefix,sizeof(prefix),"%s-page-",stem);
             if(!(i==7?owned[i-1].loadBudgeted("romfs:",*banks[i],prefix):
                       owned[i-1].load("romfs:",*banks[i],prefix)))return false;

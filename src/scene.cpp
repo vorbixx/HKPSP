@@ -513,7 +513,8 @@ bool SceneBank::load(const char* path) {
        !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,768u<<10)||
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
-       !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10))return false;
+       !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10)||
+       !loadSidecarBytes(path,"scene-fsm-owners.bin",next.sceneFsmOwners,64u<<10))return false;
     auto& objects=next.roomObjects;
     if(objects.size()>=8&&(!std::memcmp(objects.data(),"HRO2",4)||!std::memcmp(objects.data(),"HRO3",4))){
         const std::size_t record=!std::memcmp(objects.data(),"HRO3",4)?84:76;

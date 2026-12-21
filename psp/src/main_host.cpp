@@ -64,8 +64,8 @@ int main(int argc,char** argv){
             }else throw std::runtime_error("Unknown option: "+arg);
         }
         if(options.assets.empty()||options.source.empty()||options.output.empty())throw std::runtime_error("Required: --assets DIR --source HK3DS --output DIR [--frames N] [--every N] [--fast]");
-        if(options.stateInterval&&(options.replay.empty()||options.menus||options.fixedPose))
-            throw std::runtime_error("--state-interval requires a gameplay replay without menus or a fixed pose");
+        if(options.stateInterval&&((!options.replay.empty()&&options.menus)||options.fixedPose))
+            throw std::runtime_error("--state-interval requires gameplay without menus or a fixed pose");
         if(options.waitForReplayControl&&(!options.stateInterval||options.save.empty()))
             throw std::runtime_error("--wait-for-replay-control requires --state-interval and --save");
         if(options.replaySpiritFixture&&!options.waitForReplayControl)

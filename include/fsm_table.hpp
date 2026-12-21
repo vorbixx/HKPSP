@@ -126,6 +126,8 @@ public:
     }
     unsigned fsmCount() const { return unsigned(fsms_.size()); }
     const Fsm& fsm(unsigned i) const { return fsms_.at(i); }
+    bool restartOnEnable(unsigned i) const { return (fsms_.at(i).vars & 0x80000000u) != 0; }
+    static std::uint32_t variablesOffset(const Fsm& f) { return f.vars & 0x7fffffffu; }
     const State& state(unsigned i) const { return states_.at(i); }
     const Transition& transition(unsigned i) const { return trans_.at(i); }
     const Action& action(unsigned i) const { return actions_.at(i); }
@@ -440,7 +442,7 @@ private:
     void reset() {
         stateElapsed_ = 0;
         vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); boolTestPrevious_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
-        const auto v = t_.value(f_.vars);
+        const auto v = t_.value(FsmTable::variablesOffset(f_));
         for (unsigned k = 0; k < v.size(); ++k) {
             const auto item = v.item(k), value = item.get("value");
             const char* type = item.get("type").string(); if (!type) type = "";

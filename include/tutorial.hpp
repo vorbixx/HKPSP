@@ -176,9 +176,16 @@ public:
             std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
         placeAuthoredRespawn();
         SceneBank enemyScene=scene;
+        const auto hasBodyFsm=[&](std::uint32_t owner,SceneEnemyKind kind){
+            if(!isFsmBodyKind(kind))return false;
+            const auto& row=fsmBodyKinds[fsmBodyIndex(kind)];
+            for(const char* name:row.fsms)if(name&&roomFsms.fsm(owner,name))return true;
+            return false;
+        };
         for(const auto& object:roomFsms.loadedObjects()){
-            if(!object.additiveOverlay()||std::any_of(enemyScene.enemies.begin(),enemyScene.enemies.end(),[&](const auto& spawn){return spawn.owner==object.owner;}))continue;
+            if(std::any_of(enemyScene.enemies.begin(),enemyScene.enemies.end(),[&](const auto& spawn){return spawn.owner==object.owner;}))continue;
             const auto kind=sceneEnemyKind(object.name);
+            if(!object.additiveOverlay()&&(!object.hasHealth()||!hasBodyFsm(object.owner,kind)))continue;
             if(!isFsmBodyKind(kind))continue;
             SceneSpawn spawn{};spawn.owner=object.owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",object.name);
             spawn.position={object.x,object.y};spawn.scale={object.scaleX,object.scaleY};spawn.active=true;spawn.saveActive=true;
@@ -641,7 +648,7 @@ private:
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
+    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
         unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
         int walkerIndex=-1;};
@@ -765,6 +772,14 @@ private:
     std::array<bool,RoomEntityBank::maxBuzzers> buzzerRecorded_{};
     static void floorHit(void*,const NailHit&,HitOutcome);
     void roomFsmSpellHit(Rect swept,const SpiritProjectile& spell);
+public:
+    template<class F> void eachRoomFsmTarget(F visit) const {
+        for(const auto& target:roomFsmTargets_){
+            const auto* object=roomFsms.object(target.owner);
+            if(object&&object->hp>=0)visit(target.owner,*object);
+        }
+    }
+private:
     static void combatTrace(void*,const CombatTrace&);
     double accumulator_=0;
     bool testFrameCaptureActive_=false,testHeroPinned_=false;

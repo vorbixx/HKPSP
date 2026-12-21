@@ -88,3 +88,7 @@ FSM_BODY_KIND("vengefly-king", FSM_PREFABS("Giant Buzzer","Giant Buzzer Col"), F
 FSM_BODY_KIND("grimm", FSM_PREFABS("Grimm Boss",nullptr), FSM_FSMS("Constrain Y","Control","Stun","constrain_x"), FSM_CONFIG())
 FSM_BODY_KIND("moss-knight-fat", FSM_PREFABS("Moss Knight Fat",nullptr), FSM_FSMS("Attack","FSM"), FSM_CONFIG())
 FSM_BODY_KIND("parasite-balloon", FSM_PREFABS("Parasite Balloon",nullptr), FSM_FSMS("Control","flyer_receive_direction_msg"), FSM_CONFIG())
+FSM_BODY_KIND("dung-defender", FSM_PREFABS("Dung Defender",nullptr), FSM_FSMS("Dung Defender","Stun","hp_scaler"), FSM_CONFIG())
+FSM_BODY_KIND("mantis-lords", FSM_PREFABS("Mantis Lord","Mantis Lord S1","Mantis Lord S2",nullptr), FSM_FSMS("Mantis Lord",nullptr), FSM_CONFIG())
+FSM_BODY_KIND("watcher-knights", FSM_PREFABS("Black Knight 1","Black Knight 2","Black Knight 3","Black Knight 4","Black Knight 5","Black Knight 6",nullptr), FSM_FSMS("Black Knight","FSM","Chandelier Smash"), FSM_CONFIG())
+FSM_BODY_KIND("uumuu-body", FSM_PREFABS("Mega Jellyfish","Quirrel Land",nullptr), FSM_FSMS("Mega Jellyfish","Bounds","Watch"), FSM_CONFIG())

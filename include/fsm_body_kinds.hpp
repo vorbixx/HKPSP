@@ -10,7 +10,7 @@ namespace hk3ds {
 struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
-    const char* prefabs[3];  // scene.bin prefab names
+    const char* prefabs[8];  // scene.bin prefab names; several bodies may share one registry kind
     const char* fsms[8];     // its FSMs the game runs (kept in the room table)
     FsmBodyConfig config;
 };
@@ -36,8 +36,9 @@ inline constexpr const char* fsmEffectBanks[]={"enemy-hit-effects","false-knight
 inline constexpr unsigned fsmEffectBankCount=sizeof(fsmEffectBanks)/sizeof(fsmEffectBanks[0]);
 inline unsigned fsmBodyBankSlot(const char* stem){
     for(unsigned i=0;i<fsmBodyKindCount;++i)if(!std::strcmp(fsmBodyKinds[i].stem,stem)){
-        if(i>=fsmBodyLegacyKindCount)return 0;
-        return 15u+i;
+        // Keep the 88 shipped bank slots stable; appended rows use the unused tail
+        // after the effect banks so old room data and effect indices do not move.
+        return i<fsmBodyLegacyKindCount?15u+i:15u+fsmBodyLegacyKindCount+fsmEffectBankCount+i-fsmBodyLegacyKindCount;
     }
     return 0;
 }

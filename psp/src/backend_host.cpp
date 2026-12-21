@@ -4,6 +4,7 @@
 #include "asset_path.hpp"
 #include "look_grade.hpp"
 #include "perf.hpp"
+#include "scene_enemies.hpp"
 #include <cstring>
 #include <chrono>
 #include <filesystem>
@@ -320,6 +321,14 @@ public:
                     const std::string table=stem+(stem=="greenpath"||stem=="elder-baldur"||stem=="mantis"?"-art":"-anim");
                     if(name=="rooms/scene-enemy/"+table+".bin")return assets/"anim-libraries"/e.second/(table+".psp.bin");
                     if(name.rfind(pagePrefix,0)==0)return assets/"anim-libraries"/e.second/("page-"+name.substr(pagePrefix.size()));
+                }
+                for(unsigned i=0;i<hk3ds::fsmBodyKindCount;++i){
+                    const std::string stem=hk3ds::fsmBodyKinds[i].stem;
+                    const std::string pagePrefix="rooms/scene-enemy/"+stem+"-page-";
+                    if(name=="rooms/scene-enemy/"+stem+"-anim.bin")
+                        return assets/"anim-libraries"/"host"/stem/(stem+"-anim")/(stem+"-anim.bin");
+                    if(name.rfind(pagePrefix,0)==0)
+                        return assets/"anim-libraries"/"host"/stem/("page-"+name.substr(pagePrefix.size())+".png");
                 }
                 throw std::runtime_error("Unknown scene enemy render asset");
             }

@@ -186,6 +186,10 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"False Knight New"))return SceneEnemyKind::FalseKnight;
     if(prefab(name,"False Knight Dream"))return SceneEnemyKind::FalseKnightBody;
     if(prefab(name,"Dung Defender"))return SceneEnemyKind::DungDefender;
+    if(prefab(name,"Mantis Lord")||prefab(name,"Mantis Lord S1")||prefab(name,"Mantis Lord S2"))return SceneEnemyKind::MantisLords;
+    if(prefab(name,"Black Knight 1")||prefab(name,"Black Knight 2")||prefab(name,"Black Knight 3")||
+       prefab(name,"Black Knight 4")||prefab(name,"Black Knight 5")||prefab(name,"Black Knight 6"))return SceneEnemyKind::WatcherKnights;
+    if(prefab(name,"Mega Jellyfish")||prefab(name,"Quirrel Land"))return SceneEnemyKind::UumuuBody;
 
     if(prefab(name,"Mimic Spider"))return SceneEnemyKind::Nosk;
     if(prefab(name,"Hive Knight"))return SceneEnemyKind::HiveKnight;
@@ -305,9 +309,13 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     if(used_[14]){
         std::snprintf(path,sizeof(path),"%s/fung-crawler-anim.bin",root);if(!banks_[13].load(path))return (failLine=__LINE__,false);
     }
-    for(unsigned i=0;i<fsmBodyLegacyKindCount;++i)if(used_[fsmBodyBankSlot(fsmBodyKinds[i].stem)]){
+    for(unsigned i=0;i<fsmBodyKindCount;++i)if(used_[fsmBodyBankSlot(fsmBodyKinds[i].stem)]){
         std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,fsmBodyKinds[i].stem);
-        if(!banks_[fsmBodyBankSlot(fsmBodyKinds[i].stem)-1].load(path))return (failLine=__LINE__,false);
+        const auto slot=fsmBodyBankSlot(fsmBodyKinds[i].stem);
+        if(!banks_[slot-1].load(path)){
+            std::printf("FSM bank unavailable: stem=%s slot=%u path=%s\n",fsmBodyKinds[i].stem,slot,path);
+            used_[slot]=false;
+        }
     }
     solids_.reserve(terrain.count+3);
     lockShapes_.clear();lockVertices_.clear();
@@ -347,6 +355,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
     for(const auto& e:spawns_)if(enabled(e)&&!battle.staged(e.owner)){
         const auto k=placementKind(e,scene_);
         if(k==SceneEnemyKind::Unsupported){++unsupported;continue;}
+        if(isFsmBodyKind(k)&&!used_[asset(k)]){++unsupported;continue;}
         if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))continue;
         if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))continue;
         if(k==SceneEnemyKind::Mawlek&&(flags&TutorialSave::mawlekFlag))continue;
