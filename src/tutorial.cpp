@@ -3740,7 +3740,7 @@ void TutorialSession::applyRoomFsmObjects()
     }
     for(const auto& o:roomFsms.objects()){
         // A trigger collider is not ground; one an FSM made solid (Quake Floor) is, and the reverse.
-        if(o.changed&&o.collider&&!((o.flags&32)&&o.trigger))terrain_->setEnabled(o.collider,roomFsms.solidInHierarchy(o)&&!o.trigger);
+        if(roomFsms.changedInHierarchy(o)&&o.collider&&!((o.flags&32)&&o.trigger))terrain_->setEnabled(o.collider,roomFsms.solidInHierarchy(o)&&!o.trigger);
         // Further solid colliders of the object (HRX1) live and die with the GameObject.
         if(o.changed){
             const auto& x=roomFsms.extraColliders();

@@ -1443,6 +1443,15 @@ public:
     bool solidInHierarchy(const Object& object) const {
         return object.solid() && activeAt(int(&object - objects_.data()));
     }
+    bool changedInHierarchy(const Object& object) const {
+        int index = int(&object - objects_.data());
+        for (int depth = 0; index >= 0 && depth < 64; ++depth) {
+            const Object& current = objects_[std::size_t(index)];
+            if (current.changed) return true;
+            index = current.parentIndex;
+        }
+        return false;
+    }
     bool canDamageHero(const Object& object) const {
         return object.damageHero > 0 && object.colliderOn && activeAt(int(&object - objects_.data()));
     }

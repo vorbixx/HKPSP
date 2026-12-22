@@ -2093,7 +2093,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     throw std::runtime_error("act: no active object named "+std::string(walk.act)+" in "+game.sceneName());
                 }
                 const float offset=walk.button=='u'?0.f:walk.button=='d'?1.5f:1.2f;
-                h.position={tx-offset,ty+.2f};h.facingRight=true;
+                h.position={tx-offset,ty+1.5f};h.facingRight=true;
                 std::cout<<"act: "<<walk.act<<" owner "<<target<<" at "<<tx<<","<<ty<<" button "<<walk.button<<"\n";
                 hk3ds::InputLatch actInput;
                 std::unique_ptr<FILE,decltype(&std::fclose)> actTrace(nullptr,&std::fclose);
@@ -2115,7 +2115,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         const float dx=tx-h.position.x;
                         if(std::fabs(dx)>1.4f)ax=dx>0?1.f:-1.f;
                         else if(tick<480&&tick%24<2)held=hk3ds::Attack;
-                        if(tick%24==0){h.position={tx-offset,ty+.2f};h.velocity={};h.facingRight=true;}
+                        if(tick%24==0){h.position={tx-offset,ty+1.5f};h.velocity={};h.facingRight=true;}
                         if(walk.button=='s')ay=1;
                     }
                     else if(walk.button=='u'){if(tick>=10&&tick<14)ay=1;if(tick>=90&&tick<450&&tick%60<2)held=hk3ds::Jump;}
