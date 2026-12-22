@@ -3669,8 +3669,10 @@ void TutorialSession::startRoomFsms()
         const auto kind=sceneEnemyKind(e.prefab);
         const bool vengeflyKingBody=kind==SceneEnemyKind::VengeflyKing&&
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
-        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody)||roomFsms.disabled(e.owner))continue;
-        if(fsmEnemy||falseKnightBody||vengeflyKingBody){fsmEnemies_.push_back({e.owner,0});continue;}
+        // Dung Defender and Soul Master keep their native bodies (admitted here they no longer died: 22:30 regression).
+        const bool dreamBody=kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel;
+        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody&&!dreamBody)||roomFsms.disabled(e.owner))continue;
+        if(fsmEnemy||falseKnightBody||vengeflyKingBody||dreamBody){fsmEnemies_.push_back({e.owner,0});continue;}
     }
     roomFsmBridge_.positioned=false;
     forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;

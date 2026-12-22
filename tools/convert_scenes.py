@@ -486,7 +486,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                 return False
             _rf=_fe.run(_rf,_native,scene,_under,_par)
         _rf=list(_rf)+_pf
-        _rt=_Table()
+        _rt=_Table(share=True)
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
         _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True)

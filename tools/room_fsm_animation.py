@@ -192,11 +192,20 @@ def bind(profile, by_sprite, draws):
         authored = sprite(entry['authored'])
         selected = [d for d in draws if d['owner'] == entry['owner']]
         require(len(selected) == 1 and selected[0]['sprite'] == authored, f"FSM animated object {entry['owner']}: authored draw missing or split")
-        data += struct.pack('<5I', entry['owner'], authored, entry['default'], entry['play'], len(entry['clips']))
+        clips = []
         for clip in entry['clips']:
+            frames = [key for key in clip['frames'] if len(by_sprite.get(key, [])) == 1]
+            if not frames:
+                print(f"FSM animation: skipped unrepresentable clip for owner {entry['owner']}", flush=True)
+                continue
+            if len(frames) != len(clip['frames']):
+                print(f"FSM animation: dropped {len(clip['frames']) - len(frames)} unrepresentable frame(s) for owner {entry['owner']}", flush=True)
+            clips.append((clip, frames))
+        data += struct.pack('<5I', entry['owner'], authored, entry['default'], entry['play'], len(clips))
+        for clip, frames in clips:
             name = clip['name'].encode('utf-8')[:31]
-            data += struct.pack('<32sfIII', name, clip['fps'], clip['wrap'], clip['loop_start'], len(clip['frames']))
-            data += struct.pack(f"<{len(clip['frames'])}I", *(sprite(k) for k in clip['frames']))
+            data += struct.pack('<32sfIII', name, clip['fps'], clip['wrap'], clip['loop_start'], len(frames))
+            data += struct.pack(f"<{len(frames)}I", *(sprite(k) for k in frames))
     touches = [(e['owner'], e['trigger'], int(e.get('tk2d', False)), e.get('emitter', 0), e.get('emit', 0))
                for e in profile if 'trigger' in e]
     if touches:

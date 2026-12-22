@@ -368,7 +368,7 @@ def main(argv=None):
     disabled_components = []
     found, missing = room_fsms(args.scene_dir, args.level, args.templates, input_skips=object_skips,
                                disabled_out=disabled_components)
-    table = Table()
+    table = Table(share=True)
     for _, _, fsm, _ in found:
         table.add_fsm(fsm)
     blob = table.pack()

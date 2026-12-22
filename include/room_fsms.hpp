@@ -5579,7 +5579,11 @@ private:
             const float to = f.num(p.get("alpha")), time = f.num(p.get("time")), delay = f.num(p.get("delay"));
             if (time <= 0 && delay <= 0) { o->alpha = to; o->changed = true; ++revision_; return true; }
             Tween w{&s, f.generation(), o->owner, o->alpha, 0, to, 0, -delay, time, p.get("stopOnExit").boolean(true)};
-            w.fade = true; tweens_.push_back(w); return false;
+            w.fade = true; tweens_.push_back(w);
+            // finishEvent (iTweenFsmAction oncomplete): Dream_Final_Boss Boss Control Flash Down waits for NEXT from
+            // the White Fader fade before Knight Ready hands control back to the hero.
+            if (const char* fin = eventName(f, p.get("finishEvent")); fin && *fin) tweens_.back().finish = fin;
+            return false;
         }
         if (!std::strcmp(type, "GetParent")) {
             const Object* o = find(obj("gameObject")); f.storeObject(p.get("storeResult"), o ? o->parent : 0); return true;
