@@ -244,16 +244,9 @@ public:
         }
         for (std::size_t i = 0; i < repeat_.size(); ++i) {
             const unsigned action = repeat_[i];
-            int e = -1;
-            if (!std::strcmp(t_.string(t_.action(action).type), "BoolTest")) {
-                const auto p = t_.value(t_.action(action).params);
-                const auto* value = ref(p.get("boolVariable"));
-                const int current = value && value->i ? 1 : 0;
-                if (boolTestPrevious_.size() <= action) boolTestPrevious_.resize(action + 1, -1);
-                if (boolTestPrevious_[action] == current) continue;
-                boolTestPrevious_[action] = current;
-            }
-            e = run(action);
+            // BoolTest.OnUpdate (Assembly-CSharp IL, RVA 0x155015): Fsm.Event(boolVariable ? isTrue : isFalse) every
+            // frame, with no change check (BoolChanged is the action that keeps a previousValue).
+            const int e = run(action);
             if (gen != gen_) return;
             if (e >= 0 && transit(e, 0)) return;
         }
@@ -450,7 +443,7 @@ private:
     Var* var(int id) { if (id >= 0) for (auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     void reset() {
         stateElapsed_ = 0;
-        vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); boolTestPrevious_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
+        vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
         const auto v = t_.value(FsmTable::variablesOffset(f_));
         for (unsigned k = 0; k < v.size(); ++k) {
             const auto item = v.item(k), value = item.get("value");
@@ -516,13 +509,9 @@ private:
             const auto& action = t_.action(a);
             const auto params = t_.value(action.params);
             const bool everyFrame = params.get("everyFrame").boolean() || params.get("everyframe").boolean();
-            const bool isBoolTest = !std::strcmp(t_.string(action.type), "BoolTest");
-            int event = -1;
-            if (isBoolTest && everyFrame) {
-                const auto* value = ref(params.get("boolVariable"));
-                if (boolTestPrevious_.size() <= a) boolTestPrevious_.resize(a + 1, -1);
-                boolTestPrevious_[a] = value && value->i ? 1 : 0;
-            } else event = run(a);
+            // BoolTest.OnEnter (IL RVA 0x154FDF) sends its event at once, every-frame or not (Radiance's Arena 2 Idle
+            // RAGE when Ascend Ready was set before the state was entered).
+            const int event = run(a);
             if (gen != gen_) return;  // the host sent this FSM an event that changed its state
             if (event == pending) { ++pending_; continue; }
             if (everyFrame) (fixedRepeat(t_.string(action.type), params) ? fixed_ : repeat_).push_back(a);
@@ -938,7 +927,6 @@ private:
     std::uint32_t owner_ = 0, rng_ = 0x2545f491u;
     std::vector<std::pair<float, int>> waits_;
     std::vector<unsigned> repeat_, fixed_;  // everyFrame actions run in OnUpdate / OnFixedUpdate
-    std::vector<std::int8_t> boolTestPrevious_;
     std::vector<unsigned> entries_;  // per state: entries counted in enter()
     std::vector<Var> vars_;
     std::vector<std::string> extra_;

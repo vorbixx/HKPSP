@@ -66,19 +66,17 @@ struct BoolTestHost : FsmHost {
 };
 
 static bool boolTestEveryFrameContract() {
+    // BoolTest.OnEnter (Assembly-CSharp IL): Fsm.Event(boolVariable ? isTrue : isFalse) at once, every-frame or not;
+    // the event switches the state before the next action (SetBoolValue) runs. flag starts false -> False.
     FsmTable table(boolTestTable());
     BoolTestHost host;
     FsmInstance fsm(table, 0, host);
     fsm.start();
-    if (std::strcmp(fsm.state(), "Start") || !fsm.boolVar("flag")) return false;
-    fsm.update(1.f / 30.f);
-    if (std::strcmp(fsm.state(), "True") || host.dispatches != 1) return false;
-    fsm.update(1.f / 30.f);
-    return host.dispatches == 1;
+    return !std::strcmp(fsm.state(), "False") && !fsm.boolVar("flag");
 }
 
 int main(int argc, char** argv) {
-    check(boolTestEveryFrameContract(), "BoolTest everyFrame dispatches only after a bool change");
+    check(boolTestEveryFrameContract(), "BoolTest sends its event on entry (OnEnter), as the original action");
     if (argc < 2) return failures ? 1 : 0;
     std::ifstream in(argv[1], std::ios::binary);
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

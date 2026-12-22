@@ -3660,8 +3660,11 @@ void TutorialSession::startRoomFsms()
         const bool fsmEnemy=roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail");
         const bool hornetBoss=sceneEnemyKind(e.prefab)==SceneEnemyKind::Hornet2&&roomFsms.fsm(e.owner,"Control")&&roomFsms.fsm(e.owner,"Stun Control");
         const bool falseKnightBody=roomFsms.fsm(e.owner,"FalseyControl");
-        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody)||roomFsms.disabled(e.owner))continue;
-        if(fsmEnemy||falseKnightBody){fsmEnemies_.push_back({e.owner,0});continue;}
+        const auto kind=sceneEnemyKind(e.prefab);
+        const bool vengeflyKingBody=kind==SceneEnemyKind::VengeflyKing&&
+            (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
+        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody)||roomFsms.disabled(e.owner))continue;
+        if(fsmEnemy||falseKnightBody||vengeflyKingBody){fsmEnemies_.push_back({e.owner,0});continue;}
     }
     roomFsmBridge_.positioned=false;
     forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;

@@ -187,6 +187,16 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             template_path = local_template or templates.get(key) or (
                 templates.get(f'resources.assets-{pid}') if fid == 0 and prefab_asset else None)
             if template_path is None:
+                authored = any(state.get('actions') or state.get('transitions') or
+                               state.get('actionData', {}).get('actionNames')
+                               for state in f.get('states', []))
+                if authored:
+                    decoded = decode_fsm(f, name, scene=scene_dir.parent.name if scene_dir.name == 'visuals' else scene_dir.name)
+                    decoded = name_assets(decoded, externals)
+                    decoded['component_id'] = int(p.stem.split('-', 1)[1])
+                    found.append((go, name, decoded, source))
+                    controllers[p.name] = (go, decoded['fsm'])
+                    continue
                 missing.append(dict(owner=go, name=name, template=[fid, pid], key=key, level=level))
                 if os.environ.get('HKPSP_STRICT') == '1':
                     raise MissingFsmTemplate(room_name, go, name, fid, pid)
