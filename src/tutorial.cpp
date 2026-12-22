@@ -2979,7 +2979,13 @@ void TutorialSession::bindFsmEnemies()
                 const auto* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
                 if(h->hasHealth()){
                     co->health.ignoreAcid|=h->ignoreAcid;
-                    if(h->hp>0){co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;}}}
+                    if(h->hp>1||co->health.hp<=1){co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;}
+                    if(co->health.hp>h->hp&&h->hp<=1)o->hp=co->health.hp;
+                    co->health.hp=godhomeScaledHp(sceneName(),sceneEnemyKind(h->name),co->health.hp);
+                    if(h->hp<=1)o->hp=co->health.hp;
+                }
+
+            }
             e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
         // (syncFsmEnemiesIn), as the Greenpath kinds are.
