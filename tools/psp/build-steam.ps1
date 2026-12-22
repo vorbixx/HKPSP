@@ -32,26 +32,12 @@ if ($FreeTypeDll) {
 $archive = Join-Path $repo '_private/original/Hollow Knight'
 if ($UseInstalledFiles -and -not $SteamGame) { throw '-UseInstalledFiles requires -SteamGame.' }
 $steam = if ($SteamGame) { (Resolve-Path -LiteralPath $SteamGame -ErrorAction Stop).Path } else { $archive }
-$manifestPath = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
-if ($SteamGame) {
-    # Steam keeps the manifest in steamapps, two folders above the game.
-    $steamParent = Split-Path -Parent $steam
-    foreach ($folder in @((Split-Path -Parent $steamParent), $steamParent)) {
-        if ($folder) {
-            $candidate = Join-Path $folder 'appmanifest_367520.acf'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $manifestPath = $candidate; break }
-        }
-    }
-}
-# hkpsp_build.py passes a manifest naming the build it identified from the game files (issue #6).
-# Issue #8 (2026-12-03): PowerShell variable names ignore case, so the working variable used to be the
-# -SteamManifest parameter itself: it was replaced by the Steam manifest (buildid 1 on the tester's PC),
-# which was then copied over the corrected copy and the boss exporters recorded build 1.
-if ($SteamManifest) { $manifestPath = (Resolve-Path -LiteralPath $SteamManifest -ErrorAction Stop).Path }
-# The boss exporters record the Steam build ID from this manifest.
-if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw 'The Steam appmanifest_367520.acf was not found. Pass the installed game folder with -SteamGame.'
-}
+$python = Get-HkpspPython
+$description = & $python -I (Join-Path $PSScriptRoot 'hkpsp_build.py') --describe-input $steam
+if ($LASTEXITCODE) { throw 'Cannot validate the selected game folder.' }
+$inputInfo = $description | ConvertFrom-Json
+$gameData = $inputInfo.data
+$required = $inputInfo.required
 if ($Cecil) {
     $Cecil = (Resolve-Path -LiteralPath $Cecil -ErrorAction Stop).Path
     $rocks = Join-Path (Split-Path -Parent $Cecil) 'Mono.Cecil.Rocks.dll'
@@ -61,16 +47,7 @@ if ($Cecil) {
         throw 'Title capture requires Mono.Cecil.dll, Mono.Cecil.Rocks.dll and a .NET SDK.'
     }
 }
-$gameData = Join-Path $steam 'hollow_knight_Data'
-$required = @('globalgamemanagers.assets', 'resources.assets', 'resources.assets.resS',
-              'Managed/Assembly-CSharp.dll', 'level1', 'level6', 'sharedassets0.assets',
-              'sharedassets1.assets', 'sharedassets1.assets.resS')
-$missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $gameData $_) -PathType Leaf) })
-if ($missing.Count) {
-    throw "Missing Windows game files in $gameData ($($missing -join ', ')). Pass -SteamGame the folder opened by Steam's Installed Files > Browse."
-}
 
-$python = Get-HkpspPython
 & $python -I -c 'import numpy, PIL, UnityPy, soundfile'
 if ($LASTEXITCODE) { throw 'Install NumPy, Pillow, UnityPy and soundfile into the Python selected by HKPSP_PYTHON.' }
 if ($Route -and $AssetRipperExe -and -not (Test-Path -LiteralPath (Join-Path $repo '_private/false-knight-source-art/fullres/manifest.json') -PathType Leaf)) {
@@ -130,7 +107,7 @@ $titleSourceExports = @('_private/research/title-menu/provenance.json',
 $titleBackdrop = '_private/research/title-menu/menu-background-source.png'
 $baseExports = $extractableExports + $titleSourceExports + @($titleBackdrop, '_private/research/title-menu/menu-arrow-source.png')
 if ($Check) {
-    "Steam input: $steam"
+    "Game input: $gameData ($($inputInfo.label))"
     "Python: $python"
     $checkExports = @()
     if (-not ($AssetRipperPort -or $AssetRipperExe)) {
@@ -150,93 +127,51 @@ if ($Check) {
     return
 }
 
-# A junction made by another Windows account is an untrusted mount point on Windows 11 24H2
-# (test PC 2026-11-27): it cannot be traversed, the hash check below failed and the build stopped.
-# When the link points at the same Steam folder, recreate only the link for this account.
-$sameLink = $false
-$existingLink = Get-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-if ($SteamGame -and $existingLink -and $existingLink.LinkType -in @('Junction', 'SymbolicLink')) {
-    $linkTarget = [IO.Path]::GetFullPath([string]@($existingLink.Target)[0]).TrimEnd('\', '/')
-    if ($linkTarget -ieq $steam.TrimEnd('\', '/')) {
-        $sameLink = $true
-        try { Get-ChildItem -LiteralPath $archive -Force -ErrorAction Stop | Out-Null }
-        catch {
-            "Recreating the link to the Steam game for this account: $archive"
-            $existingLink.Delete()
-            New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $archive -Target $steam | Out-Null
-        }
-    }
-}
-# Keep the original files read only. A junction is useful on a small build
-# drive and allows the converters to retain their stable archive paths.
-# Issue #3 (Windows 10, build on E:, Steam library on D:): the link could not be created there and the build
-# stopped. Junctions need NTFS on the build drive. When linking fails, copy the game instead, like a build
-# without -UseInstalledFiles.
-$linked = $false
-if ($UseInstalledFiles -and -not (Test-Path -LiteralPath $archive -PathType Container)) {
-    if ($steam -eq $archive -or $steam.StartsWith($archive + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Select the Steam install outside the build archive directory.'
-    }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $archive) | Out-Null
-    $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-    try {
-        New-Item -ItemType $linkType -Path $archive -Target $steam -ErrorAction Stop | Out-Null
-        $linked = $true
-    } catch {
-        "Cannot link the build folder to the Steam game ($($_.Exception.Message)); copying the game instead."
-        $stale = Get-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-        if ($stale -and $stale.LinkType) { $stale.Delete() }
-    }
-}
-if ($linked) {
-} elseif (-not (Test-Path -LiteralPath $archive -PathType Container)) {
-    $inputPrefix = $steam.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-    if ($archive.StartsWith($inputPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'The original copy cannot be created inside the Steam input folder.'
-    }
-    $parent = Split-Path -Parent $archive
-    foreach ($path in @((Join-Path $repo '_private'), $parent)) {
-        $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+$archiveData = Join-Path $archive 'hollow_knight_Data'
+if (-not (Test-Path -LiteralPath $archiveData -PathType Container)) {
+    foreach ($path in @((Join-Path $repo '_private'), (Split-Path -Parent $archive), $archive)) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Original copy must be inside the checkout: $path"
         }
     }
-    $bytes = (Get-ChildItem -LiteralPath $steam -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
-    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($parent))
-    if ($drive.AvailableFreeSpace -lt $bytes) {
-        throw "The private copy needs $bytes bytes on $($drive.Name). Available space is $($drive.AvailableFreeSpace) bytes, before conversion."
+    if ($archiveData.StartsWith($gameData.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The archive cannot be inside the game data.'
     }
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $pending = Join-Path $parent ('.steam-import-' + [guid]::NewGuid().ToString('N'))
-    try {
-        Copy-Item -LiteralPath $steam -Destination $pending -Recurse -Force
-        $resolved = (Resolve-Path -LiteralPath $pending -ErrorAction Stop).Path
-        if ($resolved -ne $pending) { throw "Unexpected original copy path: $resolved" }
-        [IO.Directory]::Move($resolved, $archive)
-    } finally {
-        if (Test-Path -LiteralPath $pending) {
-            $leftover = Get-Item -LiteralPath $pending -Force
-            if ($leftover.FullName -eq $pending -and -not ($leftover.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                Remove-Item -LiteralPath $pending -Recurse -Force
-            }
+    New-Item -ItemType Directory -Force -Path $archive | Out-Null
+    if ($UseInstalledFiles) {
+        try {
+            New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $archiveData -Target $gameData -ErrorAction Stop | Out-Null
+        } catch {
+            "Cannot link the selected data ($($_.Exception.Message)); copying instead."
         }
     }
-} elseif ($SteamGame -and -not $sameLink) {
-    foreach ($file in $required) {
-        $installed = Join-Path $gameData $file
-        $copied = Join-Path $archive "hollow_knight_Data/$file"
-        if (-not (Test-Path -LiteralPath $copied -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $copied).Hash) {
-            throw "The local original copy differs from -SteamGame at $file. Use a clean input tree for a different Steam build."
+    if (-not (Test-Path -LiteralPath $archiveData -PathType Container)) {
+        $pending = Join-Path $archive ('.game-import-' + [guid]::NewGuid().ToString('N'))
+        Copy-Item -LiteralPath $gameData -Destination $pending -Recurse -Force -ErrorAction Stop
+        [IO.Directory]::Move($pending, $archiveData)
+    }
+} elseif ($SteamGame) {
+    $existing = Get-Item -LiteralPath $archiveData -Force
+    if ($existing.LinkType) {
+        if ([string]$existing.Target -cne $gameData) { throw 'Different game data linked. Use a clean build folder.' }
+    } else {
+        foreach ($file in $required) {
+            if ((Get-FileHash -LiteralPath (Join-Path $gameData $file)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $archiveData $file)).Hash) {
+                throw "Different game data at $file. Use a clean build folder."
+            }
         }
     }
 }
 $logs = Join-Path $repo 'build/psp/steam-build'
 $archiveManifest = Join-Path (Split-Path -Parent $archive) 'appmanifest_367520.acf'
-if (-not (Test-Path -LiteralPath $archiveManifest -PathType Leaf)) {
-    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest
-} elseif ($SteamManifest -and $manifestPath -ne (Resolve-Path -LiteralPath $archiveManifest).Path) {
-    Copy-Item -LiteralPath $manifestPath -Destination $archiveManifest -Force
+if (-not (Test-Path -LiteralPath $archiveManifest) -or $SteamManifest) {
+    $parent = Get-Item -LiteralPath (Split-Path -Parent $archiveManifest) -Force
+    if ($parent.LinkType -or (Get-Item -LiteralPath $archiveManifest -Force -ErrorAction SilentlyContinue).LinkType) {
+        throw 'Cannot write a recipe manifest through an archive link.'
+    }
+    $recipe = '"AppState" { "appid" "367520" "buildid" "' + $inputInfo.recipe + '" }'
+    Set-Content -LiteralPath $archiveManifest -Value $recipe -Encoding utf8NoBOM
 }
 if ($IlspyExe) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -279,7 +214,7 @@ if ($Cecil) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $log = Join-Path $logs 'title-capture.log'
     "Starting export title-capture. Log at $log"
-    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $manifestPath --dotnet $DotnetRoot --cecil $Cecil *> $log
+    & $python -I (Join-Path $PSScriptRoot 'capture_steam_title.py') --steam-manifest $archiveManifest --dotnet $DotnetRoot --cecil $Cecil *> $log
     if ($LASTEXITCODE) {
         Get-Content -LiteralPath $log -Tail 12
         throw "Title capture failed. See $log."
@@ -322,7 +257,7 @@ if ($Route -and $AssetRipperExe) {
     # room scenes. Finished jobs are stamped, so a rerun resumes.
     $log = Join-Path $logs 'extra-exports.log'
     "Starting export extra-exports. Log at $log"
-    & $python -I (Join-Path $PSScriptRoot 'export_steam_extras.py') --assetripper $AssetRipperExe --game-data (Join-Path $archive 'hollow_knight_Data') *> $log
+    & $python -I (Join-Path $PSScriptRoot 'export_steam_extras.py') --assetripper $AssetRipperExe --game-data (Join-Path $archive 'hollow_knight_Data') --jobs ([Math]::Max(1, [int]$env:HK3DS_REGEN_JOBS)) *> $log
     if ($LASTEXITCODE) {
         Get-Content -LiteralPath $log -Tail 12
         throw "Extra source export failed. See $log and build/psp/steam-build/extras.log."

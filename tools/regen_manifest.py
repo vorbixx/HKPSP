@@ -320,8 +320,11 @@ def rules(*, actor_scenes=None, scene_filter=None):
         import sys as _sys
         if str(ROOT / 'tools/psp') not in _sys.path:
             _sys.path.append(str(ROOT / 'tools/psp'))
-        from additive_levels import ADDITIVE as _ADD
+        from additive_levels import ADDITIVE as _ADD, boss_folder
         scene_inputs += tuple(_game + lvl for lvl in _ADD.get(scene, ()))
+        overlay = boss_folder(scene, ROOT / RESEARCH / 'crossroads-scenes').parent
+        if (overlay / 'visuals/room-visuals-map.json').is_file():
+            scene_inputs += (overlay.relative_to(ROOT).as_posix(),)
         if scene == 'Waterways_13':
             scene_inputs += optional_tool('boss-python') + (
                              '_private/original/Hollow Knight/hollow_knight_Data/sharedassets33.assets',

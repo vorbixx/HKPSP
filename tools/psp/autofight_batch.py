@@ -5,7 +5,7 @@
 Each room runs alone: survey "Tutorial_01 / <Room> fight wait=<steps>" (HKPSP_ROOM_SURVEY), host
 build/psp/host/hkpsp-host.exe with an invulnerable autofight hero. Output:
   <out>/rooms.tsv   room, status (ok | stop: message), seconds
-  <out>/owners.tsv  room, owner, kind, hp_start, hp_end, hits, dead
+  <out>/owners.tsv  room, owner, kind, hp_start, hp_end, hits, dead (1 HealthManager death, 2 FSM exit: hp <= 0 then inactive)
   <out>/kinds.tsv   kind, rooms, owners, killed, hit_not_killed, never_hit, verdict
 """
 import argparse
@@ -25,7 +25,7 @@ def run_room(host, data, out, room, steps):
     folder = out / 'rooms' / room
     folder.mkdir(parents=True, exist_ok=True)
     survey = folder / 'survey.txt'
-    survey.write_text(f'Tutorial_01\n{room} fight wait={steps}\n', encoding='ascii')
+    survey.write_text(f'Tutorial_01\n{room} fight dream wait={steps}\n', encoding='ascii')
     env = dict(os.environ, HKPSP_ROOM_SURVEY=str(survey))
     start = time.time()
     try:
@@ -54,7 +54,10 @@ def run_room(host, data, out, room, steps):
             for owner, value in (row.get('authored_health') or {}).items():
                 hp, dead, hits = value[0], value[1], value[2]
                 first = owners.setdefault(owner, [hp, hp, 0, 0, value[4], value[5]])
-                first[1], first[2], first[3] = hp, hits, dead
+                # dead=2: the HealthManager left death to the owner's FSM (special death) and the owner is gone
+                # after taking hits at hp <= 0 (Grimm leaves, Collector's death chain). Still active at hp <= 0 stays 0.
+                exit_ = not dead and hp <= 0 and hits > 0 and not value[3]
+                first[1], first[2], first[3] = hp, hits, 2 if exit_ else int(bool(dead))
     # The per-step state log is ~30 MB a room; the tables keep what the batch needs (--keep-state keeps it).
     if state.exists() and not KEEP_STATE:
         state.unlink()

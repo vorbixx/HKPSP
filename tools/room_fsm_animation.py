@@ -79,6 +79,9 @@ def artwork(mapping, source, read):
         return profile, art
     supplement = json.loads(path.read_bytes())
     animators = {a['owner']: a for a in supplement.get('lifecycle_animators', ())}
+    # Enemies the room FSMs run (fsm_actors, tools/export_room_fsm_actor_art.py) may bake as several draws
+    # (body + parts); bind() keeps their clips only when the actor bakes as one authored draw.
+    actors = {identity(key) for key in supplement.get('fsm_actors', ())}
     if promoted:
         for animator in supplement.get('fsm_animators', ()):
             existing = animators.get(animator['owner'], {})
@@ -132,6 +135,7 @@ def artwork(mapping, source, read):
             skipped.append((animator['owner'], 'no supported clip')); continue
         default = clips[animator['default_clip']] if 0 <= animator['default_clip'] < len(clips) else None
         entry = dict(owner=identity(animator['owner']), authored=row['sprite'], clips=kept,
+                     actor=identity(animator['owner']) in actors,
                      default=kept.index(default) if default else 0xffffffff,
                      play=int(animator['play_automatically']), skipped=skipped)
         if default and animator['owner'] in tk2d_touches:
@@ -171,6 +175,14 @@ def artwork(mapping, source, read):
 
 
 def bind(profile, by_sprite, draws):
+    def single(entry):
+        selected = [d for d in draws if d['owner'] == entry['owner']]
+        tiles = by_sprite.get(entry['authored'], [])
+        return len(selected) == 1 and len(tiles) == 1 and selected[0]['sprite'] == tiles[0]
+    split = [entry['owner'] for entry in profile if entry.get('actor') and not single(entry)]
+    if split:
+        print(f'FSM animation: {len(split)} FSM actor(s) bake as several draws; their clips stay with the actor', flush=True)
+    profile = [entry for entry in profile if entry['owner'] not in split]
     data = bytearray(struct.pack('<4sI', b'HFA1', len(profile)))
     for entry in profile:
         def sprite(key):

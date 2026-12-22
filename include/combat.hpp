@@ -97,6 +97,7 @@ struct CombatObject
     // collider 1 uses this circle. Both deliver contacts to this health owner.
     const CombatCircle* hitCircle = nullptr; // Owner-managed world geometry.
     const char* name = "";
+    std::uint32_t owner = 0;
     int parent = -1;
     unsigned layer = 11, colliderCount = 1;
     bool colliderEnabled = true, hasHealth = false;

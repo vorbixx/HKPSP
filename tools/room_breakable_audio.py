@@ -11,6 +11,8 @@ MAX_PCM_BYTES = 1024 * 1024
 
 def compile_audio(data, kind, component, read, resolve, effects, paths, target, audio_source=None):
     media = effects.get('media', {})
+    unavailable = {entry.get('source') for entry in effects.get('excluded', ())
+                   if entry.get('reason') == 'audio stream unavailable'}
     cues = []
 
     def reference(owner, ref):
@@ -34,6 +36,8 @@ def compile_audio(data, kind, component, read, resolve, effects, paths, target, 
             if key:
                 entry = media.get(key, {})
                 if entry.get('kind') != 'audio':
+                    if key in unavailable:
+                        return
                     raise ValueError('Missing exported breakable audio: ' + key)
                 source, expected = paths[entry['pcm']]
                 if hashlib.sha256(source.read_bytes()).hexdigest() != expected:

@@ -118,6 +118,12 @@ Deepnest_East_17
 Deepnest_East_18
 Deepnest_East_Hornet
 Deepnest_Spider_Town
+Dream_01_False_Knight
+Dream_02_Mage_Lord
+Dream_03_Infected_Knight
+Dream_04_White_Defender
+Grimm_Nightmare
+Dream_Final_Boss
 Dream_Guardian_Monomon
 Fungus1_01
 Fungus1_01b

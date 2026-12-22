@@ -278,15 +278,21 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         r = row(item['go'], item.get('chain'), item.get('owners'))
         if parents_only:
             continue
-        r['renderer'] = r['renderer'] or ident(item['renderer'])
-        # A renderer switched off in the scene file starts hidden; an FSM turns it on (Mines_35 Crystal Shaman's
-        # Control enables Sprite Base with SetSpriteRenderer only in Broken, quakeLevel >= 2). The table showed it.
-        if (read_json(scene, item['renderer']) or {}).get('m_Enabled', 1) in (0, False):
-            r['renderer_off'] = True
-        r['flags'] |= 4 | (8 if 'tk2dSprite' in (item.get('components') or {}) else 0)
+        renderer = item.get('renderer')
+        if renderer:
+            r['renderer'] = r['renderer'] or ident(renderer)
+            # A renderer switched off in the scene file starts hidden; an FSM turns it on (Mines_35 Crystal Shaman's
+            # Control enables Sprite Base with SetSpriteRenderer only in Broken, quakeLevel >= 2). The table showed it.
+            if (read_json(scene, renderer) or {}).get('m_Enabled', 1) in (0, False):
+                r['renderer_off'] = True
+            components = item.get('components') or {}
+            if not isinstance(components, dict):
+                components = {}
+            r['flags'] |= 4 | (8 if 'tk2dSprite' in components else 0)
         # WaveEffectControl (Shiny Item's White Wave): the wave grows, fades and switches itself off after its life;
         # without it the PSP kept the activated wave's baked glow on forever (user 2026-12-02).
-        wave = (item.get('components') or {}).get('WaveEffectControl')
+        components = item.get('components') or {}
+        wave = components.get('WaveEffectControl') if isinstance(components, dict) else None
         if wave:
             w = (read_json(scene, wave[0]) or {}).get('m_Structure') or {}
             r['flags'] |= 64
@@ -344,7 +350,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         import export_enemy_particles as eep
         level = f'level{lvl}'
         env, _ = eep.room_level(level)
-        asset = next(asset for asset in env.files.values() if asset.name == level)
+        asset = next(asset for asset in env.files.values() if getattr(asset, "name", None) == level)
         file_id = prefab['m_FileID']
         source = asset.externals[file_id - 1].path.split('/')[-1] if file_id else level
         if (source, prefab['m_PathID']) != ('resources.assets', 7281):
@@ -389,8 +395,11 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         from breakable_hierarchy import scene_objects
         from export_room_components import LIFECYCLE_SCRIPTS, collect_lifecycle, animator_owner
         for item in (*vis['inventory'], *scene_objects(vis)):
+            components = item.get('components') or {}
+            if not isinstance(components, dict):
+                continue
             for kind in ('InfectedBurstLarge', 'BreakableInfectedVine'):
-                for ref in item['components'].get(kind, ()):
+                for ref in components.get(kind, ()):
                     component = read_json(scene, ref) or {}
                     data = component.get('m_Structure', {})
                     if not component.get('m_Enabled', True):
@@ -662,7 +671,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     if owners_with_fsm or gameplay_only:
         from export_room_health import HIT_PREFABS
         receivers = {ident(item['go']) for item in (*vis['inventory'], *vis.get('mesh_renderer_audit', ()))
-                     if HIT_PREFABS.keys() & (item.get('components') or {}).keys()}
+                     if isinstance(item.get('components'), dict) and HIT_PREFABS.keys() & item['components'].keys()}
         out = reachable(out, set(owners_with_fsm) | gameplay_roots | receivers)
     if parents_only:
         return out + joined
@@ -785,8 +794,11 @@ def _additive_objects(scene, owners_with_fsm, *, parents_only=False):
     for lvl, folder, base in additive_levels.levels(scene / 'visuals'):
         top = additive_levels.end(folder, base)
         own = [o - base for o in owners_with_fsm if base <= o < top]
-        for o in objects(folder, own, additive_levels.maps(folder, lvl[len('level'):]), parents_only=parents_only):
-            out.append(additive_levels.shift_row(o, base))
+        source = folder.parent if folder.name == 'visuals' else folder
+        for o in objects(source, own, additive_levels.maps(folder, lvl[len('level'):]), parents_only=parents_only):
+            row = additive_levels.shift_row(o, base)
+            row['component_off'] = row.get('component_off', 0) | 128
+            out.append(row)
     return out
 
 

@@ -48,6 +48,7 @@ def export_effect_assets(export, dependencies, limit=4096):
     reference cannot pull an unrelated controller or room into the effect bank.
     """
     visited, media, particles, cues, excluded = set(), {}, {}, {}, []
+    unavailable = set()
 
     def save(name, raw):
         write_asset(export.output / name, raw)
@@ -66,8 +67,10 @@ def export_effect_assets(export, dependencies, limit=4096):
         else:
             try:
                 raw = export.client.request('/Assets/Audio', Path=path)
-            except HTTPError as error:
-                raise ValueError('Breakable audio unavailable (check copied stream data): ' + key) from error
+            except HTTPError:
+                unavailable.add(key)
+                excluded.append(dict(source=key, reason='audio stream unavailable'))
+                return
             pcm, frames, channels, rate = decode_audio(raw)
             save(stem + '.audio', raw)
             save(stem + '.wav', pcm)
@@ -116,7 +119,8 @@ def export_effect_assets(export, dependencies, limit=4096):
             for location, ref in references({field: data.get(field)}):
                 target, target_key, target_collection = export.resolve(collection, ref)
                 walk(target, target_key, target_collection)
-                entries.append(dict(path=location, reference=target_key))
+                if target_key not in unavailable:
+                    entries.append(dict(path=location, reference=target_key))
             if entries:
                 cue[field] = entries
         if cue:

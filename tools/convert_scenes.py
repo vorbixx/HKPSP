@@ -41,7 +41,7 @@ from scene_camera import export_camera_locks, authored_camera_limits
 from tool_paths import TEX3DS as TEX3DS_EXE
 
 # Goam has no killable health; boss health can live on a child collider.
-PLACED_ACTORS=re.compile(r'^(?:Crawler|Climber|Fly|Buzzer|Hatcher Baby|Zombie Runner|Zombie Hornhead|Zombie Leaper|Worm|Zombie Barger|Roller|Hatcher|Mawlek Body|Giant Fly|False Knight New)(?: \d+| \(\d+\))?$')
+PLACED_ACTORS=re.compile(r'^(?:Crawler|Climber|Fly|Buzzer|Hatcher Baby|Zombie Runner|Zombie Hornhead|Zombie Leaper|Worm|Zombie Barger|Roller|Hatcher|Mawlek Body|Giant Fly|False Knight New|Zombie Beam Miner Rematch)(?: \d+| \(\d+\))?$')
 MAX_WATER_REGIONS=32
 GOAM_PREFAB=re.compile(r'^Worm(?: \d+| \(\d+\))?$')
 
@@ -490,6 +490,14 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
         _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True)
+        _mappings=[]
+        for _spawn in spawns:
+            _candidates=[_o for _o in _objs if _o.get('name')==_spawn['prefab']]
+            if _candidates:
+                _match=min(_candidates,key=lambda _o:(_o['x']-_spawn['position'][0])**2+(_o['y']-_spawn['position'][1])**2)
+                if (_match['x']-_spawn['position'][0])**2+(_match['y']-_spawn['position'][1])**2<=4:_mappings.append((_spawn['owner'],_match['owner']))
+        if _mappings:(target/'scene-fsm-owners.bin').write_bytes(b'HKO1'+struct.pack('<I',len(_mappings))+b''.join(struct.pack('<II',*_row) for _row in _mappings))
+        else:(target/'scene-fsm-owners.bin').unlink(missing_ok=True)
         _entry=entry_event_records(_objs,_rf,_rt)
         (target/'room-fsms.bin').write_bytes(b'HRF1'+struct.pack(f'<I{len(_ro)}I',len(_ro),*_ro)+_rt.pack())
         _twins=_rs.table(source/'visuals',_objs)
@@ -506,7 +514,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _eep.write_bank(target,_bank)
         # HealthManagers of room objects the FSMs run as enemies (tools/psp/export_room_health.py).
         import export_room_health as _erh
-        _hp=_erh.health(source,{_o['owner'] for _o in _objs})
+        _hp=sorted(_erh.health(source,{_o['owner'] for _o in _objs})+_erh.pooled_health(source,_prows))
         # Enemies an arena counts: HealthManager.battleScene, and SetBattleScene on a named object at the arena's Init.
         _bl=sorted(dict(_erh.battle_links(source,_rf)+_erh.fsm_battle_links(source,_rf)).items())
         if _hp or _bl:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl))
@@ -692,7 +700,10 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
     additive_sources=([(source/'visuals/level48','FK Floor',{'Broken','Cracked 1','Cracked 2','Floor Bit 1','Floor Bit 2','Floor Bit 3'})]
                       if output.name=='Crossroads_10' else
                       [(source/'visuals/level180','Mantis Battle')]
-                      if output.name=='Fungus2_15' else None)
+                      if output.name=='Fungus2_15' else [])
+    from additive_levels import levels
+    additive_sources.extend((folder, None) for _, folder, _ in levels(source/'visuals')
+                            if folder.name == 'visuals')
     compact=full_scale
     retry_tiles=output.name.startswith(('Fungus2_', 'Fungus3_')) or (
         output.name == 'Town' and output.name in ROOM_FSM_SCENES)
@@ -777,6 +788,7 @@ def main(argv=None):
     compiler.append(ROOT/'tools/psp/compile_fsm_table.py')
     compiler.append(ROOT/'tools/psp/export_room_fsms.py')
     compiler.append(ROOT/'tools/psp/export_room_objects.py')
+    compiler.append(ROOT/'tools/psp/additive_levels.py')
     compiler.append(Path(TEX3DS_EXE))
     compiler.append(ROOT/'include/render_memory.hpp')
     if not a.collectibles_only:
@@ -789,8 +801,14 @@ def main(argv=None):
             actor_inputs=sorted({p for bank in source_actor_banks(s,source)
                                  for pattern in (f'{bank}-page-*.t3x',actor_metadata_file(bank))
                                  for p in a.romfs.glob(pattern)})
+            # tools/psp is on the path only after other helpers ran; a clean single-scene build failed here (2026-12-20).
+            import sys as _sys
+            if str(ROOT/'tools/psp') not in _sys.path:_sys.path.insert(0,str(ROOT/'tools/psp'))
+            from additive_levels import exported_boss
+            boss = exported_boss(source/'visuals', s)
+            boss_inputs = [boss[1].parent] if boss else []
             rebuilt=convert_cached(output/'conversion-checkpoint.json',
-                                   [source,*compiler,*actor_inputs,*([a.terrain_stage] if a.terrain_stage else []),
+                                   [source,*compiler,*actor_inputs,*boss_inputs,*([a.terrain_stage] if a.terrain_stage else []),
                                     *([a.obstacle_sources] if a.obstacle_sources else [])],[output,target],
                                    dict(scene=s,admitted=[] if frozen_catalog else sorted(SCENES),
                                         supported_scenes=sorted(supported_scenes),full_scale=a.full_scale,

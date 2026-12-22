@@ -49,6 +49,10 @@ class UnityClient:
         rows = []
         for key in sorted(owner_keys):
             owner = int(key.removesuffix('.json').rsplit('-', 1)[1])
+            if owner not in level.objects:
+                # An owner of a joined additive boss level (tools/psp/additive_levels.py: ids shifted above the
+                # room's own, Fungus1_04 Hornet 27890); its art comes from that level's own export, not this file.
+                continue
             go = level.objects[owner].read_typetree()
             renderers = [ref['component']['m_PathID'] for ref in go['m_Component']
                          if not ref['component']['m_FileID'] and

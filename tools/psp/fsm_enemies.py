@@ -16,15 +16,17 @@ from fsm_body_kinds import KINDS as FSM_BODY_KINDS  # noqa: E402
 # Zombie Swipe: the Wandering Husk / Hornhead attack over the native Walker (2026-12-06).
 # spitter: the Aspid's Idle / Distance Fly / Fly Back / Fire / Fire Dribble (2026-12-06).
 # Fungus Flyer: the Ambloom's Sleep / Wake / Idle / Spit (2026-12-06).
-FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'Fungus Flyer',
+FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'Fungus Flyer', 'Jellyfish',
+           'Shroom Brawler', 'Slam Effects',
            'Fungoon baby', 'Jellyfish Baby',
            'Blocker Control',  # Elder Baldur over its native body: clip, invincibility, shots (2026-12-08)
            'Random Frame',  # Jellyfish Baby Inert: random start frame (Tk2dPlayFrame), Z shift, IdleBuzzV2 (2026-12-07)
            'Moss Walker', 'Pigeon', 'Mozzie', 'Acid Walker',
-           'Mossy Control',  # Greenpath Mosscreep / Maskfly / Mosquito / Durandoo / Moss Charger (2026-12-07)
+           'Mossy Control', 'Fungus Zombie Attack', 'Moss Knight Control',  # Greenpath Mosscreep / Maskfly / Mosquito / Durandoo / Moss Charger (2026-12-07)
            'Ruins Sentry',  # City of Tears Husk Sentry over the native C-encounter body (2026-12-07)
            'Ruins Sentry Fat',  # Heavy Sentry: jump (Launch y 30, In Air -> LAND by contacts), charge (2026-12-07)
            'Flying Sentry Nail',  # Flying Sentry: flies on its FSM, Lost Hero Check / Go Upper / sensors kept below it (2026-12-07)
+           'Worm Control',  # Goam: retained Worm FSM drives the native Enemy B body
            }
 # Enemies with no native code on the shared FsmBody: their FSMs (tools/psp/fsm_body_kinds.py).
 FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
@@ -35,8 +37,9 @@ FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
 # door route ends in bad_alloc at the RoomIndex build with the temple's enemy FSMs, passes without them).
 NATIVE_ROOMS = {'Crossroads_ShamanTemple'}
 
-# Town mechanisms are bound by the native lift and Jiji adapters; their room FSMs must not duplicate them.
-NATIVE_ROOM_OWNERS = {'Town': {167, 314, 316, 703, 712, 818}}
+# Town mechanisms are admitted to their authored room FSMs; native adapters suppress themselves
+# through RoomFsmOwnerQuery once those owners are governed at runtime.
+NATIVE_ROOM_OWNERS = {}
 
 def native_room_owners(scene):
     return set(NATIVE_ROOM_OWNERS.get(scene, ()))
@@ -51,6 +54,15 @@ def native_room_owners(scene):
 # names such as 'FSM' are shared with unrelated objects, so the rule is per owner, not by name.
 DIRECTION_EVENTS = ('GO UP', 'GO DOWN', 'GO LEFT', 'GO RIGHT')
 
+# Same GameObject, but not a direction receiver or a descendant. Generic FSM names must never opt in other owners.
+CONTROLLER_HELPERS = {
+    'Ruins Sentry Fat': {'Shift Based On Hero Pos'},
+    'Big Fly Control': {'bouncer_control'},
+    'Hatcher': {'Remove on battle start'},
+    'IK Control': {'Spawn Balloon', 'Shake Projectiles U', 'Shake Projectiles R', 'Shake Projectiles L',
+                   'FSM', 'Stun Control', 'Shake Token Control'},
+}
+
 
 def takes_direction(fsm):
     """True when a state or global transition of the decoded FSM fires on a direction event."""
@@ -61,11 +73,23 @@ def takes_direction(fsm):
 
 def run(found, native, scene, under, parent):
     """Table entries left in: not on or below a native enemy, a kept enemy FSM, an enemy-message receiver on a kept
-    enemy, a Heavy Sentry entry-position helper, or an FSM below a kept enemy."""
-    roots = {x[0] for x in found if keep(x, native, scene)}
-    heavy_sentries = {x[0] for x in found if x[0] in roots and x[2].get('fsm') == 'Ruins Sentry Fat'}
-    helpers = {id(x) for x in found if x[0] in roots and (
-        takes_direction(x[2]) or (x[0] in heavy_sentries and x[2].get('fsm') == 'Shift Based On Hero Pos'))}
+    enemy, a same-owner controller helper, a Heavy Sentry entry-position helper, or an FSM below a kept enemy."""
+    owner_fsms = {}
+    for entry in found: owner_fsms.setdefault(entry[0], set()).add(entry[2].get("fsm"))
+    def admitted(entry):
+        if entry[2].get("fsm") == "FSM" and "IK Control" not in owner_fsms.get(entry[0], set()): return False
+        return keep(entry, native, scene)
+    kept = {id(entry) for entry in found if admitted(entry)}
+    roots = {}
+    for entry in found:
+        if id(entry) in kept:
+            owner, _, controller, _ = entry
+            roots.setdefault(owner, set()).update(CONTROLLER_HELPERS.get(controller.get('fsm'), ()))
+    heavy_sentries = {owner for owner, _, controller, _ in found
+                      if owner in roots and controller.get('fsm') == 'Ruins Sentry Fat'}
+    helpers = {id(entry) for entry in found if entry[0] in roots and (
+        takes_direction(entry[2]) or
+        (entry[0] in heavy_sentries and entry[2].get('fsm') == 'Shift Based On Hero Pos'))}
 
     def below_root(go):
         go = parent.get(go, 0)
@@ -76,7 +100,9 @@ def run(found, native, scene, under, parent):
                 return True
             go = parent.get(go, 0)
         return False
-    return [x for x in found if not under(x[0]) or keep(x, native, scene) or id(x) in helpers or below_root(x[0])]
+    return [entry for entry in found if not under(entry[0]) or id(entry) in kept or below_root(entry[0]) or
+            id(entry) in helpers or
+            (entry[0] in roots and (takes_direction(entry[2]) or entry[2].get('fsm') in roots[entry[0]]))]
 
 
 def keep(entry, native, scene=None):

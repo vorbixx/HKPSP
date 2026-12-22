@@ -518,7 +518,7 @@ def bridge_switch_audio(level, values):
         return b'', 0, 0, 0., 1., 1.
     import export_enemy_particles as eep
     env, root = eep.room_level(level)
-    scene = next(asset for asset in env.files.values() if asset.name == level)
+    scene = next(asset for asset in env.files.values() if getattr(asset, "name", None) == level)
 
     def asset_name(ref):
         file_id = ref.get('m_FileID', 0)
@@ -526,7 +526,7 @@ def bridge_switch_audio(level, values):
 
     player_asset = asset_name(player)
     source = scene if player_asset == level else next(
-        (asset for asset in env.files.values() if asset.name == player_asset), None)
+        (asset for asset in env.files.values() if getattr(asset, "name", None) == player_asset), None)
     if source is None:
         source = env.load_file(str(root / player_asset))
     audio = eep.tree(source.objects[player['m_PathID']])
@@ -546,7 +546,7 @@ def platform_audio_section(level, rows, profile, marker, fields, tag):
         return b''
     import export_enemy_particles as eep
     env, _ = eep.room_level(level)
-    scene = next(asset for asset in env.files.values() if asset.name == level)
+    scene = next(asset for asset in env.files.values() if getattr(asset, "name", None) == level)
     records = []
     for owner in owners:
         audio, platform = None, None

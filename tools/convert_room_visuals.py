@@ -266,9 +266,12 @@ def merge_additive_visuals(mapping, source, additive_sources):
         folder,root_name,*inactive_names=source_spec
         inactive_names=set(inactive_names[0]) if inactive_names else set()
         folder=Path(folder)
-        relative=folder.resolve().relative_to(Path(source).resolve()).as_posix().rstrip('/')+'/'
+        relative=Path(os.path.relpath(folder.resolve(),Path(source).resolve())).as_posix()+'/'
         extra=json.loads((folder/'room-visuals-map.json').read_text())
-        if extra.get('scene') not in ('Crossroads_10','False_Knight','Fungus2_15_boss'):
+        if root_name is None:
+            if folder.resolve() not in bases or extra.get('scene') != mapping['scene']+'_boss':
+                raise ValueError(f'Unexpected joined overlay: {folder}')
+        elif extra.get('scene') not in ('Crossroads_10','False_Knight','Fungus2_15_boss'):
             raise ValueError('Unexpected additive visual scene: '+str(extra.get('scene')))
         def remap(value):
             if isinstance(value,str) and value.endswith(('.json','.png')):return relative+value
@@ -276,34 +279,31 @@ def merge_additive_visuals(mapping, source, additive_sources):
             if isinstance(value,dict):return {key:remap(item) for key,item in value.items()}
             return value
         selected=[]
+        sprites=set()
         for item in extra['inventory']:
-            names=[]
-            for owner in item['owners']:
-                go=json.loads((folder/owner).read_text())
-                names.append(go['m_Name'])
-            if root_name in names and (item['active'] or
-                                       (names[0] in inactive_names and item.get('sprite'))):
+            names=[json.loads((folder/owner).read_text())['m_Name'] for owner in item['owners']] if root_name else []
+            if root_name is not None and root_name not in names:
+                continue
+            if item.get('sprite'):
+                sprites.add(item['sprite'])
+            if item['active'] or (item.get('sprite') and (root_name is None or names[0] in inactive_names)):
                 merged=remap(item)
                 if folder.resolve() in bases:merged['_owner_base']=bases[folder.resolve()]
                 else:merged['_owner_namespace']=namespace
                 if not item['active']:merged['_include_inactive']=True
                 selected.append(merged)
-        if not selected:
+        if not selected and root_name is not None:
             raise ValueError(f'No additive SpriteRenderers under {root_name}')
         mapping['inventory'].extend(selected)
         mapping['sprites'].update({relative+key:relative+value for key,value in extra['sprites'].items()
-                                   if any(item['sprite']==key for item in extra['inventory']
-                                          if root_name in [json.loads((folder/owner).read_text())['m_Name']
-                                                           for owner in item['owners']])})
+                                   if key in sprites})
         for name,sha in extra['source_sha256'].items():
             mapped=relative+name
             if mapped in mapping['source_sha256'] and mapping['source_sha256'][mapped]!=sha:
                 raise ValueError('Conflicting additive source hash: '+mapped)
             mapping['source_sha256'][mapped]=sha
         audit.append(dict(scene=extra['scene'],owner=root_name,renderers=len(selected),
-                          sprites=sorted({item['sprite'] for item in extra['inventory']
-                                          if item['sprite'] and any(root_name==json.loads((folder/owner).read_text())['m_Name']
-                                                                    for owner in item['owners'])})))
+                          sprites=sorted(sprites)))
     return audit
 
 

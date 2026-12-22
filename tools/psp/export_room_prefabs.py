@@ -14,6 +14,7 @@ Without --out each room's <room visuals>/prefabs is written (scene_source), repl
 """
 import argparse
 import json
+import os
 import sys
 import time
 from collections import defaultdict
@@ -26,7 +27,8 @@ TEMPLATES = ROOT / '_private/fsm-templates'
 from component_fields import DIRECT_ROOM_SPAWNS, TIMED_ROOM_SPAWNS, references
 
 SPAWNERS = DIRECT_ROOM_SPAWNS | TIMED_ROOM_SPAWNS
-ROOM_POOL_FLINGS = {('resources.assets', 4231), ('resources.assets', 7254), ('sharedassets10.assets', 200)}
+ROOM_POOL_FLINGS = {('resources.assets', 4231), ('resources.assets', 7254), ('sharedassets10.assets', 200),
+                    ('sharedassets32.assets', 223), ('sharedassets34.assets', 197)}
 VEC = ({'x', 'y'}, {'x', 'y', 'z'}, {'x', 'y', 'z', 'w'})
 
 
@@ -137,6 +139,93 @@ def export(assets, asset, root, out):
     return {'key': f'{asset}-{root}.json', 'name': tree[0]['name'], 'tree': tree}
 
 
+CORPSE_CONTROLLERS = {'IK Control'}
+
+
+def corpse_refs(assets, level, found):
+    from export_room_health import component_prefab_refs
+    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
+    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
+def export_template(assets, asset, file_id, path_id, *, output=None):
+    """Writes the FSM template file_id:path_id referenced from a prefab of `asset` into TEMPLATES; False if absent.
+    Same-file references of spawned UI/effect prefabs are looked up in resources.assets too."""
+    output = Path(output) if output is not None else TEMPLATES
+    f = assets.file(asset)
+    own = output / f'{asset}-externals.json'
+    if not own.is_file():  # room_fsms resolves the prefab's FileIDs through these
+        output.mkdir(parents=True, exist_ok=True)
+        own.write_text(json.dumps([Path(str(e.path).replace('\\', '/')).name for e in f.externals]), encoding='utf-8')
+    hosts = []
+    if 0 < file_id <= len(f.externals):
+        hosts.append(f.externals[file_id - 1].path.replace('\\', '/').split('/')[-1])
+    hosts.extend((asset, 'resources.assets'))
+    hosts = list(dict.fromkeys(hosts))
+    checked = set()
+    candidates = list(hosts)
+    for host in getattr(assets, 'files', {}):
+        name = Path(str(host).replace('\\', '/')).name
+        if name not in candidates:
+            candidates.append(name)
+    for host in candidates:
+        if host in checked:
+            continue
+        checked.add(host)
+        try:
+            host_file = assets.file(host)
+        except (KeyError, FileNotFoundError):
+            continue
+        o = host_file.objects.get(path_id)
+        if o is not None:
+            data = o.read_typetree()
+            if not isinstance(data.get('fsm', (data.get('m_Structure') or {}).get('fsm')), dict):
+                continue
+            output.mkdir(parents=True, exist_ok=True)
+            (output / f'{host}-{path_id}.json').write_text(json.dumps(data), encoding='utf-8')
+            ext = output / f'{host}-externals.json'
+            if not ext.is_file():
+                hf = assets.file(host)
+                ext.write_text(json.dumps([Path(str(e.path).replace('\\', '/')).name for e in hf.externals]),
+                               encoding='utf-8')
+            print(f'exported FSM template {host}-{path_id} on demand', flush=True)
+            return True
+    return False
+
+
+CORPSE_CONTROLLERS = {'IK Control'}
+
+
+def corpse_refs(assets, level, found):
+    from export_room_health import component_prefab_refs
+    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
+    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
+
+
+def room_fsms_with_templates(assets, erf, scene_dir, level, templates_dir, **kwargs):
+    """Export room-level FSM templates discovered from the level externals, then resolve again."""
+    strict = os.environ.pop('HKPSP_STRICT', None)
+    try:
+        found, missing = erf.room_fsms(scene_dir, level, templates_dir, **kwargs)
+    finally:
+        if strict is not None:
+            os.environ['HKPSP_STRICT'] = strict
+    attempted = set()
+    for template in missing:
+        fid, pid = template['template']
+        host = template.get('level', level)
+        reference = host, fid, pid
+        if reference in attempted:
+            continue
+        attempted.add(reference)
+        if not export_template(assets, host, fid, pid, output=templates_dir):
+            if os.environ.get('HKPSP_STRICT') == '1':
+                raise erf.MissingFsmTemplate(
+                    scene_dir.parent.name if scene_dir.name == 'visuals' else scene_dir.name,
+                    template['owner'], template['name'], fid, pid)
+    if missing:
+        found, missing = erf.room_fsms(scene_dir, level, templates_dir, **kwargs)
+    return found, missing
+
+
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     a.add_argument('--out', type=Path, help='write every room under <out>/<scene> instead of its visuals')
@@ -157,8 +246,12 @@ def main(argv=None):
         stage = 'room-fsm-input'
         try:
             vis = SRC / scene_source(scene) / 'visuals'
+            if not vis.is_dir():
+                from promote_room_fsms import visuals
+                vis = visuals(scene)
             input_skips = defaultdict(int)
-            found, missing = erf.room_fsms(vis, level, TEMPLATES, input_skips=input_skips)
+            found, missing = room_fsms_with_templates(
+                assets, erf, vis, level, TEMPLATES, input_skips=input_skips)
             for reason, count in sorted(input_skips.items()):
                 skips.extend(dict(room=scene, reason=f'{stage}:{reason}') for _ in range(count))
             for template in missing:
@@ -168,6 +261,7 @@ def main(argv=None):
             stage = 'prefab-discovery'
             refs = set(spawn_refs(found))
             refs.update(hit_prefab_refs(assets, level))
+            refs.update(corpse_refs(assets, level, found))
             for name in additive_levels.ADDITIVE.get(scene, ()):
                 refs.update(hit_prefab_refs(assets, name))
             if not found and not refs:
@@ -190,7 +284,18 @@ def main(argv=None):
                 new_owners = {(asset, owner) for owner in owners} - prefab_owners
                 prefab_owners.update(new_owners)
                 if new_owners and any('PlayMakerFSM' in node['components'] for node in entry['tree']):
-                    nested, _ = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                    nested = None
+                    for _ in range(8):
+                        try:
+                            nested, _ = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                            break
+                        except erf.MissingFsmTemplate as error:
+                            # 2026-12-20: templates of nested spawns (bottles, Flamebearers, Text Press) are known
+                            # only once their prefab is exported, after template discovery ran. Export it here.
+                            if not export_template(assets, asset, error.file_id, error.path_id):
+                                raise
+                    if nested is None:
+                        raise ValueError(f'{asset}: FSM templates still missing after on-demand export')
                     pending.extend(spawn_refs(row for row in nested if (asset, row[0]) in new_owners))
             stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')

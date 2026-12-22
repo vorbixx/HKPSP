@@ -16,6 +16,34 @@ from compare_decor_particles import validate_snapshots
 from compare_decor_layers import validate_observations
 from extract_scenes import SCENES
 
+
+class original_game_slot:
+    """One original-game capture at a time on this machine (2026-12-19: three parallel captures
+    from three worktrees all stalled for 40+ min). An OS file lock: a killed run releases it."""
+    def __enter__(self):
+        import tempfile, time
+        path = Path(os.environ.get('HKPSP_RUN_ROOT') or tempfile.gettempdir()) / 'hkpsp-original-capture.lock'
+        self.file = open(path, 'a+b')
+        waited = False
+        while True:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    self.file.seek(0); msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if not waited:
+                    print('original capture: waiting for another capture on this machine', flush=True); waited = True
+                time.sleep(5)
+    def __exit__(self, *exc):
+        if os.name == 'nt':
+            import msvcrt
+            self.file.seek(0); msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+        self.file.close()
+
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCES = ROOT / '_private/research/reference-frames'
 # Optional extra root for reference captures (HKPSP_EXTRA_REFERENCES); converted stays local to each checkout.
@@ -570,6 +598,8 @@ def capture_room_view(args):
         options.append('-hk3ds-lantern')
     if getattr(args, 'stable_room', False):
         options.append('-hk3ds-stable-room')
+    if getattr(args, 'fsm_trace', 0):
+        options += ['-hk3ds-fsm-trace', str(args.fsm_trace)]
     if getattr(args, 'player_data', None):
         if any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=-?[0-9]+', value)
                for value in args.player_data):
@@ -591,6 +621,10 @@ def capture_room_view(args):
         options.append('-hk3ds-ruins-lever')
     if getattr(args, 'mantis_lever', False):
         options.append('-hk3ds-mantis-lever')
+        if args.mantis_lever_number is not None:
+            options += ['-hk3ds-mantis-lever-number', str(args.mantis_lever_number)]
+    if getattr(args, 'world_object_hit', None):
+        options += ['-hk3ds-world-object-hit', args.world_object_hit]
     if getattr(args, 'resting_stag_lever', False):
         options.append('-hk3ds-resting-stag-lever')
     if getattr(args,'shaman_pillar',False):
@@ -672,9 +706,10 @@ def capture_room_view(args):
         with lock.open('x'):
             pass
         try:
-            run(original, player, args.dotnet, ROOT/'tools/unity_frame_capture_probe.cs.txt', True,
-                ROOT/'tools/unity_frame_capture_patch.cs.txt', options, timeout=3600,
-                graphics=True, extra_assets=extra_assets, converted_inputs=False)
+            with original_game_slot():
+                run(original, player, args.dotnet, ROOT/'tools/unity_frame_capture_probe.cs.txt', True,
+                    ROOT/'tools/unity_frame_capture_patch.cs.txt', options, timeout=3600,
+                    graphics=True, extra_assets=extra_assets, converted_inputs=False)
         finally:
             lock.unlink()
             drop_player_copy(player)
@@ -724,7 +759,7 @@ def capture_room_view(args):
                         image.resize((400, 240), Image.Resampling.LANCZOS).save(output/f'control-{name}-{variant}.png')
         for name in ('greenpath-toll-input.csv', 'frames.csv', 'hazard-sequence.csv', 'hazard-initialization.csv', 'lift-motion.csv', 'pillar-motion.csv', 'town-lever.csv', 'city-crest.csv', 'resting-stag-lever.csv', 'shaman-pillar.csv', 'waterways-machine.csv',
                      'crossroads-switch.csv', 'provenance.json', 'observer-preservation.json',
-                     'complete.txt', 'false-knight-states.txt', 'false-knight-moment.json'):
+                     'complete.txt', 'false-knight-states.txt', 'false-knight-moment.json', 'world-object-hit.txt'):
             if (results/name).exists():
                 shutil.copyfile(results/name, output/('probe-'+name))
         if getattr(args, 'room_borders', False):
@@ -928,9 +963,10 @@ def capture(args):
             if args.scene == 'Room_ruinhouse':
                 data = original / 'hollow_knight_Data'
                 capture_assets.update(room_ruinhouse_extra_assets(data))
-            run(original, player, args.dotnet, ROOT / 'tools' / probe, True,
-                ROOT / 'tools' / patch, options, timeout=180, graphics=True,
-                extra_assets=tuple(sorted(capture_assets)))
+            with original_game_slot():
+                run(original, player, args.dotnet, ROOT / 'tools' / probe, True,
+                    ROOT / 'tools' / patch, options, timeout=180, graphics=True,
+                    extra_assets=tuple(sorted(capture_assets)))
             rows = validate_frames(player / 'results', args.frames, (args.width, args.height))
             fixture_hero = ([float(v) for v in args.hero.split(',')] if getattr(args, 'hornet_moment', None) != 'sphere-hit' else
                             json.loads((player / 'results/hornet-fixture.json').read_text())['heroPosition'])
@@ -1073,6 +1109,7 @@ if __name__ == '__main__':
     p.add_argument('--hazard-point', help='Live source hazard contact x,y,z; requires --room-view and --hazard-return')
     p.add_argument('--hazard-return', help='Expected settled live hero x,y,z after 240 source frames')
     p.add_argument('--room-borders', action='store_true', help='Record runtime SceneBorder geometry during a room-view capture')
+    p.add_argument('--fsm-trace', type=int, default=0, help='Write results fsm-trace.tsv: per-frame FSM state and owner active changes for N frames after the scene loads')
     p.add_argument('--stable-room', action='store_true', help='Use the stable reference room set and deterministic idle state (requires --room-view)')
     p.add_argument('--jiji-door', choices=('no-key', 'key'), help='Town source CONVO START after settling; records live choice FSM actions')
     p.add_argument('--city-crest-moment', choices=('opening', 'slam'), help='Source City gate Open1/Slam visual fixture, bypassing dialogue/hero trigger only')
@@ -1081,6 +1118,8 @@ if __name__ == '__main__':
     p.add_argument('--town-lift-lever', action='store_true', help='Town source Switch Control Hit at offset 0; bypasses hit detection, visual fixture only')
     p.add_argument('--ruins-lever', action='store_true', help='Ruins1_05/05b/05c source lever Hit at offset0; bypasses nail detection, visual fixture only')
     p.add_argument('--mantis-lever', action='store_true', help='Fungus2_14/15/18 source Mantis Lever Hit at offset0; bypasses nail detection, visual fixture only')
+    p.add_argument('--mantis-lever-number', type=int, choices=range(1, 5), help='Select numbered Mantis Lever and Gate in Fungus2_15')
+    p.add_argument('--world-object-hit', choices=('grub-jar', 'soul-totem', 'geo-rock'), help='Capture the source FSM hit response without nail detection')
     p.add_argument('--shaman-pillar',action='store_true',help='Crossroads_06 source NAIL HIT after settling; visual fixture only')
     p.add_argument('--resting-stag-lever', action='store_true', help='RestingGrounds_09 source Switch Control Hit at offset 0; bypasses hit detection, visual fixture only')
     p.add_argument('--waterways-machine', action='store_true', help='Ruins1_05b source Conversation Control Activate at offset 0; visual fixture only')
@@ -1151,6 +1190,10 @@ if __name__ == '__main__':
         p.error('--stable-room requires --room-view')
     if args.lift_motion and (not args.room_view or not args.stable_room or args.scene != 'Ruins1_02'):
         p.error('--lift-motion requires --room-view --stable-room --scene Ruins1_02')
+    if args.mantis_lever_number is not None and (not args.mantis_lever or args.scene != 'Fungus2_15'):
+        p.error('--mantis-lever-number requires --mantis-lever --scene Fungus2_15')
+    if args.world_object_hit and (not args.room_view or args.scene != {'grub-jar': 'Crossroads_05', 'soul-totem': 'Crossroads_18', 'geo-rock': 'Crossroads_42'}[args.world_object_hit]):
+        p.error('--world-object-hit requires the room view for its authored fixture')
     if args.room_borders and not args.room_view:
         p.error('--room-borders requires --room-view')
     if args.grass and any((args.stalactite, args.interaction, args.geo_rock, args.enemy_death, args.particles,

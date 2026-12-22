@@ -86,9 +86,26 @@ class MissingFsmTemplate(ValueError):
     def __init__(self, room, owner, name, file_id, path_id):
         super().__init__(f'{room}: missing FSM template {file_id}:{path_id} for {name} (owner {owner})')
         self.owner = owner
+        self.file_id, self.path_id = file_id, path_id
 
 
-def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None):
+def boss_loaders(level, scene):
+    from export_enemy_particles import room_level, tree
+    environment, _source = room_level(level)
+    objects = next(asset.objects for asset in environment.files.values() if getattr(asset, 'name', '') == level)
+    for component in objects.values():
+        if component.type.name != 'MonoBehaviour' or scene.encode() not in component.get_raw_data():
+            continue
+        data = tree(component)
+        if not data or data.get('sceneNameToLoad') != scene or not data.get('m_Enabled') or 'extraBoolTests' not in data:
+            continue
+        owner = data['m_GameObject']['m_PathID']
+        action = {'type': 'SceneAdditiveLoadConditional', 'params': data}
+        yield owner, tree(objects[owner])['m_Name'], {'fsm': action['type'], 'start': 'Load',
+              'states': [{'name': 'Load', 'actions': [action]}]}, 'own'
+
+
+def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None, disabled_out=None):
     """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
     Also returns templated FSMs whose template is missing."""
     externals, templates = load_templates(templates_dir, level)
@@ -100,6 +117,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     folders = [scene_dir] + ([scene_dir.parent / d for d in ('terrain', 'tk2d') if (scene_dir.parent / d).is_dir()]
                              if scene_dir.name == 'visuals' else [])
     seen = {}
+    object_names = {}
     for d in folders:
         for q in d.glob('*-*.json'):
             if prefab_asset is None or q.name.rsplit('-', 1)[0] == prefab_asset:
@@ -111,9 +129,14 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     for p in sorted(seen.values(), key=lambda q: q.name):
         try:
             raw = read_bytes(p)
-            if b'"m_Father"' not in raw and b'"m_Structure"' not in raw and b'\\' not in raw:
+            if b'"m_Father"' not in raw and b'"m_Structure"' not in raw and b'"m_Name"' not in raw and b'\\' not in raw:
                 continue
             j = json.loads(raw.decode('utf-8'))
+            if isinstance(j, dict) and 'm_Name' in j and 'm_IsActive' in j:
+                try:
+                    object_names[j['m_Name']] = int(p.stem.rsplit('-', 1)[1])
+                except (IndexError, ValueError):
+                    pass
         except (OSError, ValueError) as error:
             reason = type(error).__name__
             if input_skips is not None:
@@ -125,12 +148,18 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             continue
         if isinstance(j, dict) and 'm_Father' in j and 'm_GameObject' in j:
             parents[int(j['m_GameObject'].get('m_PathID') or 0)] = (p, int(j['m_Father'].get('m_PathID') or 0))
+        if isinstance(j, dict) and 'm_Name' in j and 'm_IsActive' in j:
+            try:
+                object_names[j['m_Name']] = int(p.stem.rsplit('-', 1)[1])
+            except (IndexError, ValueError):
+                pass
         s = j.get('m_Structure') if isinstance(j, dict) else None
         if isinstance(s, dict) and 'activateStaggered' in s and j.get('m_Enabled', 1):
             owner = j['m_GameObject']['m_PathID']
             obj = sibling(f"{p.name.rsplit('-', 1)[0]}-{owner}.json")
-            if obj:
-                components = json.loads(read_bytes(obj))['m_Components']
+            # A sibling with the owner's id can be another asset's object (joined additive levels share ids).
+            components = json.loads(read_bytes(obj)).get('m_Components') if obj else None
+            if components is not None:
                 activators[owner] = (bool(s['activateStaggered']),
                                      [item['m_Component']['m_PathID'] for item in components])
         f = s.get('fsm') if isinstance(s, dict) else None
@@ -154,9 +183,11 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             key = (f'{externals[fid - 1]}-{pid}' if 0 < fid <= len(externals) else
                    f'{level}-{pid}' if fid == 0 and level else None)
             local_template = sibling(f'{level}-{pid}.json') if prefab_asset and fid == 0 else None
-            template_path = local_template or templates.get(key)
+            # Same-file templates of spawned UI/effect prefabs live in resources.assets (export_fsm_templates_unitypy).
+            template_path = local_template or templates.get(key) or (
+                templates.get(f'resources.assets-{pid}') if fid == 0 and prefab_asset else None)
             if template_path is None:
-                missing.append(dict(owner=go, name=name, template=[fid, pid]))
+                missing.append(dict(owner=go, name=name, template=[fid, pid], key=key, level=level))
                 if os.environ.get('HKPSP_STRICT') == '1':
                     raise MissingFsmTemplate(room_name, go, name, fid, pid)
                 continue
@@ -175,15 +206,24 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             decoded['variables'] = name_assets(decoded.get('variables'), externals)
         else:
             decoded = name_assets(decoded, externals)
+        for variable_name, variable in (decoded.get('variables') or {}).items():
+            if (isinstance(variable, dict) and variable.get('type') in ('gameobject', 'object')
+                    and variable.get('value') is None and variable_name in object_names):
+                variable['value'] = {'go': object_names[variable_name]}
         decoded['component_id'] = int(p.stem.split('-', 1)[1])
         if not j.get('m_Enabled', 1):
             decoded['component_disabled'] = True
         found.append((go, name, decoded, source))
         controllers[p.name] = (go, decoded['fsm'])
+    disabled_components = []
     for owner, _, decoded, _ in found:
-        if decoded.pop('component_disabled', False) and owner in activators:
+        component_disabled = decoded.pop('component_disabled', False)
+        if component_disabled and owner in activators:
             staggered, order = activators[owner]
             decoded['fsm_activator'] = (staggered, order.index(decoded['component_id']))
+        elif component_disabled:
+            if disabled_out is not None:
+                disabled_out.append(owner)
     for path, owner, reference, component in triggers:
         prefix = path.name.rsplit('-', 1)[0]
         if reference.get('m_FileID', 0):
@@ -222,12 +262,16 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     if scene_dir.name == 'visuals':
         import additive_levels
         for lvl, folder, base in additive_levels.levels(scene_dir):
-            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips)
+            if folder.resolve() == scene_dir.resolve() and level == lvl:
+                continue
+            if folder.name == 'visuals' and level:
+                found.extend(boss_loaders(level, additive_levels.scene_of(folder)))
+            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=disabled_out)
             for go, name, fsm, src in more:
                 fsm = additive_levels.shift_fsm(fsm, base) if src == 'own' else \
                     dict(fsm, variables=additive_levels.shift_fsm(fsm.get('variables'), base))
                 found.append((go + base, name, fsm, src))
-            missing += [dict(m, owner=m['owner'] + base) for m in gone]
+            missing += [dict(m, owner=m['owner'] + base, level=m.get('level', lvl)) for m in gone]
     found.sort(key=lambda x: x[0])
     return found, missing
 
@@ -257,6 +301,7 @@ def stub_actions(text):
             spans.append((start, ret))
     inside = lambda i: any(x <= i < y for x, y in spans)
     seen = {}
+
     for m in re.finditer(r'strcmp\(type, "([A-Za-z0-9_]+)"\)', text):
         seen[m.group(1)] = seen.get(m.group(1), True) and inside(m.start())
     return {n for n, stub in seen.items() if stub}
@@ -310,7 +355,9 @@ def main(argv=None):
                    default=[root / 'include/fsm_table.hpp', root / 'include/scene_gate_fsms.hpp'])
     args = a.parse_args(argv)
     object_skips = Counter()
-    found, missing = room_fsms(args.scene_dir, args.level, args.templates, input_skips=object_skips)
+    disabled_components = []
+    found, missing = room_fsms(args.scene_dir, args.level, args.templates, input_skips=object_skips,
+                               disabled_out=disabled_components)
     table = Table()
     for _, _, fsm, _ in found:
         table.add_fsm(fsm)
@@ -318,7 +365,8 @@ def main(argv=None):
     owners = [go for go, _, _, _ in found]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     # HRF1, u32 n, u32 owner[n] (one per FSM, same order as the HFT1 table), HFT1 table.
-    args.out.write_bytes(b'HRF1' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) + blob)
+    args.out.write_bytes(b'HRF2' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
+                         struct.pack(f'<I{len(disabled_components)}I', len(disabled_components), *disabled_components) + blob)
     report = audit(found, missing, supported_actions(args.supported))
     report.update(room=args.scene_dir.parent.name if args.scene_dir.name == 'visuals' else args.scene_dir.name,
                   object_skips=dict(object_skips))

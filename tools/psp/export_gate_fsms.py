@@ -242,6 +242,19 @@ def decode_actions(ad, *, on_skip=None):
         while k < e:
             t = PT[types[k]] if 0 <= types[k] < len(PT) else str(types[k])
             pname = pnames[k] if k < len(pnames) else str(k)
+            # PlayMaker fills each of an action's fields once, from the first entry with its name; an action's
+            # slice can carry stale entries left in the arrays (Crossroads_04 / Ruins1_04 / Ruins1_29 door
+            # ListenForUp: a second eventTarget with no target data behind it; Crossroads_ShamanTemple's
+            # Trigger2dEvent repeats collideLayer and sendEvent before storeCollider). Repeats and entries with no
+            # name fill no field.
+            if k < len(pnames) and not pname:
+                k += 1
+                continue
+            if pname in params:
+                if t == 'Array':
+                    break
+                k += 1
+                continue
             if t == 'Array':
                 if not (k < len(pos) and 0 <= pos[k] < len(arr_sizes)
                         and 0 <= arr_sizes[pos[k]] <= e - k - 1):

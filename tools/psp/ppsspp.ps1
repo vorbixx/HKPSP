@@ -27,6 +27,7 @@ param(
     [string]$Eboot,
     [string]$Data,
     [ValidateRange(1,100000)][int]$TestFrames,
+    [ValidateRange(1,100000)][int]$CaptureInterval,
     [ValidateSet('break','damage','cast')][string]$CaptureEvent,
     [string]$RoomSurvey,
     [ValidatePattern('^survey-[0-9]+$')][string]$SurveyWorker,
@@ -51,6 +52,9 @@ if ($TestFrames -and (-not $Data -or $Play -or $Check -or $Diag -or $Perf -or $G
 }
 if ($CaptureEvent -and (-not $TestFrames -or $RoomSurvey -or $MenuTape)) {
     throw '-CaptureEvent requires -TestFrames without -RoomSurvey or -MenuTape.'
+}
+if ($CaptureInterval -and (-not $RouteFixtureSave -or $CaptureEvent -or $CaptureInterval -ge $TestFrames)) {
+    throw '-CaptureInterval requires a route fixture and must be smaller than -TestFrames.'
 }
 if ($RoomSurvey -and (-not $TestFrames -or -not $Psp1000 -or -not (Test-Path -LiteralPath $RoomSurvey -PathType Leaf))) {
     throw '-RoomSurvey requires a survey file, -TestFrames and -Psp1000.'
@@ -271,7 +275,7 @@ try {
             if (Test-Path -LiteralPath $own) { $bytes=[IO.File]::ReadAllBytes($own); [IO.File]::Delete($own); [IO.File]::WriteAllBytes($own,$bytes) }
         }
         if ($TestFrames) {
-            $interval = if ($CaptureEvent) { 1 } elseif ($RoomSurvey -or $RouteFixtureSave -or $MenuTape) { $TestFrames } else { 0 }
+            $interval = if ($CaptureInterval) { $CaptureInterval } elseif ($CaptureEvent) { 1 } elseif ($RoomSurvey -or $RouteFixtureSave -or $MenuTape) { $TestFrames } else { 0 }
             $eventToken = if ($CaptureEvent) { " capture_event=$($CaptureEvent.ToLowerInvariant())" } else { '' }
             [IO.File]::WriteAllText((Join-Path $targetData 'test-mode.cfg'), "frames=$TestFrames capture_interval=$interval$eventToken`n")
         }

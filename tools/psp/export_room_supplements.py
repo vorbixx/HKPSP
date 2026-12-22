@@ -26,6 +26,23 @@ def dialogue_owners(fsms, level):
                    for state in fsm['states'] for action in state['actions'])}
 
 
+def npc_shop_owners(fsms, level, mapping):
+    """Admit every FSM-owned NPC/shop hierarchy, not only dialogue call sites."""
+    dialogue = dialogue_owners(fsms, level)
+    animated = {row['go'] for row in mapping.get('mesh_renderer_audit', ())
+                if 'tk2dSprite' in row['components'] and 'tk2dSpriteAnimator' in row['components']}
+    def mentions_shop(value):
+        if isinstance(value, str):
+            return 'shop' in value.casefold()
+        if isinstance(value, dict):
+            return any(mentions_shop(item) for item in value.values())
+        if isinstance(value, list):
+            return any(mentions_shop(item) for item in value)
+        return False
+    return dialogue | {f'{level}-{owner}.json' for owner, _, fsm, _ in fsms
+                       if f'{level}-{owner}.json' in animated and mentions_shop(fsm)}
+
+
 def self_animation_clips(fsms, level, mapping):
     animated = {row['go'] for row in mapping.get('mesh_renderer_audit', ())
                 if 'tk2dSprite' in row['components'] and 'tk2dSpriteAnimator' in row['components']}
@@ -58,6 +75,13 @@ def component_mesh_owners(mapping):
             'BounceShroom' in row['components']}
 
 
+def missing_animated_owners(missing, level, mapping):
+    animated = {row['go'] for row in mapping.get('mesh_renderer_audit', ())
+                if 'tk2dSprite' in row['components'] and 'tk2dSpriteAnimator' in row['components']}
+    return {f'{level}-{item["owner"]}.json' for item in missing
+            if f'{level}-{item["owner"]}.json' in animated}
+
+
 def tk2d(only=()):
     from eastern_rooms import SOURCE, filled_name, scene_source
     from extract_room_tk2d import extract, lifecycle_animators, platform_animation_clips
@@ -80,8 +104,9 @@ def tk2d(only=()):
             animation_clips = {}
             if len(levels) == 1:
                 level, = levels
-                fsms, _ = room_fsms(source, level, ROOT / '_private/fsm-templates')
-                npc_owners = dialogue_owners(fsms, level)
+                fsms, missing = room_fsms(source, level, ROOT / '_private/fsm-templates')
+                npc_owners = npc_shop_owners(fsms, level, mapping)
+                npc_owners |= missing_animated_owners(missing, level, mapping)
                 animation_clips = self_animation_clips(fsms, level, mapping)
             fsm_owners = npc_owners | animation_clips.keys()
             component_owners = component_mesh_owners(mapping)

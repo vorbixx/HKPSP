@@ -1,5 +1,6 @@
 """Export the primary route rooms from the private Windows game copy."""
 import argparse
+import json
 import os
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -20,8 +21,10 @@ from extract_mantis_gate_art import recover as recover_gate_art
 import extract_cornifer
 import extract_stag
 import export_steam_false_knight
-from extract_scenes import already_exported, extract, read_json_object, source_assets_present, valid_terrain_header
+from extract_scenes import (already_exported, extract, read_json_object, source_assets_present,
+                            valid_terrain_header, valid_visual_header)
 from extract_terrain import extract as extract_terrain
+from extract_room_visuals import extract as extract_visuals
 from eastern_rooms import scene_source
 from room_packages import DREAM_SCENES, census_itinerary
 from tool_paths import TEX3DS as TEX3DS_EXE
@@ -51,6 +54,9 @@ GATE_OWNERS = {
 
 # Rooms one AssetRipper session loads and exports (see prepare).
 BATCH = 6
+# Keep a session alive for two batches; bounded loading avoids the memory cost of
+# loading the full route while removing repeated shared-file startup work.
+SESSION_BATCHES = 2
 # Marker lines a session process prints for the parent (see prepare).
 DONE, FAILED = '@@route-done ', '@@route-failed '
 # Each AssetRipper session gets its own Python process. With threads, the client side of all sessions
@@ -73,13 +79,23 @@ def scene_indices(game_data):
     return indices
 
 
-# Waterways_05 reads the Dung Defender arena terrain from its additive scene.
-# The other boss scenes hold the owners whose facing export_actor_facing.py
-# reads (Hornet, Mantis Lords, Watcher Knights, False Knight).
-SOURCE_SCENES = {'Waterways_05': ('Waterways_05_boss',), 'Fungus1_04': ('Fungus1_04_boss',),
-                 'Fungus2_15': ('Fungus2_15_boss',), 'Ruins2_03': ('Ruins2_03_boss',),
-                 'Crossroads_10': ('Crossroads_10_boss',)}
-SOURCE_ONLY = {extra for extras in SOURCE_SCENES.values() for extra in extras}
+def boss_sources(indices):
+    return {scene.removesuffix('_boss'): scene for scene in indices
+            if scene.endswith('_boss') and scene.removesuffix('_boss') in indices}
+
+
+def with_boss_sources(scenes, sources):
+    return tuple(dict.fromkeys(name for scene in scenes for name in (scene, sources.get(scene)) if name))
+
+
+def record_additive_level(path, level):
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    if manifest.get('additive_level') == level:
+        return
+    manifest['additive_level'] = level
+    pending = path.with_suffix('.tmp')
+    pending.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    pending.replace(path)
 
 
 def route_scenes():
@@ -143,6 +159,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
     if output.resolve() != output:
         raise ValueError(f'Route exports require a checkout-local research directory: {output}')
     indices = scene_indices(game_data)
+    source_only = set(boss_sources(indices).values())
     missing = set(scenes) - indices.keys()
     if missing:
         raise ValueError(f'Rooms absent from original build settings: {", ".join(sorted(missing))}')
@@ -150,11 +167,12 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
         prepare_route_resources(executable, game_data, scenes)
 
     def source_done(scene):
-        # An additive scene has no SceneManager of its own; its room reads
-        # only the additive terrain (Dung Defender's arena transforms).
-        base = output / scene / 'terrain'
-        mapping = read_json_object(base / 'terrain-map.json')
-        return valid_terrain_header(mapping, scene) and source_assets_present(mapping, base)
+        root = output / scene
+        terrain = read_json_object(root / 'terrain/terrain-map.json')
+        visuals = read_json_object(root / 'visuals/room-visuals-map.json')
+        return (valid_terrain_header(terrain, scene) and source_assets_present(terrain, root / 'terrain')
+                and valid_visual_header(visuals, scene) and source_assets_present(visuals, root / 'visuals')
+                and visuals.get('additive_level') == f'level{indices[scene]}')
 
     def locate(scene):
         canonical = (Path('_private/converted-psp/route-scenes-source') / scene
@@ -172,14 +190,26 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
         return room_root, target, owners, variant, already_exported(target), recover_gate
 
     def needs_session(scene):
-        if scene in SOURCE_ONLY:
+        if scene in source_only:
             return not source_done(scene)
         _, _, _, _, complete, recover_gate = locate(scene)
         return not complete or recover_gate
 
     def export_in(client, scene):
-        if scene in SOURCE_ONLY:
-            extract_terrain(client, output / scene / 'terrain', f'level{indices[scene]}', scene)
+        if scene in source_only:
+            root = output / scene
+            if root.resolve() != root or any((root / part).resolve() != root / part for part in ('terrain', 'visuals')):
+                raise ValueError(f'Additive scene output is linked outside its expected path: {root}')
+            level = f'level{indices[scene]}'
+            terrain = read_json_object(root / 'terrain/terrain-map.json')
+            if not (valid_terrain_header(terrain, scene) and source_assets_present(terrain, root / 'terrain')):
+                extract_terrain(client, root / 'terrain', level, scene)
+            visuals = read_json_object(root / 'visuals/room-visuals-map.json')
+            if not (valid_visual_header(visuals, scene) and source_assets_present(visuals, root / 'visuals')):
+                extract_visuals(client, root / 'visuals', level, scene)
+            record_additive_level(root / 'visuals/room-visuals-map.json', level)
+            if not source_done(scene):
+                raise ValueError(f'Additive scene export is incomplete: {root}')
             return
         room_root, target, owners, variant, complete, recover_gate = locate(scene)
         print(f'{scene}: preparing level{indices[scene]}', flush=True)
@@ -190,8 +220,11 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
         if not already_exported(target):
             raise ValueError(f'Scene export is incomplete: {target}')
 
+    def needs_finish(scene):
+        return scene == 'Crossroads_10'
+
     def finish(scene):
-        if scene != 'Crossroads_10':
+        if not needs_finish(scene):
             return
         target = locate(scene)[1]
         additive = target / export_steam_false_knight.SNAPSHOT
@@ -224,8 +257,10 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
     packer = ThreadPoolExecutor(max_workers=1)
 
     def pack(scene):
+        if scene in source_only:
+            return
         target = locate(scene)[1]
-        if target.parent != output or scene in SOURCE_ONLY:
+        if target.parent != output:
             return
         try:
             if not export_pack.prebuild(target):
@@ -271,7 +306,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
     def worker():
         while True:
             with lock:
-                group = [pending.popleft() for _ in range(min(batch, len(pending)))]
+                group = [pending.popleft() for _ in range(min(batch * SESSION_BATCHES, len(pending)))]
             if not group:
                 return
             if ROUTE_PROCESSES:
@@ -310,7 +345,11 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
                 for line in process.stdout:
                     line = line.rstrip('\n')
                     if line.startswith(DONE):
-                        outcome[line[len(DONE):]] = None
+                        scene = line[len(DONE):]
+                        if scene in group and scene not in outcome:
+                            outcome[scene] = None
+                            if ROUTE_PACKING and not needs_finish(scene):
+                                report(scene)
                     elif line.startswith(FAILED):
                         scene, _, error = line[len(FAILED):].partition(' ')
                         outcome[scene] = error
@@ -324,7 +363,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
                 report(scene, RuntimeError(f'AssetRipper session process failed ({code})'))
             elif outcome[scene] is not None:
                 report(scene, RuntimeError(outcome[scene]))
-            else:
+            elif not ROUTE_PACKING or needs_finish(scene):
                 try:
                     finish(scene)
                 except Exception as error:
@@ -394,6 +433,5 @@ if __name__ == '__main__':
         raise SystemExit(0)
     scenes = args.scene or (all_rooms() if args.all_rooms else route_scenes())
     # Source-only scenes that a room's conversion reads but that are not rooms.
-    scenes = tuple(dict.fromkeys(extra for scene in scenes
-                                 for extra in (scene, *SOURCE_SCENES.get(scene, ()))))
+    scenes = with_boss_sources(scenes, boss_sources(scene_indices(args.game_data)))
     prepare(args.assetripper, args.game_data, scenes, max(1, args.jobs), max(1, args.batch), out=args.out)

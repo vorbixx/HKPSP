@@ -49,8 +49,40 @@ SIDECARS = {"plants": "static-plants.bin", "dynamics": "static-room-dynamics.bin
             "ambient": "static-room-ambient.bin", "grass": "static-grass.bin"}
 DEFAULT_LEGS = (1, 2)
 DEFAULT_STAGE = room.REPO / "tests/stages/stage-a.json"
-DREAM_SCENES = {"Dream_Nailcollection": 394, "Dream_Guardian_Lurien": 401,
-                "Dream_Guardian_Hegemol": 400}
+DREAM_SCENES = {
+    "Dream_Nailcollection": 394,
+    "Dream_01_False_Knight": 395,
+    "Dream_02_Mage_Lord": 396,
+    "Grimm_Nightmare": 393,
+    "Dream_Final_Boss": 407,
+    "Dream_03_Infected_Knight": 397,
+    "Dream_04_White_Defender": 398,
+    "Dream_Mighty_Zote": 399,
+    "Dream_Guardian_Hegemol": 400,
+    "Dream_Guardian_Lurien": 401,
+    "Dream_Guardian_Monomon": 402,
+    "Dream_Backer_Shrine": 404,
+    "Dream_Room_Believer_Shrine": 405,
+    "Dream_Abyss": 406,    "White_Palace_01": 365,
+    "White_Palace_02": 366,
+    "White_Palace_03_hub": 367,
+    "White_Palace_04": 368,
+    "White_Palace_05": 369,
+    "White_Palace_06": 370,
+    "White_Palace_07": 371,
+    "White_Palace_08": 372,
+    "White_Palace_09": 373,
+    "White_Palace_11": 374,
+    "White_Palace_12": 375,
+    "White_Palace_13": 376,
+    "White_Palace_14": 377,
+    "White_Palace_15": 378,
+    "White_Palace_16": 379,
+    "White_Palace_17": 380,
+    "White_Palace_18": 381,
+    "White_Palace_19": 382,
+    "White_Palace_20": 383,
+}
 
 
 def route_steps(stage: dict, legs=DEFAULT_LEGS) -> list[dict]:

@@ -62,8 +62,24 @@ try {
     $previousFlags = if (Test-Path -LiteralPath $flagsFile) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $flagsFile).Path).Trim() } else { $null }
     if ($previousFlags -ne $flagText) { $makeArgs = @('-B') + $makeArgs }
     Remove-Item -LiteralPath $flagsFile -ErrorAction SilentlyContinue
-    & wsl -d Ubuntu-24.04 -- bash $wslWrapper psp @makeArgs *> $log
+    # 2026-12-19: the WSL VM sat at its 14 GB cap (vmmemWSL 14,084 MB) and stopped answering three times while
+    # 9 sessions built at once, each make -j12. At most two WSL builds on the machine; named mutexes so a killed
+    # build frees its slot (abandoned mutex).
+    $wslSlot = $null
+    while (-not $wslSlot) {
+        foreach ($i in 0, 1) {
+            $m = [Threading.Mutex]::new($false, "Global\hkpsp-wsl-build-$i")
+            $got = $false
+            try { $got = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+            if ($got) { $wslSlot = $m; break } else { $m.Dispose() }
+        }
+        if (-not $wslSlot) { Start-Sleep -Seconds 5 }
+    }
+    # 2026-12-19: Ubuntu-24.04 lives on an old SATA hard disk (F:); the NVMe copy (N:) has the same ~/pspdev.
+    try {
+    & wsl -d $(if ($env:HKPSP_WSL_DISTRO) { $env:HKPSP_WSL_DISTRO } else { 'Ubuntu-24.04-N' }) -- bash $wslWrapper psp @makeArgs *> $log
     $code = $LASTEXITCODE
+    } finally { $wslSlot.ReleaseMutex(); $wslSlot.Dispose() }
     if ($code -ne 0) { Get-Content -LiteralPath $log -Tail 30; throw "PSP make $variant failed: $code (log $log)" }
     if (-not (Test-Path -LiteralPath $outPath)) { throw "PSP make ${variant}: missing output $output" }
     # Inputs changed during the build -> do not record a stamp that does not match the output.

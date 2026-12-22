@@ -63,6 +63,7 @@ class Table:
         if key in self.bodies:
             first_state, first_global, n_global = self.bodies[key]
             var_offset = len(self.values); self.value(d.get('variables'))
+            if d.get('restart', 1): var_offset |= 0x80000000
             self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
                               first_global, n_global, var_offset))
             return
@@ -83,6 +84,7 @@ class Table:
         if key is not None:
             self.bodies[key] = (first_state, first_global, n_global)
         var_offset = len(self.values); self.value(d.get('variables'))
+        if d.get('restart', 1): var_offset |= 0x80000000
         self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
                           first_global, n_global, var_offset))
 

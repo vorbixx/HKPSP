@@ -11,6 +11,8 @@ would replace the copy and drop its supplements; they are filled in place (FSM o
 what would be filled.
 """
 import json
+from concurrent.futures import ProcessPoolExecutor
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +24,15 @@ from room_fsm_scenes import ROOM_FSM_SCENES  # noqa: E402
 
 
 COPIES = Path('_private/minimum-obstacles')
+
+def fill_one(room):
+    scene, level, name, existing = room
+    try:
+        fill_room_export.main([scene, level, name] + (['--into-existing'] if existing else []))
+        return room, None
+    except BaseException as error:
+        return room, f'{type(error).__name__}: {error}'
+
 
 
 def todo(scenes):
@@ -48,20 +59,29 @@ def todo(scenes):
 
 def main(argv):
     dry = '--dry' in argv
+    jobs = int(next((a.split('=', 1)[1] for a in argv if a.startswith('--jobs=')), os.environ.get('HK3DS_REGEN_JOBS', '1')))
     scenes = [a for a in argv if not a.startswith('--')] or sorted(ROOM_FSM_SCENES)
+    if jobs < 1:
+        raise SystemExit('--jobs must be positive')
     rooms = todo(scenes)
     print(len(rooms), 'rooms miss child Transforms or FSM owners', flush=True)
     failed = []
-    for scene, level, name, existing in rooms:
-        if dry:
-            print(scene, level, name, 'in place' if existing else 'new copy'); continue
-        try:
-            fill_room_export.main([scene, level, name] + (['--into-existing'] if existing else []))
-        except (Exception, SystemExit) as error:  # one broken room must not stop the batch
-            print(scene, 'FAILED', type(error).__name__, error, flush=True)
-            failed.append({'room': scene, 'reason': 'room_copy_failed',
-                           'detail': f'{type(error).__name__}: {error}'})
-        sys.stdout.flush()
+    if dry:
+        for scene, level, name, existing in rooms:
+            print(scene, level, name, 'in place' if existing else 'new copy')
+    elif jobs == 1:
+        for room in rooms:
+            (scene, _, _, _), error = fill_one(room)
+            if error:
+                print(scene, 'FAILED', error, flush=True)
+                failed.append({'room': scene, 'reason': 'room_copy_failed', 'detail': error})
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            for room, error in pool.map(fill_one, rooms):
+                if error:
+                    print(room[0], 'FAILED', error, flush=True)
+                    failed.append({'room': room[0], 'reason': 'room_copy_failed', 'detail': error})
+    sys.stdout.flush()
     if not dry:
         audit = ROOT / 'build/psp/logs/room-copy-skips.json'
         audit.parent.mkdir(parents=True, exist_ok=True)

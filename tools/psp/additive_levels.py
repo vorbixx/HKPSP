@@ -6,21 +6,42 @@ on its own, with that level's externals, and shifts every scene owner and scene 
 one above the largest path id of the primary export, so the joined ids stay small (the runtime sizes per-owner vectors by
 the largest owner) and never meet a primary id.
 
-Only rooms listed in ADDITIVE take this path; every other room's tables stay byte-identical (Fungus2_15's level180
-Mantis Lords keep their native 0x81000000 draw ids, src/scene_enemies.cpp).
+Legacy in-room levels retain their existing handling. Other boss overlays are joined from the matching
+standalone source export produced by export_steam_route.py.
 """
+import json
 import re
 from pathlib import Path
 
 # scene -> additive level folders under visuals/ joined into the room tables.
-ADDITIVE = {'Crossroads_10': ('level48',)}
+ADDITIVE = {
+    'Crossroads_10': ('level48',),
+    'Deepnest_East_Hornet': ('level325',),
+    'Mines_18': ('level261',),
+    'Fungus3_23': ('level209',),
+    'Grimm_Main_Tent': ('level392',),
+    'Ruins2_11': ('level126',),
+    'RestingGrounds_02': ('level238',),
+    'Cliffs_02': ('level232',),
+    'Fungus3_40': ('level221',),
+    'Fungus3_archive_02': ('level229',),
+    'Ruins2_03': ('level115',),
+}
 _ID = re.compile(r'-(\d+)\.json$')
+_LEVEL = re.compile(r'level\d+$')
+_RESEARCH = Path(__file__).resolve().parents[2] / '_private/research/crossroads-scenes'
 
 
 def scene_of(visuals):
     """The scene a visuals folder (or its export root) belongs to, from the shared source map."""
     visuals = Path(visuals)
     root = visuals.parent if visuals.name == 'visuals' else visuals
+    manifest = root / 'visuals/room-visuals-map.json'
+    if manifest.is_file():
+        scene = json.loads(manifest.read_text(encoding='utf-8'))['scene']
+        if scene.endswith('_boss') and scene[:-5] in ADDITIVE:
+            return scene[:-5]
+        return scene
     import eastern_rooms
     for scene in ADDITIVE:
         src = eastern_rooms.scene_source(scene)
@@ -29,22 +50,66 @@ def scene_of(visuals):
     return root.name
 
 
+def boss_folder(scene, root=_RESEARCH):
+    return root / (scene + '_boss') / 'visuals'
+
+
+def exported_boss(visuals, scene):
+    visuals = Path(visuals)
+    folders = [boss_folder(scene, visuals.parent.parent), boss_folder(scene)]
+    manifest = visuals / 'room-visuals-map.json'
+    if manifest.is_file() and json.loads(manifest.read_text(encoding='utf-8')).get('scene') == scene + '_boss':
+        folders.append(visuals)
+    for folder in dict.fromkeys(folders):
+        manifest = folder / 'room-visuals-map.json'
+        if not manifest.is_file():
+            terrain = folder.parent / 'terrain/terrain-map.json'
+            if not terrain.is_file():
+                continue
+            record = json.loads(terrain.read_text(encoding='utf-8'))
+            level = record.get('additive_level')
+            if level is None:
+                levels = ADDITIVE.get(scene, ())
+                level = levels[0] if len(levels) == 1 else None
+            if level is not None:
+                return level, terrain.parent
+            continue
+        record = json.loads(manifest.read_text(encoding='utf-8'))
+        level = record.get('additive_level')
+        if level is None:
+            names = {path.split('-', 1)[0] for path in record.get('source_sha256', {})
+                     if re.fullmatch(r'level\d+-\d+\.json', path)}
+            if len(names) != 1 or record.get('scene') != scene + '_boss':
+                continue
+            level = names.pop()
+        if record.get('scene') != scene + '_boss' or not isinstance(level, str) or not _LEVEL.fullmatch(level):
+            raise ValueError(f'Invalid additive scene receipt: {manifest}')
+        return level, folder
+    return None
+
+
 def levels(visuals):
     """[(level, folder, base)] of the additive levels joined for this visuals folder; [] for every other room."""
     visuals = Path(visuals)
     if visuals.name != 'visuals':
         visuals = visuals / 'visuals'
-    names = ADDITIVE.get(scene_of(visuals), ())
-    if not names:
+    scene = scene_of(visuals)
+    entries = [(name, visuals / name) for name in ADDITIVE.get(scene, ())]
+    boss = exported_boss(visuals, scene)
+    if boss and boss[0] not in dict(entries) and not (visuals / boss[0]).is_dir():
+        entries.append(boss)
+    if not entries:
         return []
     base = primary_base(visuals)
     out = []
-    for i, name in enumerate(names):
-        folder = visuals / name
+    for name, folder in entries:
         if not folder.is_dir():
-            raise FileNotFoundError(f'additive level {name} missing under {visuals}')
+            boss = exported_boss(visuals, scene)
+            if not boss or boss[0] != name:
+                raise FileNotFoundError(f'additive level {name} missing under {visuals}')
+            folder = boss[1]
         out.append((name, folder, base))
-        base += max_path_id(folder) + 1
+        base = end(folder, base)
     return out
 
 
@@ -89,7 +154,7 @@ def shift_fsm(value, base):
 
 def end(folder, base):
     """One above the largest id the level takes once moved to base."""
-    return base + max_path_id(folder) + 1
+    return base + max(max_path_id(folder), max_path_id(folder.parent / 'terrain') if folder.name == 'visuals' else 0) + 1
 
 
 def shift_row(row, base):
@@ -101,6 +166,10 @@ def shift_row(row, base):
             out[k] = out[k] + base
     if out.get('extra'):
         out['extra'] = [c + base for c in out['extra']]
+    if out.get('gameplay'):
+        flags, animator, targets, *speeds = out['gameplay']
+        out['gameplay'] = (flags, animator + base if animator else 0,
+                           tuple(target + base for target in targets), *speeds)
     return out
 
 
@@ -117,9 +186,21 @@ def maps(folder, level):
     """(visuals map, terrain map) for an additive level's flat export. The visuals map is the export's own
     room-visuals-map.json; the terrain map lists every Collider2D the way the room exporter writes terrain-map.json
     (type, collider, go, transform chain, owners, per-owner components keyed by Unity type or script class name)."""
-    import json
     folder = Path(folder)
-    vis = json.loads((folder / 'room-visuals-map.json').read_text(encoding='utf-8'))
+    visual_map = folder / 'room-visuals-map.json'
+    if visual_map.is_file():
+        vis = json.loads(visual_map.read_text(encoding='utf-8'))
+    else:
+        vis = json.loads((folder / 'terrain-map.json').read_text(encoding='utf-8'))
+        # A terrain-only additive export has collider inventory but no renderers. Keep its
+        # metadata for lifecycle scans, but do not feed colliders into the visual inventory.
+        vis = dict(vis, inventory=[], mesh_renderer_audit=[])
+    terrain = folder.parent / 'terrain/terrain-map.json'
+    if folder.name == 'visuals' and terrain.is_file():
+        ground = json.loads(terrain.read_text(encoding='utf-8'))
+        if ground.get('scene') != vis.get('scene'):
+            raise ValueError(f'Additive terrain does not match {folder}')
+        return vis, ground
     cache = {}
 
     def read(key):

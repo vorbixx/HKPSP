@@ -1593,6 +1593,14 @@ void fsmBodyRowsMapBack()
     check(sceneEnemyKind("Mage Balloon")==SceneEnemyKind::MageBalloon&&isFsmBodyKind(SceneEnemyKind::MageBalloon),"Mage Balloon is admitted to the shared FSM body");
     check(sceneEnemyKind("Hopper")==SceneEnemyKind::Hopper&&isFsmBodyKind(SceneEnemyKind::Hopper),"Hopper is admitted to the shared FSM body");
     check(sceneEnemyKind("Grass Hopper")==SceneEnemyKind::Unsupported,"Grass Hopper decoration is not admitted as a combat enemy");
+    check(sceneEnemyKind("Colosseum_Miner")==SceneEnemyKind::ZombieMiner&&isFsmBodyKind(SceneEnemyKind::ZombieMiner),"Colosseum Miner uses the Zombie Miner FSM body");
+    check(sceneEnemyKind("Zombie Beam Miner Rematch")==SceneEnemyKind::BeamMiner&&isFsmBodyKind(SceneEnemyKind::BeamMiner),"Zombie Beam Miner Rematch uses the Beam Miner FSM body");
+    check(sceneEnemyKind("Mega Zombie Beam Miner (1)")==SceneEnemyKind::BeamMiner&&isFsmBodyKind(SceneEnemyKind::BeamMiner),"Mega Zombie Beam Miner uses the Beam Miner FSM body");
+    check(sceneEnemyKind("Spider Flyer")==SceneEnemyKind::SpiderMini&&sceneEnemyKind("Tiny Spider")==SceneEnemyKind::SpiderMini&&sceneEnemyKind("Zombie Spider")==SceneEnemyKind::SpiderMini,"Spider variants use the Spider Mini FSM body");
+    check(sceneEnemyKind("Ruins Flying Sentry Javelin")==SceneEnemyKind::FlyingSentry,"Ruins Flying Sentry Javelin uses the flying sentry body");
+    check(isFsmBodyKind(sceneEnemyKind("Gorgeous Husk"))&&isFsmBodyKind(sceneEnemyKind("Mender Bug"))&&isFsmBodyKind(sceneEnemyKind("Grub Mimic"))&&isFsmBodyKind(sceneEnemyKind("Shade Sibling")),"Remaining enemy aliases use shared FSM bodies");
+    check(sceneEnemyKind("Moss Knight Fat")==SceneEnemyKind::MossKnightFat&&isFsmBodyKind(SceneEnemyKind::MossKnightFat),"Moss Knight Fat uses the shared FSM body");
+    check(sceneEnemyKind("Parasite Balloon")==SceneEnemyKind::ParasiteBalloon&&isFsmBodyKind(SceneEnemyKind::ParasiteBalloon),"Parasite Balloon uses the shared FSM body");
 
 }
 

@@ -1089,7 +1089,7 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
         return can_admit(free_memory(), min_free, memory_history, name, running)
 
     try:
-        with ThreadPoolExecutor(max_workers=workers) as pool, ThreadPoolExecutor(max_workers=prepare_workers) as prepare_pool, \
+        with ThreadPoolExecutor(max_workers=workers) as pool, ThreadPoolExecutor(max_workers=1) as terrain_pool, ThreadPoolExecutor(max_workers=prepare_workers) as prepare_pool, \
                 ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as restore_pool:
             while True:
                 # Harvest in graph order, never completion order. Successful independent
@@ -1188,7 +1188,8 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                                   # finishing one needs no converter slot, so it must not wait for one.
                                   and (rule.name not in plans or dry_run or plans[rule.name][0]['reason'] is None
                                        or (len(restoring) < RESTORE_WORKERS if rule.name in restorable
-                                           else converting() < workers))
+                                           else (sum(name.startswith('terrain-scene-') for name in running) < 1
+                                                 if rule.name.startswith('terrain-scene-') else converting() < workers)))
                                   and not any(overlapping_writes(writes[rule.name], writes[name])
                                               for name in running)
                                   # Preparations only read. Allow them to overlap each other,
@@ -1245,7 +1246,8 @@ def regenerate(root: Path, rules: list[Rule], stamp: Path, *, dry_run=False, rep
                                 changed.add(rule.name)
                                 messages[rule.name].append(f"REGEN {rule.name}: {entry['reason']}")
                                 submitted_at[rule.name] = time.perf_counter()
-                                running[rule.name] = pool.submit(execute_rule, root, plan[4], stamp, *plan[:4],
+                                executor = terrain_pool if rule.name.startswith('terrain-scene-') else pool
+                                running[rule.name] = executor.submit(execute_rule, root, plan[4], stamp, *plan[:4],
                                                                  cache, digest_cache, messages[rule.name],
                                                                  False, scene_workers)
                                 pending.remove(rule.name)

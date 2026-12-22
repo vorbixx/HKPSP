@@ -3,6 +3,7 @@
 Run through validation-lock.ps1 -Exclusive. The shared saved room and original
 install copy are read only; output is limited to the recovered obstacle export.
 """
+import os
 import shutil
 import argparse
 from functools import partial
@@ -15,7 +16,12 @@ from extract_world_switch_session import run
 def recover(client, source, output, *, owners=None):
     if output.is_symlink() or output.parent.resolve() != (ROOT / '_private/minimum-obstacles').resolve():
         raise ValueError('Ruins gate staging must stay in the recovered obstacle directory')
-    shutil.copytree(source.parent, output, dirs_exist_ok=True)
+    def link(src, dst):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+    shutil.copytree(source.parent, output, copy_function=link, dirs_exist_ok=True)
     extract(client, output / 'visuals',
             only_owners=owners or {'level93-539.json', 'level93-559.json'})
 

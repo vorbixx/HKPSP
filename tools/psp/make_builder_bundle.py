@@ -66,7 +66,15 @@ def tool_source(tool, tools_dir, downloads):
     else:
         local = Path(tool['local'])
         folder = local if local.is_absolute() else tools_dir / local
-    return folder if folder and (folder / tool['exe']).is_file() else None
+    if not folder:
+        return None
+    if (folder / tool['exe']).is_file():
+        return folder
+    if tool.get('download'):
+        matches = [path.parent for path in folder.rglob(tool['exe']) if path.is_file()]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def plan(manifest, tools_dir, downloads):

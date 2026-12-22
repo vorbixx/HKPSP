@@ -2,8 +2,10 @@
 import argparse
 from contextlib import contextmanager
 from functools import cache, partial
+import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -299,10 +301,31 @@ def game_session(executable, game_data, level, log_name, port=None):
 
 @cache
 def shared_references(path):
+    if os.environ.get('HKPSP_FAST_CHECKPOINT') == '1':
+        stat = path.stat()
+        key = hashlib.sha256(f'{path.resolve()}\0{stat.st_size}\0{stat.st_mtime_ns}'.encode()).hexdigest()
+        cached = ROOT / 'build/psp/steam-build/unity-references' / f'{key}.json'
+        try:
+            references = json.loads(cached.read_text(encoding='utf-8'))
+            if isinstance(references, list) and all(isinstance(reference, str) for reference in references):
+                return tuple(references)
+        except (OSError, ValueError):
+            pass
+    else:
+        cached = None
     import UnityPy
     file = UnityPy.load(str(path)).file
-    return tuple(Path(reference.path.replace('\\', '/')).name for reference in file.externals
-                 if reference.path.endswith('.assets'))
+    references = tuple(Path(reference.path.replace('\\', '/')).name for reference in file.externals
+                       if reference.path.endswith('.assets'))
+    if cached is not None:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        pending = cached.with_name(f'.{cached.name}.{os.getpid()}.tmp')
+        try:
+            pending.write_text(json.dumps(references), encoding='utf-8')
+            pending.replace(cached)
+        finally:
+            pending.unlink(missing_ok=True)
+    return references
 
 
 def session_files(game_data, level):

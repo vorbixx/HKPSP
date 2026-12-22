@@ -531,6 +531,7 @@ private:
         void contactDamage(int damage,unsigned hazard,float originX,bool shadow) override;
         void managerMessage(ManagerMessage message) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
+        void healthManagerDeathEvent(std::uint32_t owner) override;
     };
     // GeoRock hitsLeft per scene object for this session (SceneData); a broken rock is also a saved scene bool.
     struct RoomInt { std::uint32_t scene=0,object=0; int value=0; };

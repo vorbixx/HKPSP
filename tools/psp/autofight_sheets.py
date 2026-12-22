@@ -19,7 +19,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
-SWEEP = Path(os.environ.get('HKPSP_SWEEP_FRAMES', 'reference-frames/sweep-v1'))
+# Several folders may be given (os.pathsep): the ready sweep plus per-owner captures (<Room>/<Room>-v9NN).
+SWEEPS = [Path(p) for p in os.environ.get('HKPSP_SWEEP_FRAMES', 'reference-frames/sweep-v1').split(os.pathsep) if p]
+SWEEP = SWEEPS[0]
 W, H, LABEL = 480, 272, 18
 # Half extents of the original camera view in world units (16:9 at the sweep camera distance).
 VIEW_X, VIEW_Y = 14.0, 7.8
@@ -27,7 +29,7 @@ VIEW_X, VIEW_Y = 14.0, 7.8
 
 def nearest_view(room, x, y):
     best = None
-    for meta in sorted((SWEEP / room).glob(f'{room}-v*.json')):
+    for meta in sorted(m for sweep in SWEEPS for m in (sweep / room).glob(f'{room}-v*.json')):
         try:
             cx, cy = json.loads(meta.read_text(encoding='utf-8'))['camera_position'][:2]
         except (ValueError, KeyError, OSError):

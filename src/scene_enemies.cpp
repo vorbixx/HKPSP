@@ -43,7 +43,8 @@ bool prefab(const char* name,const char* base){
 bool enabled(const SceneSpawn& e){
     const auto kind=sceneEnemyKind(e.prefab);
     // Boss prefabs start inactive in the source; their encounter owns activation.
-    return e.saveActive&&(e.active||kind==SceneEnemyKind::Mawlek||
+    const bool dreamWarrior=kind>=SceneEnemyKind::GhostWarriorGorb&&kind<=SceneEnemyKind::GhostWarriorXero;
+    return e.saveActive&&(e.active||dreamWarrior||kind==SceneEnemyKind::Mawlek||
         kind>=SceneEnemyKind::GruzMother);
 }
 bool isJellyfish(SceneEnemyKind kind){
@@ -173,7 +174,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Ruins Flying Sentry Javelin"))return SceneEnemyKind::FlyingSentry;
     if(prefab(name,"Moss Knight Fat"))return SceneEnemyKind::MossKnightFat;
     if(prefab(name,"Parasite Balloon"))return SceneEnemyKind::ParasiteBalloon;
-    for(unsigned index=0;index<fsmBodyLegacyKindCount;++index)
+    for(unsigned index=0;index<fsmBodyKindCount;++index)
         for(const char* entry:fsmBodyKinds[index].prefabs)
             if(entry&&prefab(name,entry))return fsmBodySceneKinds[index];
     if(prefab(name,"Hatcher"))return SceneEnemyKind::Mother;
@@ -206,6 +207,8 @@ SceneEnemyKind sceneEnemyKind(const char* name){
 
     if(prefab(name,"Giant Buzzer")||prefab(name,"Giant Buzzer Col"))return SceneEnemyKind::VengeflyKing;
     if(prefab(name,"Grimm Boss"))return SceneEnemyKind::Grimm;
+    if(prefab(name,"Nightmare Grimm Boss"))return SceneEnemyKind::NightmareGrimm;
+    if(prefab(name,"Radiance"))return SceneEnemyKind::Radiance;
 
     return SceneEnemyKind::Unsupported;
 }
@@ -646,7 +649,41 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
     }
     return true;
 }
-void SceneEnemies::ZombieGuard::enter(Phase next,const AnimationBank& bank,const char* clip,float duration){
+bool SceneEnemies::setRoomEnemyActive(std::uint32_t owner,bool on,const World& terrain){
+    unsigned spawn=spawns_.size();
+    for(unsigned i=0;i<spawns_.size();++i)if(spawns_[i].owner==owner){spawn=i;break;}
+    if(spawn==spawns_.size())return false;
+    auto& e=spawns_[spawn];
+    const auto kind=sceneEnemyKind(e.prefab);
+    if(kind<SceneEnemyKind::GhostWarriorGorb||kind>SceneEnemyKind::GhostWarriorXero)return false;
+    unsigned slot=capacity;
+    for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn){slot=i;break;}
+    if(on){
+        if(slot<count_&&slots_[slot].active)return true;
+        if(!activateSpawn(spawn,terrain))return false;
+        e.saveActive=e.active=true;
+        return bindCombat();
+    }
+    if(slot<count_&&slots_[slot].active){
+        slots_[slot].active=false;ownership_.unbind(slots_[slot].owner);
+        if(slots_[slot].kind<SceneEnemyKind::GruzMother)objects_[slot].colliderEnabled=false;
+    }
+    e.saveActive=e.active=false;
+    return bindCombat();
+}bool SceneEnemies::addRoomEnemy(std::uint32_t owner,const char* prefab,Vec2 position,Vec2 scale,const World& terrain){
+    if(!owner||!prefab)return false;
+    for(const auto& spawn:spawns_)if(spawn.owner==owner)return setRoomEnemyActive(owner,true,terrain);
+    const auto kind=sceneEnemyKind(prefab);
+    if(kind<SceneEnemyKind::GhostWarriorGorb||kind>SceneEnemyKind::GhostWarriorXero)return false;
+    SceneSpawn spawn{};spawn.owner=owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab);
+    spawn.position=position;spawn.scale=scale;spawn.active=spawn.saveActive=true;spawns_.push_back(spawn);
+    activationSpawns_.push_back(unsigned(spawns_.size()-1));
+    RoomFsms* roomSaved=room_;room_=nullptr;
+    const bool activated=activateSpawn(unsigned(spawns_.size()-1),terrain);
+    room_=roomSaved;
+    if(!activated){spawns_.pop_back();activationSpawns_.pop_back();return false;}
+    return bindCombat();
+}void SceneEnemies::ZombieGuard::enter(Phase next,const AnimationBank& bank,const char* clip,float duration){
     phase=next;
     timer=duration;
     if(clip)animation.play(bank.require(clip),0,true);

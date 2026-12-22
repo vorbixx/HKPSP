@@ -52,6 +52,10 @@ HIT_PREFABS = {
 
 
 def hit_prefab_refs(assets, level, owners=None):
+    return component_prefab_refs(assets, level, HIT_PREFABS, owners)
+
+
+def component_prefab_refs(assets, level, fields_by_script, owners=None):
     source = assets.file(level)
     scripts = {}
     readers = source.objects.values() if owners is None else (
@@ -65,7 +69,7 @@ def hit_prefab_refs(assets, level, owners=None):
         key = (script.m_FileID, script.m_PathID)
         if key not in scripts:
             scripts[key] = assets.script_class(source, {'m_Script': dict(zip(('m_FileID', 'm_PathID'), key))})
-        fields = HIT_PREFABS.get(scripts[key])
+        fields = fields_by_script.get(scripts[key])
         if not fields or not header.m_Enabled:
             continue
         data = reader.read_typetree()
@@ -154,27 +158,62 @@ def health(scene, owners):
     if joined:
         rows = _health(scene, {o for o in owners if not any(b <= o < e for _f, b, e in joined)})
         for f, b, e in joined:
-            rows += [(o + b, hp, inv) for o, hp, inv in _health(f, {o - b for o in owners if b <= o < e})]
+            local = {o - b for o in owners if b <= o < e}
+            source_health = (_health_rows(_vis(f), ((ident(item['go']), item)
+                             for item in _visual_items(_vis(f)) if ident(item['go']) in local))
+                            if Path(f).resolve() == Path(scene).resolve() else _health(f, local))
+            rows += [(o + b, hp, inv) for o, hp, inv in source_health]
         return sorted(rows)
     return _health(scene, owners)
 
 
 def _health(scene, owners):
     vis = _vis(scene)
-    m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
+    manifest = vis / 'room-visuals-map.json'
+    if not manifest.is_file():
+        manifest = vis / 'terrain-map.json'
+    m = json.loads(manifest.read_text(encoding='utf-8'))
+    return _health_rows(vis, ((ident(item['go']), item)
+                              for item in m['inventory'] + m.get('mesh_renderer_audit', [])
+                              if ident(item['go']) in owners))
+
+
+def pooled_health(scene, objects):
+    """Export each pooled copy's serialized health under its own room owner."""
+    folder = _vis(scene) / 'prefabs'
+    manifest = folder / 'manifest.json'
+    if not manifest.is_file():
+        return []
+    entries = json.loads(manifest.read_text(encoding='utf-8'))
+    items = {(key.rsplit(':', 1)[0], ident(item['go'])): item
+             for key, entry in entries.items() for item in entry['tree']}
+    return _health_rows(folder, ((obj['owner'], items[obj['source']]) for obj in objects
+                                if obj.get('source') in items))
+
+
+def _health_rows(vis, items):
     out = {}
-    for item in m['inventory'] + m.get('mesh_renderer_audit', []):
-        go = ident(item['go'])
-        if go not in owners or go in out:
+    for go, item in items:
+        if go in out:
             continue
-        for ref in (item.get('components') or {}).get('HealthManager') or []:
+        components = item.get('components') or {}
+        if isinstance(components, list):
+            merged = {}
+            for component in components:
+                if isinstance(component, dict):
+                    for key, refs in component.items():
+                        merged.setdefault(key, []).extend(refs if isinstance(refs, list) else [refs])
+            components = merged
+        if not isinstance(components, dict):
+            continue
+        for ref in components.get('HealthManager') or []:
             p = vis / ref
             if not p.is_file():
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
             s = d.get('m_Structure', d)
             # The hit-effect receiver's SpriteFlash (decompiled RecieveHitEffect): flags bits 1-2.
-            comps = item.get('components') or {}
+            comps = components
             flash = 0
             if comps.get('SpriteFlash'):
                 flash = (1 if comps.get('EnemyHitEffectsArmoured') else
@@ -202,7 +241,10 @@ def battle_links(scene, fsms=()):
 
 def _battle_links(scene, fsms=()):
     vis = _vis(scene)
-    m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
+    manifest = vis / 'room-visuals-map.json'
+    if not manifest.is_file():
+        manifest = vis / 'terrain-map.json'
+    m = json.loads(manifest.read_text(encoding='utf-8'))
     names = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
         if item.get('name') and item['name'] not in names:
@@ -213,7 +255,17 @@ def _battle_links(scene, fsms=()):
     out = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
         go = ident(item['go'])
-        for ref in (item.get('components') or {}).get('HealthManager') or []:
+        components = item.get('components') or {}
+        if isinstance(components, list):
+            merged = {}
+            for component in components:
+                if isinstance(component, dict):
+                    for key, refs in component.items():
+                        merged.setdefault(key, []).extend(refs if isinstance(refs, list) else [refs])
+            components = merged
+        if not isinstance(components, dict):
+            continue
+        for ref in components.get('HealthManager') or []:
             p = vis / ref
             if not p.is_file():
                 continue
@@ -240,7 +292,10 @@ def fsm_battle_links(scene, fsms):
     The enemy often runs natively and is not in the room object table, so FindGameObject finds nothing at run time;
     the scene object of that name is resolved here instead."""
     vis = _vis(scene)
-    m = json.loads((vis / 'room-visuals-map.json').read_text(encoding='utf-8'))
+    manifest = vis / 'room-visuals-map.json'
+    if not manifest.is_file():
+        manifest = vis / 'terrain-map.json'
+    m = json.loads(manifest.read_text(encoding='utf-8'))
     names = {}
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
         n = item.get('name')
@@ -248,7 +303,10 @@ def fsm_battle_links(scene, fsms):
             names[n] = ident(item['go'])
     # Objects of joined additive levels, after the room's own (FindGameObject returns the first of a name) [H].
     for f, b, _e in _joined(scene):
-        lm = json.loads((f / 'room-visuals-map.json').read_text(encoding='utf-8'))
+        manifest = f / 'room-visuals-map.json'
+        if not manifest.is_file():
+            manifest = f / 'terrain-map.json'
+        lm = json.loads(manifest.read_text(encoding='utf-8'))
         for item in lm['inventory'] + lm.get('mesh_renderer_audit', []):
             n = item.get('name')
             if n and n not in names:

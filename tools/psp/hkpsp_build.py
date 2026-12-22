@@ -1,11 +1,11 @@
 """One-step HKPSP game builder for players (docs/tasks/psp-user-builder.md).
 
-Finds the player's Steam copy of Hollow Knight, checks the version, disk space
+Finds the player's copy of Hollow Knight, checks the version, disk space
 and work path before any work, then runs the build. `--check` stops after the
 checks. Every failure ends with one message saying what to do.
 """
 import argparse
-import hashlib
+import io
 import json
 import os
 import re
@@ -22,21 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 APP_ID = '367520'
 GAME_FOLDER = 'Hollow Knight'
-# Steam build IDs whose files the converters were verified on.
-SUPPORTED_BUILDS = {
-    '22529139': 'Steam 1.5.12620 (Windows)',
-}
-# SHA-256 of game files that identify a build when the Steam manifest is missing or wrong (issue #6:
-# a manifest rebuilt by a library-rescue tool says buildid 1 for an unchanged 1.5.12620 install).
-BUILD_FILES = {
-    '22529139': {
-        'globalgamemanagers.assets': '739eb09392ba3a397a7716886b7a19b3acefff232a8fc047da58376808ffacee',
-        'Managed/Assembly-CSharp.dll': 'e9048ef6a633970f735e01ec166d3959f610eaea7a88d827d48d67b1e5fb87bd',
-        'level1': 'd703af02904de33bdf67f7acd71bdbb813b9129a027ba403fecdfa030ad161f2',
-    },
-}
-# Files the converters read; a copy without them is not a complete install.
-REQUIRED_FILES = ('globalgamemanagers.assets', 'resources.assets', 'resources.assets.resS',
+RECIPE_ID = '22529139'
+REQUIRED_FILES = ('globalgamemanagers', 'globalgamemanagers.assets', 'resources.assets', 'resources.assets.resS',
                   'Managed/Assembly-CSharp.dll', 'level1', 'level6', 'sharedassets0.assets',
                   'sharedassets1.assets', 'sharedassets1.assets.resS')
 # [H] Full build with the developer cache measured about 40 GB (2026-11-25).
@@ -91,7 +78,7 @@ def steam_roots(platform=sys.platform, home=None, env=None):
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam') as key:
                 roots.append(Path(winreg.QueryValueEx(key, 'SteamPath')[0]))
-        except OSError:
+        except (ImportError, OSError):
             pass
         for variable in ('ProgramFiles(x86)', 'ProgramFiles'):
             if env.get(variable):
@@ -122,19 +109,43 @@ def steam_libraries(root):
     return libraries
 
 
-def find_installs(roots):
-    """(game folder, appmanifest) for every Steam library that has the game."""
+def other_locations(home=None, env=None):
+    home = Path(home or Path.home())
+    env = os.environ if env is None else env
+    yield home / 'GOG Games/Hollow Knight/game'
+    yield home / 'GOG Games/Hollow Knight'
+    yield home / 'Games/Hollow Knight'
+    yield home / 'Applications/Hollow Knight.app'
+    yield Path('/Applications/Hollow Knight.app')
+    for key in ('ProgramFiles(x86)', 'ProgramFiles'):
+        if env.get(key):
+            yield Path(env[key]) / 'GOG Galaxy/Games/Hollow Knight'
+    if sys.platform.startswith('win'):
+        for drive in getattr(os, 'listdrives', lambda: [env.get('SystemDrive', 'C:') + '/'])():
+            yield Path(drive) / 'GOG Games/Hollow Knight'
+            yield Path(drive) / 'XboxGames/Hollow Knight'
+            yield Path(drive) / 'XboxGames/Hollow Knight- Voidheart Edition'
+
+
+def find_installs(roots, locations=()):
     found = []
     for root in roots:
-        for library in steam_libraries(root) if root.is_dir() else []:
+        try:
+            libraries = steam_libraries(root)
+        except (ValueError, OSError, AttributeError):
+            libraries = [root / 'steamapps']
+        for library in libraries:
             manifest = library / f'appmanifest_{APP_ID}.acf'
-            if not manifest.is_file():
-                continue
-            state = parse_vdf(manifest.read_text(encoding='utf-8', errors='replace')).get('AppState', {})
-            game = library / 'common' / state.get('installdir', GAME_FOLDER)
-            if game.is_dir() and (game, manifest) not in found:
-                found.append((game, manifest))
-    return found
+            try:
+                state = parse_vdf(manifest.read_text(encoding='utf-8', errors='replace')).get('AppState', {})
+                folder = state.get('installdir', GAME_FOLDER)
+            except (OSError, ValueError, AttributeError):
+                folder = GAME_FOLDER
+            game = library / 'common' / folder
+            item = (game, manifest if manifest.is_file() else None)
+            if game.is_dir() and item not in found:
+                found.append(item)
+    return found + [(game, None) for game in locations if game.is_dir()]
 
 
 def manifest_for(game):
@@ -147,71 +158,47 @@ def manifest_for(game):
 
 
 def game_data(game):
-    """The Unity data folder; Linux and Windows builds use the same name."""
-    return game / 'hollow_knight_Data'
+    for relative in ('hollow_knight_Data', 'Hollow Knight_Data', 'Contents/Resources/Data',
+                     'Hollow Knight.app/Contents/Resources/Data', 'hollow_knight.app/Contents/Resources/Data',
+                     'Content/hollow_knight_Data', 'Content/Hollow Knight_Data', 'game/hollow_knight_Data'):
+        if (game / relative).is_dir():
+            return game / relative
+    if (game / 'globalgamemanagers').is_file():
+        return game
+    raise BuildError(f'No Unity data in {game}. Select the installed Hollow Knight folder or .app.')
 
 
-def check_game(game, manifest):
-    """Return (build id, label) or raise with what the player should do."""
-    data = game_data(game)
-    missing = [name for name in REQUIRED_FILES if not (data / name).is_file()]
-    if missing:
-        raise BuildError(f'The game folder {game} is incomplete (missing {", ".join(missing)}). '
-                         'In Steam use Properties > Installed Files > Verify integrity, then run again.')
-    build = manifest_build(manifest)
-    if build in SUPPORTED_BUILDS:
-        return build, SUPPORTED_BUILDS[build]
-    # The manifest is missing or names another build: the game files decide (issue #6).
-    known = files_build(data)
-    if known:
-        said = f'build {build}' if build else ('no build id' if manifest else 'missing')
-        return known, f'{SUPPORTED_BUILDS[known]}, identified by its game files (Steam manifest: {said})'
-    supported = ', '.join(f'{b} ({label})' for b, label in SUPPORTED_BUILDS.items())
-    raise BuildError(f'This Hollow Knight copy is Steam build {build or "unknown"} and its game files match no '
-                     f'supported version; the builder supports {supported}. Update the game in Steam '
-                     '(no beta branch), verify its files, or use a newer HKPSP release.')
-
-
-def manifest_build(manifest):
-    """buildid of a Steam appmanifest, '' when there is none."""
-    if manifest is None:
-        return ''
-    state = parse_vdf(manifest.read_text(encoding='utf-8', errors='replace')).get('AppState', {})
-    return state.get('buildid', '')
-
-
-def files_build(data):
-    """The supported build whose identifying files all match the game data folder, else None."""
-    for build, files in BUILD_FILES.items():
-        if all(sha256(data / name) == digest for name, digest in files.items()):
-            return build
-    return None
-
-
-def sha256(path):
-    digest = hashlib.sha256()
+def player_settings(data):
+    import UnityPy
     try:
-        with open(path, 'rb') as stream:
-            for block in iter(lambda: stream.read(1 << 20), b''):
-                digest.update(block)
-    except OSError:
-        return None
-    return digest.hexdigest()
+        environment = UnityPy.load(io.BytesIO((data / 'globalgamemanagers').read_bytes()))
+        settings = next(obj for obj in environment.objects if obj.type.name == 'PlayerSettings')
+        player = settings.read(check_read=False)
+        return player.productName, player.bundleVersion
+    except Exception as error:
+        raise BuildError(f'Cannot read Hollow Knight version in {data}. Verify the installation.') from error
+
+
+def check_game(game, manifest=None):
+    data = game_data(game)
+    for name in REQUIRED_FILES:
+        try:
+            with (data / name).open('rb') as stream:
+                if not stream.read(1):
+                    raise OSError('empty file')
+        except OSError as error:
+            raise BuildError(f'Missing or unreadable {data / name} ({error}). Verify integrity or reinstall.') from error
+    product, version = player_settings(data)
+    if product != GAME_FOLDER or not re.fullmatch(r'1\.5\.\d+(?:\.\d+)*', version or ''):
+        raise BuildError(f'Unsupported game: {product} {version}. Install Hollow Knight 1.5.x.')
+    return RECIPE_ID, f'{product} {version}'
 
 
 def build_manifest(manifest, build, work):
-    """A manifest the build can use: the Steam one when it names `build`, else a copy saying `build`
-    in work/_private/original (the exporters read the build id from there)."""
-    if manifest is not None and manifest_build(manifest) == build:
-        return manifest
-    text = manifest.read_text(encoding='utf-8', errors='replace') if manifest else ''
-    if re.search(r'"buildid"\s+"[^"]*"', text):
-        text = re.sub(r'("buildid"\s+)"[^"]*"', lambda m: m[1] + f'"{build}"', text, count=1)
-    else:
-        text = f'"AppState"\n{{\n\t"appid"\t\t"{APP_ID}"\n\t"installdir"\t\t"{GAME_FOLDER}"\n\t"buildid"\t\t"{build}"\n}}\n'
-    target = work / f'_private/original/appmanifest_{APP_ID}.acf'
+    """Local recipe identifier for legacy exporters, independent of store metadata."""
+    target = work / 'build/psp/steam-build' / f'appmanifest_{APP_ID}.acf'
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding='utf-8')
+    target.write_text(f'"AppState"\n{{\n"appid" "{APP_ID}"\n"buildid" "{build}"\n}}\n', encoding='utf-8')
     return target
 
 
@@ -220,8 +207,7 @@ def mod_warning(game):
     managed = game_data(game) / 'Managed'
     if (managed / 'Mods').is_dir() or any(managed.glob('MMHOOK_*.dll')):
         return ('Mods are installed in this Hollow Knight copy (Managed/Mods or MMHOOK). The build skips '
-                'mod files it cannot read; if it still fails, verify the game files in Steam '
-                '(Properties > Installed Files > Verify integrity) and run again.')
+                'mod files it cannot read; if it still fails, restore the original files and run again.')
     return None
 
 
@@ -633,17 +619,27 @@ def clean_work(root=ROOT):
     return freed
 
 
-def select_game(argument, roots):
+def select_game(argument, roots, locations=None):
     if argument:
         game = Path(argument).expanduser().resolve()
-        if not game.is_dir():
-            raise BuildError(f'{game} is not a folder. Pass the folder Steam opens with Manage > Browse local files.')
         return game, manifest_for(game)
-    installs = find_installs(roots)
-    if not installs:
-        raise BuildError('Hollow Knight was not found in Steam. Install it in Steam, or pass the game folder '
-                         'with --game "<folder Steam opens with Manage > Browse local files>".')
-    return installs[0]
+    errors = []
+    for game, manifest in find_installs(roots, other_locations() if locations is None else locations):
+        try:
+            check_game(game)
+            return game, manifest
+        except BuildError as error:
+            errors.append(str(error))
+    raise BuildError(' '.join(errors + ['Select your Hollow Knight installation with --game "<folder>".']))
+
+
+def describe_input(argument):
+    game = Path(argument)
+    try:
+        build, label = check_game(game)
+        print(json.dumps(dict(data=str(game_data(game)), required=REQUIRED_FILES, recipe=build, label=label)))
+    except BuildError as error:
+        sys.exit(str(error))
 
 
 def main(argv=None):
@@ -653,8 +649,8 @@ def main(argv=None):
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
-    parser = argparse.ArgumentParser(description='Build HKPSP game data from your Steam copy of Hollow Knight.')
-    parser.add_argument('--game', help='Hollow Knight folder (found in Steam automatically when omitted)')
+    parser = argparse.ArgumentParser(description='Build HKPSP game data from your copy of Hollow Knight.')
+    parser.add_argument('--game', help='Installed Hollow Knight folder or macOS app (otherwise search common locations)')
     parser.add_argument('--tools', default=str(ROOT / 'bundle.json'),
                         help='bundle.json listing the third-party tools (the release has one)')
     parser.add_argument('--check', action='store_true', help='Only run the checks')
@@ -669,7 +665,7 @@ def main(argv=None):
     try:
         game, manifest = select_game(args.game, steam_roots())
         build, label = check_game(game, manifest)
-        summary += [f'Game: {game}', f'Version: {label}, build {build}']
+        summary += [f'Game: {game}', f'Version: {label}']
         if mod_warning(game):
             summary.append('WARNING: ' + mod_warning(game))
         for warning in check_work_dir(work):
@@ -708,4 +704,7 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    if len(sys.argv) == 3 and sys.argv[1] == '--describe-input':
+        describe_input(sys.argv[2])
+    else:
+        sys.exit(main())

@@ -769,6 +769,27 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             latch.sample(0,step%60>=30&&step%60<34?1.f:0.f,0);return;
         }
     }
+    // Nothing to hit and no prompt: walk into an authored hero trigger an FSM is waiting on (arena start regions),
+    // each once for 120 steps per room. Generic: no per-boss rule.
+    if(!found){
+        static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
+        if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
+        if(triggerOwner&&step-triggerSince>120){tried.insert(triggerOwner);triggerOwner=0;}
+        bool walking=false;
+        // Only after nothing was hittable for 900 steps in a row: a boss between phases (False Knight's stun) is not
+        // hittable for a short while, but the fight is on; an arena that waits for the hero stays empty.
+        static unsigned idleSince=0;static unsigned lastFound=0;
+        if(step==0||lastFound+1<step)idleSince=step;
+        lastFound=step;
+        const bool longIdle=step-idleSince>900;
+        if(longIdle)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
+            if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
+            if(!triggerOwner){triggerOwner=o;triggerSince=step;}
+            if(step%60==0){hero.position={x,y};hero.velocity={};}
+            walking=true;
+        });
+        if(walking){latch.sample(0,0,0);return;}
+    }
     if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
     static std::uint32_t current=0;

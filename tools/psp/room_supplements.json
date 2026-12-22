@@ -70,6 +70,10 @@
    ],
    "actors": []
   },
+  "Room_mapper": {
+   "owners": [],
+   "actors": []
+  },
   "Crossroads_42": {
    "owners": [
     "level71-124.json",
@@ -834,6 +838,7 @@
  },
  "prefabs": [
   "Abyss_06_Core:level334",
+  "Abyss_19:level343",
   "Cliffs_04:level234",
   "Crossroads_01:level37",
   "Crossroads_05:level41",

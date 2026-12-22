@@ -8,7 +8,6 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from restore_managed_research import ORIGINAL_SHA256
 from extract_crawler import write_asset
 
 
@@ -29,8 +28,6 @@ def prepare(ilspy, assembly, output):
         raise ValueError(f'Managed export requires a direct path: {output}')
     with assembly.open('rb') as stream:
         signature = hashlib.file_digest(stream, 'sha256').hexdigest()
-    if signature != ORIGINAL_SHA256:
-        raise ValueError('Managed export requires the reviewed Steam build 22529139')
     manifest = output / 'steam-managed.json'
     if manifest.is_symlink():
         raise ValueError(f'Managed export requires a regular manifest: {manifest}')

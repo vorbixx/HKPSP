@@ -662,10 +662,19 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         aliases[key] = name
         files[name] = path
 
+    packed_scene_enemy_banks = {
+        SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin'):
+            assets / 'anim-libraries' / folder / f'{SCENE_ENEMY_ART.get(stem, f"{stem}-anim.bin").replace(".bin", ".psp.bin")}'
+        for stem, folder in SCENE_ENEMY_RENDER
+    }
     for row in trace.read_text(encoding="utf-8-sig").splitlines():
         fields = row.split("\t")
         if len(fields) != 2:
             raise ValueError(f"Invalid trace row: {row}")
+        if fields[0].startswith('rooms/scene-enemy/'):
+            packed = packed_scene_enemy_banks.get(fields[0].rsplit('/', 1)[-1])
+            if packed is not None:
+                fields[1] = str(packed)
         # FSM audio (tools/psp/export_fsm_audio.py: rooms/fsm-audio-<n>/audio.pak, scenes/<Scene>/room-audio.bin,
         # fsm-audio-common.bin) is probed by audio_scene.cpp, but package.ps1 Export-FsmAudio writes it into the
         # staged data only after this step, so on a fresh build folder the host traces files that do not exist yet.
@@ -823,7 +832,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             with art.open('rb') as stream:
                 if stream.read(16) != struct.pack('<4s3I', b'PSA1', 1, 512, 10):
                     raise ValueError('Invalid PSP Gruz Mother table')
-            add(f'rooms/{scene}/boss-visual.bin', art)
+            add(f'rooms/{scene}/boss-art.bin', art)
             for page in range(10):
                 add(f'rooms/{scene}/boss-page-{page}.hpt', library / f'page-{page}.hpt')
         if scene == 'Waterways_05':
@@ -968,6 +977,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             add(f"scenes/{scene}/{bank_name}", assets / scene / bank_name)
     for name in sorted(enemy_banks):
         generated = assets / "scene-enemies" / name
+        if name == "leaping-anim.bin" and reference is not None:
+            generated = reference / name
         if name == "zombie-guard-anim.bin":
             generated = assets / "anim-libraries/host/zombie-guard/zombie-guard-anim" / name
         if name == "spitter-anim.bin":
@@ -985,7 +996,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
                 generated = assets / f'anim-libraries/host/{kind["stem"]}/{kind["stem"]}-anim' / name
         add(name, root / name if name.endswith("-art.bin") else generated)
     for stem, folder in SCENE_ENEMY_RENDER:
-        name = SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin')
+        # Auto-generated FSM entries use animation banks; explicit art/scene entries use render banks.
+        name = SCENE_ENEMY_ART.get(stem, f'{stem}-anim.bin') if (folder.endswith('-art') or folder.endswith('-scene')) else f'{stem}-anim.bin'
         if not (greenpath_present if stem == 'greenpath' else name in enemy_banks):
             continue
         library = assets / 'anim-libraries' / folder
@@ -995,7 +1007,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         if len(header) != 16 or header[:4] != b'PSA1':
             raise ValueError(f'Invalid PSP scene enemy table: {table}')
         pages = struct.unpack_from('<I', header, 12)[0]
-        if not 0 < pages <= 8:
+        if not 0 < pages <= 16:
             raise ValueError(f'Invalid PSP scene enemy page count {pages}: {table}')
         for page in range(pages):
             add(f'rooms/scene-enemy/{stem}-page-{page}.hpt', library / f'page-{page}.hpt')

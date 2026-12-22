@@ -8,6 +8,21 @@ $ErrorActionPreference='Stop'
 # pwsh -File passes a comma-separated room list as one string.
 $Rooms = @($Rooms | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+# 2026-12-19: seven sessions packaging at once (each starting several WSL builds) hung WSL for an hour.
+# At most two packages run on the machine; the rest wait here.
+# Two named mutexes, not a semaphore: a killed package leaves its mutex abandoned (taken over by the next
+# waiter) instead of leaking a semaphore slot forever (13:00 the same day all packages waited on leaked slots).
+Write-Host 'package: waiting for a free package slot (max 2 on this machine)'
+$packageSlot = $null
+while (-not $packageSlot) {
+    foreach ($i in 0, 1) {
+        $m = [Threading.Mutex]::new($false, "Global\hkpsp-package-$i")
+        $got = $false
+        try { $got = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+        if ($got) { $packageSlot = $m; break } else { $m.Dispose() }
+    }
+    if (-not $packageSlot) { Start-Sleep -Seconds 5 }
+}
 . (Join-Path $PSScriptRoot 'build-config.ps1')
 $python = Get-HkpspPython
 if ($GameOnly -and $PerfSweep) { throw '-GameOnly and -PerfSweep cannot be combined' }
@@ -44,7 +59,7 @@ if (-not $GameOnly) {
     if (-not (Test-Path -LiteralPath (Join-Path $psplink 'EBOOT.PBP'))) {
         $builder=Join-Path $PSScriptRoot 'psplink-build.sh'
         $wslBuilder='/mnt/'+$builder.Substring(0,1).ToLower()+($builder.Substring(2) -replace '\\','/')
-        & wsl -d Ubuntu-24.04 -- bash $wslBuilder
+        & wsl -d $(if ($env:HKPSP_WSL_DISTRO) { $env:HKPSP_WSL_DISTRO } else { 'Ubuntu-24.04-N' }) -- bash $wslBuilder
         if ($LASTEXITCODE -ne 0) { throw "PSPLINK build failed: $LASTEXITCODE" }
     }
     $provenance=Get-Content -Raw (Join-Path $repo 'build/psp/psplink/provenance.json') | ConvertFrom-Json

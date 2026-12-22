@@ -249,6 +249,9 @@ JOBS = (
     # lacked them in 228 rooms, so FSM points such as Run Check / Wall Check and the enemies' particle emitters were
     # missing; the developer data had them from this same tool).
     unitypy('room-copies-all', 'tools/fill_all_rooms.py'),
+    # The filled rooms name FSM templates the fixed key list lacks (77 rooms failed on them, nightly 2026-12-20).
+    unitypy('fsm-templates-rooms', 'tools/psp/export_fsm_templates_unitypy.py',
+            '--discover', '_private/research/crossroads-scenes'),
     # Supplements the room FSMs need, in the order the room FSM tools require: sprites and spawn prefabs,
     # then actor art, then the clips the FSMs play.
     # tk2d meshes of the FSM-owned objects (Snail Shamans, Colosseum cages): the animator supplements read them.
@@ -364,6 +367,12 @@ def run_job(job, python, environment, log):
 
 def export_stamp(job_name, build_id, root):
     stamp = f'build {build_id}\n'
+    if job_name == 'fsm-templates-rooms':
+        # 2026-12-20: a resumed build kept the old stamp and skipped the improved discovery (prefab templates).
+        digest = sha256()
+        for name in ('export_fsm_templates_unitypy.py', 'export_room_fsms.py'):
+            digest.update(sha256((root / 'tools/psp' / name).read_bytes()).digest())
+        return stamp + f'template discovery {digest.hexdigest()}\n'
     if job_name not in ('room-prefabs', 'room-tk2d'):
         return stamp
     if job_name == 'room-tk2d':
@@ -383,6 +392,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--assetripper', type=Path, required=True)
     parser.add_argument('--game-data', type=Path, required=True)
+    parser.add_argument('--jobs', type=int, default=int(os.environ.get('HK3DS_REGEN_JOBS', '1')))
     parser.add_argument('--only', nargs='+', help='Run only these job names')
     parser.add_argument('--list', action='store_true')
     args = parser.parse_args(argv)
@@ -442,7 +452,10 @@ def main(argv=None):
                 failed.extend(job.name for job in jobs if job.name not in failed)
         else:
             for job in jobs:
-                finish(job, run_job(job, sys.executable, environment, log))
+                command = job
+                if job.command == ('tools/fill_all_rooms.py',):
+                    command = Job(job.name, job.kind, job.command + (f'--jobs={args.jobs}',), job.scenes, job.port, job.fresh)
+                finish(command, run_job(command, sys.executable, environment, log))
     if failed:
         print(f'Failed extra exports ({len(failed)}): {", ".join(failed)}. See {log}.', flush=True)
         return 1

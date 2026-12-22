@@ -214,7 +214,7 @@ def observe(source, region, *, audit_cache=None):
     require(not (set(wall_colliders) & set(lever_colliders)), 'Terrain collider has multiple motion controllers')
     gated_region=m['scene'].startswith(('Abyss_','Fungus2_','Ruins1_','Ruins2_','Ruins_'))
     scene_slice=(m['scene'] == 'Town' or
-                 m['scene'].startswith(('Crossroads_','Fungus1_','Fungus3_','Cliffs_','RestingGrounds_','Deepnest_','Hive_','Room_','Grimm_','Mines_','Waterways_')))
+                 m['scene'].startswith(('Crossroads_','Fungus1_','Fungus3_','Cliffs_','RestingGrounds_','Deepnest_','Hive_','Room_','Grimm_','Mines_','Waterways_','White_Palace_')))
     for row in m['inventory']:
         c,g=read(row['collider']),read(row['go'])
         is_city_crest_blocker = m['scene']=='Fungus2_21' and row['collider']=='level186-3837.json'

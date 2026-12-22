@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace hk3ds {
 
@@ -332,19 +333,31 @@ public:
     bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
         loadError_ = "";
         clear();
-        if (fsms.size() < 8 || std::memcmp(fsms.data(), "HRF1", 4)) return fail("fsms header");
+        if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4))) return fail("fsms header");
+        const bool hasDisabledComponents = !std::memcmp(fsms.data(), "HRF2", 4);
         const unsigned n = u32(fsms, 4);
         if (n > 4096 || fsms.size() < 8 + 4 * std::size_t(n)) return fail("fsms owners");
         std::vector<std::uint32_t> owners(n);
         for (unsigned i = 0; i < n; ++i) owners[i] = u32(fsms, 8 + 4 * i);
+        std::vector<std::uint32_t> disabledComponents;
+        std::size_t headerBytes = 8 + 4 * std::size_t(n);
+        if (hasDisabledComponents) {
+            if (fsms.size() < headerBytes + 4) return fail("fsms disabled components");
+            const unsigned disabled = u32(fsms, headerBytes);
+            headerBytes += 4;
+            if (disabled > n || fsms.size() < headerBytes + 4 * std::size_t(disabled)) return fail("fsms disabled components");
+            disabledComponents.reserve(disabled);
+            for (unsigned i = 0; i < disabled; ++i) disabledComponents.push_back(u32(fsms, headerBytes + 4 * i));
+            headerBytes += 4 * std::size_t(disabled);
+        }
         try {
             if (donor_ == &fsms) {
                 // Owned load (bug 28): cut the header in place and move the body into the table, so a 255 KB table
                 // needs one heap block, not a second contiguous copy beside the scene's bytes.
-                donor_->erase(donor_->begin(), donor_->begin() + 8 + 4 * std::ptrdiff_t(n));
+                donor_->erase(donor_->begin(), donor_->begin() + std::ptrdiff_t(headerBytes));
                 table_ = std::make_unique<FsmTable>(std::move(*donor_));
             } else {
-                table_ = std::make_unique<FsmTable>(std::vector<std::uint8_t>(fsms.begin() + 8 + 4 * std::ptrdiff_t(n), fsms.end()));
+                table_ = std::make_unique<FsmTable>(std::vector<std::uint8_t>(fsms.begin() + std::ptrdiff_t(headerBytes), fsms.end()));
             }
         } catch (const std::bad_alloc&) { clear(); return fail("out of memory (fsm table)"); }
         catch (const std::exception&) { clear(); return fail("fsm table data"); }
@@ -985,6 +998,7 @@ public:
         for (unsigned i = 0; i < n; ++i) {
             slots_.push_back(std::make_unique<Slot>(*this, *table_, i, owners[i]));
             slots_.back()->objectIndex = indexOf(initial_, owners[i]);
+            slots_.back()->disabledComponent = std::find(disabledComponents.begin(), disabledComponents.end(), owners[i]) != disabledComponents.end();
         }
         return true;
     }
@@ -1354,12 +1368,12 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
+        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -2309,7 +2323,7 @@ public:
                                  !std::strcmp(event, "TOOK DAMAGE") || !std::strcmp(event, "ZERO HP");
         for (auto& s : slots_) {
             bool target = s->fsm.owner() == owner;
-            if (!target && healthEvent) {
+            if (!target && healthEvent && std::strcmp(event, "ZERO HP")) {
                 const auto fsmOwner = s->fsm.owner();
                 target = childOf(fsmOwner, owner) || childOf(owner, fsmOwner);
             }
@@ -2517,6 +2531,19 @@ public:
         return nullptr;
     }
     // Every running FSM: owner, FSM name, current state (host FSM trace, tools/psp/fsm_trace_diff.py).
+    // Hero trigger regions (Trigger2dEvent Enter/Stay for the hero) that an FSM is waiting on right now and the hero is
+    // not inside: owner and box centre. The autofight check walks into them when nothing is hittable, as a player
+    // walks into an arena (Dream_01_False_Knight's Battle Scene waits in Detect for the hero).
+    template <class F> void eachHeroTrigger(F visit) {
+        for (const auto& l : listeners_) {
+            if (l.enemies || (l.kind != Listener::Enter && l.kind != Listener::Stay) || l.inside) continue;
+            if (l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            Object* o = find(l.object);
+            if (!o || !(o->flags & 16) || !o->colliderOn || !activeInHierarchy(l.object)) continue;
+            const auto b = worldBox(*o);
+            visit(l.object, (b.left + b.right) * .5f, (b.bottom + b.top) * .5f);
+        }
+    }
     template <class F> void eachFsmState(F visit) const {
         for (const auto& s : slots_) visit(s->fsm.owner(), s->fsm.name(), s->fsm.state());
     }
@@ -2630,7 +2657,7 @@ public:
             const auto& fsm = slots_[index]->fsm;
             const auto& definition = fsm.definition();
             const auto& table = fsm.table();
-            const auto defaults = table.value(definition.vars);
+            const auto defaults = table.value(FsmTable::variablesOffset(definition));
             for (unsigned i = 0; i < defaults.size(); ++i) {
                 const auto item = defaults.item(i), value = item.get("value");
                 const char* type = item.get("type").string();
@@ -2805,6 +2832,8 @@ public:
                          int(r.game), double(r.box.left), double(r.box.bottom), double(r.box.right), double(r.box.top), 10); }
     }
     // trace,frame,owner,fsm,state,event,heroBottom rows of the test trace.
+    // Finish a scene-owned HealthManager death on its external room object.
+    void killExternal(std::uint32_t owner) { if (auto* o = find(owner); o && !o->dead) kill(*o); }
     void dumpTrace(std::FILE* f) const {
         for (unsigned k = 0; k < traced_; ++k) {
             const auto& t = trace_[k]; if (t.slot >= slots_.size()) continue; const auto& s = *slots_[t.slot];
@@ -2878,6 +2907,7 @@ private:
         int activatedId = -2;
         int objectIndex = -1;  // the owner in objects_ (-1: not in the table)
         bool activatorBlocked = false;
+        bool disabledComponent = false;
         bool blocked = false;  // the owner or an ancestor is disabled (run natively)
         bool started = false, saved = false, variablesInitialized = false;
         unsigned traceState = ~0u;  // last state the test trace recorded
@@ -2989,7 +3019,7 @@ private:
     }
 
     bool runnable(Slot& s) {
-        return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked &&
+        return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked && !s.disabledComponent &&
                (s.objectIndex >= 0 ? activeAt(s.objectIndex) : activeInHierarchy(s.fsm.owner()));
     }
     const char* ownerName(Slot& s) { const Object* o = find(s.fsm.owner()); return o && o->name[0] ? o->name : nullptr; }
@@ -3713,7 +3743,7 @@ private:
         }
         if (!std::strcmp(type, "SetInvincible")) {
             if (auto* o = find(obj("target"))) {
-                if (given(p.get("Invincible"))) o->invincible = f.flag(p.get("Invincible"));
+                o->invincible = given(p.get("Invincible")) && f.flag(p.get("Invincible"));
                 if (given(p.get("InvincibleFromDirection"))) enemyState(o->owner).invincibleFrom = f.integer(p.get("InvincibleFromDirection"));
             }
             return true;
@@ -4671,7 +4701,17 @@ private:
         // without children.
         if (!std::strcmp(type, "GetRandomChild")) {
             const auto go = obj("gameObject"); std::uint32_t kids[64]; unsigned n = 0;
-            if (go) for (const auto& c : objects_) if (c.parent == go && !c.destroyed && n < 64) kids[n++] = c.owner;
+            const auto virtualGroup = std::find_if(virtualChildren_.begin(), virtualChildren_.end(),
+                [&](const VirtualChildren& group) { return group.id == go; });
+            if (virtualGroup != virtualChildren_.end()) {
+                for (const auto& c : objects_) {
+                    const auto length = virtualGroup->prefix.size();
+                    if (!c.destroyed && !std::strncmp(c.name, virtualGroup->prefix.c_str(), length) &&
+                        (c.name[length] == 0 || c.name[length] == ' ') && n < 64) kids[n++] = c.owner;
+                }
+            } else if (go) {
+                for (const auto& c : objects_) if (c.parent == go && !c.destroyed && n < 64) kids[n++] = c.owner;
+            }
             if (n) f.storeObject(p.get("storeResult"), kids[std::min(n - 1, unsigned(random01() * float(n)))]);
             return true;
         }
@@ -5862,10 +5902,15 @@ private:
         if (!std::strcmp(type, "SendTrigger2DEventByName") || !std::strcmp(type, "SendTrigger2DEvent")) {
             if (!heroTag(f, p.get("collideTag"))) return true;
             const char* e = eventName(f, p.get("sendEvent")); const auto t = p.get("eventTarget");
-            const int target = int(t.get("target").number(-1)); const int kind = int(p.get("trigger").number());
-            if (!e || target < 1 || target > 3) return true;
+            const int target = int(t.get("target").number(0)); const int kind = int(p.get("trigger").number());
+            if (!e || !t.valid() || target < 0 || target > 3) return true;
             Listener l{kind == 0 ? Listener::Enter : kind == 1 ? Listener::Stay : Listener::Exit, &s, s.fsm.generation(), -1,
                        f.owner(), 0, !p.get("initialEnter").boolean() && heroInside(f.owner())};
+            if (target == 0) {
+                l.event = table_->find(e);
+                if (l.event >= 0) listeners_.push_back(l);
+                return true;
+            }
             l.forward = e;
             l.forwardGo = t.get("sceneOwner").valid() ? std::uint32_t(t.get("sceneOwner").number()) : f.object(t.get("go"));
             l.forwardChildren = t.get("children").boolean();
@@ -6039,6 +6084,23 @@ private:
                     if (tagged) { const char* t = tagOf(c.owner); if (!t || std::strcmp(t, tag)) continue; }
                     hit = c.owner; break;
                 }
+            if (!hit && name && *name) {
+                std::string prefix(name);
+                if (!prefix.empty() && prefix.back() == 's') prefix.pop_back();
+                unsigned matches = 0; std::uint32_t virtualId = 0;
+                for (const auto& c : objects_) {
+                    const auto length = prefix.size();
+                    if (!c.destroyed && !std::strncmp(c.name, prefix.c_str(), length) &&
+                        (c.name[length] == 0 || c.name[length] == ' ')) {
+                        if (!virtualId) virtualId = 0xf0000000u | std::uint32_t(virtualChildren_.size() + 1);
+                        ++matches;
+                    }
+                }
+                if (matches >= 2) {
+                    virtualChildren_.push_back({virtualId, std::move(prefix)});
+                    hit = virtualId;
+                }
+            }
             f.storeObject(p.get("storeResult"), hit);
             return true;
         }
@@ -6399,6 +6461,8 @@ private:
     struct MasterStock { std::uint32_t owner; std::vector<ShopItemRef> items; };
     std::vector<MasterStock> masterStock_;
     std::vector<std::pair<std::uint32_t, std::size_t>> shopBindings_;
+    struct VirtualChildren { std::uint32_t id; std::string prefix; };
+    std::vector<VirtualChildren> virtualChildren_;
     std::vector<Object> objects_, initial_;
     std::vector<unsigned> pooledIds_, waveIds_;
     bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;

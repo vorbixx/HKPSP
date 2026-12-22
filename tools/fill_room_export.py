@@ -37,6 +37,10 @@ def asset_ripper_layout(v):
 def missing_children(terrain, level):
     out = set()
     for p in terrain.glob(f'{level}-*.json'):
+        with p.open('rb') as f:
+            head = f.read(8192)
+        if b'"m_Children"' not in head:
+            continue
         d = json.loads(p.read_text(encoding='utf-8'))
         for c in d.get('m_Children', []) if isinstance(d, dict) else []:
             if not c['m_FileID'] and not (terrain / f"{level}-{c['m_PathID']}.json").is_file():

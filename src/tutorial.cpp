@@ -1777,6 +1777,7 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
     for(auto& e:summoned)if(e.handle==handle){
         if(on&&!e.spawned)e.spawned=s->greenpath.spawnOwned(GreenpathKind(e.kind),{e.x,e.y},handle);
         return true;}
+    if(s->terrain_&&s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world()))return true;
     return false;
 }
 bool TutorialSession::RoomFsmBridge::placeEnemy(std::uint32_t handle,float x,float y)
@@ -1815,6 +1816,7 @@ void TutorialSession::RoomFsmBridge::nailImpact(Vec2 target,Vec2 offset,Strike d
 bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h)
 {
     CombatObject* o=s->sceneEnemies.combatObject(target);
+    if(!o)o=s->sceneEnemies.fsmBodyObject(target);
     if(!o){const int i=s->greenpath.slotOf(target);if(i>=0)o=&s->greenpath.objects[unsigned(i)];}
     if(!o||!o->hasHealth)return false;
     if(o->health.dead||o->health.evasion>0||h.damage<=0)return true;  // Hit's entry guard: nothing happens
@@ -1845,6 +1847,10 @@ bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec
 }
 // PreventInvincibleEffect on an enemy the game runs: its HealthManager flag, read by the blocked-hit clink
 // (CombatScene::hitResponders).
+void TutorialSession::RoomFsmBridge::healthManagerDeathEvent(std::uint32_t owner)
+{
+    s->sceneEnemies.fsmBodyEnd(owner);
+}
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)
 {
     CombatObject* o=s->sceneEnemies.combatObject(owner);
@@ -2913,6 +2919,7 @@ void TutorialSession::bindFsmEnemies()
     static constexpr WalkerConfig wandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig inactiveWandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,true,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig hornhead{"idle","turn","walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
+    const auto isHornet=[&](std::uint32_t owner){for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==owner)return sceneEnemyKind(spawn.prefab)==SceneEnemyKind::Hornet2;return false;};
     const auto bindWalker=[&](FsmEnemy& enemy,const WalkerConfig& config,const char* prefix){
         const auto* object=roomFsms.object(enemy.owner);
         enemy.walkerIndex=int(fsmWalkers_.size());
@@ -2928,7 +2935,8 @@ void TutorialSession::bindFsmEnemies()
         // The Greenpath bank loads after the room FSM starts; reserve ownership on its placed identity first.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
-            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
+            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||
+            (isHornet(e.owner)&&roomFsms.fsm(e.owner,"Control")&&roomFsms.fsm(e.owner,"Stun Control")))){
             roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);++i;continue;}
         // Blocker (Elder Baldur): its Blocker Control FSM drives the native body (clip, invincibility, when to shoot); the
         // native code keeps health, the goop shots and the roller.
@@ -3214,11 +3222,14 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         if(injured){e.injury=injury;roomFsms.sendTo(e.owner,"TOOK DAMAGE");}
         // The shared body keeps the HealthManager hp the FSM reads (GetHP / Check Health) and writes (SetHP).
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs, then with hasSpecialDeath a NonFatalHit
-        // instead of dying (isDead stays false, so every further hit at hp <= 0 sends it again: False Knight stun).
+        // instead of dying.
         if(e.body)if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
             const int previousHp=e.hpSeen;
             if(co->health.hp!=e.hpSeen){o->hp=co->health.hp;e.hpSeen=co->health.hp;}
-            if(injured&&previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
+            if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
+            // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
+            // native HealthManager to perform the matching RoomFsms::kill transition.
+            if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
         }
     }
     for(auto& c:fsmEnemyChildren_){
@@ -3498,16 +3509,6 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     if(nativeWaterwaysGate){roomFsms.disable(waterwaysMachineOwner);roomFsms.disable(waterwaysManholeOwner);}
     // The temple's own FSMs hand over Vengeful Spirit (orb, cutscene, item board); the native pickup stays off.
     if(abilityPickup.kind==AbilityPickup::Kind::Spirit)abilityPickup.available=false;
-    // Enemies run natively; their FSMs would fight the native enemy over the same object. A crawler whose original
-    // Crawler FSM the table carries runs on it instead (bindFsmEnemies, after the scene enemies bind).
-    fsmEnemies_.clear();
-    const auto runsFsmBody=[&](std::uint32_t owner){
-        for(const auto& k:fsmBodyKinds)for(const char* f:k.fsms)if(f&&roomFsms.fsm(owner,f))return true;
-        return false;};
-    for(const auto& e:sceneEnemies.spawns()){
-        if(roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail")||runsFsmBody(e.owner)){fsmEnemies_.push_back({e.owner,0});continue;}
-        roomFsms.disable(e.owner);
-    }
     if(!std::strcmp(sceneName(),"Crossroads_49")||!std::strcmp(sceneName(),"Crossroads_49b"))for(const auto& object:roomFsms.loadedObjects()){
         if(!std::strcmp(object.name,"elev_main")||!std::strcmp(object.name,"Toll Machine Lift"))
             roomFsms.disable(object.owner);
@@ -3653,6 +3654,14 @@ void TutorialSession::startRoomFsms()
 {
     roomFsmStartActivation_=activation_;
     if(roomFsms.empty()){fsmWalkers_.clear();fsmEnemyChildren_.clear();return;}
+    for(const auto& e:sceneEnemies.spawns()){
+        const auto* health=roomFsms.loadedObject(e.owner);
+        const bool fsmEnemy=roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail");
+        const bool hornetBoss=sceneEnemyKind(e.prefab)==SceneEnemyKind::Hornet2&&roomFsms.fsm(e.owner,"Control")&&roomFsms.fsm(e.owner,"Stun Control");
+        const bool falseKnightBody=roomFsms.fsm(e.owner,"FalseyControl");
+        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody)||roomFsms.disabled(e.owner))continue;
+        if(fsmEnemy||falseKnightBody){fsmEnemies_.push_back({e.owner,0});continue;}
+    }
     roomFsmBridge_.positioned=false;
     forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;
     roomFsms.start(roomFsmBridge_,[this]{bindFsmEnemies();});

@@ -31,9 +31,17 @@ def filled_name(scene):
 
 def scene_source(scene):
     """Use the complete canonical export for room artwork and dependencies."""
+    if scene == 'Grimm_Main_Tent':
+        return _ROOT / '_private/converted-psp/route-scenes-source/Grimm_Main_Tent'
     # Dream rooms exported by tools/psp/regen_dream_scenes.py (room_packages.DREAM_SCENES).
     if scene in ('Dream_Nailcollection', 'Dream_Guardian_Hegemol', 'Dream_Guardian_Lurien'):
         return Path('_private/converted-psp/route-scenes-source') / scene
+    # Monomon's room: the player builder exports it there too (export_steam_route.py, DREAM_SCENES); a developer tree
+    # may hold only the older shared export (nightly 2026-12-20: "missing room visuals" for Dream_Guardian_Monomon).
+    if scene == 'Dream_Guardian_Monomon':
+        route = Path('_private/converted-psp/route-scenes-source') / scene
+        if (Path(__file__).resolve().parents[1] / route / 'visuals').is_dir():
+            return route
     # Targeted gate recovery stages a complete room without mutating the shared
     # source export. All converters and validation use this same ownership map.
     obstacle_rooms = {
@@ -116,6 +124,8 @@ def scene_source(scene):
         'Waterways_07': 'waterways-07-room',
         # Town: 1754 missing child Transforms (terrain level7-2327...); tools/fill_room_export.py Town level7 town-room.
         'Town': 'town-room',
+        # Room_mapper: NPC/shop FSM actors are admitted through the generic tk2d supplement exporter.
+        'Room_mapper': 'room-mapper-room',
     }
     if scene in obstacle_rooms:
         staged = Path('_private/minimum-obstacles') / obstacle_rooms[scene]
@@ -125,6 +135,8 @@ def scene_source(scene):
         filled = Path('_private/minimum-obstacles') / filled_name(scene)
         if not (_ROOT / staged).is_dir() and (_ROOT / filled / "terrain").is_dir():
             return filled
+        if not (_ROOT / staged).is_dir() and (SOURCE / scene).is_dir():
+            return SOURCE / scene
         return staged
     # Any other room with a filled private copy (tools/fill_all_rooms.py: child Transforms the shared export misses,
     # such as the Moss Walker's Edge / Wall / Ground Range) is converted from that copy.
