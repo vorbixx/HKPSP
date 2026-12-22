@@ -732,7 +732,13 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
-        if(!active||!object.canReceiveNailHit()||object.health.invincible||object.health.hp<=0||!position||skipped.count(id))return;
+#ifndef __PSP__
+        // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
+        const bool invincible=object.health.invincible&&!game.roomFsms.waitsForHit(id);
+#else
+        const bool invincible=object.health.invincible;
+#endif
+        if(!active||!object.canReceiveNailHit()||invincible||object.health.hp<=0||!position||skipped.count(id))return;
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];

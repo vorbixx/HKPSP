@@ -210,6 +210,15 @@ public:
     bool sendId(int id) { lastEvent_ = id; return transit(id, 0); }
     int lastEvent() const { return lastEvent_; }
     const char* stateName(unsigned s) const { return s < f_.states ? t_.string(t_.state(f_.firstState + s).name) : ""; }
+    // The current state (or a global transition) has a transition on `event` right now.
+    bool handlesNow(const char* event) const {
+        const int e = t_.find(event);
+        if (e < 0) return false;
+        for (unsigned i = 0; i < f_.globals; ++i) if (t_.transition(f_.firstGlobal + i).event == e) return true;
+        const auto& st = t_.state(f_.firstState + cur_);
+        for (unsigned i = 0; i < st.trs; ++i) if (t_.transition(st.firstTr + i).event == e) return true;
+        return false;
+    }
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;

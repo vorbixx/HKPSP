@@ -606,22 +606,33 @@ def stage_grades(source, scenes, destination):
         from export_gate_fsms import decode_fsm
         if original is None:
             original = Original(data)
-        return decode_fsm(original.file(level.name).objects[component].read_typetree()['fsm'], 'marker')
+        return decode_fsm(original.file(level_for_machine.name).objects[component].read_typetree()['fsm'], 'marker')
 
     for scene in scenes:
         if scene not in levels or scene == 'Tutorial_01':
             continue
-        research = source / scene_source(scene)
+        research = _lighting_research(source, scene)
         if not (research / 'scene-manager.json').is_file() or (research / 'scene-grade.json').exists():
             continue
-        level = next(iter(UnityPy.load(str(data / f'level{levels[scene]}')).files.values()))
-        marker = radial_marker(level, scripts, read_machine)
+        level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels[scene]}')).files.values()))
+        marker = radial_marker(level_for_machine, scripts, read_machine)
+        if marker is None and scene.endswith('_boss') and scene[:-5] in levels:
+            level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels[scene[:-5]]}')).files.values()))
+            marker = radial_marker(level_for_machine, scripts, read_machine)
         if marker is not None:
             target = destination / scene
             target.mkdir(parents=True, exist_ok=True)
             export_scene_lighting(research, target, marker=marker)
             result[scene] = target / 'scene-lighting.bin'
     return result
+
+
+def _lighting_research(source, scene):
+    from eastern_rooms import scene_source
+    research = source / scene_source(scene)
+    if scene.endswith('_boss') and not (research / 'scene-manager.json').is_file():
+        research = source / scene_source(scene[:-5])
+    return research
 
 
 def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output: Path, legs=None, rooms=(),

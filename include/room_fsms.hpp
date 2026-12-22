@@ -2478,6 +2478,12 @@ public:
             if (l.kind == Listener::Nail && std::find(out.begin(), out.end(), l.object) == out.end()) out.push_back(l.object);
         return out;
     }
+    // An FSM of `owner` takes a nail hit in its current state (False Knight's Opened: the armour is invincible, but
+    // TAKE DAMAGE moves it to Hit). The autofight check aims at such owners too.
+    bool waitsForHit(std::uint32_t owner) const {
+        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.handlesNow("TAKE DAMAGE")) return true;
+        return false;
+    }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
     bool takesDamage(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s) && s->fsm.table().find("TAKE DAMAGE") >= 0) return true;
