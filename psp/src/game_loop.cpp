@@ -320,18 +320,26 @@ public:
                 if(pspRoomClip(sprite,d,p<2,clip,room.blurSplitDepth))mask[i]|=1u<<p;
             }
         };
-        std::vector<unsigned> translated;
+        std::vector<unsigned> fsmMovers;
         if(fsms)for(std::size_t slot=0;slot<fsms->count();++slot){
             const auto& machine=fsms->at(slot);
             const auto& definition=machine.definition();
             const auto& table=machine.table();
+            static constexpr const char* movingActions[]={
+                "SetPosition","SetPositionToObject","SetRotation","SetRandomRotation",
+                "SetScale","FlipScale","SetVelocity","SetVelocity2d","SetVelocityAsAngle",
+                "SetAngularVelocity2d","SetGravity2dScale","Translate","TranslateV2",
+                "iTweenMoveTo","iTweenMoveBy","iTweenRotateTo","iTweenScaleTo",
+                "iTweenShakePosition"
+            };
             for(unsigned stateIndex=0;stateIndex<definition.states;++stateIndex){
                 const auto& state=table.state(definition.firstState+stateIndex);
                 for(unsigned actionIndex=0;actionIndex<state.acts;++actionIndex){
                     const auto& action=table.action(state.firstAct+actionIndex);
-                    if(action.enabled&&!std::strcmp(table.string(action.type),"Translate")&&
-                       table.value(action.params).get("gameObject").get("owner").boolean())
-                        translated.push_back(machine.owner());
+                    const char* type=table.string(action.type);
+                    if(action.enabled&&std::any_of(std::begin(movingActions),std::end(movingActions),
+                       [type](const char* candidate){return !std::strcmp(type,candidate);} ))
+                        fsmMovers.push_back(machine.owner());
                 }
             }
         }
@@ -348,10 +356,10 @@ public:
             // Room-FSM clips swap the sprite and flip/move the draw every frame; the static and GE caches would
             // keep the authored pose (user 2026-12-02: the Shamans did not animate on the PSP).
             if(fsmAnimation&&fsmAnimation->animates(room.draws[i].owner))dynamic[i]=true;
-            if(!dynamic[i]&&!translated.empty()){
+            if(!dynamic[i]&&!fsmMovers.empty()){
                 const auto* child=fsms->loadedObject(room.draws[i].owner);
                 for(unsigned depth=0;child&&child->parent&&depth<64;++depth){
-                    if(std::find(translated.begin(),translated.end(),child->parent)!=translated.end()){
+                    if(std::find(fsmMovers.begin(),fsmMovers.end(),child->parent)!=fsmMovers.end()){
                         const auto& pose=room.draws[i].values;
                         translatedChildren.push_back({i,child->parent,pose[2],pose[5]});
                         dynamic[i]=true;
@@ -729,6 +737,20 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             return;
         }
     }
+#ifndef __PSP__
+    // A boss challenge prompt still waiting for the player (FSM "Challenge Start" in Idle 2 / In Range) comes before
+    // any target: the fight starts only when it is accepted (Radiance's Boss Control waits in Setup for its CHALLENGE).
+    for(const auto& object:game.roomFsms.objects()){
+        if(!object.owner||!game.roomFsms.surveyActive(object.owner))continue;
+        const char* st=game.roomFsms.state(object.owner,"Challenge Start");
+        if(!st||(std::strcmp(st,"Idle 2")&&std::strcmp(st,"In Range")))continue;
+        // Placed once over the prompt, the hero lands on the floor below it; HeroController.CanTalk needs it grounded.
+        static unsigned promptPlaced=~0u;
+        if(promptPlaced==~0u||step<promptPlaced||step-promptPlaced>600){promptPlaced=step;hero.position={object.x,object.y+.5f};hero.velocity={};}
+        // Up is a fresh press (ListenForUp wasPressed) every other step while the prompt is in range and grounded.
+        latch.sample(0,!std::strcmp(st,"In Range")&&hero.contacts.ground&&step%4<2?1.f:0.f,0);return;
+    }
+#endif
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
@@ -1210,8 +1232,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(!returning){
             load(activeScene,platform,prefix+"scene.bin");
             if(survey){
-                if(activeScene.rules.gates.empty())throw std::runtime_error("Room survey scene has no authored gate");
-                const char* entry=activeScene.rules.gates.front().name;
+                const char* entry=activeScene.rules.gates.empty()?"initial":activeScene.rules.gates.front().name;
                 constexpr const char* surveyEntries[][2]={{"Crossroads_21","left1"},
                     {"Waterways_02","bot2"},{"Ruins2_01","left2"},
                     {"Deepnest_39","right1"},{"Deepnest_41","right1"}};
@@ -1225,7 +1246,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 throw std::runtime_error("Scene entry missing: "+std::string(gate.scene)+"/"+gate.entry);
             hk3ds::inheritHeroHazardRules(activeScene.rules,rules);
         }
-        load(terrain,platform,prefix+"tutorial-room.bin");
+        const auto terrainPath=platform.path(prefix+"tutorial-room.bin");
+        if(!terrain.load(terrainPath.c_str(),survey))throw std::runtime_error("Failed asset: "+terrainPath);
         game.abilityPickup.dreamText=nullptr;
         if(!std::strcmp(gate.scene,"RestingGrounds_04")||!std::strcmp(gate.scene,"Dream_Nailcollection")){
             if(!dreamDialogue)dreamDialogue=std::make_unique<hk3ds::DreamDialogueBank>();

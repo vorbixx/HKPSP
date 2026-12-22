@@ -5106,9 +5106,19 @@ private:
         if (!std::strcmp(type, "SetPosition")) {
             const auto go = obj("gameObject");
             const bool gx = given(p.get("x")), gy = given(p.get("y"));
+            // SetPosition (decompiled): vector (when set) is the new position, then each given axis replaces its part
+            // (Radiance's Teleport Arrive moves the boss to its Destination vector; without it she stayed off screen).
+            float vx = 0, vy = 0, vz = 0;
+            const bool gv = given(p.get("vector")) && f.vec(p.get("vector"), vx, vy, vz);
+            if (gv && go != hero) if (auto* o = find(go)) {
+                const Object* parent = f.integer(p.get("space")) == 1 && o->parent ? find(o->parent) : nullptr;
+                if (parent) toWorld(*parent, vx, vy, o->x, o->y); else { o->x = vx; o->y = vy; }
+            }
+            if (gv && go == hero && !gx && !gy) g.setHeroPosition(vx, vy - heroPivot);
             if (go == hero) {
                 const auto b = g.heroBox();
-                g.setHeroPosition(gx ? f.num(p.get("x")) : (b.left + b.right) * .5f, gy ? f.num(p.get("y")) - heroPivot : b.bottom);
+                if (gx || gy) g.setHeroPosition(gx ? f.num(p.get("x")) : gv ? vx : (b.left + b.right) * .5f,
+                                                gy ? f.num(p.get("y")) - heroPivot : gv ? vy - heroPivot : b.bottom);
             } else if (auto* o = find(go)) {
                 // SetPosition (decompiled): space Self sets localPosition (each given axis replaces that axis of the
                 // current local position), World the position. The False Knight hides its Head child at local y 150.

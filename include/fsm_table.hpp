@@ -32,7 +32,12 @@ public:
         bool valid() const { return t_ != nullptr; }
         std::uint32_t offset() const { return off_; }
         std::uint8_t tag() const { return valid() ? t_->vb(off_) : 0; }
-        bool boolean(bool def = false) const { const auto g = tag(); return g == 2 ? true : g == 1 ? false : def; }
+        // A bool field the exporter wrote as a number (Dream_Final_Boss radiant_plat ActivateGameObject activate: 1) is
+        // that number != 0, as Unity serializes bools as 0/1; reading it as false kept the platforms' colliders off.
+        bool boolean(bool def = false) const {
+            const auto g = tag();
+            return g == 2 ? true : g == 1 ? false : g == 3 || g == 4 ? number() != 0 : def;
+        }
         float number(float def = 0) const {
             const auto g = tag();
             if (g == 3) { const std::uint32_t bits = t_->vu32(off_ + 1); float f; std::memcpy(&f, &bits, 4); return f; }
@@ -493,7 +498,7 @@ private:
         // (Mage) retries Select Target -> Try Again! up to 50 times in one frame: about 104 levels, which the old
         // limit of 64 threw on (Ruins1_09/23/25/30, 2026-12-07). Host: about 160 B of stack per level, so 1000
         // levels stay well inside the 1 MB PSP main thread stack.
-        if (depth > 1000) throw std::runtime_error("HFT1: transition loop");
+        if (depth > 1000) throw std::runtime_error(std::string("HFT1: transition loop in ") + name() + " at " + state() + " -> " + t_.string(t_.state(f_.firstState + s).name));
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
         if (gen_) host_.exitState();
         prev_ = int(cur_); depth_ = depth;

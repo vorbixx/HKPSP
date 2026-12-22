@@ -12,7 +12,7 @@
 #include <utility>
 namespace hk3ds
 {
-bool TerrainBank::load(const char* path)
+bool TerrainBank::load(const char* path,bool allowOrphanedKinematic)
 {
     auto* f=std::fopen(path,"rb"); if (!f) return false;
     const auto read=[f](void* out,std::size_t bytes) { return std::fread(out,1,bytes,f)==bytes; };
@@ -59,7 +59,12 @@ bool TerrainBank::load(const char* path)
     if(motion){
         const std::string geometry(path);const auto slash=geometry.find_last_of("/\\");
         const auto filename=geometry.substr(0,slash==std::string::npos?0:slash+1)+"terrain-motion.bin";
-        auto* mf=std::fopen(filename.c_str(),"rb");if(!mf)return false;
+        auto* mf=std::fopen(filename.c_str(),"rb");
+        if(!mf){
+            if(!allowOrphanedKinematic)return false;
+            for(auto& shape:next.shapes)shape.flags&=~TerrainShape::kinematic;
+        }
+        if(!mf){next.lifts.clear();} else {
         const auto mr=[mf](void* out,std::size_t size){return std::fread(out,1,size,mf)==size;};
         char tag[4];std::uint32_t version=0,count=0;
         bool valid=mr(tag,4)&&!std::memcmp(tag,"HKM1",4)&&mr(&version,4)&&(version>=3&&version<=6)&&mr(&count,4)&&count>0&&count<=8;
@@ -110,6 +115,7 @@ bool TerrainBank::load(const char* path)
         valid=valid&&std::fgetc(mf)==EOF;std::fclose(mf);
         for(const auto& s:next.shapes)if((s.flags&TerrainShape::kinematic)&&std::find(assigned.begin(),assigned.end(),s.id)==assigned.end())valid=false;
         if(!valid)return false;
+        }
     }
     if(std::any_of(next.shapes.begin(),next.shapes.end(),[](const TerrainShape& s){return s.flags&TerrainShape::breakableWall;})){
         const std::string geometry(path);const auto slash=geometry.find_last_of("/\\");

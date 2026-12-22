@@ -550,6 +550,11 @@ bool SceneBank::load(const char* path) {
     *this=std::move(next);return true;
 }
 bool SceneBank::enter(const char* name,const Vec2* checkpoint) {
+    if(!std::strcmp(name,"initial")){
+        rules.retry=rules.initialHazard=rules.initial;
+        rules.retryRight=rules.initialHazardRight=rules.initialRight;
+        return true;
+    }
     if(!std::strcmp(name,"bench")&&checkpoint){
         if(!std::isfinite(checkpoint->x)||!std::isfinite(checkpoint->y))return false;
         rules.initial=rules.retry=rules.initialHazard=*checkpoint;return true;

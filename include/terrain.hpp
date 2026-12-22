@@ -85,7 +85,7 @@ class TerrainBank
 {
     friend struct SimulationStateHash;
 public:
-    bool load(const char* path);
+    bool load(const char* path,bool allowOrphanedKinematic=false);
     World world() const;
     bool setEnabled(unsigned id,bool enabled);
     void setRoomFsmOwnerQuery(RoomFsmOwnerQuery query){roomFsmOwners_=query;}
