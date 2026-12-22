@@ -2463,6 +2463,18 @@ public:
         for (const auto& l : listeners_) if (l.kind == Listener::Nail && l.object == owner) hits.push_back(l);
         for (const auto& l : hits) if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
+    // Mechanics check: the first active object whose name contains `part` (a collider preferred), its world centre.
+    bool objectNamed(const char* part, std::uint32_t& owner, float& x, float& y) {
+        const Object* best = nullptr;
+        for (const auto& o : objects_)
+            if (std::strstr(o.name, part) && !o.destroyed && activeInHierarchy(o.owner) && (!best || (o.collider && !best->collider)))
+                best = &o;
+        if (!best) return false;
+        owner = best->owner;
+        if (best->collider) { const auto b = worldBox(*best); x = (b.left + b.right) * .5f; y = (b.bottom + b.top) * .5f; }
+        else { x = best->x; y = best->y; }
+        return true;
+    }
     // Owners with an FSM that handles TAKE DAMAGE (Geo Rock): the objects a nail slash is tested against.
     std::vector<std::uint32_t> damageOwners() const {
         std::vector<std::uint32_t> out;

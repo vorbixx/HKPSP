@@ -813,7 +813,14 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         latch.sample(0,0,0);return;
     }
     float dx=target.x-hero.position.x;const float dy=target.y-hero.position.y;
-    if(step%60==0&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
+#ifndef __PSP__
+    // A hovering target with no floor under it (Vengefly King): the hero falls away within a few steps, so it is put
+    // back next to the target every 12 steps instead of 60 while it is airborne below it and has not hit it for 120 steps.
+    const bool reposition=step%60==0||(!hero.contacts.ground&&dy>3.f&&step-seen[owner].second>120&&step%12==0);
+#else
+    const bool reposition=step%60==0;
+#endif
+    if(reposition&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
         const float approachY=dy>1.f?target.y-1.f:dy<-1.5f?target.y+1.f:target.y+.5f;
         hero.position={target.x-(dx>=0?1.5f:-1.5f),approachY};hero.velocity={};
         dx=target.x-hero.position.x;
@@ -1034,7 +1041,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // or "<scene> at=<x> wait=<ticks>" / "<scene> at=<x>,<y> wait=<ticks>" (survey-only placement: hero x set, y kept
     // or set when given, velocity zeroed, then settle on the floor), or "<scene> pose=<x>,<y>"
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
-    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;bool dream=false;};
+    struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;bool dream=false;char act[24]{};char button=0;};
     std::vector<SurveyWalk> surveyWalks;
     if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
 #ifdef __PSP__
@@ -1067,6 +1074,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     // "fight dream wait=N": press Dream Nail on the room's real Dream Attack listener, then autofight.
                     else if(std::sscanf(space+1,"fight dream wait=%u",&wait)==1&&wait)
                         walk.fight=true,walk.dream=true,walk.wait=wait;
+#ifndef __PSP__
+                    // "act=<name part>,<a|u|d|s> wait=N" (mechanics check, host only): stand next to the first active object
+                    // whose name contains <name part> and press attack / up / dream nail / attack-up, then N idle steps.
+                    else if(char act[24]{},button=0;std::sscanf(space+1,"act=%23[^,],%c wait=%u",act,&button,&wait)==3&&wait&&std::strchr("auds",button)){
+                        walk.wait=wait;walk.button=button;std::memcpy(walk.act,act,sizeof act);
+                    }
+#endif
                     // "fight wait=N": N control steps of host autofight against the room's enemies (test only).
                     else if(std::sscanf(space+1,"fight wait=%u",&wait)==1&&wait)
                         walk.fight=true,walk.wait=wait;
@@ -2039,6 +2053,62 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 }
                 game.setFrameCaptureActive(false);
                 game.testPinnedHeroTriggers=false;
+#ifndef __PSP__
+            }else if(frame&&surveyWalks[frame].button){
+                // Mechanics check: stand at the named object and use it the way a player does, then idle; the FSM
+                // trace (HKPSP_FSM_TRACE) and the last frame show what happened.
+                const auto& walk=surveyWalks[frame];
+                game.testInvulnerable=true;game.flow.phase=hk3ds::RoomPhase::Playing;
+                auto& h=game.simulation.hero;
+                h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;h.velocity={};
+                std::uint32_t target=0;float tx=0,ty=0;
+                // "@x;y": a native object without a room FSM (bench, stag): stand at that world position.
+                if(walk.act[0]=='@'&&std::sscanf(walk.act+1,"%f;%f",&tx,&ty)==2){}
+                else if(!game.roomFsms.objectNamed(walk.act,target,tx,ty)){
+                    std::cout<<"act: objects:";
+                    for(const auto& o:game.roomFsms.objects())if(o.collider)std::cout<<" ["<<o.name<<"]";
+                    std::cout<<"\n";
+                    throw std::runtime_error("act: no active object named "+std::string(walk.act)+" in "+game.sceneName());
+                }
+                const float offset=walk.button=='u'?0.f:walk.button=='d'?1.5f:1.2f;
+                h.position={tx-offset,ty+.2f};h.facingRight=true;
+                std::cout<<"act: "<<walk.act<<" owner "<<target<<" at "<<tx<<","<<ty<<" button "<<walk.button<<"\n";
+                hk3ds::InputLatch actInput;
+                std::unique_ptr<FILE,decltype(&std::fclose)> actTrace(nullptr,&std::fclose);
+                if(const char* path=std::getenv("HKPSP_FSM_TRACE"))actTrace.reset(std::fopen(path,"w"));
+                std::map<std::pair<std::uint32_t,std::string>,std::string> actLast;
+                const auto traceStates=[&](unsigned tick){
+                    if(!actTrace)return;
+                    game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+                        auto& last=actLast[{owner,fsm?fsm:""}];
+                        if(state&&last!=state){last=state;const auto* o=game.roomFsms.object(owner);
+                            std::fprintf(actTrace.get(),"%u\tstate\t%u:%s\t%s\t%s\n",tick,owner,o?o->name:"",fsm?fsm:"",state);}
+                    });
+                };
+                traceStates(0);
+                for(unsigned tick=0;tick<walk.wait;++tick){
+                    float ax=0,ay=0;std::uint16_t held=0;
+                    if(walk.button=='a'||walk.button=='s'){
+                        // Keep within nail reach (recoil pushes the hero back after each hit).
+                        const float dx=tx-h.position.x;
+                        if(std::fabs(dx)>1.4f)ax=dx>0?1.f:-1.f;
+                        else if(tick<480&&tick%24<2)held=hk3ds::Attack;
+                        if(tick%24==0){h.position={tx-offset,ty+.2f};h.velocity={};h.facingRight=true;}
+                        if(walk.button=='s')ay=1;
+                    }
+                    else if(walk.button=='u'){if(tick>=10&&tick<14)ay=1;if(tick>=90&&tick<450&&tick%60<2)held=hk3ds::Jump;}
+                    else if(walk.button=='d'){if(tick>=10&&tick<100)held=hk3ds::Dream;}
+                    actInput.sample(ax,ay,held);
+                    game.advance(step,actInput);
+                    traceStates(tick+1);
+                    if(game.flow.transition){
+                        std::cout<<"act: room change at step "<<tick<<" to "<<game.flow.transition->scene<<"\n";
+                        break;
+                    }
+                }
+                game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+                    if(owner==target)std::cout<<"act: end "<<(fsm?fsm:"")<<" = "<<(state?state:"")<<"\n";});
+#endif
             }else if(frame&&(surveyWalks[frame].side||surveyWalks[frame].place||surveyWalks[frame].stimulus||surveyWalks[frame].fight)){
                 const auto& walk=surveyWalks[frame];
                 hk3ds::InputLatch walkInput;

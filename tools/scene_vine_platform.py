@@ -49,8 +49,10 @@ def observe(mapping, read, visual_source, require):
         require(len(vines) == 1, 'Missing vine platform cut trigger')
         vine = vines[0]
         cut = read(vine['components'][0]['VinePlatformCut'][0])['m_Structure']
-        require(cut['body']['m_PathID'] == owner_id(group['Rigidbody2D'][0]) and
-                read(vine['collider'])['m_IsTrigger'], 'Changed vine cut body binding')
+        require(cut['body']['m_PathID'] == owner_id(group['Rigidbody2D'][0]),
+                'Changed vine cut body binding')
+        require(read(vine['collider'])['m_IsTrigger'] or vine['collider'] == root['collider'],
+                'Changed vine cut collider')
         points = contour(root)
         initial = transform_point([0, 0], [read(k) for k in root['chain']])[1]
         lower = initial + max(p[1] for p in contour(landed)) - max(p[1] for p in points)

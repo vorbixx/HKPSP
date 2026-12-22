@@ -90,8 +90,10 @@ def authored_camera_limits(source, scene):
             if any(type(v) is not int or not 0 < v <= 100000 for v in (width, height)):
                 raise ValueError('Invalid source TileMap dimensions')
             active.append((width, height))
-    if len(active) != 1:
+    if not active:
         raise ValueError('Camera source requires exactly one active TileMap')
+    if len(set(active)) != 1:
+        raise ValueError('Camera source requires consistent active TileMap dimensions')
     width, height = active[0]
     # CameraController.GetTilemapInfo/KeepWithinSceneBounds, build 22529139:
     # min is clamped before max, so an inverted interval resolves to its max.

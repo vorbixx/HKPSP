@@ -840,6 +840,14 @@ def anim_section(level, owners, dream_animators=()):
     return bytes(data)
 
 
+def can_export_default_anim(row, scene):
+    if scene == 'Tutorial_01' or row.get('_fsm_actor'):
+        return True
+    components = row.get('components', {})
+    return not any(key == 'HealthManager' or key.startswith('NPC') or
+                   key in ('DialogueBox', 'ShopMenuStock') for key in components)
+
+
 def default_anim_artwork(mapping, read):
     from PIL import Image
 
@@ -852,7 +860,7 @@ def default_anim_artwork(mapping, read):
     for level, inventory in by_level.items():
         def collect(owner, objects):
             row = inventory.get(owner)
-            if row is None:
+            if row is None or not can_export_default_anim(row, mapping['scene']):
                 return
             frames = []
             for obj in objects:

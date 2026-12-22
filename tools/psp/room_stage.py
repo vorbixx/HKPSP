@@ -19,6 +19,25 @@ from room_packages import DEFAULT_STAGE, explicit_rooms, scene_directory, select
 import transcode_room as room
 from fsm_body_kinds import KINDS as FSM_BODY_KINDS, EFFECT_BANKS
 
+
+def scene_sidecar_path(source: Path, scene: str, assets: Path, leaf: str, *, local=None,
+                       reference=None) -> Path:
+    """Find a scene sidecar in the active source, local converted data, or its base room."""
+    roots = [Path(source) / '_private/converted/hero/romfs/scenes']
+    local = room.REPO if local is None else Path(local)
+    if local.resolve() != Path(source).resolve():
+        roots.append(local / '_private/converted/hero/romfs/scenes')
+    names = [scene]
+    if scene.endswith('_boss'):
+        names.append(scene[:-5])
+    candidates = []
+    for name in names:
+        for root in roots:
+            candidates.append(scene_directory(root, name, assets) / leaf)
+        if reference is not None:
+            candidates.append(Path(reference) / 'scenes' / name / leaf)
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
 SCENE_ENEMY_RENDER = (
     ("tiktik", "crossroads-enemies-a/tiktik-anim"),
     ("gruzzer", "crossroads-enemies-a/gruzzer-anim"),
@@ -609,15 +628,18 @@ def stage_grades(source, scenes, destination):
         return decode_fsm(original.file(level_for_machine.name).objects[component].read_typetree()['fsm'], 'marker')
 
     for scene in scenes:
-        if scene not in levels or scene == 'Tutorial_01':
+        grade_scene = scene[:-5] if scene.endswith('_boss') else scene
+        if grade_scene not in levels or scene == 'Tutorial_01':
             continue
         research = _lighting_research(source, scene)
+        if not (research / 'scene-manager.json').is_file():
+            research = source / scene_source(grade_scene)
         if not (research / 'scene-manager.json').is_file() or (research / 'scene-grade.json').exists():
             continue
-        level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels[scene]}')).files.values()))
+        level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels.get(scene, levels[grade_scene])}')).files.values()))
         marker = radial_marker(level_for_machine, scripts, read_machine)
-        if marker is None and scene.endswith('_boss') and scene[:-5] in levels:
-            level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels[scene[:-5]]}')).files.values()))
+        if marker is None and grade_scene != scene:
+            level_for_machine = next(iter(UnityPy.load(str(data / f'level{levels[grade_scene]}')).files.values()))
             marker = radial_marker(level_for_machine, scripts, read_machine)
         if marker is not None:
             target = destination / scene
@@ -913,7 +935,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             if required in terrain:
                 # A replay trace may refer to terrain staged before validation.
                 files.pop(name, None)
-            add(name, terrain.get(required, directory / required))
+            path = terrain.get(required, directory / required)
+            if required == 'scene-lighting.bin' and not path.is_file():
+                path = scene_sidecar_path(source, scene, assets, required, reference=reference)
+            add(name, path)
         if scene == "Fungus2_21":
             for suffix in ("controller", "room", "audio", "fx-art", "fx", "slam", "rocks"):
                 name = f"city-crest-{suffix}.bin"
