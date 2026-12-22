@@ -769,6 +769,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             latch.sample(0,step%60>=30&&step%60<34?1.f:0.f,0);return;
         }
     }
+#ifndef __PSP__
     // Nothing to hit and no prompt: walk into an authored hero trigger an FSM is waiting on (arena start regions),
     // each once for 120 steps per room. Generic: no per-boss rule.
     if(!found){
@@ -790,6 +791,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(walking){latch.sample(0,0,0);return;}
     }
+#endif
     if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
     // The 300-step budget starts when an owner becomes the target, not when it was first seen.
     static std::uint32_t current=0;
@@ -2051,9 +2053,20 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     game.testInvulnerable=true;game.flow.phase=hk3ds::RoomPhase::Playing;
                     auto& h=game.simulation.hero;
                     h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;h.velocity={};
+#ifndef __PSP__
+                    // The gate arrival walk is skipped, so step inward from a side entry as that walk would (up to 8
+                    // units): from the Colosseum's left1 the hero would drop straight into the floor exit below.
+                    if(const auto* entry=game.flow.entryGate()){
+                        const float inward=!std::strncmp(entry->name,"left",4)?1.f:!std::strncmp(entry->name,"right",5)?-1.f:0.f;
+                        const auto nearGate=[&]{auto b=hk3ds::bodyBounds(h.position);b.left-=1.5f;b.right+=1.5f;b.bottom-=3.f;b.top+=1.f;
+                            for(const auto& g:activeScene.rules.gates){if(g.scene[0]&&hk3ds::roomOverlap(b,g.trigger))return true;}
+                            return false;};
+                        for(int i=0;inward!=0.f&&i<32&&nearGate();++i)h.position.x+=.25f*inward;
+                    }
+#endif
                 }
 #ifndef __PSP__
-                bool enteringArena=walk.fight;
+                bool enteringArena=walk.fight,haveFloor=false;hk3ds::Vec2 lastFloor{};unsigned floorResets=0;
                 unsigned entrySteps=0;
 #endif
                 for(unsigned tick=0;tick<ticks;++tick){
@@ -2094,6 +2107,21 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                             enteringArena=false;
                             autofightInput(game,tick-entrySteps,walkInput,walk.dream);
                         }
+#ifndef __PSP__
+                        // The bot teleports next to targets and does not jump pits: falling into a gate below (the drop gate
+                        // under the Vengefly King's arena in Fungus1_20_v02), the hero goes back to the last floor it stood on
+                        // away from gates, so the fight is not ended by a room change. Side gates are left alone.
+                        auto& fh=game.simulation.hero;
+                        const auto pitBelow=[&]{auto b=hk3ds::bodyBounds(fh.position);b.bottom-=.5f;
+                            for(const auto& g:activeScene.rules.gates){if(g.scene[0]&&!g.unavailable&&g.trigger.top<fh.position.y&&hk3ds::roomOverlap(b,g.trigger))return true;}
+                            return false;};
+                        const auto nearGate=[&]{auto b=hk3ds::bodyBounds(fh.position);b.left-=3.f;b.right+=3.f;b.bottom-=3.f;b.top+=3.f;
+                            for(const auto& g:activeScene.rules.gates){if(g.scene[0]&&hk3ds::roomOverlap(b,g.trigger))return true;}
+                            return false;};
+                        if(fh.contacts.ground&&!nearGate())lastFloor=fh.position,haveFloor=true;
+                        if(!haveFloor)lastFloor=fh.position,haveFloor=true;
+                        if(fh.velocity.y<0&&pitBelow()){if(!floorResets++)std::cout<<"autofight: back to the floor at step "<<tick<<" from "<<fh.position.x<<","<<fh.position.y<<" to "<<lastFloor.x<<","<<lastFloor.y<<"\n";fh.position=lastFloor;fh.velocity={};}
+#endif
 #else
                         autofightInput(game,tick,walkInput,walk.dream);
 #endif
@@ -2103,6 +2131,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     game.advance(step,walkInput);
                     if(game.flow.transition){
                         if(!walk.stimulus&&!walk.fight)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
+                        if(walk.fight)std::cout<<"autofight: left the room at step "<<tick<<" hero "<<game.simulation.hero.position.x<<","<<game.simulation.hero.position.y<<" gate "<<game.flow.transition->name<<" -> "<<game.flow.transition->scene<<"\n";
                         surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
                                    <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
                         if(!surveyState)throw std::runtime_error("Survey state report write failed");

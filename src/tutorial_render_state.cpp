@@ -1,3 +1,4 @@
+#include <new>
 #include "tutorial_render_state.hpp"
 #include "graphics_profile.hpp"
 #include <algorithm>
@@ -34,9 +35,10 @@ void copyDraws(RoomVisualBank& target,const RoomVisualBank& source,const Vec2* c
 }
 
 template<class T> void clearRenderCopy(T& target){
-    // Large event snapshots must not create temporaries on the ARM stack.
-    static const T empty{};
-    target=empty;
+    // Large event snapshots must not create temporaries on the stack, nor keep a static empty copy (26 KB of PSP
+    // static data for ConditionalEvents): rebuild in place.
+    target.~T();
+    ::new(static_cast<void*>(&target)) T();
 }
 }
 void TutorialRenderState::initialize(const TutorialSession& source,const RoomVisualBank* room){
