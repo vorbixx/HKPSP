@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fsm_body_kinds import KINDS as FSM_BODY_KINDS  # noqa: E402
+from fsm_body_kinds import BOSS_PREFABS, KINDS as FSM_BODY_KINDS  # noqa: E402
 
 # chaser: the Vengefly (Buzzer) Idle / Startle / Chase / Stop FSM (2026-12-06).
 # Bouncer Control: the Gruzzer's angle flight and side bonks (2026-12-06).
@@ -71,12 +71,15 @@ def takes_direction(fsm):
     return any(isinstance(t, dict) and t.get('event') in DIRECTION_EVENTS for t in trs)
 
 
-def run(found, native, scene, under, parent):
+def run(found, native, scene, under, parent, *, prefabs=None):
     """Table entries left in: not on or below a native enemy, a kept enemy FSM, an enemy-message receiver on a kept
     enemy, a same-owner controller helper, a Heavy Sentry entry-position helper, or an FSM below a kept enemy."""
     owner_fsms = {}
     for entry in found: owner_fsms.setdefault(entry[0], set()).add(entry[2].get("fsm"))
+    bosses = {owner for owner, prefab in (prefabs or {}).items() if owner in native and prefab in BOSS_PREFABS}
     def admitted(entry):
+        if entry[0] in bosses:
+            return True
         if entry[2].get("fsm") == "FSM" and "IK Control" not in owner_fsms.get(entry[0], set()): return False
         return keep(entry, native, scene)
     kept = {id(entry) for entry in found if admitted(entry)}

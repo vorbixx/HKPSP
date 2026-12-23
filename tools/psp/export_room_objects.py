@@ -183,16 +183,33 @@ def deactivated_by_component(scene, *maps):
     return out
 
 
-def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False, scan_respawns=False):
+def fsm_object_refs(entries):
+    """Local object pointers in decoded FSM variables and action parameters."""
+    def visit(value):
+        if isinstance(value, dict):
+            if set(value) == {'go'} and type(value['go']) is int and value['go'] > 0:
+                yield value['go']
+            for child in value.values():
+                yield from visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from visit(child)
+    return {owner for _, _, fsm, _ in entries
+            for field in ('variables', 'states') for owner in visit(fsm.get(field))}
+
+
+def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False,
+            scan_respawns=False, referenced=()):
     """Object rows of a room export; maps=(visuals map, terrain map) reads an additive level's flat export instead
     (tools/psp/additive_levels.py), whose ids the caller moves."""
     scene = Path(scene)
     if maps is None:
-        joined = _additive_objects(scene, owners_with_fsm, parents_only=parents_only)
+        joined = _additive_objects(scene, owners_with_fsm, parents_only=parents_only, referenced=referenced)
         # Owners of additive levels are rows of their own level only.
         first = min((b for _l, _f, b in __import__('additive_levels').levels(scene / 'visuals')), default=None)
         if first is not None:
             owners_with_fsm = [o for o in owners_with_fsm if o < first]
+            referenced = [o for o in referenced if o < first]
         vis = json.loads((scene / 'visuals/room-visuals-map.json').read_text(encoding='utf-8'))
         supplement = scene / 'visuals/tk2d/manifest.json'
         if supplement.is_file():
@@ -592,6 +609,18 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         hazard_motion.setdefault(clip[0], []).append(clip)
     movers = {curve[0] for clips in hazard_motion.values() for clip in clips for curve in clip[3]}
     gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots | hazard_motion.keys()
+    anchors = set()
+    for owner in referenced:
+        key = f'level{lvl}-{owner}.json'
+        source = read_json(scene, key) or {}
+        if 'm_IsActive' not in source:
+            continue
+        chain = transform_chain(scene, source, collection=f'level{lvl}')
+        if not chain or not all(read_json(scene, item) is not None for item in chain):
+            continue
+        anchors.add(owner)
+        rows.setdefault(owner, dict(owner=owner, chain=chain, owners=chain_owners(scene, chain, lvl),
+                                    renderer=0, collider=0, flags=0))
     todo = list(owners_with_fsm) + sorted(gameplay_roots)
     seen = set(todo)
     while todo:
@@ -612,7 +641,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     # the table, so nothing hid its baked glow and the temple looked fogged (user 2026-12-01).
     for r in list(rows.values()):
         owners = r['owners'] or []
-        if not owners and gameplay_roots and r['owner'] in seen:
+        if not owners and ((gameplay_roots and r['owner'] in seen) or r['owner'] in anchors):
             data = read_json(scene, f"level{lvl}-{r['owner']}.json") or {}
             owners = chain_owners(scene, transform_chain(scene, data), lvl)
         for i, key in enumerate(owners[1:], 1):
@@ -685,11 +714,11 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         collider_disabled=collider_disabled,
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
-    if owners_with_fsm or gameplay_only:
+    if owners_with_fsm or gameplay_only or anchors:
         from export_room_health import HIT_PREFABS
         receivers = {ident(item['go']) for item in (*vis['inventory'], *vis.get('mesh_renderer_audit', ()))
                      if isinstance(item.get('components'), dict) and HIT_PREFABS.keys() & item['components'].keys()}
-        out = reachable(out, set(owners_with_fsm) | gameplay_roots | receivers)
+        out = reachable(out, set(owners_with_fsm) | gameplay_roots | receivers, anchors=anchors)
     if parents_only:
         return out + joined
     mark_probes(out)
@@ -809,7 +838,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     return out + joined
 
 
-def _additive_objects(scene, owners_with_fsm, *, parents_only=False):
+def _additive_objects(scene, owners_with_fsm, *, parents_only=False, referenced=()):
     """Rows of the additive levels joined into this room (tools/psp/additive_levels.py), moved to their bases: the
     FSM owners at or above a level's base are its own, read from its flat export."""
     import additive_levels
@@ -817,8 +846,10 @@ def _additive_objects(scene, owners_with_fsm, *, parents_only=False):
     for lvl, folder, base in additive_levels.levels(scene / 'visuals'):
         top = additive_levels.end(folder, base)
         own = [o - base for o in owners_with_fsm if base <= o < top]
+        refs = [o - base for o in referenced if base <= o < top]
         source = folder.parent if folder.name == 'visuals' else folder
-        for o in objects(source, own, additive_levels.maps(folder, lvl[len('level'):]), parents_only=parents_only):
+        for o in objects(source, own, additive_levels.maps(folder, lvl[len('level'):]),
+                         parents_only=parents_only, referenced=refs):
             row = additive_levels.shift_row(o, base)
             row['component_off'] = row.get('component_off', 0) | 128
             out.append(row)
@@ -987,11 +1018,11 @@ def world_z_angle(ts):
     return angle % 360.0
 
 
-def reachable(objs, owners):
+def reachable(objs, owners, *, anchors=()):
     """FSM owners, their ancestors and every object below an FSM owner."""
     by = {o['owner']: o for o in objs}
-    keep = set(owners)
-    for o in owners:
+    keep = set(owners).union(anchors)
+    for o in tuple(keep):
         p = by.get(o, {}).get('parent', 0)
         while p and p not in keep:
             keep.add(p); p = by.get(p, {}).get('parent', 0)

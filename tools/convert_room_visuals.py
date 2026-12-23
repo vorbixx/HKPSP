@@ -312,6 +312,39 @@ def exclude_native_gate_owners(gate_profile, native_draws):
     return [gate for gate in gate_profile if gate['gate'] not in owners], owners
 
 
+def fsm_activation_targets(entries):
+    """Return local objects and parents whose direct children FSMs can turn on."""
+    objects, children = set(), set()
+    for owner, _, fsm, _ in entries:
+        variables = fsm.get('variables') or {}
+
+        def resolve(value):
+            if isinstance(value, dict) and 'var' in value:
+                return variables.get(value['var'], {}).get('value')
+            return value
+
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if not action.get('enabled', True):
+                    continue
+                kind = action['type']
+                params = action.get('params') or {}
+                if kind in ('ActivateGameObject', 'ActivateAllChildren', 'SetActive'):
+                    active = params.get('activate', params.get('active'))
+                    target = params.get('gameObject', {'owner': True})
+                else:
+                    continue
+                if active is False or active == 0:
+                    continue
+                target = resolve(target)
+                if not isinstance(target, dict):
+                    continue
+                target_id = owner if target.get('owner') else target.get('go') if set(target) == {'go'} else None
+                if target_id:
+                    (children if kind == 'ActivateAllChildren' else objects).add(target_id)
+    return objects, children
+
+
 def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None):
     if preserve_source_dimensions and texture_scale!=1:
         raise ValueError('Source texture dimensions require texture_scale=1')
@@ -366,29 +399,20 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
                 item['_include_inactive']=True
     from room_fsm_scenes import ROOM_FSM_SCENES
     if mapping['scene'] in ROOM_FSM_SCENES:
-        # Room FSMs switch serialized-inactive objects on (Vengeful Spirit orb, lights, item flashes): bake their
-        # renderers like HK3DS keeps every object live; the runtime hides each one until its FSM activates it
-        # (room-objects.bin covers FSM owners and everything below them).
+        from export_room_fsms import room_fsms
         from room_tk2d_artwork import runtime_owned
-        def has_fsm(go_key):
-            go=read(go_key); prefix=go_key.rsplit('-',1)[0]
-            for entry in go.get('m_Component') or go.get('m_Components') or []:
-                ref=entry.get('component') or entry.get('m_Component') or entry
-                if not isinstance(ref,dict) or ref.get('m_FileID') or not ref.get('m_PathID'):continue
-                name=f"{prefix}-{ref['m_PathID']}.json"
-                if not (source/name).is_file():continue
-                c=read(name)
-                if 'fsm' in c or 'fsm' in (c.get('m_Structure') or {}):return True
-            return False
-        fsm_hosts={}
+        level=ROOM_FSM_SCENES[mapping['scene']]
+        entries,_=room_fsms(source,level,ROOT/'_private/fsm-templates')
+        targets,parents=fsm_activation_targets(entries)
         for item in mapping['inventory']:
             # Native actors (Breakable, PersistentIntItem, NPC...) keep their own visuals; an FSM that switches the
             # renderer (DestroySelf, SetMeshRenderer) is the room FSM runtime's job here, not a reason to drop it.
             # PersistentBoolItem on an FSM host is the FSM's saved "Activated" (RoomFsms keeps it per scene): the
             # Shiny Items behind Fungus2_05's battle reward would otherwise stay undrawn.
             native={k:v for k,v in item.get('components',{}).items() if k not in ('PlayMakerFSM','PersistentBoolItem')}
-            if item['active'] or not item.get('sprite') or runtime_owned(native):continue
-            if any(fsm_hosts.setdefault(o,has_fsm(o)) for o in item.get('owners',[])):
+            if item['active'] or item.get('_include_inactive') or not item.get('sprite') or runtime_owned(native):continue
+            owner_id=int(item['go'].rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0)
+            if owner_id in targets or owner_id in parents:
                 item['_include_inactive']=True
     from candle_glow_artwork import prepare as prepare_candles, animate_chain, compile_bank as compile_candles
     candle_profile=prepare_candles(source,mapping,read)

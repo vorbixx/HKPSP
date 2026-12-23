@@ -35,6 +35,20 @@ if set(_KIND_MODULES) != set(_KIND_STEMS):
     raise RuntimeError("FSM kind module stems do not match the stable registry order")
 KINDS = tuple(_KIND_MODULES[stem] for stem in _KIND_STEMS)
 
+BOSS_KIND_STEMS = frozenset((
+    'false-knight', 'gorb', 'galien', 'elder-hu', 'markoth', 'marmu', 'no-eyes', 'xero',
+    'massive-moss-charger', 'flukemarm', 'gruz-mother', 'brooding-mawlek', 'nosk', 'hive-knight', 'mega-fat-bee',
+    'god-tamer', 'grey-prince-zote', 'hollow-knight', 'broken-vessel', 'soul-master',
+    'crystal-guardian', 'enraged-guardian', 'traitor-lord', 'collector', 'hornet-2', 'vengefly-king',
+    'grimm', 'dung-defender', 'mantis-lords', 'watcher-knights', 'uumuu-body', 'nightmare-grimm',
+    'radiance', 'nailmasters', 'paintmaster-sheo', 'great-nailsage-sly', 'winged-nosk',
+))
+BOSS_PREFABS = frozenset(prefab for stem in BOSS_KIND_STEMS
+                         for prefab in _KIND_MODULES[stem]['prefabs'] if prefab) | {
+    'HK Prime', 'Absolute Radiance', 'Mega Jellyfish GG', 'Mega Zombie Beam Miner (1)',
+    'Zombie Beam Miner Rematch', 'Mage Lord Phase2', 'Dream Mage Lord Phase2', 'Pale Lurker', 'Zote Boss',
+}
+
 # tk2d libraries of pooled prefabs that are not an enemy kind's (tools/psp/room_prefab_pool.py visual rows): one bank
 # each, converted like a kind's (transcode_anim_libraries.py --bank <stem>-anim.bin) and staged for rooms whose
 # room-spawns.bin names it. Same order as fsmEffectBanks in include/fsm_body_kinds.hpp.
