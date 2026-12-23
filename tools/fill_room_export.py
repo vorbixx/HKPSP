@@ -70,6 +70,25 @@ def missing_fsm_owners(room, level):
     return sorted(out)
 
 
+def missing_fsm_parts(room, level, level_file):
+    """Return original FSM component and owner ids absent from the staged export."""
+    out = set()
+    for obj in level_file.objects.values():
+        if obj.type.name != 'MonoBehaviour':
+            continue
+        data = obj.read_typetree()
+        fsm = data.get('fsm')
+        if not isinstance(fsm, dict):
+            continue
+        component = obj.path_id
+        owner = int((data.get('m_GameObject') or {}).get('m_PathID') or 0)
+        if owner and not exported(room, f'{level}-{owner}.json'):
+            out.add(owner)
+        if not exported(room, f'{level}-{component}.json'):
+            out.add(component)
+    return sorted(out)
+
+
 _ENV = {}
 
 
@@ -112,7 +131,8 @@ def main(argv):
     if not into_existing:
         shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out, copy_function=link)
     terrain = out / 'terrain'
-    todo = missing_children(terrain, level) + missing_fsm_owners(out, level)
+    f = _level_file(level)
+    todo = missing_children(terrain, level) + missing_fsm_parts(out, level, f)
     if not todo:
         print(scene, 'no missing children or FSM owners'); return 0
     # The checkout's game copy (a link to the game in a player build); a developer checkout may also
@@ -120,7 +140,6 @@ def main(argv):
     packages = ROOT / '_private/tools/boss-python'
     if packages.is_dir():
         sys.path.insert(0, str(packages))
-    f = _level_file(level)
     added = []
     while todo:
         pid = todo.pop()
@@ -129,7 +148,11 @@ def main(argv):
             continue
         obj = f.objects[pid]
         d = obj.read_typetree()
-        p.write_text(json.dumps(asset_ripper_layout(d), indent=1), encoding='utf-8'); added.append(pid)
+        layout = asset_ripper_layout(d)
+        if obj.type.name == 'MonoBehaviour' and 'fsm' in layout:
+            layout['m_Structure'] = {key: layout.pop(key) for key in
+                                     ('fsm', 'fsmTemplate', 'eventHandlerComponentsAdded') if key in layout}
+        p.write_text(json.dumps(layout, indent=1), encoding='utf-8'); added.append(pid)
         go = d.get('m_GameObject')
         if go and not go['m_FileID']:
             todo.append(go['m_PathID'])
@@ -139,8 +162,16 @@ def main(argv):
         if obj.type.name == 'GameObject':
             for c in d.get('m_Component') or []:
                 ref = c.get('component', c)
-                if not ref.get('m_FileID') and f.objects[ref['m_PathID']].type.name in ('Transform', 'RectTransform'):
+                if ref.get('m_FileID'):
+                    continue
+                component = f.objects[ref['m_PathID']]
+                if component.type.name in ('Transform', 'RectTransform'):
                     todo.append(ref['m_PathID'])
+                    continue
+                if component.type.name == 'MonoBehaviour':
+                    component_data = component.read_typetree()
+                    if isinstance(component_data.get('fsm'), dict):
+                        todo.append(ref['m_PathID'])
         father = d.get('m_Father')
         if father and not father['m_FileID'] and father['m_PathID']:
             todo.append(father['m_PathID'])
