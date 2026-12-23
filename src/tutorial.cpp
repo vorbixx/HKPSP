@@ -3666,10 +3666,14 @@ void TutorialSession::startRoomFsms()
         const auto kind=sceneEnemyKind(e.prefab);
         const bool vengeflyKingBody=kind==SceneEnemyKind::VengeflyKing&&
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
-        // Dung Defender and Soul Master keep their native bodies (admitted here they no longer died: 22:30 regression).
         const bool dreamBody=kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel;
         if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody&&!dreamBody)||roomFsms.disabled(e.owner))continue;
-        if(fsmEnemy||falseKnightBody||vengeflyKingBody||dreamBody){fsmEnemies_.push_back({e.owner,0});continue;}
+        // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
+        // admission list (God Tamer's Lancer receives ZERO HP in Death Detect and sets Control.Death).
+        // Dung Defender and Soul Master keep their native bodies; admit their authored chains as well.
+        if(fsmEnemy||(health->specialDeath&&sceneEnemies.pendingFsmBody(e.owner))||falseKnightBody||vengeflyKingBody||dreamBody){
+            fsmEnemies_.push_back({e.owner,0});continue;
+        }
     }
     roomFsmBridge_.positioned=false;
     forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;
