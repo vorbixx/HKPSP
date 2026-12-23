@@ -94,3 +94,6 @@ FSM_BODY_KIND("watcher-knights", FSM_PREFABS("Black Knight 1","Black Knight 2","
 FSM_BODY_KIND("uumuu-body", FSM_PREFABS("Mega Jellyfish","Quirrel Land",nullptr), FSM_FSMS("Mega Jellyfish","Bounds","Watch"), FSM_CONFIG())
 FSM_BODY_KIND("nightmare-grimm", FSM_PREFABS("Nightmare Grimm Boss",nullptr), FSM_FSMS("constrain_x","Constrain Y","Stun"), FSM_CONFIG())
 FSM_BODY_KIND("radiance", FSM_PREFABS("Radiance",nullptr), FSM_FSMS("Attack Commands","Teleport","Attack Choices","Phase Control","Control"), FSM_CONFIG())
+FSM_BODY_KIND("royal-zombie-guard", FSM_PREFABS("Royal Gaurd"), FSM_FSMS("Guard"), FSM_CONFIG(1.f,0,0,nullptr,nullptr,false,"Rest"))
+FSM_BODY_KIND("white-palace-fly", FSM_PREFABS("White Palace Fly"), FSM_FSMS("Control"), FSM_CONFIG(0,0,0,nullptr,nullptr,false,"Fly"))
+FSM_BODY_KIND("white-palace-servant", FSM_PREFABS("White_Servant_01","White_Servant_02","White_Servant_03"), FSM_FSMS("Bow"), FSM_CONFIG(1.f))

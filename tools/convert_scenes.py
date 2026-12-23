@@ -388,7 +388,12 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
             scale=[1,1]
             for t in chain[i:]:
                 scale[0]*=t['m_LocalScale']['m_X'];scale[1]*=t['m_LocalScale']['m_Y']
-            spawn=dict(owner=int(owner.split('-')[-1].split('.')[0]),prefab=actor['m_Name'],
+            prefab = actor['m_Name']
+            if prefab == 'Enemy' and i + 1 < len(row['owners']):
+                parent_name = read(row['owners'][i+1])['m_Name']
+                if re.fullmatch(r'White_Servant_0[123](?: \(\d+\))?', parent_name):
+                    prefab = parent_name
+            spawn=dict(owner=int(owner.split('-')[-1].split('.')[0]),prefab=prefab,
                        position=transform_point([0,0],chain[i:]),scale=scale,
                        active=all(read(k)['m_IsActive'] for k in row['owners'][i:]),owners=row['owners'][i:])
             health_refs=group.get('HealthManager', [])

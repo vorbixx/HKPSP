@@ -375,3 +375,15 @@ White_Palace_17
 White_Palace_18
 White_Palace_19
 White_Palace_20
+GG_Brooding_Mawlek
+GG_Ghost_Marmu
+GG_Ghost_No_Eyes
+GG_Grey_Prince_Zote
+GG_Lurker
+GG_Mage_Knight
+GG_Mighty_Zote
+GG_Pipeway
+GG_Radiance
+GG_Uumuu
+GG_Vengefly
+GG_White_Defender
