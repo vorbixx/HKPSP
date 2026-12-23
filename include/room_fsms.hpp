@@ -2165,7 +2165,8 @@ public:
     // The conversation the FSM started has ended (DialogueManager CONVO_FINISH).
     void conversationFinished() { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send("CONVO_FINISH"); }
     // The yes/no box sends YES or NO to its Requester, the FSM that started the conversation (Dialogue Page Control).
-    void conversationAnswer(bool yes) { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send(yes ? "YES" : "NO"); }
+    void conversationAnswer(bool yes) { Slot* s = convo_; convo_ = nullptr; ynCost_ = 0; if (s) s->fsm.send(yes ? "YES" : "NO"); }
+    int ynCost() const { return ynCost_; }
     void itemMessageFinished() { broadcast("GET ITEM MSG END"); }
     // Objects the game runs natively (enemies): their FSMs stay off so the two never fight over the same object.
     // FSMs on the object's children stay off too (each Roller's Bouncer followed it every frame).
@@ -6040,6 +6041,16 @@ private:
         // Other FSMs' variables.
         // The charm message (Normal Msg / Tute: SetFsmInt Charm Msg ID on Charm Get Msg): its own FSM shows that charm's
         // icon (CharmIconList) and CHARM_NAME_<id>; the game draws them from the id.
+        // The yes/no box's price (toll machines, stag stations: SetFsmInt Toll Cost on DialogueTextYN): the box charges
+        // it when the player answers yes, and answers no when the geo is short (conversationAnswer's caller).
+        if (!std::strcmp(type, "SetFsmInt")) {
+            const char* target = p.get("gameObject").valid() ? p.get("gameObject").get("var").string() : nullptr;
+            const char* var = f.text(p.get("variableName"));
+            if (target && !std::strcmp(target, "DialogueTextYN") && var && !std::strcmp(var, "Toll Cost")) {
+                ynCost_ = f.integer(p.get("setValue"));
+                return true;
+            }
+        }
         if (!std::strcmp(type, "SetFsmInt") && obj("gameObject") == kItemMsg) {
             const char* var = f.text(p.get("variableName"));
             if (var && !std::strcmp(var, "ID")) {
@@ -6583,6 +6594,7 @@ private:
     std::vector<std::string> unsupported_;
     std::vector<std::uint32_t> disabled_;
     RoomFsmGame* game_ = nullptr;
+    int ynCost_ = 0;
     Slot* convo_ = nullptr;
     std::uint32_t prompt_ = 0;
     std::string promptLabel_;

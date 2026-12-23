@@ -3858,7 +3858,11 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
             b.ynRepeat=std::max(0.f,b.ynRepeat-seconds);
             if(direction&&(direction!=b.ynDirection||b.ynRepeat<=0)){ui.choiceYes=direction<0;b.ynRepeat=direction!=b.ynDirection?.25f:.15f;}
             b.ynDirection=direction;
-            if(confirm){const bool yes=ui.choiceYes;ui.choiceVisible=false;ui.close();b.yn=false;roomFsms.conversationAnswer(yes);}
+            if(confirm){
+                bool yes=ui.choiceYes;
+                // DialogueTextYN with a Toll Cost: yes takes the geo; without enough geo the box answers no.
+                if(const int cost=roomFsms.ynCost();yes&&cost>0){if(geo>=unsigned(cost)){geo-=unsigned(cost);++saveRevision;}else yes=false;}
+                ui.choiceVisible=false;ui.close();b.yn=false;roomFsms.conversationAnswer(yes);}
         }
     }
     else if(!nativeInteraction&&ui.phase()==WorldQuestDialogue::Phase::Reading&&(h.input.pressed&(hk3ds::Jump|hk3ds::Attack|hk3ds::Focus|hk3ds::Dash))&&

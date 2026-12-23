@@ -3,6 +3,7 @@
 // Copyright (c) silviognotti), compiled by tools/psp/compile_fsm_table.py. The runtime follows the event and
 // transition rules of their source/fsm.c, but reads fixed records and one interned string table instead of a
 // resident JSON DOM (Crossroads_10: 0.41 MB against ~6.6 MB; docs/psp/best-port-plan.md section 3).
+#include "text_pack.hpp"
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
@@ -870,9 +871,11 @@ private:
             const bool eq = !std::strcmp(x ? x : "", y ? y : "");
             storeInt(p.get("storeResult"), eq); return eventId(p.get(eq ? "equalEvent" : "notEqualEvent"));
         }
-        // ConvertStringToInt (decompiled): int.Parse(stringVariable) into intVariable.
+        // ConvertStringToInt (decompiled): int.Parse(stringVariable) into intVariable. GetLanguageString stores a text key
+        // ("@Prices/TOLL_GATE_MINES"), which is parsed as the text it stands for (toll and stag prices).
         if (!std::strcmp(type, "ConvertStringToInt")) {
-            const char* t = text(p.get("stringVariable")); storeInt(p.get("intVariable"), t ? std::atoi(t) : 0); return -1;
+            const char* t = hk3ds::text::resolve(text(p.get("stringVariable")));
+            storeInt(p.get("intVariable"), t && !hk3ds::text::isKey(t) ? std::atoi(t) : 0); return -1;
         }
         // DistanceBetweenPoints (decompiled): Vector2 distance with ignoreZ; otherwise point2's z is dropped (Vector2
         // round trip) while point1 keeps its z.
