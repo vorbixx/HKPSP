@@ -6322,12 +6322,10 @@ private:
             const auto call = p.get("functionCall");
             const auto target = obj("gameObject");
             if (const char* fn = call.get("function").string()) {
-                if (!std::strcmp(fn, "SetActive") && call.get("value").valid()) {
-                    const auto value = call.get("value");
-                    const bool active = value.tag() == 3 || value.tag() == 4 ? value.number() != 0 : f.flag(value);
-                    if (!g.enemyActive(target, active)) setActive(target, active);
-                    return true;
-                }
+                // GameObject.SendMessage only calls MonoBehaviour methods; GameObject.SetActive is not one, so in the
+                // original this message has no receiver (the IK Control Roar Start sends it to its own boss, which keeps
+                // fighting). Activating or deactivating the object here stopped Lost Kin at its roar.
+                if (!std::strcmp(fn, "SetActive")) return true;
                 if (!std::strcmp(fn, "BuildFromMasterList")) {
                     for (std::size_t index = 0; index < masterStock_.size(); ++index) {
                         if (masterStock_[index].owner != target) continue;

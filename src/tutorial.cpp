@@ -1777,7 +1777,8 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
     for(auto& e:summoned)if(e.handle==handle){
         if(on&&!e.spawned)e.spawned=s->greenpath.spawnOwned(GreenpathKind(e.kind),{e.x,e.y},handle);
         return true;}
-    if(s->terrain_&&s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world()))return true;
+    // Scene enemy bodies follow the object, but the authored action still activates the room object itself.
+    if(s->terrain_)s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world());
     return false;
 }
 bool TutorialSession::RoomFsmBridge::placeEnemy(std::uint32_t handle,float x,float y)
@@ -2515,6 +2516,7 @@ void TutorialSession::updateKnightFsms(float seconds)
 }
 int TutorialSession::RoomFsmBridge::playerInt(const char* name)
 {
+    if(!std::strcmp(name,"hasDreamNail")&&s->hasAbility(AbilityReward::DreamNail))return 1;
     // Saves from before the spell wrote PlayerData carry Vengeful Spirit only as an ability flag. Shaman Meeting
     // reads fireballLevel: at 0 it falls into Check Summoned and resets shaman to 2 (temple session test).
     const int value=s->playerData_.get(name);

@@ -273,6 +273,7 @@ public:
     std::uint32_t savedFlags()const{return flags_;}
     const SceneSpawn* bossSpawn()const;
     const std::vector<SceneSpawn>& spawns()const{return spawns_;}
+    bool spawnActive(std::uint32_t owner)const{for(const auto& spawn:spawns_)if(spawn.owner==owner)return spawn.active;return false;}
     Rect arenaFor(const SceneSpawn&,const World&)const;
     World world(const World&,const CrossroadsBoss&);
     bool hides(unsigned owner,const CrossroadsBoss&)const;

@@ -760,7 +760,8 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #else
         const bool invincible=object.health.invincible;
 #endif
-        if(!active||!object.canReceiveNailHit()||invincible||object.health.hp<=0||!position||skipped.count(id))return;
+        if(!active||
+           !object.canReceiveNailHit()||invincible||object.health.hp<=0||!position||skipped.count(id))return;
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
@@ -813,7 +814,12 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         const bool longIdle=step-idleSince>900;
         if(longIdle)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
             if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
-            if(!triggerOwner){triggerOwner=o;triggerSince=step;}
+            // A trigger at a room gate (an enemy detector spanning the doorway) would walk the hero out of the room.
+            if(const auto* rules=game.roomRules())for(const auto& gate:rules->gates)
+                if(x>gate.trigger.left-2.f&&x<gate.trigger.right+2.f&&y>gate.trigger.bottom-2.f&&y<gate.trigger.top+2.f){tried.insert(o);return;}
+            if(!triggerOwner){triggerOwner=o;triggerSince=step;
+                const auto* t=game.roomFsms.object(o);
+                std::cout<<"autofight: walking into trigger "<<o<<' '<<(t?t->name:"?")<<" at "<<x<<','<<y<<" step "<<step<<"\n";}
             if(step%60==0){hero.position={x,y};hero.velocity={};}
             walking=true;
         });

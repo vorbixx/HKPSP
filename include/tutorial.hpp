@@ -410,6 +410,7 @@ public:
     std::array<Buzzer,RoomEntityBank::maxBuzzers> buzzers;
     double enemyAudioSeconds()const{return levelSeconds_;}
     float crawlerAudioDepth(unsigned i)const{return crawlers[i].active()?crawlerSourceDepth_[i].value(levelSeconds_):rules_->crawlers[i].audioInitialDepth;}
+    const RoomConfig* roomRules()const{return rules_;}
     double crawlerAudioActivatedAt(unsigned i)const{return crawlerSourceDepth_[i].activatedAt();}
     float buzzerAudioDepth(unsigned i)const{return buzzerSourceDepth_[i].value(levelSeconds_);}
     std::array<Stalactite,RoomEntityBank::maxStalactites> stalactites;

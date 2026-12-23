@@ -550,7 +550,6 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
                 body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
             objects_[slotIndex].bounds=body.bounds();
             object->applyBodyHealth(objects_[slotIndex].health);
-            if(!object->active)room_->setActive(e.owner,true);
         }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;
@@ -658,7 +657,7 @@ bool SceneEnemies::setRoomEnemyActive(std::uint32_t owner,bool on,const World& t
     if(spawn==spawns_.size())return false;
     auto& e=spawns_[spawn];
     const auto kind=sceneEnemyKind(e.prefab);
-    if(kind<SceneEnemyKind::GhostWarriorGorb||kind>SceneEnemyKind::GhostWarriorXero)return false;
+    if(kind==SceneEnemyKind::Unsupported)return false;
     unsigned slot=capacity;
     for(unsigned i=0;i<count_;++i)if(slots_[i].spawn==spawn){slot=i;break;}
     if(on){
