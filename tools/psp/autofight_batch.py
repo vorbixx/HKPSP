@@ -56,7 +56,9 @@ def run_room(host, data, out, room, steps):
                 first = owners.setdefault(owner, [hp, hp, 0, 0, value[4], value[5]])
                 # dead=2: the HealthManager left death to the owner's FSM (special death) and the owner is gone
                 # after taking hits at hp <= 0 (Grimm leaves, Collector's death chain). Still active at hp <= 0 stays 0.
-                exit_ = not dead and hp <= 0 and hits > 0 and not value[3]
+                # Or its FSM moved into a dead-end state at hp <= 0 (Grimm's Send NPC Event, Collector's Send Event).
+                ended = len(value) > 6 and bool(value[6])
+                exit_ = not dead and hp <= 0 and hits > 0 and (not value[3] or ended)
                 # The first death is the result: an owner that comes back afterwards (a respawned ghost) stays dead.
                 if not first[3]:
                     first[1], first[2], first[3] = hp, hits, 2 if exit_ else int(bool(dead))

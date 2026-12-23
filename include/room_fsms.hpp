@@ -2560,6 +2560,10 @@ public:
                                          (s->fsm.handlesNow("TAKE DAMAGE") || (tookDamage && s->fsm.handlesNow("TOOK DAMAGE")))) return true;
         return false;
     }
+    bool reachedDeadEnd(std::uint32_t owner) const {
+        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
+        return false;
+    }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
     bool takesDamage(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s) && s->fsm.table().find("TAKE DAMAGE") >= 0) return true;
