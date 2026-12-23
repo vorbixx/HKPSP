@@ -1965,7 +1965,7 @@ void TutorialSession::roomFsmSpellHit(Rect swept,const SpiritProjectile& spell)
     for(auto& target:roomFsmTargets_){
         if(!roomFsmGoverned(target.owner)||target.spellSerials[slot]==spell.castSerial)continue;
         const auto* object=roomFsms.object(target.owner);
-        if(!object||!(object->flags&16)||!object->active||object->destroyed)continue;
+        if(!object||!(object->flags&16)||!roomFsms.objectActive(*object))continue;
         const auto bounds=RoomFsms::colliderBounds(*object);
         if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
         target.spellSerials[slot]=spell.castSerial;
@@ -2682,7 +2682,8 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
 }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
 bool TutorialSession::RoomFsmBridge::bossScene() const {
-    return s && (s->dreamReturnScene_[0] || (s->sceneName()[0] && !std::strncmp(s->sceneName(),"Dream_",6)));
+    return s && (s->dreamReturnScene_[0] || (s->sceneName()[0] &&
+        (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3))));
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
@@ -3886,7 +3887,7 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
     if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
         if(t.serial==h.nail.serial)continue;
         const auto* o=roomFsms.object(t.owner);
-        if(!o||!o->colliderOn||o->destroyed)continue;
+        if(!o||!o->colliderOn||!roomFsms.objectActive(*o))continue;
         if(o->external&&(o->flags&128)&&!std::strcmp(o->name,"Spawn Roller v2"))continue;
         if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
         t.serial=h.nail.serial;

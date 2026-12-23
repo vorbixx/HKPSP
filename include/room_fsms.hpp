@@ -1967,7 +1967,8 @@ public:
         }
         auto& ticking = repeatScratch_; ticking.clear(); ticking.swap(repeats_);
         for (auto& r : ticking) {
-            if (r.gen != r.slot->fsm.generation() || !runnable(*r.slot)) continue;
+            if (r.gen != r.slot->fsm.generation()) continue;
+            if (!runnable(*r.slot)) { repeats_.push_back(r); continue; }
             r.timer += dt;
             if (r.timer >= r.frequency) { r.timer = 0; action(*r.slot, r.type, r.p); }
             if (r.gen == r.slot->fsm.generation()) repeats_.push_back(r);
@@ -2163,8 +2164,17 @@ public:
             // OnTriggerEnter2D with the terrain: the body's fall reached it this step (stepFalls).
             else if (l.kind == Listener::Terrain) fire = std::find(terrainEnter_.begin(), terrainEnter_.end(), l.object) != terrainEnter_.end();
             else {
+                if (l.awaitingPlacement && (dt <= 0 || !game_->heroInPosition())) {
+                    listeners_.push_back(l);
+                    continue;
+                }
                 const bool in = heroInside(l.object);
                 fire = l.kind == Listener::Stay ? in : l.kind == Listener::Enter ? in && !l.inside : !in && l.inside;
+                if (l.awaitingPlacement && fire) {
+                    defer(*l.slot, l.event, 0, false);
+                    fire = false;
+                }
+                l.awaitingPlacement = false;
                 l.inside = in;
             }
             listeners_.push_back(l);
@@ -2992,6 +3002,7 @@ private:
         // collision matrix lets the trigger's layer touch theirs): one OnTriggerEnter/Stay/Exit2D per enemy collider,
         // each storing that enemy in storeCollider before its event (the hero keeps the hero path above).
         bool enemies = false; int enemyLayer = -1; FsmTable::Value store{};
+        bool awaitingPlacement = false;
     };
     struct VisibilityReset { Slot* slot; std::uint32_t owner; bool visible; };
     std::vector<VisibilityReset> visibilityResets_;
@@ -3357,8 +3368,11 @@ private:
     void defer(Slot& s, int event, float time, bool pending) { deferred_.push_back({&s, s.fsm.generation(), event, time, pending}); }
     void listen(Slot& s, Listener::Kind kind, int event, std::uint32_t object, unsigned button) {
         if (event < 0) return;
+        const bool awaitingPlacement = kind == Listener::Enter && !game_->heroInPosition();
         listeners_.push_back({kind, &s, s.fsm.generation(), event, object, button,
-                              kind != Listener::Button && kind != Listener::Nail && kind != Listener::DreamNail && heroInside(object)});
+                              kind != Listener::Button && kind != Listener::Nail && kind != Listener::DreamNail &&
+                              !awaitingPlacement && heroInside(object)});
+        listeners_.back().awaitingPlacement = awaitingPlacement;
     }
     static unsigned buttonOf(const char* name) {
         if (!std::strcmp(name, "Up")) return RoomFsmGame::Up;
