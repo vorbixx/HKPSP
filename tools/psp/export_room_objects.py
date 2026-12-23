@@ -315,8 +315,18 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     for part in (() if parents_only else export_parts(scene)):
         for name in scan(part)['teleplane']:
             marks[ident(name)] = marks.get(ident(name), 0) | 16
+    damage_owners = {}
     for item in ter['inventory']:
         r = row(item['go'], item.get('chain'), item.get('owners'))
+        components = item.get('components') or ()
+        if scan_respawns and not parents_only and isinstance(components, list) and components and components[0]:
+            for ref in components[0].get('DamageHero', ()):
+                damage = read_json(scene, ref) or {}
+                fields = damage.get('m_Structure') or {}
+                amount, hazard = fields.get('damageDealt', 0), fields.get('hazardType', 0)
+                if damage.get('m_Enabled', True) and hazard in (2, 3) and isinstance(amount, int) and 0 < amount <= 255:
+                    chain_ids = tuple(map(ident, item.get('owners') or (item['go'],)))
+                    damage_owners.setdefault(r['owner'], (chain_ids, item['go'], amount, hazard, bool(fields.get('shadowDashHazard'))))
         if not parents_only and not r['collider']:
             r['collider'] = ident(item['collider'])
             c = read_json(scene, item['collider']) or {}
@@ -576,7 +586,12 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                 record['shape'] = (shape, 'BoxCollider2D', chain)
                 touch_roots.add(record['owner'])
                 break
-    gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots
+    from export_room_components import moving_hazard_clips
+    hazard_motion = {}
+    for clip in moving_hazard_clips('level' + lvl, [record[0] for record in damage_owners.values()]):
+        hazard_motion.setdefault(clip[0], []).append(clip)
+    movers = {curve[0] for clips in hazard_motion.values() for clip in clips for curve in clip[3]}
+    gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots | hazard_motion.keys()
     todo = list(owners_with_fsm) + sorted(gameplay_roots)
     seen = set(todo)
     while todo:
@@ -691,6 +706,12 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                 break
             parent = parents.get(parent)
     for o in out:
+        if o['owner'] in hazard_motion:
+            o['hazard_motion'] = hazard_motion[o['owner']]
+        damage = damage_owners.get(o['owner'])
+        if damage and o['flags'] & 48 == 48 and movers.intersection(damage[0]):
+            o['moving_damage_source'] = damage[1]
+            o['moving_damage'] = damage[2:]
         if o['owner'] in centipedes:
             o['centipede'] = (*centipedes[o['owner']], segments[o['owner']])
         if o['owner'] in component_strikes:
@@ -1063,6 +1084,11 @@ def pack(objs, emitters=b'', *, gameplay=b''):
                             o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
     data += gameplay
+    damage = [(row['owner'], *row['moving_damage']) for row in objs if row.get('moving_damage')]
+    if damage:
+        data += b'HMD1' + struct.pack('<I', len(damage))
+        for record in damage:
+            data += struct.pack('<IBBBx', *record)
     bodies = [o for o in objs if o.get('body')]
     if bodies:
         data += b'HRB2' + struct.pack('<I', len(bodies))
@@ -1392,15 +1418,7 @@ def _joined_tail(level, objs, rf, work, joined, burst_blood):
     if recs:
         comps += b'HRR1' + struct.pack('<I', len(recs)) + b''.join(erc.RECOIL.pack(*r) for r in recs)
     recs = gather(erc.anim_records, lambda r, b: (r[0] + b, r[1], r[2], [(t + b, k, s) for t, k, s in r[3]]))
-    if recs:
-        data = bytearray(b'HRA1' + struct.pack('<I', len(recs)))
-        for owner, state, length, curves in recs:
-            data += erc.ANIM_HEAD.pack(owner, state.encode('utf-8')[:31], length, len(curves))
-            for target, kind, segs in curves:
-                data += erc.ANIM_CURVE.pack(target, kind, len(segs))
-                for seg in segs:
-                    data += erc.ANIM_SEGMENT.pack(*seg)
-        comps += bytes(data)
+    comps += erc.pack_anim_records(recs)
     tracks, sources = ers.records(level, own)
     for lvl, o, b in more:
         t, s = ers.records(lvl, o)

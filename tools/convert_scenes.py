@@ -435,7 +435,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         binary+=struct.pack('<I',len(water))
         for rect in water:binary+=struct.pack('<4f',*rect)
     (target/'scene.bin').write_bytes(binary)
-    obstacles=export_world_obstacles(m['inventory'],component_reader(root,obstacle_sources),target,output)
+    moving_damage=set()
     write_doors(target/'doors.bin',gates)
     write_scene_spawns(target, spawns, bounds, hornet_room)
     write_goam_visuals(target,spawns)
@@ -490,6 +490,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
         _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True)
+        moving_damage={_o['moving_damage_source'] for _o in _objs if _o.get('moving_damage')}
         _mappings=[]
         for _spawn in spawns:
             _candidates=[_o for _o in _objs if _o.get('name')==_spawn['prefab']]
@@ -546,6 +547,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         import export_enemy_particles as _eep
         from export_room_objects import objects, scene_level
         rows=objects(source, [], gameplay_only=True, scan_respawns=True)
+        moving_damage={row['moving_damage_source'] for row in rows if row.get('moving_damage')}
         dust={owner for row in rows if 'centipede' in row for owner in row['centipede'][-3:-1] if owner}
         level='level'+scene_level(visual_map)
         deaths=_eep.death_prefabs(level)
@@ -583,6 +585,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     (target/'acid.bin').write_bytes(acid_binary)
     write_scene_remasks(remasks,target/'scene-remasks.bin')
     breakables=room_breakables(source,output,target)
+    obstacles=export_world_obstacles(m['inventory'],component_reader(root,obstacle_sources),target,output,moving_damage)
     manifest=dict(format=magic.decode(),scene=scene,bounds=bounds,camera_limits=limits,camera_limits_source=camera_limits_source,camera_locks=locks,gates=gates,enemy_spawns=spawns,
                   rest_points=rests,water=water,acid_water=acid_water,acid_water_owners=acid_water_owners,acid_hazards=acid_hazards,world_obstacles=obstacles,
                   breakable_count=len(breakables['records']),

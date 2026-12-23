@@ -248,11 +248,12 @@ def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=
         falls = fall_section('level' + scene_level(manifest), sorted(rubble), rubble)
     from export_room_objects import dream_animators
     animators = dream_animators(rows)
-    animations = b''
+    motion = [clip for row in rows for clip in row.get('hazard_motion', ())]
+    animations = pack_anim_records(motion)
     if animators or any(row.get('flip_platform') for row in rows):
         manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
         level = 'level' + scene_level(manifest)
-        animations = (anim_section(level, sorted(animators), animators) + dream_audio_section(level, rows) +
+        animations = (pack_anim_records(motion + anim_records(level, sorted(animators), animators)) + dream_audio_section(level, rows) +
                       flip_audio_section(level, rows))
     heads = [row['owner'] for row in rows if 'centipede' in row]
     audio = b''
@@ -260,7 +261,7 @@ def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=
         from export_room_sources import sections
         manifest = json.loads((Path(source) / 'visuals/room-visuals-map.json').read_bytes())
         _, audio = sections('level' + scene_level(manifest), heads)
-    return pack(rows, emitters + falls + animations + audio, gameplay=gameplay) if gameplay or falls or emitters or heads or any(
+    return pack(rows, emitters + falls + animations + audio, gameplay=gameplay) if gameplay or falls or emitters or heads or animations or any(
         row.get('touch_shake') or row.get('infected_root') or row.get('dream_detector') or row.get('dream_platform') for row in rows) else b''
 
 
@@ -827,7 +828,10 @@ def anim_records(level, owners, dream_animators=(), *, sprite_clip=None, default
 
 
 def anim_section(level, owners, dream_animators=()):
-    recs = anim_records(level, owners, dream_animators)
+    return pack_anim_records(anim_records(level, owners, dream_animators))
+
+
+def pack_anim_records(recs):
     if not recs:
         return b''
     data = bytearray(b'HRA1' + struct.pack('<I', len(recs)))
@@ -838,6 +842,20 @@ def anim_section(level, owners, dream_animators=()):
             for seg in segs:
                 data += ANIM_SEGMENT.pack(*seg)
     return bytes(data)
+
+
+def moving_hazard_clips(level, chains):
+    candidates = sorted({owner for chain in chains for owner in chain})
+    if not candidates:
+        return []
+    clips = []
+    for owner, state, length, curves in anim_records(level, candidates, defaults_only=True):
+        moving = {target for target, kind, keys in curves if kind in (6, 7) and target in candidates and
+                  (len({value for _, _, _, _, value in keys}) > 1 or
+                   any(cubic or quadratic or linear for _, cubic, quadratic, linear, _ in keys[:-1]))}
+        if moving:
+            clips.append((owner, state, length, [curve for curve in curves if curve[0] in moving and curve[1] in (6, 7)]))
+    return clips
 
 
 def can_export_default_anim(row, scene):

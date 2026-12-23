@@ -83,7 +83,7 @@ def static_hazard_fsm(read, name, acid=False, spike=False):
         all(action in allowed for action in state['actionData']['actionNames']) for state in states)
 
 
-def collect(inventory, read):
+def collect(inventory, read, moving_damage=()):
     hazards, checkpoints, unsupported = [], [], []
     for row in inventory:
         local = row['components'][0]
@@ -123,6 +123,8 @@ def collect(inventory, read):
             return [min(p[0] for p in points), min(p[1] for p in points),
                     max(p[0] for p in points), max(p[1] for p in points)]
         for kind in sorted(relevant):
+            if kind == 'DamageHero' and row['go'] in moving_damage:
+                continue
             component = read(local[kind][0])
             if not component.get('m_Enabled', True):
                 continue
@@ -181,8 +183,8 @@ def collect(inventory, read):
     return dict(hazards=hazards, checkpoints=checkpoints, unsupported=unsupported)
 
 
-def export(inventory, read, target, output):
-    report = collect(inventory, read)
+def export(inventory, read, target, output, moving_damage=()):
+    report = collect(inventory, read, moving_damage)
     # Flagged records opt into HKO2; unchanged scenes retain byte-identical HKO1.
     polygon_bank = any(h.get('polygons') for h in report['hazards'])
     magic = b'HKO3' if polygon_bank else b'HKO2' if any(h['shadow_dash'] for h in report['hazards']) else b'HKO1'

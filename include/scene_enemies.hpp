@@ -67,7 +67,6 @@ inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
     return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};
 }
 SceneEnemyKind sceneEnemyKind(const char* prefab);
-int godhomeScaledHp(const char* scene,SceneEnemyKind kind,int hp);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
     EnemyClip clip=EnemyClip::Count;

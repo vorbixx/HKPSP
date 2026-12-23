@@ -52,19 +52,6 @@ bool isJellyfish(SceneEnemyKind kind){
 }
 
 }  // namespace
-int godhomeScaledHp(const char* scene,SceneEnemyKind kind,int hp){
-    if(!scene||std::strncmp(scene,"GG_",3))return hp;
-    switch(kind){
-    case SceneEnemyKind::GhostWarriorGorb:
-    case SceneEnemyKind::GhostWarriorGalien:
-    case SceneEnemyKind::GhostWarriorMarkoth:
-    case SceneEnemyKind::GhostWarriorXero:return 650;
-    case SceneEnemyKind::GhostWarriorElderHu:return 600;
-    case SceneEnemyKind::GhostWarriorMarmu:return 416;
-    case SceneEnemyKind::GhostWarriorNoEyes:return 570;
-    default:return hp;
-    }
-}
 unsigned fsmBodyIndex(SceneEnemyKind k){
     static unsigned short rows[256];static bool ready=false;
     if(!ready){
@@ -407,7 +394,6 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(!fsmBodies_[count_].bind(object,banks_[asset(k)-1],e.position,e.scale))return (failLine=__LINE__,false);
             object.health.ignoreAcid=e.ignoreAcid;
             if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
-            object.health.hp=godhomeScaledHp(scene_,k,object.health.hp);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyConfig(k);
             fsmBodies_[count_].playAuthoredClip();
@@ -548,7 +534,6 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             objects_[slotIndex].onAcceptedHit=&FsmBody::acceptedHit;}
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
-        objects_[slotIndex].health.hp=godhomeScaledHp(scene_,k,objects_[slotIndex].health.hp);
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyConfig(k);
         fsmBodies_[slotIndex].playAuthoredClip();

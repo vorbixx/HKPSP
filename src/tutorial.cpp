@@ -2979,10 +2979,7 @@ void TutorialSession::bindFsmEnemies()
                 const auto* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
                 if(h->hasHealth()){
                     co->health.ignoreAcid|=h->ignoreAcid;
-                    if(h->hp>1||co->health.hp<=1){co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;}
-                    if(co->health.hp>h->hp&&h->hp<=1)o->hp=co->health.hp;
-                    co->health.hp=godhomeScaledHp(sceneName(),sceneEnemyKind(h->name),co->health.hp);
-                    if(h->hp<=1)o->hp=co->health.hp;
+                    co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;
                 }
 
             }

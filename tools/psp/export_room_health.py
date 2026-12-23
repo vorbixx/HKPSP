@@ -1,6 +1,6 @@
-"""Room HealthManager table (HRH1): hp and invincibility of the room objects the FSMs run as enemies.
+"""Room HealthManager table (HRH2): hp, Godhome scale fields and invincibility of room objects.
 
-Layout, little endian: 'HRH1', u32 n, then n records of u32 owner, i32 hp, u8 invincible, u8 flags (1: hasSpecialDeath,
+Layout, little endian: 'HRH2', u32 n, then n records of u32 owner, i32 hp, i32 level1, i32 level2, i32 level3, u8 invincible, u8 flags (1: hasSpecialDeath,
 HealthManager.Die then sends ZERO HP and takes a NonFatalHit instead of dying: False Knight; 2–4: hit flash; 8: ignoreAcid),
 u8 pad[2]; then optionally
 'HRB1', u32 m, m records of u32 enemy, u32 battle scene: every HealthManager of the room whose serialized battleScene
@@ -162,7 +162,7 @@ def health(scene, owners):
             source_health = (_health_rows(_vis(f), ((ident(item['go']), item)
                              for item in _visual_items(_vis(f)) if ident(item['go']) in local))
                             if Path(f).resolve() == Path(scene).resolve() else _health(f, local))
-            rows += [(o + b, hp, inv) for o, hp, inv in source_health]
+            rows += [(o + b, hp, inv, l1, l2, l3) for o, hp, inv, l1, l2, l3 in source_health]
         return sorted(rows)
     return _health(scene, owners)
 
@@ -219,8 +219,10 @@ def _health_rows(vis, items):
                 flash = (1 if comps.get('EnemyHitEffectsArmoured') else
                          2 if comps.get('InfectedEnemyEffects') or comps.get('EnemyHitEffectsBlackKnight') else
                          3 if comps.get('EnemyHitEffectsUninfected') or comps.get('EnemyHitEffectsGhost') else 0)
+            scale = s.get('hpScale') or {}
             out[go] = (go, int(s.get('hp', 0)), int(bool(s.get('invincible', False))) | (256 if s.get('hasSpecialDeath') else 0)
-                       | (flash << 9) | (2048 if s.get('ignoreAcid') else 0))
+                       | (flash << 9) | (2048 if s.get('ignoreAcid') else 0),
+                       int(scale.get('level1', 0)), int(scale.get('level2', 0)), int(scale.get('level3', 0)))
             break
     return [out[k] for k in sorted(out)]
 
@@ -347,9 +349,9 @@ def fsm_battle_links(scene, fsms):
 
 
 def pack(rows, links=()):
-    data = bytearray(b'HRH1' + struct.pack('<I', len(rows)))
-    for owner, hp, inv in rows:
-        data += struct.pack('<IiBB2x', owner, hp, inv & 1, inv >> 8)
+    data = bytearray(b'HRH2' + struct.pack('<I', len(rows)))
+    for owner, hp, inv, level1, level2, level3 in rows:
+        data += struct.pack('<IiiiiBB2x', owner, hp, level1, level2, level3, inv & 1, inv >> 8)
     if links:
         data += b'HRB1' + struct.pack('<I', len(links))
         for enemy, battle in links:

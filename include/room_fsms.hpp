@@ -262,6 +262,7 @@ public:
         // HealthManager (room-health.bin, tools/psp/export_room_health.py): hp, -1 without one; invincible; dead
         // once hp reached 0 (Fungus2_04 Shroom Turrets: 25 hp).
         int hp = -1;
+        int hpScale1 = 0, hpScale2 = 0, hpScale3 = 0;
         bool invincible = false, dead = false;
         bool specialDeath = false;  // HealthManager.hasSpecialDeath (HRH1 flags bit 0)
         bool ignoreAcid = false;
@@ -381,7 +382,7 @@ public:
             bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
             bool haveDreamDetectors = false, haveActivators = false;
-            bool haveDreamPlatforms = false;
+            bool haveDreamPlatforms = false, haveMovingDamage = false;
             bool haveDreamAudio = false, haveFlipAudio = false;
             bool haveDropPlatforms = false;
             bool haveLiftPlatforms = false;
@@ -880,6 +881,18 @@ public:
                         }
                         animClips_.push_back(c);
                     }
+                } else if (!std::memcmp(tag, "HMD1", 4) && !haveMovingDamage) {
+                    haveMovingDamage = true;
+                    const unsigned count = u32(objects, at + 4); at += 8;
+                    if (count > (objects.size() - at) / 8) { clear(); return fail("moving damage size"); }
+                    for (unsigned index = 0; index < count; ++index, at += 8) {
+                        const auto owner = u32(objects, at);
+                        const auto amount = objects[at + 4], type = objects[at + 5], shadow = objects[at + 6];
+                        if (!owner || !amount || (type != 2 && type != 3) || shadow > 1) {
+                            clear(); return fail("moving damage record");
+                        }
+                        movingDamage_.push_back({owner, amount, type, bool(shadow)});
+                    }
                 } else if (!std::memcmp(tag, "HRK1", 4) && !haveCircles) {
                     // HRK1 (tools/psp/export_room_objects.py): u32 owner, f32 world radius of each CircleCollider2D object.
                     haveCircles = true;
@@ -1007,9 +1020,12 @@ public:
     bool loadHealth(const std::vector<std::uint8_t>& b) {
         initialBattle_.clear();
         if (b.empty()) return true;
-        if (b.size() < 8 || std::memcmp(b.data(), "HRH1", 4)) return fail("health header");
+        const bool scaled = !std::memcmp(b.data(), "HRH2", 4);
+        const bool legacy = !std::memcmp(b.data(), "HRH1", 4);
+        if (b.size() < 8 || (!scaled && !legacy)) return fail("health header");
         const unsigned n = u32(b, 4);
-        const std::size_t end = 8 + 12 * std::size_t(n);
+        const std::size_t recordSize = scaled ? 24 : 12;
+        const std::size_t end = 8 + recordSize * std::size_t(n);
         if (b.size() < end) return fail("health size");
         // Serialized HealthManager.battleScene links (HRB1 block, tools/psp/export_room_health.py).
         if (b.size() != end) {
@@ -1019,9 +1035,18 @@ public:
             for (unsigned i = 0; i < m; ++i) initialBattle_.push_back({u32(b, end + 8 + 8 * i), u32(b, end + 12 + 8 * i), false});
         }
         for (unsigned i = 0; i < n; ++i) {
-            const std::size_t o = 8 + 12 * i;
+            const std::size_t o = 8 + recordSize * i;
             const auto owner = u32(b, o);
-            for (auto& x : initial_) if (x.owner == owner) { x.hp = std::int32_t(u32(b, o + 4)); x.invincible = b[o + 8] != 0; x.specialDeath = (b[o + 9] & 1) != 0; x.hitFlash = std::uint8_t((b[o + 9] >> 1) & 3); x.ignoreAcid = (b[o + 9] & 8) != 0; }
+            for (auto& x : initial_) if (x.owner == owner) {
+                const int baseHp = std::int32_t(u32(b, o + 4));
+                x.hpScale1 = scaled ? std::int32_t(u32(b, o + 8)) : 0;
+                x.hpScale2 = scaled ? std::int32_t(u32(b, o + 12)) : 0;
+                x.hpScale3 = scaled ? std::int32_t(u32(b, o + 16)) : 0;
+                x.hp = x.hpScale1 > 0 ? x.hpScale1 : baseHp;
+                const std::size_t flags = o + (scaled ? 20 : 8);
+                x.invincible = b[flags] != 0; x.specialDeath = (b[flags + 1] & 1) != 0;
+                x.hitFlash = std::uint8_t((b[flags + 1] >> 1) & 3); x.ignoreAcid = (b[flags + 1] & 8) != 0;
+            }
         }
         return true;
     }
@@ -1337,6 +1362,7 @@ public:
     std::vector<std::uint8_t>* donor_ = nullptr;
     const char* loadError_ = "";
     void clear() {
+        movingDamage_.clear();
         pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
         visibilityResets_.clear();
@@ -1473,7 +1499,7 @@ public:
             trigger.contact.prev.clear();
             trigger.heroInside = false;
         }
-        game_ = &game; objects_ = initial_; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        game_ = &game; objects_ = initial_; animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
@@ -1861,6 +1887,7 @@ public:
             stepLiftPlatforms();
             stepFlipPlatforms();
             stepCentipedes();
+            stepMovingDamage();
             stepBridges();
             stepEntryTriggers();
             stepDreamDetectors();
@@ -4765,6 +4792,7 @@ private:
         if (!std::strcmp(type, "SetParent")) {
             const auto go = obj("gameObject"), parent = obj("parent");
             if (auto* o = go ? find(go) : nullptr) {
+                if (o->parent != parent) animHierarchyDirty_ = true;
                 o->parent = parent; o->parentIndex = parent ? indexOf(objects_, parent) : -1;
                 if (parent && f.flag(p.get("resetLocalPosition"))) if (const auto* q = find(parent)) { o->x = q->x; o->y = q->y; }
                 o->changed = true; ++revision_;
@@ -4779,7 +4807,7 @@ private:
         }
         if (!std::strcmp(type, "DetachChildren")) {
             const auto go = obj("gameObject");
-            if (go) for (auto& c : objects_) if (c.parent == go) { c.parent = 0; c.parentIndex = -1; c.changed = true; ++revision_; }
+            if (go) for (auto& c : objects_) if (c.parent == go) { c.parent = 0; c.parentIndex = -1; animHierarchyDirty_ = true; c.changed = true; ++revision_; }
             return true;
         }
         if (!std::strcmp(type, "ActivateAllChildren")) {
@@ -7156,6 +7184,7 @@ private:
                 actor.exitDot = exit ? project(exit->x, exit->y) : project(head.x, head.y) + 6.f;
                 const auto attachDustToMarker = [&](std::uint32_t id, const Object* marker) {
                     if (auto* dust = find(id)) {
+                        if (dust->parent) animHierarchyDirty_ = true;
                         dust->parent = 0;
                         dust->parentIndex = -1;
                         if (marker) { dust->x = marker->x; dust->y = marker->y; }
@@ -8453,6 +8482,21 @@ private:
     struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; bool active = false; };
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
+    struct MovingDamage { std::uint32_t owner; std::uint8_t amount, type; bool shadow; };
+    std::vector<MovingDamage> movingDamage_;
+    void stepMovingDamage() {
+        if (movingDamage_.empty() || game_->heroRespawning()) return;
+        const auto hero = game_->heroBox();
+        for (const auto& damage : movingDamage_) {
+            const auto* object = find(damage.owner);
+            if (!object || !object->colliderOn || !object->trigger ||
+                !overlap(hero, worldBox(*object)) || !activeInHierarchy(damage.owner) || !outlineTouches(*object, hero)) continue;
+            const int amount = object->damageHero < 0 ? damage.amount : object->damageHero;
+            if (amount > 0) game_->contactDamage(amount, damage.type, object->x, damage.shadow);
+        }
+    }
+    std::vector<std::pair<std::uint32_t, unsigned>> animChildren_;
+    bool animHierarchyDirty_ = true;
     void playMecanim(std::uint32_t owner, const char* state, float normalizedTime = 0.f) {
         for (unsigned index = 0; owner && state && index < animClips_.size(); ++index) {
             const auto& clip = animClips_[index];
@@ -8473,6 +8517,38 @@ private:
         const float d = t - g->t;
         return ((g->a * d + g->b) * d + g->c) * d + g->d;
     }
+    static void animTranslate(Object& object, float dx, float dy) {
+        if (!(object.flags & 128) && object.collider) {
+            object.box.left += dx; object.box.right += dx;
+            object.box.bottom += dy; object.box.top += dy;
+        }
+    }
+    void animTranslateChildren(std::uint32_t owner, float dx, float dy, unsigned depth = 0) {
+        if (depth == 64) return;
+        const auto first = std::lower_bound(animChildren_.begin(), animChildren_.end(), std::make_pair(owner, 0u));
+        for (auto child = first; child != animChildren_.end() && child->first == owner; ++child) {
+            auto& descendant = objects_[child->second];
+            if (descendant.destroyed) continue;
+            animTranslate(descendant, dx, dy);
+            descendant.x += dx; descendant.y += dy;
+            animTranslateChildren(descendant.owner, dx, dy, depth + 1);
+        }
+    }
+    void animPlace(Object& object, float x, float y) {
+        const float dx = x - object.x, dy = y - object.y;
+        if (dx == 0.f && dy == 0.f) return;
+        if (animHierarchyDirty_) {
+            animChildren_.clear();
+            for (unsigned index = 0; index < objects_.size(); ++index) {
+                if (objects_[index].parent) animChildren_.emplace_back(objects_[index].parent, index);
+            }
+            std::sort(animChildren_.begin(), animChildren_.end());
+            animHierarchyDirty_ = false;
+        }
+        animTranslate(object, dx, dy);
+        object.x = x; object.y = y;
+        animTranslateChildren(object.owner, dx, dy);
+    }
     void animApply(const AnimPlay& a) {
         const AnimClip& c = animClips_[a.clip];
         const float t = std::min(a.t, c.length);
@@ -8485,8 +8561,8 @@ private:
             else if (v.kind == 3) setActive(v.target, x > .5f);
             else if (v.kind == 4 || v.kind == 5) {
                 if (auto* object = find(v.target)) {
-                    if (v.kind == 4) object->x = object->initialX + x;
-                    else object->y = object->initialY + x;
+                    if (v.kind == 4) animPlace(*object, object->initialX + x, object->y);
+                    else animPlace(*object, object->x, object->initialY + x);
                 }
             } else if (v.kind == 6) {
                 if (auto* object = find(v.target)) {
@@ -8495,8 +8571,9 @@ private:
                         const auto& next = animCurves_[c.firstCurve + i + 1];
                         if (next.target == v.target && next.kind == 7) localY = animValue(next, t);
                     }
-                    if (const auto* parent = find(object->parent)) toWorld(*parent, x, localY, object->x, object->y);
-                    else place(v.target, x, localY);
+                    float worldX = x, worldY = localY;
+                    if (const auto* parent = find(object->parent)) toWorld(*parent, x, localY, worldX, worldY);
+                    animPlace(*object, worldX, worldY);
                 }
             } else if (auto* object = find(v.target)) {
                 if (v.kind == 8) object->scaleX = x;
@@ -8512,7 +8589,7 @@ private:
                 }
             }
         }
-        if (root && (hx || hy)) if (Object* o = find(root)) place(root, hx ? px : o->x, hy ? py : o->y);
+        if (root && (hx || hy)) if (Object* o = find(root)) animPlace(*o, hx ? px : o->x, hy ? py : o->y);
     }
     void animStep(float dt) {
         for (auto& a : animPlays_) {
