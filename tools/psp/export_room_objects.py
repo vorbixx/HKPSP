@@ -613,7 +613,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     for owner in referenced:
         key = f'level{lvl}-{owner}.json'
         source = read_json(scene, key) or {}
-        if 'm_IsActive' not in source:
+        if not source:
             continue
         chain = transform_chain(scene, source, collection=f'level{lvl}')
         if not chain or not all(read_json(scene, item) is not None for item in chain):

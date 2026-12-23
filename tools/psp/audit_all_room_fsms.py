@@ -69,7 +69,8 @@ def main(argv=None):
                 rooms[name] = dict(error=error, object_skips=skipped_objects)
                 continue
             unsupported = result['unsupported']
-            rooms[name] = dict(fsms=result['fsms'], missing_templates=missing, unsupported=sorted(unsupported),
+            rooms[name] = dict(fsms=result['fsms'], templated=result['templated'],
+                               missing_templates=missing, unsupported=sorted(unsupported),
                                stubbed=sorted(result['stubbed']), parameter_skips=result['parameter_skips'],
                                object_skips=skipped_objects,
                                actions=sorted(set(result['supported_types']) | unsupported.keys() | result['stubbed'].keys()))

@@ -345,7 +345,7 @@ def fsm_activation_targets(entries):
     return objects, children
 
 
-def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None):
+def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None,exclude_renderers=frozenset()):
     if preserve_source_dimensions and texture_scale!=1:
         raise ValueError('Source texture dimensions require texture_scale=1')
     for p in (output,romfs):
@@ -397,6 +397,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         for item in mapping['inventory']:
             if remnant_roots.intersection(item.get('owners',[])):
                 item['_include_inactive']=True
+    fsm_activation_renderers=set()
     from room_fsm_scenes import ROOM_FSM_SCENES
     if mapping['scene'] in ROOM_FSM_SCENES:
         from export_room_fsms import room_fsms
@@ -414,6 +415,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             owner_id=int(item['go'].rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0)
             if owner_id in targets or owner_id in parents:
                 item['_include_inactive']=True
+                fsm_activation_renderers.add(item['renderer'])
     from candle_glow_artwork import prepare as prepare_candles, animate_chain, compile_bank as compile_candles
     candle_profile=prepare_candles(source,mapping,read)
     startup_offsets=world_translations(mapping,read)
@@ -426,7 +428,12 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         if quality_profile!=PROFILE:raise ValueError('Unknown artwork quality profile')
         quality_cuts=select_cuts(mapping,read)
     cut_owners={row['owner'] for row in quality_cuts}
-    artwork={key:(source/texture,read(key)) for key,texture in mapping['sprites'].items()}
+    excluded_sprites={item.get('sprite') for item in mapping['inventory']
+                      if item.get('renderer') in exclude_renderers}
+    retained_sprites={item.get('sprite') for item in mapping['inventory']
+                      if item.get('renderer') not in exclude_renderers}
+    artwork={key:(source/texture,read(key)) for key,texture in mapping['sprites'].items()
+             if key not in excluded_sprites or key in retained_sprites}
     from scene_levers import gate_artwork, bind_gate_artwork
     gate_profile,gate_sprites=gate_artwork(mapping,source,read)
     artwork.update(gate_sprites)
@@ -681,6 +688,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         x+=w+2;row=max(row,h+2)
     draws=tilemap_draws+mantis_draws; grass_owners=set()
     for item in mapping['inventory']:
+        if item.get('renderer') in exclude_renderers:continue
         if not starts_visible(item) or item['sprite'] not in by_sprite:continue
         if hidden_at_start(item['components'], read) or hidden_initial_material(item['components'], read):continue
         if mapping['scene']!='Tutorial_01' and not item.get('_fsm_actor') and any(k=='HealthManager' or k.startswith('NPC') or k in ('DialogueBox','ShopMenuStock') for k in item['components']):
@@ -870,6 +878,7 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             bank_bytes=len(grass_binary),bank_sha256=hashlib.sha256(grass_binary).hexdigest())
         (output/'manifest.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print(json.dumps({k:report[k] for k in ('pages','tiles','draws','texture_bytes','selected_owners','omitted_mesh_renderers')}))
+    return dict(fsm_activation_renderers=sorted(fsm_activation_renderers))
 
 
 if __name__=='__main__':

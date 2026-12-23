@@ -14,7 +14,7 @@ from convert_terrain import paths, transform_point
 from convert_greenpath_enemies import write_scene_spawns
 from convert_room_terrain import build as terrain, write_hkt1
 from convert_room_visuals import convert as visuals, encode_pages
-from convert_room_resident import convert as resident
+from convert_room_resident import convert as resident, RoomTextureBudgetError
 from pickup_assets import export as pickups
 from scene_lighting import export_scene_lighting
 from world_obstacles import export as export_world_obstacles, component_reader
@@ -719,18 +719,45 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
         output.name == 'Town' and output.name in ROOM_FSM_SCENES)
     tile_limits=iter((126, 62) if retry_tiles else ())
     tile_limit=254
+    visual_report={}
+    excluded_renderers=set()
     while True:
         texture_jobs.clear()
-        visuals(source/'visuals',output/'art',output/'staging',tex3ds,max_pages=64,
-                texture_scale=1,preserve_source_dimensions=True,
-                compact_tiles=compact,texture_jobs=texture_jobs,
-                additive_sources=additive_sources,
-                component_artwork=component_artwork,
-                **({'compact_tile_limit': tile_limit} if retry_tiles else {}))
+        visual_report=visuals(source/'visuals',output/'art',output/'staging',tex3ds,max_pages=64,
+                              texture_scale=1,preserve_source_dimensions=True,
+                              compact_tiles=compact,texture_jobs=texture_jobs,
+                              additive_sources=additive_sources,
+                              component_artwork=component_artwork,
+                              exclude_renderers=excluded_renderers,
+                              **({'compact_tile_limit': tile_limit} if retry_tiles else {}))
         try:
             resident(output/'art',output/'resident',target,budget,tex3ds,required_texture_scale=1,
                      old_actor_texture_bytes=old_actor_bytes)
             break
+        except RoomTextureBudgetError:
+            if not compact:
+                compact=True
+                continue
+            next_limit=next(tile_limits,None)
+            if next_limit is not None:
+                tile_limit=next_limit
+                continue
+            candidates=set(visual_report.get('fsm_activation_renderers',()))
+            if not candidates or excluded_renderers:
+                raise
+            excluded_renderers=candidates
+            items=json.loads((source/'visuals'/'room-visuals-map.json').read_text())['inventory']
+            owners=sorted({int(item['go'].rsplit('-',1)[1].split('.')[0])
+                           for item in items if item.get('renderer') in excluded_renderers})
+            report_path=ROOT/'build/psp/room-texture-budget-fallbacks.json'
+            report_path.parent.mkdir(parents=True,exist_ok=True)
+            report=json.loads(report_path.read_text()) if report_path.is_file() else []
+            report=[row for row in report if row.get('room') != output.name]
+            report.append(dict(room=output.name, dropped_owners=owners,
+                               dropped_renderers=sorted(excluded_renderers)))
+            report_path.write_text(json.dumps(report,indent=2)+'\n')
+            print(f'Room texture budget fallback: {output.name}; dropped FSM-activated owners {owners}', flush=True)
+            continue
         except ValueError as error:
             if not re.search(r'needs (\d+)',str(error)):
                 raise

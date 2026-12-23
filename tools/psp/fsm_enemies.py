@@ -16,6 +16,15 @@ from fsm_body_kinds import BOSS_PREFABS, KINDS as FSM_BODY_KINDS  # noqa: E402
 # Zombie Swipe: the Wandering Husk / Hornhead attack over the native Walker (2026-12-06).
 # spitter: the Aspid's Idle / Distance Fly / Fly Back / Fire / Fire Dribble (2026-12-06).
 # Fungus Flyer: the Ambloom's Sleep / Wake / Idle / Spit (2026-12-06).
+# Native actors own their body FSMs by default.  Only these controller FSMs are
+# duplicated by the native adapter and must stay out of the room table.
+FSM_DENY = {
+    'Big Fly Control', 'Hatcher', 'bouncer_control', 'Remove on battle start',
+    'Shift Based On Hero Pos', 'Damage Control', 'Death',
+}
+
+# Retained legacy names are kept for callers and diagnostics; admission below
+# is deny-based so sensors, regions and otherwise unlisted FSMs are preserved.
 FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'Fungus Flyer', 'Jellyfish',
            'Shroom Brawler', 'Slam Effects',
            'Fungoon baby', 'Jellyfish Baby',
@@ -114,4 +123,4 @@ def keep(entry, native, scene=None):
     name = fsm.get('fsm')
     if scene in NATIVE_ROOMS:
         return scene == 'Crossroads_ShamanTemple' and owner == 933 and owner in native and name == 'Zombie Swipe'
-    return owner in native and name in FSM_RUN
+    return owner in native and name not in FSM_DENY

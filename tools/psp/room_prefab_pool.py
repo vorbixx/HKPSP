@@ -549,10 +549,9 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                     if isinstance(target, dict) and (target.get('asset'), target.get('go')) == (asset, pid):
                         fling_copies += _int_max(fsm, params.get('spawnMax')) or 0
             effect = effect or fling_copies > 0
-        # An FSM prefab drawn from a bank that a room FSM spawns runs its own FSM on the copy (False Knight Stun Effect:
-        # random rotation, AverageShake, GameManager.FreezeMoment, RecycleSelf). Without a copy the spawn did nothing.
-        emitter_fsm = (asset, pid) == ('sharedassets409.assets', 66)
-        spawned = bool(root.get('PlayMakerFSM') and (look or emitter_fsm or spawns_prefab(room, asset, pid))) and (spawns_prefab(room, asset, pid) or (asset, pid) in nested_spawned)
+        # Every FSM prefab spawned by a room or nested FSM needs an instance,
+        # even when it has no renderer, Rigidbody2D or DamageHero component.
+        spawned = bool(root.get('PlayMakerFSM') and (asset, pid) in nested_spawned)
         if (asset, pid) in twinned or not (effect or (root.get('PlayMakerFSM') and (
                 root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned))):
             continue
