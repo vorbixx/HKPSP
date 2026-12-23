@@ -3525,13 +3525,20 @@ private:
             f.store(p.get("storeAngle"), (tx - sx) * (tx - sx) + (ty - sy) * (ty - sy) > 0 ? 90.f : 0.f);
             return true;
         }
-        // SetBoxCollider2DSizeVector (decompiled): the box collider's size and offset when given (local box).
+        // SetBoxCollider2DSizeVector (decompiled): the box collider's size and offset when given, both in the object's
+        // local space. A scene object's box is stored in world space around its pivot (stepFalls: the placed position, or
+        // the current one with transformCollider); a pooled copy's around its origin. Writing the local offset as is put
+        // Hornet 2's box 30 units under her, so her floor rays started below the arena floor and she fell out of the room.
         if (!std::strcmp(type, "SetBoxCollider2DSizeVector")) {
             if (auto* o = find(obj("gameObject1")); o && o->box.right > o->box.left) {
+                float sx = 1, sy = 1; lossyScale(*o, sx, sy);
+                const bool pooled = o->flags & 128;
+                const float px = pooled ? 0.f : o->transformCollider ? o->x : o->initialX;
+                const float py = pooled ? 0.f : o->transformCollider ? o->y : o->initialY;
                 float cx = (o->box.left + o->box.right) * .5f, cy = (o->box.bottom + o->box.top) * .5f;
                 float w = o->box.right - o->box.left, h = o->box.top - o->box.bottom, z = 0;
-                if (given(p.get("size"))) f.vec(p.get("size"), w, h, z);
-                if (given(p.get("offset"))) f.vec(p.get("offset"), cx, cy, z);
+                if (given(p.get("size"))) { f.vec(p.get("size"), w, h, z); w *= std::fabs(sx); h *= std::fabs(sy); }
+                if (given(p.get("offset"))) { float ox = 0, oy = 0; f.vec(p.get("offset"), ox, oy, z); cx = px + ox * sx; cy = py + oy * sy; }
                 o->box = {cx - w * .5f, cy - h * .5f, cx + w * .5f, cy + h * .5f}; o->changed = true; ++revision_;
             }
             return true;
