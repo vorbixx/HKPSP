@@ -457,6 +457,7 @@ private:
         bool freezeMoment(int type) override;
         bool loadLevel(const char* scene,bool additive) override;
         int bossLoadResult() const override;
+        bool bossScene() const override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;

@@ -106,6 +106,7 @@ struct RoomFsmGame {
     virtual bool loadLevel(const char* /*scene*/, bool /*additive*/) { return false; }
     // SceneAdditiveLoadConditional admission: -1 rejected, 0 waiting, 1 loaded.
     virtual int bossLoadResult() const { return -1; }
+    virtual bool bossScene() const { return false; }
     // EventRegister events (SendEventToRegister), e.g. HIDE INTERACT REMINDER.
     virtual void eventRegister(const char* /*event*/) {}
     virtual void heroControl(bool /*enabled*/) {}
@@ -4392,9 +4393,10 @@ private:
             return true;
         }
         // GGCheckIfBossScene (decompiled): BossSceneController.IsBossScene picks bossSceneEvent, else regularSceneEvent.
-        // The PSP has no Godhome boss scenes: always the regular event (Waterways_05 Fall Keep Falling?).
+        // The bridge selects the authored branch from the current session scene state.
         if (!std::strcmp(type, "GGCheckIfBossScene")) {
-            const int e = f.eventId(p.get("regularSceneEvent"));
+            const bool boss = g.bossScene();
+            const int e = f.eventId(p.get(boss ? "bossSceneEvent" : "regularSceneEvent"));
             if (e < 0) return true;
             defer(s, e, 0, true);
             return false;

@@ -2679,6 +2679,9 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
     return true;
 }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
+bool TutorialSession::RoomFsmBridge::bossScene() const {
+    return s && (s->dreamReturnScene_[0] || (s->sceneName()[0] && !std::strncmp(s->sceneName(),"Dream_",6)));
+}
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
     if(!std::strcmp(behaviour,"ShopMenuStock")&&!std::strcmp(s->sceneName(),"Room_shop")){
