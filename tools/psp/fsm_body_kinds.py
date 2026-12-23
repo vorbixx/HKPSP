@@ -27,6 +27,7 @@ _KIND_STEMS = (
     "vengefly-king", "grimm", "moss-knight-fat", "parasite-balloon", "dung-defender", "mantis-lords",
     "watcher-knights", "uumuu-body", "nightmare-grimm", "radiance",
     "royal-zombie-guard", "white-palace-fly", "white-palace-servant",
+    "nailmasters", "paintmaster-sheo", "great-nailsage-sly", "winged-nosk",
 )
 _KIND_MODULES = {path.stem: __import__("runpy").run_path(str(path))["KIND"]
                  for path in __import__("pathlib").Path(__file__).with_name("fsm_kinds").glob("*.py")}

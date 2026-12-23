@@ -97,3 +97,7 @@ FSM_BODY_KIND("radiance", FSM_PREFABS("Radiance",nullptr), FSM_FSMS("Attack Comm
 FSM_BODY_KIND("royal-zombie-guard", FSM_PREFABS("Royal Gaurd"), FSM_FSMS("Guard"), FSM_CONFIG(1.f,0,0,nullptr,nullptr,false,"Rest"))
 FSM_BODY_KIND("white-palace-fly", FSM_PREFABS("White Palace Fly"), FSM_FSMS("Control"), FSM_CONFIG(0,0,0,nullptr,nullptr,false,"Fly"))
 FSM_BODY_KIND("white-palace-servant", FSM_PREFABS("White_Servant_01","White_Servant_02","White_Servant_03"), FSM_FSMS("Bow"), FSM_CONFIG(1.f))
+FSM_BODY_KIND("nailmasters", FSM_PREFABS("Mato","Oro"), FSM_FSMS("nailmaster"), FSM_CONFIG(3.f))
+FSM_BODY_KIND("paintmaster-sheo", FSM_PREFABS("Sheo Boss"), FSM_FSMS("nailmaster_sheo","Stun Control"), FSM_CONFIG(3.f))
+FSM_BODY_KIND("great-nailsage-sly", FSM_PREFABS("Sly Boss"), FSM_FSMS("Control","Stun Control"), FSM_CONFIG(3.f))
+FSM_BODY_KIND("winged-nosk", FSM_PREFABS("Hornet Nosk"), FSM_FSMS("Hornet Nosk","Glob Audio"), FSM_CONFIG())

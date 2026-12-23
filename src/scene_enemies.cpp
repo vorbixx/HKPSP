@@ -212,6 +212,10 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Grimm Boss"))return SceneEnemyKind::Grimm;
     if(prefab(name,"Nightmare Grimm Boss"))return SceneEnemyKind::NightmareGrimm;
     if(prefab(name,"Radiance"))return SceneEnemyKind::Radiance;
+    if(prefab(name,"Mato")||prefab(name,"Oro"))return SceneEnemyKind::Nailmasters;
+    if(prefab(name,"Sheo Boss"))return SceneEnemyKind::PaintmasterSheo;
+    if(prefab(name,"Sly Boss"))return SceneEnemyKind::GreatNailsageSly;
+    if(prefab(name,"Hornet Nosk"))return SceneEnemyKind::WingedNosk;
 
     return SceneEnemyKind::Unsupported;
 }

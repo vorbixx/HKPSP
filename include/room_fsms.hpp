@@ -4439,8 +4439,17 @@ private:
         // PlayVibrationV2 (decompiled): loopAuto finishes at once; otherwise the same loopTime rule as PlayVibration.
         if (!std::strcmp(type, "PlayVibrationV2")) return f.flag(p.get("loopAuto")) || !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
         // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() when a boss scene runs. The controller
-        // exists only in Godhome boss scenes, which the PSP does not ship (Waterways_05 is the only user). [no-op port]
-        if (!std::strcmp(type, "EndGGBossScene")) return true;
+        // raises its dead callback and then completes the scene transition; the PSP has no controller object, so retire
+        // the already-defeated room bodies here. This is intentionally generic: the authored FSM remains responsible for
+        // reaching the action, and living bodies are not touched.
+        if (!std::strcmp(type, "EndGGBossScene")) {
+            for (auto& boss : objects_) {
+                if (!boss.active || boss.destroyed || boss.hp > 0 || !boss.hasHealth()) continue;
+                boss.dead = true; boss.active = false; boss.visible = false; boss.colliderOn = false;
+                boss.changed = true; ++revision_;
+            }
+            return true;
+        }
         // RandomlyFlipFloat (decompiled): storeResult *= -1 when Random.value >= 0.5.
         if (!std::strcmp(type, "RandomlyFlipFloat")) {
             if (auto* v = f.ref(p.get("storeResult"))) if (random01() >= .5f && v->type == 'f') v->f = -v->f;
@@ -7692,9 +7701,14 @@ private:
     void stepFalls() {
         constexpr float h = fixedStep, skin = .01f, friction = .4f, maxMove = 2.f;
         for (auto& b : falls_) {
-            if (b.type != 0 || b.rubbleEnded) continue;
+            if (b.type == 2 || b.rubbleEnded) continue;
             Object* o = find(b.owner);
             if (!o || !o->active || o->destroyed || o->external || o->driven) continue;
+            if (b.type == 1) {
+                if (!(o->flags & 128) && (o->vx != 0 || o->vy != 0))
+                    place(o->owner, o->x + o->vx * h, o->y + o->vy * h);
+                continue;
+            }
             if (!b.awake) {
                 if (o->vx == 0 && o->vy == 0) continue;
                 b.awake = true; b.touching = false; b.lastX = o->x; b.lastY = o->y; b.steps = 0; b.rest = 0;
@@ -7728,7 +7742,7 @@ private:
                 if (d == 0) return;
                 const float s = d > 0 ? 1.f : -1.f;
                 const float e = axis ? (s > 0 ? ext[0] : ext[2]) : (s > 0 ? ext[1] : ext[3]);
-                const float sx = o->x + (axis ? 0.f : s * (e - skin)), sy = o->y + (axis ? s * (e - skin) : 0.f);
+                const float sx = o->x + (axis ? 0.f : s * (e + skin)), sy = o->y + (axis ? s * (e + skin) : 0.f);
                 float hit = 0;
                 if (game_ && game_->terrainRay(sx, sy, axis ? 0.f : s, axis ? s : 0.f, std::fabs(d) + skin, hit)) {
                     const float move = std::max(0.f, hit - skin);
