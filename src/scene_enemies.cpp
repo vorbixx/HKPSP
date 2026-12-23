@@ -1343,6 +1343,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
     if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
         scale.x=-scale.x;
         if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
+    if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
     bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     object.bounds=bounds();
     if(frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
