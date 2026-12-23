@@ -2924,7 +2924,6 @@ void TutorialSession::bindFsmEnemies()
     static constexpr WalkerConfig wandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig inactiveWandering{"idle","turn","walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,true,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig hornhead{"idle","turn","walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
-    const auto isHornet=[&](std::uint32_t owner){for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==owner)return sceneEnemyKind(spawn.prefab)==SceneEnemyKind::Hornet2;return false;};
     const auto bindWalker=[&](FsmEnemy& enemy,const WalkerConfig& config,const char* prefix){
         const auto* object=roomFsms.object(enemy.owner);
         enemy.walkerIndex=int(fsmWalkers_.size());
@@ -2940,8 +2939,7 @@ void TutorialSession::bindFsmEnemies()
         // The Greenpath bank loads after the room FSM starts; reserve ownership on its placed identity first.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
-            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||
-            (isHornet(e.owner)&&roomFsms.fsm(e.owner,"Control")&&roomFsms.fsm(e.owner,"Stun Control")))){
+            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
             roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);++i;continue;}
         // Blocker (Elder Baldur): its Blocker Control FSM drives the native body (clip, invincibility, when to shoot); the
         // native code keeps health, the goop shots and the roller.
@@ -2956,6 +2954,13 @@ void TutorialSession::bindFsmEnemies()
             roomFsms.setExternal(e.owner);e.body=true;
 
             if(!fb){++i;continue;}
+            for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
+                if(const auto* placement=findGreenpathEnemy(spawn.prefab)){
+                    greenpath.replacePlacement(placement->kind);
+                    fb->config.authoredWakeTrigger=true;
+                }
+                break;
+            }
             // A split FSM actor can keep the authored animator on a renderer child (Hollow Knight owner 470).
             // Seed the shared body from that clip before the first sync, while authored defaults cover actors
             // whose root starts without a Tk2d play (Mushroom Roller/Turret).
@@ -3322,7 +3327,8 @@ void TutorialSession::syncFsmEnemiesOut()
                     break;
                 }
                 if(!hasWakeRegion&&o->active)wake=true;
-                if(wake!=e.awake&&roomFsms.acceptsEvents(e.owner)){
+                if(fb->config.authoredWakeTrigger)e.awake=o->active;
+                else if(wake!=e.awake&&roomFsms.acceptsEvents(e.owner)){
                     e.awake=wake;
                     roomFsms.sendTo(e.owner,wake?"WAKE":"SLEEP");
                 }
@@ -3676,7 +3682,7 @@ void TutorialSession::startRoomFsms()
         // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
         // admission list (God Tamer's Lancer receives ZERO HP in Death Detect and sets Control.Death).
         // Dung Defender and Soul Master keep their native bodies; admit their authored chains as well.
-        if(fsmEnemy||(health->specialDeath&&sceneEnemies.pendingFsmBody(e.owner))||falseKnightBody||vengeflyKingBody||dreamBody){
+        if(fsmEnemy||((health->specialDeath||hornetBoss)&&sceneEnemies.pendingFsmBody(e.owner))||falseKnightBody||vengeflyKingBody||dreamBody){
             fsmEnemies_.push_back({e.owner,0});continue;
         }
     }

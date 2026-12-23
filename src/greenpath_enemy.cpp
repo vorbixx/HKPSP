@@ -215,6 +215,7 @@ bool GreenpathEncounter::loadScene(const char* path,std::uint32_t flags)
     if(ok){arena={r[0],r[1],r[2],r[3]};for(unsigned i=0;i<count&&ok;++i){std::uint32_t k;float p[3];
         ok=std::fread(&k,4,1,f)==1&&std::fread(p,4,3,f)==3;
         if(ok){
+            if(k<unsigned(GreenpathKind::Count)&&(replacedPlacements_&(1u<<k)))continue;
             std::uint32_t owner=0;auto reward=enemyRewardConfig(EnemyRewardKind(unsigned(EnemyRewardKind::Mosscreep)+k));
             float scaleY=0;bool fsmDriven=false,ignoreAcid=false;
             for(unsigned j=0;j<identityCount_;++j){const auto& id=identities_[j];
@@ -240,6 +241,7 @@ bool GreenpathEncounter::restartScene(std::uint32_t flags)
 }
 void GreenpathEncounter::setLifecycle(EnemyLifeState* life,const char* scene,const std::vector<SceneSpawn>& spawns){
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",scene);identityCount_=0;
+    replacedPlacements_=0;
     for(const auto& e:spawns)if(e.active)if(const auto* entry=findGreenpathEnemy(e.prefab)){
         if(entry->kind==GreenpathKind::Hornet)continue;
         auto reward=e.hasReward?e.reward:enemyRewardConfig(EnemyRewardKind(unsigned(EnemyRewardKind::Mosscreep)+unsigned(entry->kind)));

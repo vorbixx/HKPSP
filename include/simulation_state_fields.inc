@@ -3702,6 +3702,7 @@
         add(v.roomPath_);
         add(v.identities_);
         add(v.identityCount_);
+        add(v.replacedPlacements_);
         add(v.owners_);
         add(v.actorRewards_);
         add(v.arenaSolids_);

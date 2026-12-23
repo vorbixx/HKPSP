@@ -679,9 +679,11 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if r['owner'] in centipede_marker_positions:
             x, y = centipede_marker_positions[r['owner']]
         bounds = collider_bounds(scene, r.get('shape'), chain)
+        collider_disabled = bool(r.get('shape') and not r['shape'][0].get('m_Enabled', 1))
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
+                        collider_disabled=collider_disabled,
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only:
         from export_room_health import HIT_PREFABS
@@ -1084,6 +1086,9 @@ def pack(objs, emitters=b'', *, gameplay=b''):
                             o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
     data += gameplay
+    disabled = [o['owner'] for o in objs if o.get('collider_disabled')]
+    if disabled:
+        data += struct.pack(f'<4sI{len(disabled)}I', b'HRCD', len(disabled), *disabled)
     damage = [(row['owner'], *row['moving_damage']) for row in objs if row.get('moving_damage')]
     if damage:
         data += b'HMD1' + struct.pack('<I', len(damage))

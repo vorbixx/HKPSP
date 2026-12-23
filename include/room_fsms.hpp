@@ -391,6 +391,8 @@ public:
             bool haveCentipedes = false;
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
+            bool haveDisabledColliders = false;
+            std::vector<std::uint32_t> disabledColliders;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -906,6 +908,12 @@ public:
                     }
                     std::sort(circlesInit_.begin(), circlesInit_.end(), [](const Circle& a, const Circle& b) { return a.owner < b.owner; });
                     at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRCD", 4) && !haveDisabledColliders) {
+                    haveDisabledColliders = true;
+                    const unsigned count = u32(objects, at + 4);
+                    if (count > m || objects.size() < at + 8 + 4 * std::size_t(count)) { clear(); return fail("disabled colliders size"); }
+                    for (unsigned i = 0; i < count; ++i) disabledColliders.push_back(u32(objects, at + 8 + 4 * i));
+                    at += 8 + 4 * std::size_t(count);
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -928,6 +936,11 @@ public:
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
             std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });
+            for (const auto owner : disabledColliders) {
+                const int index = indexOf(initial_, owner);
+                if (index < 0 || !initial_[index].colliderOn) { clear(); return fail("disabled collider owner"); }
+                initial_[index].colliderOn = false;
+            }
             for (auto& x : initial_) x.parentIndex = indexOf(initial_, x.parent);
             for (const auto& activator : fsmActivators_) {
                 if (indexOf(initial_, activator.owner) < 0) { clear(); return fail("activator owner"); }
