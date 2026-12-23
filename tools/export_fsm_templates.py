@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'psp'))
 from assetripper_client import ROOT  # noqa: E402
 from extract_crawler import Export  # noqa: E402
 from extract_world_switch_session import run  # noqa: E402
+from write_asset_externals import DATA as EXTERNALS_DATA, externals as asset_externals  # noqa: E402
 
 TEMPLATES = ROOT / '_private/fsm-templates'
 DREAM_SOURCE = ROOT / '_private/converted-psp/route-scenes-source'
@@ -50,7 +51,10 @@ def main(argv):
                 continue
             by_name[name] = path
             _, sub = e.collection(path)
-            ext = [sub[k][1] for k in sorted(sub) if k > 0]
+            # A FileID indexes the asset file's own externals; AssetRipper's dependency list leaves out the ones it
+            # cannot resolve, which shifts every later FileID (Room_Colosseum_Gold lost Back Range's template on
+            # Linux), so the list is read from the original file when it is there.
+            ext = asset_externals(name) if (EXTERNALS_DATA / name).is_file() else [sub[k][1] for k in sorted(sub) if k > 0]
             (TEMPLATES / f'{name}-externals.json').write_text(json.dumps(ext), encoding='utf-8')
         for key in wanted:
             asset, pid = key.rsplit('-', 1)

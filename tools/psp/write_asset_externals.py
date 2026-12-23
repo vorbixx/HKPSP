@@ -32,6 +32,10 @@ def main(argv=None):
     args = a.parse_args(argv)
     assets = sorted({m.group(1) for p in TEMPLATES.glob('*.json')
                      if (m := re.match(r'^(.+\.assets)-\d+\.json$', p.name))})
+    # Lists another exporter wrote (AssetRipper's dependency list drops externals it cannot resolve and shifts
+    # every later FileID) are rewritten too with --force.
+    if args.force:
+        assets = sorted({*assets, *(p.name[:-len('-externals.json')] for p in TEMPLATES.glob('*.assets-externals.json'))})
     wrote = missing = 0
     for asset in assets:
         out = TEMPLATES / f'{asset}-externals.json'
