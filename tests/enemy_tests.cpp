@@ -1592,7 +1592,7 @@ void fsmBodyRowsMapBack()
 
     check(sceneEnemyKind("Mage Balloon")==SceneEnemyKind::MageBalloon&&isFsmBodyKind(SceneEnemyKind::MageBalloon),"Mage Balloon is admitted to the shared FSM body");
     check(sceneEnemyKind("Hopper")==SceneEnemyKind::Hopper&&isFsmBodyKind(SceneEnemyKind::Hopper),"Hopper is admitted to the shared FSM body");
-    check(sceneEnemyKind("Grass Hopper")==SceneEnemyKind::Unsupported,"Grass Hopper decoration is not admitted as a combat enemy");
+    check(sceneEnemyKind("Grass Hopper")==SceneEnemyKind::Hopper&&isFsmBodyKind(SceneEnemyKind::Hopper),"Grass Hopper is admitted to the shared FSM body");
     check(sceneEnemyKind("Colosseum_Miner")==SceneEnemyKind::ZombieMiner&&isFsmBodyKind(SceneEnemyKind::ZombieMiner),"Colosseum Miner uses the Zombie Miner FSM body");
     check(sceneEnemyKind("Zombie Beam Miner Rematch")==SceneEnemyKind::BeamMiner&&isFsmBodyKind(SceneEnemyKind::BeamMiner),"Zombie Beam Miner Rematch uses the Beam Miner FSM body");
     check(sceneEnemyKind("Mega Zombie Beam Miner (1)")==SceneEnemyKind::BeamMiner&&isFsmBodyKind(SceneEnemyKind::BeamMiner),"Mega Zombie Beam Miner uses the Beam Miner FSM body");

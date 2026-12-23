@@ -170,7 +170,7 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     if(prefab(name,"Mega Moss Charger"))return SceneEnemyKind::MassiveMossCharger;
     if(prefab(name,"Fluke Mother"))return SceneEnemyKind::FlukeMother;
     if(prefab(name,"Mage Balloon"))return SceneEnemyKind::MageBalloon;
-    if(prefab(name,"Hopper"))return SceneEnemyKind::Hopper;
+    if(prefab(name,"Hopper")||prefab(name,"Grass Hopper"))return SceneEnemyKind::Hopper;
     if(prefab(name,"Colosseum_Miner"))return SceneEnemyKind::ZombieMiner;
     if(prefab(name,"Zombie Beam Miner Rematch"))return SceneEnemyKind::BeamMiner;
     if(prefab(name,"Spider Flyer")||prefab(name,"Tiny Spider")||prefab(name,"Zombie Spider"))return SceneEnemyKind::SpiderMini;
