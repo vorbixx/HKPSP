@@ -294,7 +294,9 @@ def rules(*, actor_scenes=None, scene_filter=None):
         scene_inputs += ('include/room_fsms.hpp', 'tools/psp/export_room_health.py', 'tools/psp/room_prefab_pool.py',
                          'tools/psp/room_spawns.py')
         # FSM-driven enemy bodies: the converter reads the enemy kind tables.
-        scene_inputs += ('tools/psp/fsm_enemies.py', 'tools/psp/fsm_body_kinds.py')
+        # fsm_body_kinds loads every tools/psp/fsm_kinds/*.py by path (not an import); 2026-12-23 release build:
+        # 93 scene rules failed the access audit without the folder.
+        scene_inputs += ('tools/psp/fsm_enemies.py', 'tools/psp/fsm_body_kinds.py', 'tools/psp/fsm_kinds')
         # Room table tail sections (tools/psp/export_room_objects.tail_sections, 5aa725a03) open the room's level
         # with UnityPy (export_enemy_particles.environment: Managed typetrees, globalgamemanagers, the level and the
         # assets its emitters reference). 2026-12-09 clean build: Abyss_03 failed the access audit without these.
@@ -751,12 +753,20 @@ def rules(*, actor_scenes=None, scene_filter=None):
     artwork = CONVERTED + 'room-plants'
     artwork_romfs = SCRATCH + 'room-artwork'
     baseline_stage = SCRATCH + 'room-baseline'
+    # The room visuals read export_room_objects rows and open level6 with UnityPy (Managed typetrees, the level
+    # and its shared assets); 2026-12-23 release build: both rules failed the access audit without these.
+    _game = '_private/original/Hollow Knight/hollow_knight_Data/'
+    visuals_game = (_game + 'Managed', _game + 'globalgamemanagers', _game + 'globalgamemanagers.assets',
+                    _game + 'level*', _game + 'resources.assets', _game + 'resources.assets.resS',
+                    _game + 'resources.resource', _game + 'Resources/unity_builtin_extra',
+                    _game + 'sharedassets*.assets', _game + 'sharedassets*.assets.resS',
+                    _game + 'sharedassets*.resource', 'tools/psp/export_room_objects.py') + unitypy_inputs()
     graph.append(Rule('room-baseline', (command('convert_room_visuals',
         '--dynamics-source', RESEARCH + 'room-dynamics', '--tablet-glow-source', RESEARCH + 'tablet-glow',
         '--output', CONVERTED + 'room-visuals', '--romfs', baseline_stage),),
         tuple(RESEARCH + e for e in ('room-visuals', 'room-dynamics', 'tablet-glow', 'terrain',
                                     'assets/Physics2DSettings.json', 'hero-light/level6-12820.json', 'breakable-owner-effects-v2',
-                                    'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + (TEX3DS,),
+                                    'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + visuals_game + (TEX3DS,),
         (CONVERTED + 'room-visuals/*', baseline_stage + '/*'), scratch=(baseline_stage,)))
     graph.append(Rule('room-artwork', (
         command('convert_room_visuals', '--plant-source', RESEARCH + 'plant-dependencies',
@@ -767,7 +777,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
         tuple(RESEARCH + e for e in ('room-visuals', 'plant-dependencies', 'grass-artwork-source',
                                     'room-dynamics', 'collapse-crumble', 'tablet-glow', 'terrain', 'assets/Physics2DSettings.json',
                                     'hero-light/level6-12820.json',
-                                    'breakable-owner-effects-v2', 'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + (TEX3DS,),
+                                    'breakable-owner-effects-v2', 'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + visuals_game + (TEX3DS,),
         (artwork + '/*', artwork_romfs + '/*'), scratch=(artwork_romfs,)))
     resident = CONVERTED + 'room-plants-resident'
     room_romfs = CONVERTED + 'room-plants-romfs'
