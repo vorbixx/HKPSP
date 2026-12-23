@@ -57,7 +57,9 @@ def run_room(host, data, out, room, steps):
                 # dead=2: the HealthManager left death to the owner's FSM (special death) and the owner is gone
                 # after taking hits at hp <= 0 (Grimm leaves, Collector's death chain). Still active at hp <= 0 stays 0.
                 exit_ = not dead and hp <= 0 and hits > 0 and not value[3]
-                first[1], first[2], first[3] = hp, hits, 2 if exit_ else int(bool(dead))
+                # The first death is the result: an owner that comes back afterwards (a respawned ghost) stays dead.
+                if not first[3]:
+                    first[1], first[2], first[3] = hp, hits, 2 if exit_ else int(bool(dead))
     # The per-step state log is ~30 MB a room; the tables keep what the batch needs (--keep-state keeps it).
     if state.exists() and not KEEP_STATE:
         state.unlink()

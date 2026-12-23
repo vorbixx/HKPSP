@@ -1357,9 +1357,11 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
         }
     }
     // HealthManager.TakeDamage: the FSM hears TOOK DAMAGE (Ceiling Dropper Dive -> Explode).
-    if(lastHp>=0&&object.health.hp<lastHp){++injurySerial;startFlash();}
+    // A special-death body keeps taking hits below 0 hp (floor -50): each accepted hit counts too, so a death state
+    // that counts TOOK DAMAGE (Collector's Death Wound -> Hit Check) gets every one.
+    if(lastKnown&&(object.health.hp<lastHp||unsigned(object.health.hits)>lastHits)){++injurySerial;startFlash();}
     stepFlash(dt);
-    lastHp=object.health.hp;
+    lastHp=object.health.hp;lastHits=unsigned(object.health.hits);lastKnown=true;
     animation.advance(dt);
     for(auto& part:parts)if(part.owner&&part.animation.clip)part.animation.advance(dt);
     if(contactDamage!=0&&object.colliderEnabled&&!object.health.dead&&overlaps(object.bounds,bodyBounds(hero.position)))

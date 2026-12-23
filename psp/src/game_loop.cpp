@@ -727,7 +727,13 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
     static bool dreamNailed=false;
-    if(step==0){seen.clear();skipped.clear();dreamNailed=false;}
+    // A skip expires after 900 steps: a boss with phased invincibility (Grimm's balloon) is hittable again later.
+    static std::map<std::uint32_t,unsigned> skippedAt;
+    // The owner being worked on; its 300-step budget restarts whenever it drops out of the candidates.
+    static std::uint32_t current=0;
+    if(step==0){seen.clear();skipped.clear();skippedAt.clear();dreamNailed=false;current=0;}
+    for(auto it=skippedAt.begin();it!=skippedAt.end();)
+        if(step-it->second>900){skipped.erase(it->first);it=skippedAt.erase(it);}else ++it;
     if(dream&&!dreamNailed){
         float x=0,y=0;
         if(game.roomFsms.dreamNailTarget(x,y)){
@@ -757,11 +763,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #ifndef __PSP__
         // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
         const bool invincible=object.health.invincible&&!game.roomFsms.waitsForHit(id);
+        // At hp <= 0 a body the HealthManager left alive (special death: the FSM counts more hits) stays a target
+        // while its FSM waits for a hit; one that is dead or waits for nothing is done.
+        const bool spent=object.health.hp<=0&&(object.health.dead||!game.roomFsms.waitsForHit(id,true));
 #else
         const bool invincible=object.health.invincible;
+        const bool spent=object.health.hp<=0;
 #endif
         if(!active||
-           !object.canReceiveNailHit()||invincible||object.health.hp<=0||!position||skipped.count(id))return;
+           !object.canReceiveNailHit()||invincible||spent||!position||skipped.count(id))return;
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
@@ -823,16 +833,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             if(step%60==0){hero.position={x,y};hero.velocity={};}
             walking=true;
         });
-        if(walking){latch.sample(0,0,0);return;}
+        if(walking){current=0;latch.sample(0,0,0);return;}
     }
 #endif
-    if(!found){latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
-    // The 300-step budget starts when an owner becomes the target, not when it was first seen.
-    static std::uint32_t current=0;
-    if(step==0)current=0;
+    if(!found){current=0;latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
+    // The 300-step budget starts when an owner becomes the target, not when it was first seen; time spent not
+    // targetable (invincible, collider off) does not count.
     if(owner!=current||!hero.controlEnabled||!hero.inputEnabled){current=owner;seen[owner].second=step;}
     if(step-seen[owner].second>300){
-        skipped.insert(owner);
+        skipped.insert(owner);skippedAt[owner]=step;current=0;
         const auto* combat=game.sceneEnemies.combatObject(owner);
         std::cout<<"autofight: skipped owner "<<owner<<" at step "<<step<<" (hp unchanged 300 steps) hero "
                  <<hero.position.x<<','<<hero.position.y<<" target "<<target.x<<','<<target.y

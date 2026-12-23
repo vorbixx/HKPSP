@@ -537,7 +537,7 @@ private:
         struct Part{std::uint32_t owner=0,plays=0;Vec2 position{};float scaleX=1,depth=0;AnimationPlayer animation;bool show=false;};
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
-        int lastHp=-1;
+        int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
         bool dead=false,gone=false,show=true;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
