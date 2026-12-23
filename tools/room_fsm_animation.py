@@ -179,7 +179,7 @@ def bind(profile, by_sprite, draws):
         selected = [d for d in draws if d['owner'] == entry['owner']]
         tiles = by_sprite.get(entry['authored'], [])
         return len(selected) == 1 and len(tiles) == 1 and selected[0]['sprite'] == tiles[0]
-    split = [entry['owner'] for entry in profile if entry.get('actor') and not single(entry)]
+    split = [entry['owner'] for entry in profile if not single(entry)]
     if split:
         print(f'FSM animation: {len(split)} FSM actor(s) bake as several draws; their clips stay with the actor', flush=True)
     profile = [entry for entry in profile if entry['owner'] not in split]

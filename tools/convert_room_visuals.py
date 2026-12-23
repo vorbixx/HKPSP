@@ -427,6 +427,24 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     for key, (_, _, ppu) in component_frames.items():
         if key not in artwork:
             fsm_animation_sprites[key] = (None, dict(m_PixelsToUnits=ppu))
+    # Objects whose art bakes as several room draws cannot use the room animation
+    # table. Do not admit clip frames that bind() drops after packing.
+    # for the same multi-draw reason after packing.
+    actor_entries = fsm_animation_profile
+    if actor_entries:
+        split = set()
+        for entry in actor_entries:
+            owner = entry['owner']
+            draw_count = sum(draw_owner_id(item) == owner for item in mapping['inventory'])
+            if draw_count != 1:
+                split.add(owner)
+        if split:
+            fsm_animation_sprites = {
+                key: value for key, value in fsm_animation_sprites.items()
+                if not any(key in clip['frames'] for entry in actor_entries
+                           if entry['owner'] in split for clip in entry['clips'])
+            }
+            print(f'FSM animation: removed clip art for {len(split)} split actor(s)', flush=True)
     # In a room-FSM scene the object's own FSM plays its clips (Crossroads_06 Pillar Control); the hand-made lever
     # gate table gives way. Elsewhere the lever gate keeps the object.
     fsm_owners={entry['owner'] for entry in fsm_animation_profile}
