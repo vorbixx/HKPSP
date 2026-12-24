@@ -17,6 +17,10 @@ if ($AssetRipperPort -and $AssetRipperExe) { throw 'Specify one AssetRipper opti
 if ($AssetRipperExe) {
     $AssetRipperExe = (Get-Item -LiteralPath $AssetRipperExe -ErrorAction Stop).FullName
     if (-not (Test-Path -LiteralPath $AssetRipperExe -PathType Leaf)) { throw 'Select the AssetRipper executable.' }
+    # Converters that start their own AssetRipper session (the dream rooms in the psp stage,
+    # tools/extract_world_switch_session.py) read it from here; a player bundle has no
+    # _private/tools/AssetRipper-2.0.0. 2026-12-24 Linux release build: regen dreamscenes failed.
+    $env:HKPSP_ASSETRIPPER = $AssetRipperExe
 }
 if ($IlspyExe) {
     $IlspyExe = (Get-Item -LiteralPath $IlspyExe -ErrorAction Stop).FullName
