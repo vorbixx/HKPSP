@@ -57,6 +57,9 @@ inline bool isFsmBodyKind(SceneEnemyKind k){
     for(auto entry:fsmBodySceneKinds)if(entry==k)return true;
     return k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k);
 }
+inline constexpr bool isDreamWarriorKind(SceneEnemyKind k){
+    return k>=SceneEnemyKind::GhostWarriorGorb&&k<=SceneEnemyKind::GhostWarriorXero;
+}
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
 static_assert(sizeof(fsmBodySceneKinds)/sizeof(fsmBodySceneKinds[0])==fsmBodyKindCount);
 // The fsmBodyKinds row of a shared-body kind, found by its prefab names (src/scene_enemies.cpp).
@@ -540,7 +543,7 @@ private:
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
         int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
-        bool dead=false,gone=false,show=true;
+        bool dead=false,gone=false,show=true,transformDriven=false;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
         FsmBodyConfig config{};
@@ -619,6 +622,10 @@ public:
         if(walk&&!f->walking&&f->bank)if(const auto* c=f->bank->find(f->config.walkClip))f->animation.play(c,0,true);
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
+    bool fsmBodyDeathManaged(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)return isDreamWarriorKind(slots_[i].kind);
+        return false;
+    }
 private:
     static float bankTriggerSeconds(const AnimationBank* bank,const char* name,float after){
         const auto* clip=bank?bank->find(name):nullptr;

@@ -565,6 +565,7 @@ private:
         void hudBlankerWhiteEvent(const char* event) override;
         void hudBlankerWhiteFloat(const char* variable,float value) override;
         void sceneTransition(std::uint32_t owner,const char* scene,const char* gate,float entryDelay) override;
+        void eventRegister(const char* event) override;
         int sceneInt(const char* object,int fallback) override;
         void setSceneInt(const char* object,int value) override;
         void fling(const char* asset,int prefab,float x,float y,int count,float speedMin,float speedMax,
@@ -763,6 +764,9 @@ private:
     void requestRestTransition(const char* scene,const char* entry);
     const LightingConfig* lightingConfig_=nullptr;
     std::uint32_t lightDamageSerial_=0;
+    float bossSceneDeathWait_=-1.f;
+    float bossSceneTransitionWait_=-1.f;
+    bool bossSceneTransitionOut_=false;
     void updateLighting();
     const RoomConfig* rules_=nullptr;
     TerrainBank* terrain_=nullptr;

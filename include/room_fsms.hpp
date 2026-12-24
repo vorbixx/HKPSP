@@ -319,6 +319,15 @@ public:
         }
         return true;
     }
+    bool rendererShownInHierarchy(std::uint32_t owner) const {
+        bool found = false;
+        for (const auto& o : objects_) {
+            if (!o.renderer || (o.owner != owner && !childOf(o.owner, owner))) continue;
+            found = true;
+            if (shownInHierarchy(o)) return true;
+        }
+        return !found;
+    }
     bool load(const char* fsmsPath, const char* objectsPath) {
         std::vector<std::uint8_t> a, b;
         if (!read(fsmsPath, a)) { clear(); return true; }  // a room without the file has no room FSMs
@@ -2533,6 +2542,8 @@ public:
             }
         }
     }
+    // EventRegister.SendEvent from engine-owned systems such as BossSceneController.
+    void sendEventRegister(const char* event) { if (event && *event) sendKillEvent(event); }
     bool acceptsEvents(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
@@ -2776,6 +2787,21 @@ public:
             if (!o || !(o->flags & 16) || !o->colliderOn || !activeInHierarchy(l.object)) continue;
             const auto b = worldBox(*o);
             visit(l.object, (b.left + b.right) * .5f, (b.bottom + b.top) * .5f);
+        }
+    }
+    // A harness or scene transition may move the hero without a frame at the old position. Unity still emits Exit for
+    // every trigger occupied before that move, so clear those contacts before the next room-FSM update.
+    void heroTeleported() {
+        std::vector<Listener> exits;
+        for (auto& l : listeners_) {
+            if (l.enemies || l.kind != Listener::Exit || !l.inside ||
+                l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            l.inside = false;
+            exits.push_back(l);
+        }
+        for (const auto& l : exits) {
+            if (l.forward) sendTo(l.forward, l.forwardGo, l.forwardChildren, l.forwardFsm);
+            else if (l.gen == l.slot->fsm.generation()) l.slot->fsm.sendId(l.event);
         }
     }
     template <class F> void eachFsmState(F visit) const {
@@ -4211,16 +4237,20 @@ private:
             return true;
         }
         if (!std::strcmp(type, "ActivateGameObject")) {
-            if (obj("gameObject") == areaTitle) {
+            const auto target = p.get("gameObject");
+            const auto path = target.get("go");
+            const auto local = std::uint32_t(path.number());
+            const auto owner = path.valid() && !target.get("asset").valid() && !target.get("file").valid() && find(local)
+                ? local : obj("gameObject");
+            if (owner == areaTitle) {
                 if (!f.flag(p.get("activate"))) smallTitle_ = {};
                 else if (smallTitle_.activated < 0) smallTitle_.activated = clock_;
                 return true;
             }
-            const auto target = obj("gameObject");
             const bool activate = !given(p.get("activate")) || f.flag(p.get("activate"));
-            if (activate) { if (const auto* targetObject = find(target); targetObject && targetObject->dead) return true; }
-            game_->enemyActive(target, activate);
-            activateFromAction(s, target, activate, f.flag(p.get("recursive")),
+            if (activate) { if (const auto* targetObject = find(owner); targetObject && targetObject->dead) return true; }
+            game_->enemyActive(owner, activate);
+            activateFromAction(s, owner, activate, f.flag(p.get("recursive")),
                                p.get("resetOnExit").boolean());
             return true;
         }

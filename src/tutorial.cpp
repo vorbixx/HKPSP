@@ -1858,6 +1858,7 @@ bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec
 void TutorialSession::RoomFsmBridge::healthManagerDeathEvent(std::uint32_t owner)
 {
     s->sceneEnemies.fsmBodyEnd(owner);
+    if (bossScene() && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_) s->bossSceneDeathWait_=5.f;
 }
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)
 {
@@ -2799,6 +2800,10 @@ void TutorialSession::RoomFsmBridge::sceneTransition(std::uint32_t owner,const c
     else s->requestRestTransition(scene,gate&&*gate?gate:"door1");
     s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
 }
+void TutorialSession::RoomFsmBridge::eventRegister(const char* event)
+{
+    if (event && !std::strcmp(event,"GG TRANSITION END")) s->bossSceneTransitionOut_=true;
+}
 int TutorialSession::RoomFsmBridge::sceneInt(const char* object,int fallback)
 {
     if(sceneBool(object))return 0;
@@ -3253,7 +3258,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
                 if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
                 // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
                 // native HealthManager to perform the matching RoomFsms::kill transition.
-                if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
+                if(co->health.dead&&!o->dead&&!sceneEnemies.fsmBodyDeathManaged(e.owner))roomFsms.killExternal(e.owner);
             }
         }
     }
@@ -3689,7 +3694,7 @@ void TutorialSession::startRoomFsms()
         const auto kind=sceneEnemyKind(e.prefab);
         const bool vengeflyKingBody=kind==SceneEnemyKind::VengeflyKing&&
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
-        const bool dreamBody=kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel||
+        const bool dreamBody=isDreamWarriorKind(kind)||kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel||
             (kind==SceneEnemyKind::HollowKnight&&health&&health->hasHealth()&&roomFsms.hasOwnerFsm(e.owner));
         if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody&&!dreamBody)||roomFsms.disabled(e.owner))continue;
         // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
@@ -3849,6 +3854,13 @@ void TutorialSession::RoomFsmBridge::ignoreOwnColliders(std::uint32_t owner,bool
 void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
 {
     auto& ui=worldQuestDialogue;auto& h=simulation.hero;auto& b=roomFsmBridge_;
+    if (bossSceneDeathWait_>=0) {
+        bossSceneDeathWait_=std::max(0.f,bossSceneDeathWait_-seconds);
+        if (bossSceneDeathWait_==0) { roomFsms.sendEventRegister("GG TRANSITION OUT STATUE"); bossSceneTransitionWait_=0.5f; bossSceneDeathWait_=-1; }
+    } else if (bossSceneTransitionWait_>=0) {
+        bossSceneTransitionWait_=std::max(0.f,bossSceneTransitionWait_-seconds);
+        if (bossSceneTransitionWait_==0) { roomFsms.sendEventRegister("GG TRANSITION END"); bossSceneTransitionWait_=-1; }
+    }
     const bool available=flow.phase==RoomPhase::Playing&&h.vitals.health>0&&h.actor!=Actor::Dead&&h.actor!=Actor::Damage;
     if(!nativeInteraction)ui.step(seconds);
     // The native Mawlek: Mawlek Control Wake sends START to Battle Scene / Battle Control; its death ends the battle.
@@ -4805,6 +4817,8 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     // by one). One byte per owner: this runs for every room draw (~2800 in the temple) each frame, and a binary
     // search here cost 0.39 ms/frame in PPSSPP with the temple gate open.
     if(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner])return 0;
+    if(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]&&
+       !roomFsms.rendererShownInHierarchy(owner))return 0;
     if(cityToll.hides(owner)||shamanPillar.hides(owner)||mantisGates.hides(owner))return 0;
     if(routeTolls.hides(owner))return 0;
     // Shaman Killed Blocker: Check Active (compiled as an activation predicate) runs only on Init / UPDATE SHAMAN in

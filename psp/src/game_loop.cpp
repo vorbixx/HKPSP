@@ -833,7 +833,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             if(!triggerOwner){triggerOwner=o;triggerSince=step;
                 const auto* t=game.roomFsms.object(o);
                 std::cout<<"autofight: walking into trigger "<<o<<' '<<(t?t->name:"?")<<" at "<<x<<','<<y<<" step "<<step<<"\n";}
-            if(step%60==0){hero.position={x,y};hero.velocity={};}
+            if(step%60==0){hero.position={x,y};hero.velocity={};game.roomFsms.heroTeleported();}
             walking=true;
         });
         if(walking){current=0;latch.sample(0,0,0);return;}
@@ -1218,7 +1218,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
         platform.preloadRoomPages(textures,scene,startup);
     };
-    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false,[[maybe_unused]] bool fight=false){
+    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false,[[maybe_unused]] bool fight=false,
+                             [[maybe_unused]] bool dream=false){
         if(!hk3ds::validSceneIdentifier(gate.scene)||(!survey&&!hk3ds::validGateIdentifier(gate.entry)))
             throw std::runtime_error("Invalid scene transition");
         const bool returning=std::strcmp(gate.scene,"Tutorial_01")==0;
@@ -1349,6 +1350,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
 #ifndef __PSP__
             if(fight){
+                if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
                 if(!game.setPlayerData("hornetOutskirtsDefeated",1)||!game.setPlayerData("encounteredHornet",0)||
                    !game.setPlayerData("crystalGuardianDefeated",0)||!game.setPlayerData("killedCrystalGuardian",0)||
                    !game.setPlayerData("enragedGuardianDefeated",0)||!game.setPlayerData("killedEnragedGuardian",0)||
@@ -2055,7 +2057,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         pendingEvent=false;
         const bool watchEvent=!capturedEvent&&captureEvent!=CaptureEvent::None;
         const unsigned beforeEvent=watchEvent?eventCounter():0;
-        if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight);
+        if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight,surveyWalks[frame].dream);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
         unsigned surveyEntryTicks=0;
         if(surveying){

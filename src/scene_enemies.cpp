@@ -43,8 +43,7 @@ bool prefab(const char* name,const char* base){
 bool enabled(const SceneSpawn& e){
     const auto kind=sceneEnemyKind(e.prefab);
     // Boss prefabs start inactive in the source; their encounter owns activation.
-    const bool dreamWarrior=kind>=SceneEnemyKind::GhostWarriorGorb&&kind<=SceneEnemyKind::GhostWarriorXero;
-    return e.saveActive&&(e.active||dreamWarrior||kind==SceneEnemyKind::Mawlek||
+    return e.saveActive&&(e.active||isDreamWarriorKind(kind)||kind==SceneEnemyKind::Mawlek||
         kind>=SceneEnemyKind::GruzMother);
 }
 bool isJellyfish(SceneEnemyKind kind){
@@ -699,7 +698,7 @@ bool SceneEnemies::setRoomEnemyActive(std::uint32_t owner,bool on,const World& t
     if(!owner||!prefab)return false;
     for(const auto& spawn:spawns_)if(spawn.owner==owner)return setRoomEnemyActive(owner,true,terrain);
     const auto kind=sceneEnemyKind(prefab);
-    if(kind<SceneEnemyKind::GhostWarriorGorb||kind>SceneEnemyKind::GhostWarriorXero)return false;
+    if(!isDreamWarriorKind(kind))return false;
     SceneSpawn spawn{};spawn.owner=owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab);
     spawn.position=position;spawn.scale=scale;spawn.active=spawn.saveActive=true;spawns_.push_back(spawn);
     activationSpawns_.push_back(unsigned(spawns_.size()-1));
@@ -1308,6 +1307,7 @@ bool SceneEnemies::FsmBody::bind(CombatObject& object,const AnimationBank& bank,
     return true;
 }
 void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
+    transformDriven=isDreamWarriorKind(kind);
     static constexpr WalkerConfig wandering{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
     static constexpr WalkerConfig hornhead{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4.5f,2,true,-1,false,0,1,false,0,-2.5f,2.5f,false,false,false,true};
     static constexpr WalkerConfig leaping{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,true,-1,false,0,1,false,0,-1.5f,1.5f,false,false,false,true};
@@ -1341,29 +1341,34 @@ void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const N
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
-    // Rigidbody2D gravity: Physics2DSettings m_Gravity (0, -60) (globalgamemanagers, tuning::gravity) x gravity scale.
-    if(fsmGravity!=0)velocity.y+=tuning::gravity*fsmGravity*dt;
-    world=terrain;hasWorld=true;heroPos=hero.position;
-    if(recoilTime>0){
-        velocity={recoilDx*recoilSpeed,recoilDy*recoilSpeed};
-        recoilTime=std::max(0.f,recoilTime-dt);
-    }else if(walker)walkerUpdate(dt);
-    else if(walking){
-        const bool right=scale.x>0;
-        velocity.x=right?config.walkR:config.walkL;
-        // Walker turns at a hole ahead (ignoreHoles false): no ground one unit below the leading foot.
-        float hit=0;
-        const Vec2 foot{position.x+(right?local.right:local.left),position.y+local.bottom+.1f};
-        if(!rayTerrain(foot,{0,-1},1.f,terrain,hit)){
-            scale.x=-scale.x;velocity.x=-velocity.x;
+    if(transformDriven){
+        position.x+=velocity.x*dt;
+        position.y+=velocity.y*dt;
+    }else{
+        // Rigidbody2D gravity: Physics2DSettings m_Gravity (0, -60) (globalgamemanagers, tuning::gravity) x gravity scale.
+        if(fsmGravity!=0)velocity.y+=tuning::gravity*fsmGravity*dt;
+        world=terrain;hasWorld=true;heroPos=hero.position;
+        if(recoilTime>0){
+            velocity={recoilDx*recoilSpeed,recoilDy*recoilSpeed};
+            recoilTime=std::max(0.f,recoilTime-dt);
+        }else if(walker)walkerUpdate(dt);
+        else if(walking){
+            const bool right=scale.x>0;
+            velocity.x=right?config.walkR:config.walkL;
+            // Walker turns at a hole ahead (ignoreHoles false): no ground one unit below the leading foot.
+            float hit=0;
+            const Vec2 foot{position.x+(right?local.right:local.left),position.y+local.bottom+.1f};
+            if(!rayTerrain(foot,{0,-1},1.f,terrain,hit)){
+                scale.x=-scale.x;velocity.x=-velocity.x;
+                if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
+        }
+        const Contacts contacts=config.hasRigidbody?moveBox(position,velocity,local,dt,terrain):Contacts{};
+        if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
+            scale.x=-scale.x;
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
+        if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
+        bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     }
-    const Contacts contacts=config.hasRigidbody?moveBox(position,velocity,local,dt,terrain):Contacts{};
-    if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
-        scale.x=-scale.x;
-        if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
-    if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
-    bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     object.bounds=bounds();
     if(frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
         const auto index=animation.clip->first+std::min(animation.frame,animation.clip->count-1);
