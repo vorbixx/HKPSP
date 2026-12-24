@@ -857,13 +857,32 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #else
     const bool reposition=step%60==0;
 #endif
+#ifndef __PSP__
+    // Ground under a point within `depth` (terrain ray): the bot never puts or walks the hero over a pit (Gorb's and
+    // Markoth's platform arenas: a hovering ghost over a gap sent the hero below the room's restart line).
+    const auto* bank=game.terrainBank();
+    const auto groundBelow=[&](float x,float y,float depth){
+        if(!bank)return true;
+        float d=0;return hk3ds::rayTerrain({x,y},{0.f,-1.f},depth,bank->world(),d);
+    };
+#else
+    const auto groundBelow=[](float,float,float){return true;};
+#endif
     if(reposition&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
         const float approachY=dy>1.f?target.y-1.f:dy<-1.5f?target.y+1.f:target.y+.5f;
-        hero.position={target.x-(dx>=0?1.5f:-1.5f),approachY};hero.velocity={};
+        // Beside the target on the hero's side first, then the other side, then outwards, wherever ground is below.
+        const float side=dx>=0?-1.5f:1.5f;bool placed=false;
+        for(float off=0;off<=12.f&&!placed;off+=.5f)for(float sign:{1.f,-1.f}){
+            const float x=target.x+side*sign+(off*sign*(side>0?1.f:-1.f));
+            if(groundBelow(x,approachY,40.f)){hero.position={x,approachY};hero.velocity={};placed=true;break;}
+        }
+        if(!placed){hero.position={target.x+side,approachY};hero.velocity={};}
         dx=target.x-hero.position.x;
     }
     const bool attack=step%12<2;
     float axis=std::fabs(dx)>1.4f?(dx>0?1.f:-1.f):0.f;
+    // Grounded at a platform edge over a pit (nothing within 40 below a step ahead): stop rather than walk into it.
+    if(axis!=0&&hero.contacts.ground&&!groundBelow(hero.position.x+axis*.8f,hero.position.y+.2f,40.f))axis=0;
     if(!attack&&axis==0&&hero.facingRight!=(dx>0))axis=dx>0?.4f:-.4f;
     // Targets above: jump and slash up; below: jump and slash down (pogo).
     const bool above=dy>.25f,below=dy<-1.5f;
