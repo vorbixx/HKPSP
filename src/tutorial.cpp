@@ -3678,7 +3678,8 @@ void TutorialSession::startRoomFsms()
         const auto kind=sceneEnemyKind(e.prefab);
         const bool vengeflyKingBody=kind==SceneEnemyKind::VengeflyKing&&
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
-        const bool dreamBody=kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel;
+        const bool dreamBody=kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel||
+            (kind==SceneEnemyKind::HollowKnight&&health&&health->hasHealth()&&roomFsms.hasOwnerFsm(e.owner));
         if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody&&!dreamBody)||roomFsms.disabled(e.owner))continue;
         // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
         // admission list (God Tamer's Lancer receives ZERO HP in Death Detect and sets Control.Death).
