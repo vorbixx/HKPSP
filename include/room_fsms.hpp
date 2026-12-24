@@ -2235,6 +2235,7 @@ public:
             bool fire = false;
             if (l.kind == Listener::Button) fire = (pressed_ & l.button) != 0;
             else if (l.kind == Listener::Nail) fire = false;  // fired by nailHit
+            else if (l.kind == Listener::DreamNail) fire = false;  // fired by dreamNailHit (a Dream Nail swing), not by leaving the box
             // OnTriggerEnter2D with the terrain: the body's fall reached it this step (stepFalls).
             else if (l.kind == Listener::Terrain) fire = std::find(terrainEnter_.begin(), terrainEnter_.end(), l.object) != terrainEnter_.end();
             else {

@@ -259,7 +259,23 @@ struct AbilityPickup {
         }
     }
     // Original text rows are "@key"s resolved from the text pack.
-    const char* line(unsigned row) const{return text::resolve(lineSource(row));}
+    const char* line(unsigned row) const{return text::resolve(buttonNames(lineSource(row)));}
+    // The ability and spell boards name buttons; the PSP has its own (README Controls: Cross jump, Square nail,
+    // Circle cast, R dash, L Crystal Heart; the board closes on Jump or Attack).
+    static const char* buttonNames(const char* source){
+#ifdef __PSP__
+        static const char* const rows[][2]={
+            {"Tap Y or press ZR to cast.","Tap Circle to cast."},
+            {"Hold A on the ground or wall.","Hold L on the ground or wall."},
+            {"Press A or B to stop in flight.","Press L or Cross to stop in flight."},
+            {"Press B while sliding against a wall to jump again.","Press Cross while sliding against a wall to jump again."},
+            {"Press B again in the air","Press Cross again in the air"},
+            {"Press L to dash forwards.","Press R to dash forwards."},
+            {"B / X - Continue","Cross / Square - Continue"}};
+        for(const auto& row:rows)if(source&&!std::strcmp(source,row[0]))return row[1];
+#endif
+        return source;
+    }
     const char* lineSource(unsigned row) const{
         if(phase==Phase::Confirm){
             if(row==0)return title();

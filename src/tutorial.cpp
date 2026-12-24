@@ -2761,6 +2761,18 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
     }
     if(std::strcmp(behaviour,"HeroController"))return false;
     if(applyHeroGeo(s->geo,method,fsm,params))return true;
+    // HeroController.FindGroundPoint (decompiled): ray down on the terrain layer from the hero, result y = hit point
+    // + collider half height - collider offset + .01, in transform space (the hero position). The spell cutscenes
+    // (Knight Cutscene Animator: SetPosition, FindGroundPoint -> Hero New Pos, SetPosition) left it at 0,0 and
+    // the hero fell out of the room after Vengeful Spirit.
+    if(!std::strcmp(method,"FindGroundPoint")){
+        const Vec2 start=s->simulation.hero.position;
+        float distance=0,y=start.y;
+        if(s->terrain_&&rayTerrain(start,Vec2{0,-1},std::numeric_limits<float>::max(),s->terrain_->world(),distance,TerrainShape::terrainQueryExcluded))
+            y=start.y-distance+tuning::bodyHeight/2-tuning::bodyOffsetY+.01f;
+        fsm.storeVec(params.get("storeResult"),start.x,y,0);
+        return true;
+    }
     if(!std::strcmp(method,"CanInteract")){fsm.storeInt(params.get("storeResult"),heroCanInteract(s->simulation.hero));return true;}
     // CanInspect (inspect FSM, Shiny Item pickup: Can Inspect? cancelled every Up press while it was unknown, so no
     // item could be picked up on room FSMs). Decompiled HeroController.CanInspect (2026-12-04): not paused, not

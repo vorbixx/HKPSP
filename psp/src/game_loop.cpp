@@ -2703,11 +2703,13 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
            (!actualHud.quads.empty()&&std::memcmp(actualHud.quads.data(),expectedHud.quads.data(),actualHud.quads.size()*sizeof(Quad))))
             throw std::runtime_error("Cached/uncached HUD mismatch at frame "+std::to_string(frame));
 #endif
-        HKPSP_GPU_PASS(list,Hud,appendAbility(list,game.abilityPickup,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
-        HKPSP_GPU_PASS(list,Hud,appendItemMsg(list,game.roomFsms,itemIconArt,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
         if(map.view()==MapView::Closed)
             HKPSP_GPU_PASS(list,Hud,appendText(list,textCanvas,*actorArt,game,camera));
         HKPSP_GPU_PASS(list,Hud,appendRoomFades(list,game.flow,game.roomFsms.blankerAlpha(),game.hudBlankerWhite()));
+        // Item and spell messages sit above the HUD Blanker: the original spawns them (CreateUIMsgGetItem) while the
+        // blanker is black (Crossroads_ShamanTemple Knight Cutscene Animator Black -> Spawn Msg).
+        HKPSP_GPU_PASS(list,Hud,appendAbility(list,game.abilityPickup,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
+        HKPSP_GPU_PASS(list,Hud,appendItemMsg(list,game.roomFsms,itemIconArt,abilityArt,abilityPage,hudArt,&inventoryArt.bank(),inventoryAtlas.page));
         HKPSP_GPU_PASS(list,Hud,monomonArt.overlay(textCanvas,monomonDraw));
         if(map.showsMap()){
             const bool compass=game.charmInventory.wears(2);
