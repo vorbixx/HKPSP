@@ -775,7 +775,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
     for scene in scenes:
         package = assets / scene
         if scene == 'Fungus1_28':
-            add(f'rooms/{scene}/stalactites.bin', stage_greenpath_stalactites(source, stage / 'Fungus1_28-stalactites.bin'))
+            add(f'rooms/{scene}/stalactites.bin', stage_greenpath_stalactites(source, output.parent / 'Fungus1_28-stalactites.bin'))
         if scene == 'Dream_Guardian_Monomon':
             film = source / '_private/converted/monomon-presentation/mask-shatter.bin'
             with film.open('rb') as stream:
