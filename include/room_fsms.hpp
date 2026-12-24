@@ -2671,6 +2671,14 @@ public:
         for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
         return false;
     }
+    // The owner's largest started FSM (its control FSM) sits in a dead end: a boss whose original fight ends by a
+    // scripted sequence with hp left (Radiance: Final Hit -> Final Black -> Ending Scene). Used by the autofight check.
+    bool mainReachedDeadEnd(std::uint32_t owner) const {
+        const Slot* main = nullptr;
+        for (const auto& s : slots_)
+            if (s->fsm.owner() == owner && s->started && (!main || s->fsm.stateCount() > main->fsm.stateCount())) main = s.get();
+        return main && main->fsm.atDeadEnd();
+    }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
     bool takesDamage(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s) && s->fsm.table().find("TAKE DAMAGE") >= 0) return true;

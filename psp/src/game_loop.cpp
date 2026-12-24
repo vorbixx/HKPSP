@@ -2364,7 +2364,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                                                  const hk3ds::Vec2* position,const hk3ds::Vec2*){
                             surveyState<<comma<<'"'<<owner<<"\":["<<body.health.hp<<','<<body.health.dead<<','<<body.health.hits
                                 <<','<<active<<','<<(position?position->x:0.f)<<','<<(position?position->y:0.f)
-                                <<','<<(body.health.hp<=0&&game.roomFsms.reachedDeadEnd(owner))<<']';
+                                <<','<<(body.health.hp<=0&&game.roomFsms.reachedDeadEnd(owner))<<','<<game.roomFsms.mainReachedDeadEnd(owner)<<']';
                             comma=",";
                         });
                     }

@@ -229,6 +229,7 @@ public:
     // The current state is a dead end the FSM moved into (no own transitions, not the start state): Grimm's Send
     // NPC Event after his special death. The autofight check counts such an owner at hp <= 0 as finished.
     bool atDeadEnd() const { return cur_ != f_.start && t_.state(f_.firstState + cur_).trs == 0; }
+    unsigned stateCount() const { return f_.states; }
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;
