@@ -4215,7 +4215,7 @@ private:
                 return true;
             }
             const auto target = obj("gameObject");
-            const bool activate = f.flag(p.get("activate"));
+            const bool activate = !given(p.get("activate")) || f.flag(p.get("activate"));
             if (activate) { if (const auto* targetObject = find(target); targetObject && targetObject->dead) return true; }
             game_->enemyActive(target, activate);
             activateFromAction(s, target, activate, f.flag(p.get("recursive")),
@@ -5118,7 +5118,7 @@ private:
             return true;
         }
         if (!std::strcmp(type, "ActivateAllChildren")) {
-            const auto go = obj("gameObject"); const bool on = f.flag(p.get("activate"));
+            const auto go = obj("gameObject"); const bool on = !given(p.get("activate")) || f.flag(p.get("activate"));
             if (go) for (const auto& child : objects_) if (child.parent == go && !child.destroyed) setActive(child.owner, on);
             return true;
         }
@@ -5380,7 +5380,7 @@ private:
             if (auto* o = find(obj("gameObject"))) { o->trigger = f.flag(p.get("trigger")); o->changed = true; ++revision_; }
             return true;
         }
-        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
+        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
         if (!std::strcmp(type, "SetBoxCollider2DSize")) {
             auto* o = find(obj("gameObject1"));
             if (o && given(p.get("width"))) {
@@ -5776,7 +5776,7 @@ private:
         }
         // SetCircleCollider / SetPolygonCollider (decompiled): the owner's CircleCollider2D / PolygonCollider2D.enabled.
         if (!std::strcmp(type, "SetCircleCollider") || !std::strcmp(type, "SetPolygonCollider")) {
-            if (auto* o = find(obj("gameObject"))) { o->colliderOn = f.flag(p.get("active")); o->changed = true; ++revision_; }
+            if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; }
             return true;
         }
         if (!std::strcmp(type, "SetIsKinematic2d")) {
