@@ -55,7 +55,7 @@ def hit_prefab_refs(assets, level, owners=None):
     return component_prefab_refs(assets, level, HIT_PREFABS, owners)
 
 
-def component_prefab_refs(assets, level, fields_by_script, owners=None):
+def component_prefab_refs(assets, level, fields_by_script, owners=None, details=False):
     source = assets.file(level)
     scripts = {}
     readers = source.objects.values() if owners is None else (
@@ -77,7 +77,8 @@ def component_prefab_refs(assets, level, fields_by_script, owners=None):
             ref = data.get(field) or {}
             if ref.get('m_PathID'):
                 file_id = ref['m_FileID']
-                yield (source.externals[file_id - 1].path.split('/')[-1] if file_id else level, ref['m_PathID'])
+                asset = source.externals[file_id - 1].path.split('/')[-1] if file_id else level
+                yield (asset, ref['m_PathID'], data) if details else (asset, ref['m_PathID'])
 
 
 def infected_effects(level, owners):
@@ -354,7 +355,7 @@ def fsm_battle_links(scene, fsms):
     return sorted(out.items())
 
 
-def pack(rows, links=()):
+def pack(rows, links=(), corpses=()):
     data = bytearray(b'HRH2' + struct.pack('<I', len(rows)))
     for owner, hp, inv, level1, level2, level3 in rows:
         data += struct.pack('<IiiiiBB2x', owner, hp, level1, level2, level3, inv & 1, inv >> 8)
@@ -362,6 +363,10 @@ def pack(rows, links=()):
         data += b'HRB1' + struct.pack('<I', len(links))
         for enemy, battle in links:
             data += struct.pack('<II', enemy, battle)
+    if corpses:
+        data += b'HRC1' + struct.pack('<I', len(corpses))
+        for corpse in sorted(corpses):
+            data += struct.pack('<IIIfff', *corpse)
     return bytes(data)
 
 

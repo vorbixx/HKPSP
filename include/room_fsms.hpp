@@ -1064,7 +1064,9 @@ public:
     // u8 flags (1 hasSpecialDeath), pad[2]. Call after load(), before start().
     bool loadHealth(const std::vector<std::uint8_t>& b) {
         initialBattle_.clear();
+        corpseLinks_.clear();
         if (b.empty()) return true;
+        if (b.size() < 8) return fail("health header");
         const bool scaled = !std::memcmp(b.data(), "HRH2", 4);
         const bool legacy = !std::memcmp(b.data(), "HRH1", 4);
         if (b.size() < 8 || (!scaled && !legacy)) return fail("health header");
@@ -1073,11 +1075,28 @@ public:
         const std::size_t end = 8 + recordSize * std::size_t(n);
         if (b.size() < end) return fail("health size");
         // Serialized HealthManager.battleScene links (HRB1 block, tools/psp/export_room_health.py).
-        if (b.size() != end) {
-            if (b.size() < end + 8 || std::memcmp(b.data() + end, "HRB1", 4)) return fail("battle header");
-            const unsigned m = u32(b, end + 4);
-            if (b.size() != end + 8 + 8 * std::size_t(m)) return fail("battle size");
-            for (unsigned i = 0; i < m; ++i) initialBattle_.push_back({u32(b, end + 8 + 8 * i), u32(b, end + 12 + 8 * i), false});
+        std::size_t tail = end;
+        if (b.size() - tail >= 8 && !std::memcmp(b.data() + tail, "HRB1", 4)) {
+            const unsigned m = u32(b, tail + 4);
+            if (m > (b.size() - tail - 8) / 8) return fail("battle size");
+            tail += 8;
+            for (unsigned i = 0; i < m; ++i, tail += 8)
+                initialBattle_.push_back({u32(b, tail), u32(b, tail + 4), false});
+        }
+        if (tail < b.size()) {
+            if (b.size() - tail < 8 || std::memcmp(b.data() + tail, "HRC1", 4)) return fail("corpse header");
+            const unsigned count = u32(b, tail + 4);
+            tail += 8;
+            constexpr std::size_t size = 24;
+            if ((b.size() - tail) % size || count != (b.size() - tail) / size) return fail("corpse size");
+            for (unsigned i = 0; i < count; ++i, tail += size) {
+                CorpseLink link; link.enemy = u32(b, tail); link.owner = u32(b, tail + 4); link.flags = u32(b, tail + 8);
+                if (!link.enemy || !link.owner || link.owner == link.enemy || indexOf(initial_, link.owner) < 0)
+                    return fail("corpse owner");
+                std::memcpy(&link.x, b.data() + tail + 12, 4); std::memcpy(&link.y, b.data() + tail + 16, 4);
+                std::memcpy(&link.speed, b.data() + tail + 20, 4);
+                corpseLinks_.push_back(link);
+            }
         }
         for (unsigned i = 0; i < n; ++i) {
             const std::size_t o = 8 + recordSize * i;
@@ -1440,7 +1459,7 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        spawns_.clear(); corpseLinks_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
@@ -2602,7 +2621,7 @@ public:
             beginRecoil(owner, int(std::floor(direction / 90.f + .5f)) & 3, 1.f);
             o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : damage));  // HealthManager.SubtractHealth
             // HealthManager.Die (decompiled IL): ZERO HP first; hasSpecialDeath takes a NonFatalHit instead of dying.
-            if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o); return; } }
+            if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o, &direction); return; } }
         }
         for (auto& s : slots_)
             if (s->fsm.owner() == owner && s->started && runnable(*s)) { sender_ = nailDamager; s->fsm.send("TAKE DAMAGE"); }
@@ -3240,7 +3259,8 @@ private:
     }
     // CreateObject on a prefab with a scene twin: the twin and its children start over from their serialized state
     // at the given position and their FSMs run their start states, as a fresh instance would (AP59).
-    void respawn(std::uint32_t owner, bool place, float x, float y, bool activate, [[maybe_unused]] std::uint32_t spawner) {
+    void respawn(std::uint32_t owner, bool place, float x, float y, bool activate, [[maybe_unused]] std::uint32_t spawner,
+                 const Object* corpsePose = nullptr) {
         const int root = indexOf(initial_, owner);
         if (root < 0 || objects_.size() != initial_.size()) return;
         const float dx = place ? x - initial_[std::size_t(root)].x : 0.f, dy = place ? y - initial_[std::size_t(root)].y : 0.f;
@@ -3284,6 +3304,12 @@ private:
                 enableBody(v);
             }
         }
+        if (corpsePose) {
+            auto& corpse = objects_[std::size_t(root)];
+            corpse.scaleX *= corpsePose->scaleX; corpse.scaleY *= corpsePose->scaleY;
+            corpse.angle = corpsePose->angle;
+            corpse.vx = corpsePose->vx; corpse.vy = corpsePose->vy;
+        }
         if (activate) trackSpawn(spawner, owner);
         if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, owner, spawner, objects_[std::size_t(root)].parent, true);
         for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) {
@@ -3295,9 +3321,32 @@ private:
     }
     // HealthManager.Die: hp 0, dead, the object switched off (its FSMs stop running with it).
     // HealthManager.Die also sends KILLED to sendKilledTo (SetSendKilledToObject), which was stored but never sent.
-    void kill(Object& o) {
-        if (!o.dead && playEnemyDeath(o.owner, o.x, o.y) && game_) game_->enemyDeathFreeze();
-        o.hp = 0; o.dead = true; setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
+    void kill(Object& o, const float* direction = nullptr) {
+        if (o.dead) return;
+        if (playEnemyDeath(o.owner, o.x, o.y) && game_) game_->enemyDeathFreeze();
+        o.hp = 0; o.dead = true;
+        for (const auto& link : corpseLinks_) if (link.enemy == o.owner && !activeInHierarchy(link.owner)) {
+            float x = o.x + link.x, y = o.y + link.y;
+            Object pose;
+            if (link.flags & 1) {
+                toWorld(o, link.x, link.y, x, y);
+                pose.scaleX = std::copysign(1.f, o.scaleX); pose.scaleY = std::copysign(1.f, o.scaleY);
+            }
+            pose.angle = link.flags & 2 ? o.angle : 0.f;
+            if (direction) {
+                const int cardinal = int(std::floor(*direction / 90.f + .5f)) & 3;
+                const bool low = link.flags & 8, facesRight = link.flags & 4;
+                float angle = 270.f, speed = link.speed;
+                if (cardinal == 0 || cardinal == 2) {
+                    angle = cardinal == 0 ? (low ? 10.f : 60.f) : (low ? 170.f : 120.f);
+                    pose.scaleX *= std::copysign(1.f, o.scaleX) * ((cardinal == 0) == facesRight ? -1.f : 1.f);
+                } else if (cardinal == 1) { angle = range(75.f, 105.f); speed *= 1.3f; }
+                pose.vx = std::cos(angle * .017453293f) * speed; pose.vy = std::sin(angle * .017453293f) * speed;
+            }
+            respawn(link.owner, true, x, y, true, 0, &pose);
+            break;
+        }
+        setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
         if (o.sendKilledTo) sendTo("KILLED", o.sendKilledTo, false, nullptr);
     }
     // DestroySelf/DestroyObject finishes the current action/state chain, then Unity destroys at frame end.
@@ -6767,6 +6816,8 @@ private:
     int attackType_ = 0; float attackDirection_ = 0;
     struct Spawn { char asset[48] = {}; std::uint32_t path = 0, owner = 0; };
     std::vector<Spawn> spawns_;
+    struct CorpseLink { std::uint32_t enemy = 0, owner = 0, flags = 0; float x = 0, y = 0, speed = 0; };
+    std::vector<CorpseLink> corpseLinks_;
     std::vector<PoolVisual> poolVisuals_;
     struct PoolBullet {
         std::uint32_t owner = 0, audioId = 0;
@@ -8049,7 +8100,7 @@ private:
         o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : int(std::nearbyint(d))));  // RoundToInt: to even; SubtractHealth
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs first; with hasSpecialDeath a NonFatalHit and no
         // death (isDead stays false: False Knight Head opens its stun), else the object dies.
-        if (o->hp <= 0) { sendTo(go, "ZERO HP"); if (!o->specialDeath) kill(*o); }
+        if (o->hp <= 0) { sendTo(go, "ZERO HP"); if (!o->specialDeath) kill(*o, &h.direction); }
     }
     // GameObject.m_Layer by owner (HRL1), sorted; a table object without an entry is on layer 0 (Default). Objects
     // outside the table (pool instances, the game's own) ask the game.

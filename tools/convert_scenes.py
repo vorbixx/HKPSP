@@ -525,11 +525,11 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _hp=sorted(_erh.health(source,{_o['owner'] for _o in _objs})+_erh.pooled_health(source,_prows))
         # Enemies an arena counts: HealthManager.battleScene, and SetBattleScene on a named object at the arena's Init.
         _bl=sorted(dict(_erh.battle_links(source,_rf)+_erh.fsm_battle_links(source,_rf)).items())
-        if _hp or _bl:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl))
+        if _hp or _bl:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl,_rpp.corpse_rows(_prows,_hp)))
         else:(target/'room-health.bin').unlink(missing_ok=True)
         # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
         _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]
-        if _sp:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp,_rpp.visual_rows(_prows)))
+        if _sp or _prows:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp,_rpp.visual_rows(_prows)))
         else:(target/'room-spawns.bin').unlink(missing_ok=True)
         _audit=_erf.audit(_rf,_missing,_erf.supported_actions([ROOT/'include/fsm_table.hpp',ROOT/'include/scene_gate_fsms.hpp',ROOT/'include/room_fsms.hpp']))
         (target/'room-fsm-audit.json').write_text(json.dumps(_audit,indent=1,ensure_ascii=False),encoding='utf-8')

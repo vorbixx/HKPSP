@@ -468,6 +468,14 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     if not path.is_file():
         return [], [], []
     manifest = json.loads(path.read_text(encoding='utf-8'))
+    corpse_file = folder / 'corpse-links.json'
+    corpses = {}
+    if corpse_file.is_file():
+        import additive_levels
+        bases = {level: base for level, _, base in additive_levels.levels(visuals)}
+        for level, owner, asset, pid, flags, x, y, speed in json.loads(corpse_file.read_text(encoding='utf-8')):
+            corpses.setdefault((asset, pid), []).extend(
+                [(owner + bases.get(level, 0), flags, x, y, speed)] * (2 if flags & 1 else 1))
     twinned = {(a, p) for a, p, _ in twins}
     decoded = {}
     fsms, rows, spawns = [], [], []
@@ -482,7 +490,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             target = (action.get('params') or {}).get('gameObject') or {}
             if isinstance(target, dict) and isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
                 direct.add((target['asset'], target['go']))
-    pending = list(direct)
+    pending = list(direct | corpses.keys())
     manifest_refs = {(key.rsplit(':', 1)[0], int(key.rsplit(':', 1)[1])) for key in manifest}
     while pending:
         ref = pending.pop()
@@ -549,11 +557,16 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                     if isinstance(target, dict) and (target.get('asset'), target.get('go')) == (asset, pid):
                         fling_copies += _int_max(fsm, params.get('spawnMax')) or 0
             effect = effect or fling_copies > 0
-        # Every FSM prefab spawned by a room or nested FSM needs an instance,
-        # even when it has no renderer, Rigidbody2D or DamageHero component.
-        spawned = bool(root.get('PlayMakerFSM') and (asset, pid) in nested_spawned)
-        if (asset, pid) in twinned or not (effect or (root.get('PlayMakerFSM') and (
-                root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned))):
+        # Every FSM prefab spawned by a room or nested FSM needs an instance, even when it has no renderer,
+        # Rigidbody2D or DamageHero component (False Knight Stun Effect). A corpse prefab reached only through a
+        # death-effect reference gets its corpse copies, not a normal pool, unless an FSM also spawns it.
+        corpse_only = (asset, pid) in corpses and not spawns_prefab(room, asset, pid)
+        spawned = bool(root.get('PlayMakerFSM') and (asset, pid) in nested_spawned and not corpse_only)
+        corpse_copies = corpses.get((asset, pid), ())
+        normal = (asset, pid) not in twinned and bool(effect or (root.get('PlayMakerFSM') and (
+            root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned) and
+            ((asset, pid) not in corpses or spawned)))
+        if not (normal or corpse_copies):
             continue
         if asset not in decoded:
             # FileID 0 inside an asset file is that file: name its bare clip / snapshot refs (Room_Ouiji's pooled shade
@@ -562,7 +575,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                               for g, n, f, s in erf.room_fsms(folder, asset, templates, prefab_asset=asset)[0]]
         gos = [_id(n['go']) for n in tree]
         own = [x for x in decoded[asset] if x[0] in gos]
-        if not own and not effect:
+        if not own and not effect and not corpse_copies:
             continue
         # A copy that recycles when its Once clip ends (RecycleAfter2dtkAnimation) lives that long; a spawner may make one
         # every 60-Hz update (SpawnObjectFromGlobalPoolOverTimeV2), so the pool holds that many.
@@ -578,7 +591,9 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             copy_bytes = len(table.pack()) + 256 * len(gos) + 256 * len(own)
             extra = min(extra, timed_budget // copy_bytes)
             timed_budget -= extra * copy_bytes
-        for _ in range(copies + extra):
+        instances = [None] * (copies + extra if normal else 0) + list(corpse_copies)
+        for corpse in instances:
+            start = len(rows)
             ids = {g: nxt + i for i, g in enumerate(gos)}
             nxt += len(gos)
             stack = []
@@ -602,5 +617,14 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                         rows[-1]['flags'] |= 4
             for g, name, fsm, src in own:
                 fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids), src))
-            spawns.append((asset, pid, ids[gos[0]]))
+            if corpse is None:
+                spawns.append((asset, pid, ids[gos[0]]))
+            else:
+                enemy, flags, x, y, speed = corpse
+                rows[start]['corpse'] = (enemy, ids[gos[0]], flags, x, y, speed)
     return fsms, rows, spawns
+
+
+def corpse_rows(rows, health):
+    owners = {row[0] for row in health}
+    return [row['corpse'] for row in rows if 'corpse' in row and row['corpse'][0] in owners]
