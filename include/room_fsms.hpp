@@ -2594,9 +2594,15 @@ public:
         for (const auto& l : listeners_)
             if (l.kind == Listener::DreamNail && l.gen == l.slot->fsm.generation() && runnable(*l.slot) && heroInside(l.object))
                 hits.push_back(l);
+#ifndef __PSP__
+        dreamNailLanded += unsigned(hits.size());
+#endif
         for (const auto& l : hits)
             if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
+#ifndef __PSP__
+    unsigned dreamNailLanded = 0;  // check runs: Dream Nail swings an FSM accepted
+#endif
     static bool additiveIntTest(int type, int actual, int expected) {
         switch (type) {
         case 0: return actual == expected;
@@ -2625,6 +2631,10 @@ public:
     bool dreamNailTarget(float& x, float& y) {
         for (const auto& listener : listeners_) {
             if (listener.kind != Listener::DreamNail || !listener.slot || !runnable(*listener.slot)) continue;
+            // The shared dream line of an NPC only shows text and never starts a fight (Cliffs_02 lists one before
+            // the warrior grave).
+            const char* name = listener.slot->fsm.name();
+            if (name && !std::strcmp(name, "npc_dream_dialogue")) continue;
             if (position(listener.object, x, y)) return true;
         }
         for (const auto& slot : slots_) {

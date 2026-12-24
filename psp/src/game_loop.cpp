@@ -738,11 +738,16 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(step==0){seen.clear();skipped.clear();skippedAt.clear();dreamNailed=false;current=0;}
     for(auto it=skippedAt.begin();it!=skippedAt.end();)
         if(step-it->second>900){skipped.erase(it->first);it=skippedAt.erase(it);}else ++it;
-    if(dream&&!dreamNailed){
+    // The first step can come before the room takes input (the swing was lost and Gorb never woke), so the swing
+    // repeats once a second until an FSM accepts it, ten times at most.
+    static unsigned dreamLanded=0;
+    if(step==0)dreamLanded=game.roomFsms.dreamNailLanded;
+    if(dream&&!dreamNailed&&(game.roomFsms.dreamNailLanded!=dreamLanded||step>=600))dreamNailed=true;
+    if(dream&&!dreamNailed&&step%60==0){
         float x=0,y=0;
         if(game.roomFsms.dreamNailTarget(x,y)){
             game.simulation.hero.position={x,y-.5f};
-            dreamNailed=true;
+            game.simulation.hero.velocity={};
             latch.sample(0,0,hk3ds::Dream);
             return;
         }

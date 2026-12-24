@@ -53,6 +53,11 @@ def run_room(host, data, out, room, steps):
                     kinds.setdefault(owner, value['kind'])
             for owner, value in (row.get('authored_health') or {}).items():
                 hp, dead, hits = value[0], value[1], value[2]
+                # The killing hit can switch the object off before its combat body is read again (Brooding Mawlek kept
+                # its last 21 hp here): the room object, inactive at 0 hp after hits, is the later state.
+                gone = (row.get('objects') or {}).get(owner)
+                if isinstance(gone, dict) and hits > 0 and not dead and hp > 0 and gone.get('hp') == 0 and not gone.get('active'):
+                    hp, dead = 0, 1
                 first = owners.setdefault(owner, [hp, hp, 0, 0, value[4], value[5]])
                 # dead=2: the HealthManager left death to the owner's FSM (special death) and the owner is gone
                 # after taking hits at hp <= 0 (Grimm leaves, Collector's death chain). Still active at hp <= 0 stays 0.
