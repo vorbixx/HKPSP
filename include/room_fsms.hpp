@@ -859,7 +859,7 @@ public:
                         cue.pathId = u32(objects, at + 8);
                         std::memcpy(cue.asset, objects.data() + at + 12, 32);
                         std::memcpy(&cue.volume, objects.data() + at + 44, 4);
-                        if (!cue.owner || cue.flags > (flip ? 5u : 3u) || !cue.pathId || !*cue.asset || cue.asset[31] ||
+                        if (!cue.owner || cue.flags > (flip ? 7u : 3u) || !cue.pathId || !*cue.asset || cue.asset[31] ||
                             !(cue.volume >= 0.f && cue.volume <= 1.f)) { clear(); return fail("dream audio record"); }
                         cues.push_back(cue);
                     }
@@ -2161,6 +2161,7 @@ public:
             bool fire = false;
             if (l.kind == Listener::Button) fire = (pressed_ & l.button) != 0;
             else if (l.kind == Listener::Nail) fire = false;  // fired by nailHit
+            else if (l.kind == Listener::DreamNail) fire = false;  // fired by dreamNailHit (a Dream Nail swing), not by leaving the box
             // OnTriggerEnter2D with the terrain: the body's fall reached it this step (stepFalls).
             else if (l.kind == Listener::Terrain) fire = std::find(terrainEnter_.begin(), terrainEnter_.end(), l.object) != terrainEnter_.end();
             else {
