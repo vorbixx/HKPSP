@@ -2397,34 +2397,48 @@ public:
         auto* o = find(owner);
         if (!o) return;
         if (o->active == on) return;
-        std::vector<std::pair<std::uint32_t, bool>> affected;
+        // Each affected FSM by (owner, index among that owner's FSMs): an owner with several FSMs (Battle Control
+        // and its siblings) must address each of them, and an index survives slot destruction during DISABLE.
+        struct Affected { std::uint32_t owner; std::size_t index; bool was; };
+        std::vector<Affected> affected;
         std::vector<std::pair<Slot*, bool>> collected;
         collectSlotTree(owner, collected);
         affected.reserve(collected.size());
-        for (const auto& entry : collected) affected.push_back({entry.first->fsm.owner(), entry.second});
+        for (const auto& entry : collected) {
+            const std::uint32_t id = entry.first->fsm.owner();
+            std::size_t index = 0;
+            if (auto it = slotsByOwner_.find(id); it != slotsByOwner_.end())
+                for (std::size_t k = 0; k < it->second.size(); ++k) if (it->second[k] == entry.first) { index = k; break; }
+            affected.push_back({id, index, entry.second});
+        }
+        const auto slotOf = [this](const Affected& a) -> Slot* {
+            auto it = slotsByOwner_.find(a.owner);
+            if (it == slotsByOwner_.end() || a.index >= it->second.size()) return nullptr;
+            return it->second[a.index];
+        };
         if (!on) {
             for (const auto& entry : affected) {
-                auto it = slotsByOwner_.find(entry.first);
-                if (it == slotsByOwner_.end() || it->second.empty() || !it->second.front()) continue;
-                Slot& s = *it->second.front();
-                if (entry.second && s.started) s.fsm.send("DISABLE");
+                Slot* slot = slotOf(entry);
+                if (!slot) continue;
+                Slot& s = *slot;
+                if (entry.was && s.started) s.fsm.send("DISABLE");
             }
         }
         o = find(owner);
         if (!o) return;
         o->active = on; o->changed = true; ++revision_;
         for (const auto& entry : affected) {
-            auto it = slotsByOwner_.find(entry.first);
-            if (it == slotsByOwner_.end() || it->second.empty() || !it->second.front()) continue;
-            Slot& s = *it->second.front();
-            const bool now = activeInHierarchy(entry.first);
-            if (entry.second && !now) {
+            Slot* slot = slotOf(entry);
+            if (!slot) continue;
+            Slot& s = *slot;
+            const bool now = activeInHierarchy(entry.owner);
+            if (entry.was && !now) {
                 if (s.started) {
                     const bool restart = s.fsm.restartOnEnable();
                     s.fsm.suspend(restart, !restart);
                     if (restart) s.started = false;
                 }
-            } else if (!entry.second && now && s.fsm.restartOnEnable() && !s.started) {
+            } else if (!entry.was && now && s.fsm.restartOnEnable() && !s.started) {
                 begin(s);
             }
         }
