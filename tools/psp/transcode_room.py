@@ -1093,6 +1093,9 @@ def mato_inputs(root):
 
 def mato_rest(table, root):
     """Bake the original one-frame Rest clip; NPC interactions are not part of the room bake."""
+    # The room exporter now bakes Mato itself (owner 59, the room's own renderer): keep that draw.
+    if any(owner == 59 for _, owner, _ in table.draws):
+        return {}
     sys.path.insert(0, str(root / "_private/tools/boss-python"))
     sys.path.insert(0, str(REPO / "tools"))
     from UnityPy import Environment
