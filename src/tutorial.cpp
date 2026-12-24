@@ -1835,6 +1835,8 @@ bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h
     if(result==HitOutcome::Ignored)return true;
     if(result==HitOutcome::Blocked){s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
     s->roomFsms.sendTo(target,"HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");
+    if(auto* roomObject=s->roomFsms.sharedObject(target))roomObject->hp=o->health.hp;
+    for(auto& enemy:s->fsmEnemies_)if(enemy.owner==target){enemy.hpSeen=o->health.hp;break;}
     s->roomFsms.sendTo(target,"TOOK DAMAGE");
     if(result==HitOutcome::Killed||result==HitOutcome::SpecialDeath)s->roomFsms.sendTo(target,"ZERO HP");
     return true;

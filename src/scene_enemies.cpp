@@ -409,8 +409,8 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
                 RoomFsms::RigidbodyData physics{};
                 if(room_->rigidbodyData(e.owner,physics)){
                     fsmBodies_[count_].config.hasRigidbody=physics.bodyType!=2;
-                    fsmBodies_[count_].config.gravity=physics.gravityScale;
-                }
+                    fsmBodies_[count_].config.gravity=physics.bodyType==0?physics.gravityScale:0;
+                }else fsmBodies_[count_].config.hasRigidbody=false, fsmBodies_[count_].config.gravity=0;
             }
             fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
@@ -556,8 +556,8 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             RoomFsms::RigidbodyData physics{};
             if(room_->rigidbodyData(e.owner,physics)){
                 fsmBodies_[slotIndex].config.hasRigidbody=physics.bodyType!=2;
-                fsmBodies_[slotIndex].config.gravity=physics.gravityScale;
-            }
+                fsmBodies_[slotIndex].config.gravity=physics.bodyType==0?physics.gravityScale:0;
+            }else fsmBodies_[slotIndex].config.hasRigidbody=false, fsmBodies_[slotIndex].config.gravity=0;
         }
         fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
