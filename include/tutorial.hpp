@@ -574,6 +574,7 @@ private:
         std::vector<Summoned> summoned;
         std::uint32_t createEnemy(const char* asset,std::uint32_t path,float x,float y) override;
         bool enemyActive(std::uint32_t handle,bool on) override;
+        bool enemyDead(std::uint32_t handle) override;
         bool placeEnemy(std::uint32_t handle,float x,float y) override;
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;

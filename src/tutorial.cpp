@@ -1781,6 +1781,11 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
     if(s->terrain_)s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world());
     return false;
 }
+bool TutorialSession::RoomFsmBridge::enemyDead(std::uint32_t handle)
+{
+    if(s->terrain_){ bool found=false; return s->sceneEnemies.ownerDead(handle,found) && found; }
+    return false;
+}
 bool TutorialSession::RoomFsmBridge::placeEnemy(std::uint32_t handle,float x,float y)
 {
     for(auto& e:summoned)if(e.handle==handle){

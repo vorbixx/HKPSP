@@ -154,6 +154,7 @@ struct RoomFsmGame {
     // (0: not a game enemy); it stays hidden until activated, and appears where it was last placed.
     virtual std::uint32_t createEnemy(const char* /*asset*/, std::uint32_t /*path*/, float /*x*/, float /*y*/) { return 0; }
     virtual bool enemyActive(std::uint32_t /*handle*/, bool /*on*/) { return false; }
+    virtual bool enemyDead(std::uint32_t /*handle*/) { return false; }
     virtual bool placeEnemy(std::uint32_t /*handle*/, float /*x*/, float /*y*/) { return false; }
     // GameObject.FindGameObjectsWithTag(tag).Length for objects the game runs (Knight Hatchling); -1: not the game's tag.
     virtual int tagCount(const char* /*tag*/) { return -1; }
@@ -2396,18 +2397,27 @@ public:
         auto* o = find(owner);
         if (!o) return;
         if (o->active == on) return;
-        std::vector<std::pair<Slot*, bool>> affected;
-        collectSlotTree(owner, affected);
+        std::vector<std::pair<std::uint32_t, bool>> affected;
+        std::vector<std::pair<Slot*, bool>> collected;
+        collectSlotTree(owner, collected);
+        affected.reserve(collected.size());
+        for (const auto& entry : collected) affected.push_back({entry.first->fsm.owner(), entry.second});
         if (!on) {
             for (const auto& entry : affected) {
-                Slot& s = *entry.first;
+                auto it = slotsByOwner_.find(entry.first);
+                if (it == slotsByOwner_.end() || it->second.empty() || !it->second.front()) continue;
+                Slot& s = *it->second.front();
                 if (entry.second && s.started) s.fsm.send("DISABLE");
             }
         }
+        o = find(owner);
+        if (!o) return;
         o->active = on; o->changed = true; ++revision_;
         for (const auto& entry : affected) {
-            Slot& s = *entry.first;
-            const bool now = activeInHierarchy(s.fsm.owner());
+            auto it = slotsByOwner_.find(entry.first);
+            if (it == slotsByOwner_.end() || it->second.empty() || !it->second.front()) continue;
+            Slot& s = *it->second.front();
+            const bool now = activeInHierarchy(entry.first);
             if (entry.second && !now) {
                 if (s.started) {
                     const bool restart = s.fsm.restartOnEnable();
@@ -2993,7 +3003,7 @@ public:
                     "SetVelocity", "SetVelocity2d", "SetVelocityAsAngle", "SetAngularVelocity2d", "SetGravity2dScale",
                     "Tk2dPlayAnimation", "Tk2dPlayAnimationWithEvents", "Tk2dPlayAnimationV2", "SetSpriteRenderer",
                     "SetMeshRenderer", "SetCollider", "ActivateGameObject", "DestroyObject",
-                    "iTweenMoveTo", "iTweenMoveBy", "iTweenRotateTo", "iTweenScaleTo", "iTweenShakePosition"
+                    "iTweenMoveTo", "iTweenMoveBy", "iTweenRotateTo", "iTweenRotateBy", "iTweenScaleTo", "iTweenShakePosition"
                 };
                 const bool hp = !std::strcmp(type, "SetHP");
                 const char* name = variable(params, hp ? "target" : "gameObject");
@@ -3378,7 +3388,8 @@ private:
         pendingDestroys_.push_back({owner, detachChildren});
     }
     void applyPendingDestroys() {
-        for (const auto& pending : pendingDestroys_) {
+        auto pendingDestroys = std::move(pendingDestroys_);
+        for (const auto& pending : pendingDestroys) {
             Object* o = find(pending.owner);
             if (!o || o->destroyed) continue;
             setActive(pending.owner, false);
@@ -3395,7 +3406,6 @@ private:
             for (auto& s : slots_) if (s->fsm.owner() == pending.owner ||
                                         (!pending.detachChildren && childOf(s->fsm.owner(), pending.owner))) s->fsm.stop();
         }
-        pendingDestroys_.clear();
     }
     // The Knight's transform sits above its body collider's bottom: BoxCollider2D offset y -0.75, size y 1.28125
     // (_private/knight-fsms resources.assets-13753). GetPosition / SetPosition work on the transform; with the feet
@@ -4191,8 +4201,10 @@ private:
                 return true;
             }
             const auto target = obj("gameObject");
-            game_->enemyActive(target, f.flag(p.get("activate")));
-            activateFromAction(s, target, f.flag(p.get("activate")), f.flag(p.get("recursive")),
+            const bool activate = f.flag(p.get("activate"));
+            if (activate) { if (const auto* targetObject = find(target); targetObject && targetObject->dead) return true; }
+            game_->enemyActive(target, activate);
+            activateFromAction(s, target, activate, f.flag(p.get("recursive")),
                                p.get("resetOnExit").boolean());
             return true;
         }
@@ -5819,12 +5831,14 @@ private:
         // short way round from the current angles, then each euler axis eases from start to target (easeType, loopType,
         // delay; speed gives time = euler distance / speed) and is applied as the local rotation for Space.Self. Only the
         // parent's z rotation enters Space.Self, taken when the tween starts. Finishes as iTweenScaleBy does.
-        if (!std::strcmp(type, "iTweenRotateTo")) {
+        if (!std::strcmp(type, "iTweenRotateTo") || !std::strcmp(type, "iTweenRotateBy")) {
             Object* o = find(obj("gameObject"));
             if (!o) return true;
             const bool self = f.integer(p.get("space")) == 1;
-            float rx = 0, ry = 0, rz = 0; f.vec(p.get("vectorRotation"), rx, ry, rz);
-            if (const Object* t = find(f.object(p.get("transformRotation")))) {
+            float rx = 0, ry = 0, rz = 0;
+            const bool by = !std::strcmp(type, "iTweenRotateBy");
+            f.vec(p.get(by ? "vector" : "vectorRotation"), rx, ry, rz);
+            if (!by) if (const Object* t = find(f.object(p.get("transformRotation")))) {
                 const Object* tp = self && t->parent ? find(t->parent) : nullptr;
                 rx += t->angleX; ry += t->angleY; rz += t->angle - (tp ? tp->angle : 0.f);
             }
@@ -5832,7 +5846,11 @@ private:
             const float pz = par ? par->angle : 0.f;
             ScaleTween w{&s, f.generation(), o->owner, wrap360(o->angleX), wrap360(o->angleY), 0, 0};
             w.fz = wrap360(o->angle - pz); w.base = pz; w.angle = true;
-            w.tx = clerpEnd(w.fx, rx); w.ty = clerpEnd(w.fy, ry); w.tz = clerpEnd(w.fz, rz);
+            if (by) {
+                w.tx = w.fx + rx; w.ty = w.fy + ry; w.tz = w.fz + rz;
+            } else {
+                w.tx = clerpEnd(w.fx, rx); w.ty = clerpEnd(w.fy, ry); w.tz = clerpEnd(w.fz, rz);
+            }
             const float dist = std::sqrt((w.tx - w.fx) * (w.tx - w.fx) + (w.ty - w.fy) * (w.ty - w.fy) + (w.tz - w.fz) * (w.tz - w.fz));
             w.time = given(p.get("speed")) ? (f.num(p.get("speed")) > 0 ? dist / f.num(p.get("speed")) : 0.f) : given(p.get("time")) ? f.num(p.get("time")) : 1.f;
             w.t = -std::max(0.f, f.num(p.get("delay")));
@@ -6810,6 +6828,35 @@ private:
             !std::strcmp(type, "GetVelocity2d") ||
             false)
             return true;
+        if (!std::strcmp(type, "CheckCurrentMapZone")) {
+            const char* zone = f.text(p.get("mapZone"));
+            const char* scene = g.sceneName();
+            const bool dream = scene && (std::strstr(scene, "Dream") || std::strstr(scene, "dream"));
+            const bool equal = zone && !std::strcmp(zone, "DREAM_WORLD") ? dream : false;
+            const int e = f.eventId(p.get(equal ? "equalEvent" : "notEqualEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            return true;
+        }
+        if (!std::strcmp(type, "GetAudioVolume")) { f.store(p.get("storeResult"), 1.f); return true; }
+        if (!std::strcmp(type, "GameObjectHasChildren")) {
+            const auto target = obj("gameObject"); bool has = false;
+            for (const auto& child : objects_) if (!child.destroyed && child.parent == target) { has = true; break; }
+            const int e = f.eventId(p.get(has ? "trueEvent" : "falseEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            return true;
+        }
+        if (!std::strcmp(type, "FindClosest")) {
+            const auto origin = obj("gameObject"); const Object* from = find(origin); const char* tag = f.text(p.get("tag"));
+            const Object* closest = nullptr; float best = std::numeric_limits<float>::max();
+            if (from) for (const auto& candidate : objects_) if (!candidate.destroyed && (!tag || !*tag || (tagOf(candidate.owner) && !std::strcmp(tagOf(candidate.owner), tag)))) {
+                const float dx = candidate.x - from->x, dy = candidate.y - from->y, d = dx * dx + dy * dy;
+                if (d < best) { best = d; closest = &candidate; }
+            }
+            f.storeObject(p.get("storeResult"), closest ? closest->owner : 0); return true;
+        }
+        if (!std::strcmp(type, "SetSpecialDeath")) { if (auto* target = find(obj("target"))) target->specialDeath = f.flag(p.get("hasSpecialDeath")); return true; }
+        if (!std::strcmp(type, "FinishFSM")) { s.fsm.stop(); return true; }
+        if (!std::strcmp(type, "SetSpawnJarContents")) { return true; }
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
         return true;
     }
