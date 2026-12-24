@@ -721,6 +721,10 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
     tile_limit=254
     visual_report={}
     excluded_renderers=set()
+    dropped_owners=[]
+    dropped_fsm_owners=set()
+    dropped_fsm_frames=0
+    exclude_fsm_animation=False
     while True:
         texture_jobs.clear()
         visual_report=visuals(source/'visuals',output/'art',output/'staging',tex3ds,max_pages=64,
@@ -729,7 +733,11 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                               additive_sources=additive_sources,
                               component_artwork=component_artwork,
                               exclude_renderers=excluded_renderers,
+                              exclude_fsm_animation=exclude_fsm_animation,
                               **({'compact_tile_limit': tile_limit} if retry_tiles else {}))
+        if exclude_fsm_animation:
+            dropped_fsm_owners.update(visual_report['fsm_animation_dropped_owners'])
+            dropped_fsm_frames=max(dropped_fsm_frames,visual_report['fsm_animation_dropped_frames'])
         try:
             resident(output/'art',output/'resident',target,budget,tex3ds,required_texture_scale=1,
                      old_actor_texture_bytes=old_actor_bytes)
@@ -742,21 +750,18 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
             if next_limit is not None:
                 tile_limit=next_limit
                 continue
+            if not exclude_fsm_animation:
+                exclude_fsm_animation=True
+                print(f'Room texture budget fallback: {output.name}; retrying without FSM animation clips', flush=True)
+                continue
             candidates=set(visual_report.get('fsm_activation_renderers',()))
             if not candidates or excluded_renderers:
                 raise
             excluded_renderers=candidates
             items=json.loads((source/'visuals'/'room-visuals-map.json').read_text())['inventory']
-            owners=sorted({int(item['go'].rsplit('-',1)[1].split('.')[0])
-                           for item in items if item.get('renderer') in excluded_renderers})
-            report_path=ROOT/'build/psp/room-texture-budget-fallbacks.json'
-            report_path.parent.mkdir(parents=True,exist_ok=True)
-            report=json.loads(report_path.read_text()) if report_path.is_file() else []
-            report=[row for row in report if row.get('room') != output.name]
-            report.append(dict(room=output.name, dropped_owners=owners,
-                               dropped_renderers=sorted(excluded_renderers)))
-            report_path.write_text(json.dumps(report,indent=2)+'\n')
-            print(f'Room texture budget fallback: {output.name}; dropped FSM-activated owners {owners}', flush=True)
+            dropped_owners=sorted({int(item['go'].rsplit('-',1)[1].split('.')[0])
+                                   for item in items if item.get('renderer') in excluded_renderers})
+            print(f'Room texture budget fallback: {output.name}; dropped FSM-activated owners {dropped_owners}', flush=True)
             continue
         except ValueError as error:
             if not re.search(r'needs (\d+)',str(error)):
@@ -783,6 +788,16 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
     manifest=json.loads(manifest_path.read_text())
     manifest['texture_scale']=1
     manifest_path.write_text(json.dumps(manifest,indent=2)+'\n')
+    report_path=output/'texture-budget-fallback.json'
+    if dropped_fsm_owners or excluded_renderers:
+        report=dict(room=output.name,dropped_fsm_owners=sorted(dropped_fsm_owners),
+                    dropped_fsm_frames=dropped_fsm_frames,dropped_owners=dropped_owners,
+                    dropped_renderers=sorted(excluded_renderers))
+        report_path.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+        print(f'Room texture budget fallback: {output.name}; dropped FSM clip owners '
+              f'{report["dropped_fsm_owners"]}, {dropped_fsm_frames} frames',flush=True)
+    else:
+        report_path.unlink(missing_ok=True)
 
 
 def main(argv=None):

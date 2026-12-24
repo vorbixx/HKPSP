@@ -345,7 +345,7 @@ def fsm_activation_targets(entries):
     return objects, children
 
 
-def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None,exclude_renderers=frozenset()):
+def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant_source=None,compact_tiles=False,grass_research=None,dynamics_source=None,tablet_glow_source=None,quality_profile=None,texture_scale=1,texture_jobs=None,compact_tile_limit=254,preserve_source_dimensions=False,additive_sources=None,component_artwork=None,exclude_renderers=frozenset(),exclude_fsm_animation=False):
     if preserve_source_dimensions and texture_scale!=1:
         raise ValueError('Source texture dimensions require texture_scale=1')
     for p in (output,romfs):
@@ -438,7 +438,26 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     gate_profile,gate_sprites=gate_artwork(mapping,source,read)
     artwork.update(gate_sprites)
     from room_fsm_animation import artwork as fsm_animation_artwork, bind as bind_fsm_animation
-    fsm_animation_profile,fsm_animation_sprites=fsm_animation_artwork(mapping,source,read)
+    visible_draws={}
+    for item in mapping['inventory']:
+        if starts_visible(item) and item.get('sprite') and item.get('renderer') not in exclude_renderers:
+            visible_draws.setdefault(draw_owner_id(item),[]).append(item['sprite'])
+    def single_draw(owner,sprite):
+        return visible_draws.get(owner)==[sprite]
+    fsm_animation_profile,fsm_animation_sprites=fsm_animation_artwork(
+        mapping,source,read,lambda row: single_draw(draw_owner_id(row),row['sprite']))
+    fsm_animation_profile=[entry for entry in fsm_animation_profile
+                           if single_draw(entry['owner'],entry['authored'])]
+    clip_keys={key for entry in fsm_animation_profile for clip in entry['clips'] for key in clip['frames']}
+    fsm_animation_sprites={key: value for key,value in fsm_animation_sprites.items() if key in clip_keys}
+    fsm_animation_dropped_owners=[]
+    fsm_animation_dropped_frames=0
+    if exclude_fsm_animation:
+        fsm_animation_dropped_owners=sorted({entry['owner'] for entry in fsm_animation_profile})
+        fsm_animation_dropped_frames=sum(len(clip['frames']) for entry in fsm_animation_profile
+                                         for clip in entry['clips'])
+        fsm_animation_profile=[]
+        fsm_animation_sprites={}
     component_frames = {}
     if component_artwork is not None:
         profiles, component_frames = component_artwork(mapping, read)
@@ -458,24 +477,10 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
     for key, (_, _, ppu) in component_frames.items():
         if key not in artwork:
             fsm_animation_sprites[key] = (None, dict(m_PixelsToUnits=ppu))
-    # Objects whose art bakes as several room draws cannot use the room animation
-    # table. Do not admit clip frames that bind() drops after packing.
-    # for the same multi-draw reason after packing.
-    actor_entries = fsm_animation_profile
-    if actor_entries:
-        split = set()
-        for entry in actor_entries:
-            owner = entry['owner']
-            draw_count = sum(draw_owner_id(item) == owner for item in mapping['inventory'])
-            if draw_count != 1:
-                split.add(owner)
-        if split:
-            fsm_animation_sprites = {
-                key: value for key, value in fsm_animation_sprites.items()
-                if not any(key in clip['frames'] for entry in actor_entries
-                           if entry['owner'] in split for clip in entry['clips'])
-            }
-            print(f'FSM animation: removed clip art for {len(split)} split actor(s)', flush=True)
+    fsm_animation_profile=[entry for entry in fsm_animation_profile
+                           if single_draw(entry['owner'],entry['authored'])]
+    clip_keys={key for entry in fsm_animation_profile for clip in entry['clips'] for key in clip['frames']}
+    fsm_animation_sprites={key: value for key,value in fsm_animation_sprites.items() if key in clip_keys}
     # In a room-FSM scene the object's own FSM plays its clips (Crossroads_06 Pillar Control); the hand-made lever
     # gate table gives way. Elsewhere the lever gate keeps the object.
     fsm_owners={entry['owner'] for entry in fsm_animation_profile}
@@ -878,7 +883,9 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             bank_bytes=len(grass_binary),bank_sha256=hashlib.sha256(grass_binary).hexdigest())
         (output/'manifest.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print(json.dumps({k:report[k] for k in ('pages','tiles','draws','texture_bytes','selected_owners','omitted_mesh_renderers')}))
-    return dict(fsm_activation_renderers=sorted(fsm_activation_renderers))
+    return dict(fsm_activation_renderers=sorted(fsm_activation_renderers),
+                fsm_animation_dropped_owners=fsm_animation_dropped_owners,
+                fsm_animation_dropped_frames=fsm_animation_dropped_frames)
 
 
 if __name__=='__main__':

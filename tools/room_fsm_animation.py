@@ -21,7 +21,7 @@ from scene_levers import identity, require
 SUPPORTED_WRAP = {0, 1, 2, 3, 6}
 
 
-def artwork(mapping, source, read):
+def artwork(mapping, source, read, admit=lambda row: True):
     import json
     promoted = mapping.get('scene') in ROOM_FSM_SCENES
     inventory = {row['go']: row for row in mapping['inventory']}
@@ -79,8 +79,8 @@ def artwork(mapping, source, read):
         return profile, art
     supplement = json.loads(path.read_bytes())
     animators = {a['owner']: a for a in supplement.get('lifecycle_animators', ())}
-    # Enemies the room FSMs run (fsm_actors, tools/export_room_fsm_actor_art.py) may bake as several draws
-    # (body + parts); bind() keeps their clips only when the actor bakes as one authored draw.
+    # Enemies the room FSMs run (fsm_actors, tools/export_room_fsm_actor_art.py) keep their clips in the
+    # native/generic actor banks rather than the room FSM atlas.
     actors = {identity(key) for key in supplement.get('fsm_actors', ())}
     if promoted:
         for animator in supplement.get('fsm_animators', ()):
@@ -90,12 +90,14 @@ def artwork(mapping, source, read):
             if animator.get('clips') or animator['owner'] not in animators:
                 animators[animator['owner']] = animator
     for animator in animators.values():
+        if identity(animator['owner']) in actors:
+            continue
         # Animators no room FSM plays a clip on (Crossroads_06's 55 decor animators) are not FSM objects: their art is
         # baked or animated natively, and some are split into several draws the table cannot swap.
         if 'clips' in animator and not animator['clips'] and not animator.get('lifecycle'):
             skipped.append((animator['owner'], 'no FSM clip')); continue
         row = inventory.get(animator['owner'])
-        if row is None or not row.get('sprite'):
+        if row is None or not row.get('sprite') or not admit(row):
             skipped.append((animator['owner'], 'no baked renderer')); continue
         match = re.fullmatch(r'(.*)-sprite-(\d+)\.json', row['sprite'])
         require(match is not None, 'Invalid tk2d room sprite: ' + row['sprite'])
@@ -112,7 +114,7 @@ def artwork(mapping, source, read):
             if 'clips' in animator and clip['name'] not in wanted and index != animator['default_clip']:
                 clips.append(None); continue
             ok = clip['name'] and frames and clip['fps'] > 0 and clip['wrapMode'] in SUPPORTED_WRAP and len(frames) <= 64
-            keys = []
+            keys, clip_art = [], {}
             for frame in frames if ok else ():
                 ref = frame['spriteCollection']; sid = frame['spriteId']
                 if ref['m_FileID'] != 0 or not collection_key.endswith('-' + str(ref['m_PathID']) + '.json') or \
@@ -123,11 +125,12 @@ def artwork(mapping, source, read):
                     ok = False; break
                 definition = copy.deepcopy(d); definition['materialId'] = 0
                 key = match[1] + '-sprite-' + str(sid) + '.json'
-                art[key] = (source / mapping['sprites'][row['sprite']], dict(_tk2d_definition=definition, m_PixelsToUnits=1))
+                clip_art[key] = (source / mapping['sprites'][row['sprite']], dict(_tk2d_definition=definition, m_PixelsToUnits=1))
                 keys.append(key)
             if not ok:
                 if frames: skipped.append((animator['owner'], clip['name']))
                 clips.append(None); continue
+            art.update(clip_art)
             clips.append(dict(name=clip['name'], fps=float(clip['fps']), wrap=int(clip['wrapMode']),
                               loop_start=int(clip.get('loopStart') or 0), frames=keys, index=index))
         kept = [c for c in clips if c]
@@ -135,7 +138,6 @@ def artwork(mapping, source, read):
             skipped.append((animator['owner'], 'no supported clip')); continue
         default = clips[animator['default_clip']] if 0 <= animator['default_clip'] < len(clips) else None
         entry = dict(owner=identity(animator['owner']), authored=row['sprite'], clips=kept,
-                     actor=identity(animator['owner']) in actors,
                      default=kept.index(default) if default else 0xffffffff,
                      play=int(animator['play_automatically']), skipped=skipped)
         if default and animator['owner'] in tk2d_touches:
@@ -144,8 +146,10 @@ def artwork(mapping, source, read):
     # Sprites the FSMs set by name (Tk2dSpriteSetId, tools/supplement_fsm_sprites.py): one-frame clips '#<name>' of the
     # object's own collection, which include/room_fsms.hpp plays when the action picks that sprite.
     for owner_key, names in (supplement.get('fsm_sprites', {}) if promoted else {}).items():
+        if identity(owner_key) in actors:
+            continue
         row = inventory.get(owner_key)
-        if row is None or not row.get('sprite'):
+        if row is None or not row.get('sprite') or not admit(row):
             skipped.append((owner_key, 'sprite set: no baked renderer')); continue
         match = re.fullmatch(r'(.*)-sprite-(\d+)\.json', row['sprite'])
         require(match is not None, 'Invalid tk2d room sprite: ' + row['sprite'])
