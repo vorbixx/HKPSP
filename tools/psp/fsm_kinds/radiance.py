@@ -1,5 +1,5 @@
 KIND = dict(
-    stem='radiance', prefabs=('Radiance', 'Absolute Radiance'),
+    stem='radiance', prefabs=('Radiance',),
     fsms=('Attack Commands', 'Teleport', 'Attack Choices', 'Phase Control', 'Control'),
     asset='sharedassets407.assets', object=264,
     clips=('Sun Antic', 'Idle', 'Antic', 'Cast', 'Legs', 'Tele Out', 'Tele In',
