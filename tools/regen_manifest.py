@@ -282,6 +282,11 @@ def rules(*, actor_scenes=None, scene_filter=None):
         if scene.startswith('Fungus1_'):
             scene_inputs += tuple(ROMFS + '/' + name + '.bin' for name in (
                 'wind-green_path_atmos_loop', 'music-greenpath-bass', 'music-greenpath-main'))
+        # The texture page budget (tools/psp/page_demand.py via room_stage.scene_enemy_banks) counts the pages of the
+        # Crossroads enemy banks a room places; 2026-12-24 clean build: Crossroads_10 failed the access audit.
+        if scene.startswith('Crossroads_'):
+            scene_inputs += tuple(ROMFS + '/' + name for name in (
+                'enemy-b.bin', 'enemy-b-anim.bin', 'enemy-b-page-*.t3x', 'enemy-c-anim.bin', 'enemy-c-page-*.t3x'))
         # convert_scenes writes battle-gate-fsms.bin with the public HK3DS FSM decoder (Crossroads_10 and
         # the Shaman temple Bone Gate); the access audit needs these tools declared.
         scene_inputs += ('tools/psp/export_gate_fsms.py', 'tools/psp/compile_fsm_table.py',
