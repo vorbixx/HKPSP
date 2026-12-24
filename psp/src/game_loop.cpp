@@ -803,7 +803,10 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // and press Up, as a player accepts the fight. Generic: any room with that authored prompt.
     if(!found){
         for(const auto& object:game.roomFsms.objects()){
-            if(!object.owner||!game.roomFsms.state(object.owner,"Challenge Start")||!game.roomFsms.surveyActive(object.owner))continue;
+            // Only a prompt still waiting for the player: one parked in "Send Challenge" after the fight started
+            // (Dream_Final_Boss) kept the hero at the prompt, away from Radiance's Phase2 Detector climb trigger.
+            const char* ps=object.owner?game.roomFsms.state(object.owner,"Challenge Start"):nullptr;
+            if(!ps||(std::strcmp(ps,"Idle 2")&&std::strcmp(ps,"In Range"))||!game.roomFsms.surveyActive(object.owner))continue;
             if(step%60==0){hero.position={object.x,object.y+.5f};hero.velocity={};}
             latch.sample(0,step%60>=30&&step%60<34?1.f:0.f,0);return;
         }
