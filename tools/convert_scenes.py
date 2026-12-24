@@ -722,6 +722,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
         output.name == 'Town' and output.name in ROOM_FSM_SCENES)
     tile_limits=iter((126, 62) if retry_tiles else ())
     tile_limit=254
+    previous_tile_limit=None
     visual_report={}
     excluded_renderers=set()
     dropped_owners=[]
@@ -742,6 +743,18 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
             dropped_fsm_owners.update(visual_report['fsm_animation_dropped_owners'])
             dropped_fsm_frames=max(dropped_fsm_frames,visual_report['fsm_animation_dropped_frames'])
         try:
+            # The runtime room table holds at most 4096 sprites and 16384 draws (src/room_visual.cpp,
+            # tools/psp/transcode_room.py RoomTable). Smaller tiles multiply both (Fungus2_15 at limit 62:
+            # 25565 draws, 2026-12-24 release build), so a tile limit over that cap is not a fallback:
+            # go back to the previous limit and continue with the next fallback below.
+            _pages, sprite_count, draw_count = struct.unpack_from('<3I', (output/'art'/'room-visual.bin').read_bytes(), 4)
+            if sprite_count > 4096 or draw_count > 16384:
+                if previous_tile_limit is None:
+                    raise ValueError(f'{output.name}: room table over the runtime cap ({sprite_count} sprites, {draw_count} draws)')
+                print(f'Room table cap: {output.name}; tile limit {tile_limit} gives {sprite_count} sprites, '
+                      f'{draw_count} draws; back to {previous_tile_limit}', flush=True)
+                tile_limit, previous_tile_limit, tile_limits = previous_tile_limit, None, iter(())
+                raise RoomTextureBudgetError('room table cap')
             resident(output/'art',output/'resident',target,budget,tex3ds,required_texture_scale=1,
                      old_actor_texture_bytes=old_actor_bytes)
             break
@@ -751,7 +764,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                 continue
             next_limit=next(tile_limits,None)
             if next_limit is not None:
-                tile_limit=next_limit
+                previous_tile_limit,tile_limit=tile_limit,next_limit
                 continue
             if not exclude_fsm_animation:
                 exclude_fsm_animation=True
@@ -773,7 +786,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                 next_limit=next(tile_limits,None)
                 if next_limit is None:
                     raise
-                tile_limit=next_limit
+                previous_tile_limit,tile_limit=tile_limit,next_limit
             compact=True
     # Compact full-scale packages use only the resident bank at runtime.
     if not full_scale:
