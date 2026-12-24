@@ -1,1 +1,1 @@
-KIND = dict(stem='mega-fat-bee', prefabs=('Mega Fat Bee', 'Mega Fat Bee (1)'), fsms=('FSM', 'Fatty Fly Attack', 'Set Rage', 'fat fly bounce'), asset='sharedassets386.assets', object=32, clips=('Fly', 'Shoot Antic', 'Shoot', 'Shoot CD', 'Turn Fly', 'Bounce', 'Death Air', 'Death Land'))
+KIND = dict(stem='mega-fat-bee', prefabs=('Mega Fat Bee', 'Mega Fat Bee (1)'), fsms=('FSM', 'Fatty Fly Attack', 'Set Rage', 'fat fly bounce'), asset='sharedassets33.assets', object=940, clips=('Fly', 'Shoot Antic', 'Shoot', 'Shoot CD', 'Turn Fly', 'Bounce', 'Death Air', 'Death Land'))
