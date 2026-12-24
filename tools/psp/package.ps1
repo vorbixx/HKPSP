@@ -120,11 +120,20 @@ function Export-FsmAudio([string]$Data) {
     & $python -I (Join-Path $PSScriptRoot 'component_fields.py') --game (Split-Path -Parent $gameData) @coverageArgs
     if ($LASTEXITCODE -ne 0) { throw "Package field census failed: $LASTEXITCODE" }
 }
+function Add-XmbArt([string]$ebootPath) {
+    # PSP menu icon and background from the player's converted game art (tools/psp/xmb_art.py);
+    # the shipped EBOOT carries none.
+    $converted = Join-Path $repo '_private/converted'
+    & $python -I (Join-Path $PSScriptRoot 'xmb_art.py') --title-menu (Join-Path $converted 'title-menu') `
+        --hero (Join-Path $converted 'hero') --eboot $ebootPath
+    if ($LASTEXITCODE -ne 0) { throw "PSP menu art failed: $LASTEXITCODE" }
+}
 if ($GameOnly) {
     & (Join-Path $PSScriptRoot 'stage-data.ps1') -Trace $routeTrace -GameOnly
     $game = Join-Path $repo 'build/psp/package-game/PSP/GAME/HKPSP'
     Export-FsmAudio (Join-Path $game 'data')
     Copy-Item -LiteralPath $gameEboot -Destination (Join-Path $game 'EBOOT.PBP') -Force
+    Add-XmbArt (Join-Path $game 'EBOOT.PBP')
     "Game package: $game"
     return
 }
@@ -136,6 +145,7 @@ if (Test-Path -LiteralPath $package) { Remove-Item -LiteralPath $package -Recurs
 $game=Join-Path $package 'PSP/GAME/HKPSP'
 New-Item -ItemType Directory -Force $game | Out-Null
 Copy-Item -LiteralPath (Join-Path $repo 'psp/EBOOT.PBP') -Destination (Join-Path $game 'EBOOT.PBP')
+Add-XmbArt (Join-Path $game 'EBOOT.PBP')
 Copy-Item -LiteralPath (Join-Path $repo 'build/psp/data') -Destination (Join-Path $game 'data') -Recurse
 $perf=Join-Path $package 'PSP/GAME/HKPSPPERF'
 New-Item -ItemType Directory -Force $perf | Out-Null
