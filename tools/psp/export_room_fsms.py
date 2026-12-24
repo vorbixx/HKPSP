@@ -233,7 +233,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             decoded['fsm_activator'] = (staggered, order.index(decoded['component_id']))
         elif component_disabled:
             if disabled_out is not None:
-                disabled_out.append(owner)
+                disabled_out.append((owner, decoded['fsm']))
     for path, owner, reference, component in triggers:
         prefix = path.name.rsplit('-', 1)[0]
         if reference.get('m_FileID', 0):
@@ -374,9 +374,11 @@ def main(argv=None):
     blob = table.pack()
     owners = [go for go, _, _, _ in found]
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    # HRF1, u32 n, u32 owner[n] (one per FSM, same order as the HFT1 table), HFT1 table.
-    args.out.write_bytes(b'HRF2' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
-                         struct.pack(f'<I{len(disabled_components)}I', len(disabled_components), *disabled_components) + blob)
+    # HRF3, u32 n, u32 owner[n], u32 disabled, then (owner, FSM name[32]) records, HFT1 table.
+    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii')[:31])
+                        for owner, name in disabled_components)
+    args.out.write_bytes(b'HRF3' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
+                         struct.pack('<I', len(disabled_components)) + disabled + blob)
     report = audit(found, missing, supported_actions(args.supported))
     report.update(room=args.scene_dir.parent.name if args.scene_dir.name == 'visuals' else args.scene_dir.name,
                   object_skips=dict(object_skips))

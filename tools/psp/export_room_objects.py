@@ -153,8 +153,8 @@ def fsm_owners(path):
     if not path:
         return []
     b = Path(path).read_bytes()
-    if b[:4] != b'HRF1':
-        raise ValueError(f'{path}: not HRF1')
+    if b[:4] not in (b'HRF1', b'HRF2', b'HRF3'):
+        raise ValueError(f'{path}: not HRF1/HRF2/HRF3')
     n = struct.unpack_from('<I', b, 4)[0]
     return list(struct.unpack_from(f'<{n}I', b, 8))
 
@@ -712,7 +712,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
-                        collider_disabled=collider_disabled,
+                        collider_disabled=collider_disabled, renderer_disabled=False,
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only or anchors:
         from export_room_health import HIT_PREFABS
@@ -777,7 +777,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if o['owner'] in kill_events:
             o['kill_events'] = list(kill_events[o['owner']].values())
         if o['owner'] in off:
-            o['flags'] &= ~4
+            o['renderer_disabled'] = True
     if scan_respawns:
         from export_room_components import authored_noninventory_objects
         by_owner = {row['owner']: row for row in out}
@@ -1120,6 +1120,9 @@ def pack(objs, emitters=b'', *, gameplay=b''):
     disabled = [o['owner'] for o in objs if o.get('collider_disabled')]
     if disabled:
         data += struct.pack(f'<4sI{len(disabled)}I', b'HRCD', len(disabled), *disabled)
+    hidden = [o['owner'] for o in objs if o.get('renderer_disabled')]
+    if hidden:
+        data += struct.pack(f'<4sI{len(hidden)}I', b'HRRD', len(hidden), *hidden)
     damage = [(row['owner'], *row['moving_damage']) for row in objs if row.get('moving_damage')]
     if damage:
         data += b'HMD1' + struct.pack('<I', len(damage))

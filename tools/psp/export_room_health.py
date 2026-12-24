@@ -211,6 +211,9 @@ def _health_rows(vis, items):
             if not p.is_file():
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
+            component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
+            if component_owner and component_owner != go:
+                continue
             s = d.get('m_Structure', d)
             # The hit-effect receiver's SpriteFlash (decompiled RecieveHitEffect): flags bits 1-2.
             comps = components
@@ -272,6 +275,9 @@ def _battle_links(scene, fsms=()):
             if not p.is_file():
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
+            component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
+            if component_owner and component_owner != go:
+                continue
             st = d.get('m_Structure', d)
             b = st.get('battleScene') or {}
             k = st.get('sendKilledToObject') or {}

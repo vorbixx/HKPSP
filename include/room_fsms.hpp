@@ -21,6 +21,7 @@
 #include <new>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
 #include <string>
 #include <vector>
 #include <utility>
@@ -210,6 +211,8 @@ struct RoomFsmGame {
 };
 
 class RoomFsms {
+private:
+    struct Slot;
 public:
     struct Object {
         std::uint32_t owner = 0, parent = 0, renderer = 0, collider = 0;
@@ -242,7 +245,7 @@ public:
         RoomFsmGame::Box box;
         std::uint8_t flags = 0;
         char name[32] = {};
-        bool active = true, visible = false, colliderOn = false, destroyed = false, transformCollider = false;
+        bool active = true, visible = false, colliderOn = false, destroyed = false, pendingDestroy = false, transformCollider = false;
         // BoxCollider2D.isTrigger (export flag 32); SetBoxColliderTrigger switches it (Quake Floor Solid/Transient).
         bool trigger = false;
         // A C# DeactivateIfPlayerdataTrue/False component switches the object by a PlayerData bool at scene start
@@ -335,22 +338,35 @@ public:
     bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
         loadError_ = "";
         clear();
-        if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4))) return fail("fsms header");
-        const bool hasDisabledComponents = !std::memcmp(fsms.data(), "HRF2", 4);
+        if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4) &&
+                                std::memcmp(fsms.data(), "HRF3", 4))) return fail("fsms header");
+        const bool hasDisabledComponents = !std::memcmp(fsms.data(), "HRF2", 4) || !std::memcmp(fsms.data(), "HRF3", 4);
+        const bool namedDisabledComponents = !std::memcmp(fsms.data(), "HRF3", 4);
         const unsigned n = u32(fsms, 4);
         if (n > 4096 || fsms.size() < 8 + 4 * std::size_t(n)) return fail("fsms owners");
         std::vector<std::uint32_t> owners(n);
         for (unsigned i = 0; i < n; ++i) owners[i] = u32(fsms, 8 + 4 * i);
-        std::vector<std::uint32_t> disabledComponents;
+        struct DisabledComponent { std::uint32_t owner = 0; std::string fsm; };
+        std::vector<DisabledComponent> disabledComponents;
         std::size_t headerBytes = 8 + 4 * std::size_t(n);
         if (hasDisabledComponents) {
             if (fsms.size() < headerBytes + 4) return fail("fsms disabled components");
             const unsigned disabled = u32(fsms, headerBytes);
             headerBytes += 4;
-            if (disabled > n || fsms.size() < headerBytes + 4 * std::size_t(disabled)) return fail("fsms disabled components");
+            const std::size_t disabledBytes = namedDisabledComponents ? 36 : 4;
+            if (disabled > n || fsms.size() < headerBytes + disabledBytes * std::size_t(disabled)) return fail("fsms disabled components");
             disabledComponents.reserve(disabled);
-            for (unsigned i = 0; i < disabled; ++i) disabledComponents.push_back(u32(fsms, headerBytes + 4 * i));
-            headerBytes += 4 * std::size_t(disabled);
+            for (unsigned i = 0; i < disabled; ++i) {
+                const std::size_t at = headerBytes + disabledBytes * i;
+                DisabledComponent entry; entry.owner = u32(fsms, at);
+                if (namedDisabledComponents) {
+                    char name[33] = {};
+                    std::memcpy(name, fsms.data() + at + 4, 32);
+                    entry.fsm = name;
+                }
+                disabledComponents.push_back(std::move(entry));
+            }
+            headerBytes += disabledBytes * std::size_t(disabled);
         }
         try {
             if (donor_ == &fsms) {
@@ -391,8 +407,9 @@ public:
             bool haveCentipedes = false;
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
-            bool haveDisabledColliders = false;
+            bool haveDisabledColliders = false, haveDisabledRenderers = false;
             std::vector<std::uint32_t> disabledColliders;
+            std::vector<std::uint32_t> disabledRenderers;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -914,6 +931,12 @@ public:
                     if (count > m || objects.size() < at + 8 + 4 * std::size_t(count)) { clear(); return fail("disabled colliders size"); }
                     for (unsigned i = 0; i < count; ++i) disabledColliders.push_back(u32(objects, at + 8 + 4 * i));
                     at += 8 + 4 * std::size_t(count);
+                } else if (!std::memcmp(tag, "HRRD", 4) && !haveDisabledRenderers) {
+                    haveDisabledRenderers = true;
+                    const unsigned count = u32(objects, at + 4);
+                    if (count > m || objects.size() < at + 8 + 4 * std::size_t(count)) { clear(); return fail("disabled renderers size"); }
+                    for (unsigned i = 0; i < count; ++i) disabledRenderers.push_back(u32(objects, at + 8 + 4 * i));
+                    at += 8 + 4 * std::size_t(count);
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -940,6 +963,11 @@ public:
                 const int index = indexOf(initial_, owner);
                 if (index < 0 || !initial_[index].colliderOn) { clear(); return fail("disabled collider owner"); }
                 initial_[index].colliderOn = false;
+            }
+            for (const auto owner : disabledRenderers) {
+                const int index = indexOf(initial_, owner);
+                if (index < 0 || !(initial_[index].flags & 4)) { clear(); return fail("disabled renderer owner"); }
+                initial_[index].visible = false;
             }
             for (auto& x : initial_) x.parentIndex = indexOf(initial_, x.parent);
             for (const auto& activator : fsmActivators_) {
@@ -1025,7 +1053,10 @@ public:
         for (unsigned i = 0; i < n; ++i) {
             slots_.push_back(std::make_unique<Slot>(*this, *table_, i, owners[i]));
             slots_.back()->objectIndex = indexOf(initial_, owners[i]);
-            slots_.back()->disabledComponent = std::find(disabledComponents.begin(), disabledComponents.end(), owners[i]) != disabledComponents.end();
+            slotsByOwner_[owners[i]].push_back(slots_.back().get());
+            slots_.back()->disabledComponent = std::any_of(disabledComponents.begin(), disabledComponents.end(), [&](const DisabledComponent& entry) {
+                return entry.owner == owners[i] && (entry.fsm.empty() || entry.fsm == slots_.back()->fsm.name());
+            });
         }
         return true;
     }
@@ -1246,7 +1277,7 @@ public:
     void conclude(PoolVisual& v, Object& o, const DebrisBody& d) {
         if (v.finish == 1) { o.scaleX = o.scaleY = v.shrinkStart; v.scale = v.shrinkStart; }
         v.finish = 2;
-        if (d.conclusion == 0) { o.active = false; o.changed = true; ++revision_; }
+        if (d.conclusion == 0) setActive(v.owner, false);
         else destroy(v.owner);  // Recycle; Destroy: a pooled copy is reused either way
     }
     void stepBodies(float dt) {
@@ -1356,7 +1387,7 @@ public:
                 const float s = (1 + v.waveTimer * 4) * v.waveScale;
                 o->scaleX = s; o->scaleY = s; o->alpha = 1 - v.waveTimer; o->changed = true;
                 if (v.waveTimer > 1) {
-                    if (v.flags & 512) { o->active = false; ++revision_; } else destroy(v.owner);
+                    if (v.flags & 512) setActive(v.owner, false); else destroy(v.owner);
                     continue;
                 }
             }
@@ -1380,6 +1411,7 @@ public:
         pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
         visibilityResets_.clear();
+        activationResets_.clear();
         prepared_.clear();
         enemyTrackers_.clear();
         shopBindings_.clear(); masterStock_.clear();
@@ -1409,7 +1441,7 @@ public:
         walkAreas_.clear();
         animationLifecycle_.clear();
         spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
-        listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
+        listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
@@ -1505,6 +1537,7 @@ public:
     void start(RoomFsmGame& game, BeforeEntry beforeEntry) {
         ignoredPairs_.clear();
         visibilityResets_.clear();
+        activationResets_.clear();
         prepared_.clear();
         enemyTrackers_.clear();
         shopBindings_.clear();
@@ -1937,7 +1970,7 @@ public:
         }
         auto& due = dueScratch_; due.clear(); due.swap(deferred_);
         for (auto& d : due) {
-            if (d.gen != d.slot->fsm.generation()) continue;
+            if (d.gen != d.slot->fsm.generation() || !runnable(*d.slot)) continue;
             if (d.animator) {
                 const auto* actor = find(d.animator);
                 if (!actor || actor->clipPaused || actor->clipPlays != d.play) continue;
@@ -1955,8 +1988,11 @@ public:
             if (d.pending) d.slot->fsm.finishAction(e);
             else if (e) d.slot->fsm.sendId(d.event);
         }
-        // Delayed SendEvent / SendEventByName(V2): sent when due, also after their state has left; the action finishes then.
+        // Delayed SendEvent / SendEventByName(V2): PlayMaker drops these when the state generation changes.
         for (std::size_t i = 0; i < delayedSends_.size();) {
+            if (delayedSends_[i].gen != delayedSends_[i].slot->fsm.generation() || !runnable(*delayedSends_[i].slot)) {
+                delayedSends_[i] = delayedSends_.back(); delayedSends_.pop_back(); continue;
+            }
             delayedSends_[i].time -= dt;
             if (delayedSends_[i].time > 0) { ++i; continue; }
             const DelayedSend d = delayedSends_[i];
@@ -2147,7 +2183,7 @@ public:
             o.waveTimer += dt * o.waveAccel;
             o.waveAccel = std::max(.5f, o.waveAccel * std::pow(.95f, dt / .02f));
             o.alpha = std::max(0.f, 1 - o.waveTimer);
-            if (o.waveTimer > 1) { o.active = false; o.waveTimer = -1; o.changed = true; ++revision_; }
+            if (o.waveTimer > 1) { setActive(o.owner, false); o.waveTimer = -1; }
         }
         auto& heard = heardScratch_; heard.clear(); heard.swap(listeners_);
         if (!contacts_.empty() && game_) {
@@ -2184,6 +2220,7 @@ public:
         enemyCallbacks();
         terrainEnter_.clear();
         for (auto& c : contacts_) c.prev.swap(c.now);
+        applyPendingDestroys();
     }
     // The conversation the FSM started has ended (DialogueManager CONVO_FINISH).
     void conversationFinished() { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send("CONVO_FINISH"); }
@@ -2245,7 +2282,7 @@ public:
     void enemyKilled(std::uint32_t enemy) {
         // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
         // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
-        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; o->active = false; o->destroyed = true; o->changed = true; ++revision_; }
+        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; o->changed = true; ++revision_; }
         for (auto& l : battleLinks_) {
             if (l.enemy != enemy || l.notified) continue;
             l.notified = true;
@@ -2302,9 +2339,59 @@ public:
         hit->blocked = false; hit->variablesInitialized = false; begin(*hit); hit->blocked = true;
         return true;
     }
+    void collectSlotTree(std::uint32_t owner, std::vector<std::pair<Slot*, bool>>& affected) {
+        const auto it = slotsByOwner_.find(owner);
+        if (it != slotsByOwner_.end())
+            for (auto* slot : it->second) affected.push_back({slot, activeInHierarchy(slot->fsm.owner())});
+        for (const auto& child : objects_)
+            if (!child.destroyed && child.parent == owner) collectSlotTree(child.owner, affected);
+    }
+    void collectObjectTree(std::uint32_t owner, std::vector<std::uint32_t>& targets) const {
+        targets.push_back(owner);
+        for (const auto& child : objects_)
+            if (!child.destroyed && child.parent == owner) collectObjectTree(child.owner, targets);
+    }
+    void activateFromAction(Slot& slot, std::uint32_t owner, bool on, bool recursive, bool resetOnExit) {
+        if (!owner) return;
+        std::vector<std::uint32_t> targets;
+        if (recursive) collectObjectTree(owner, targets); else targets.push_back(owner);
+        for (const auto target : targets) {
+            if (resetOnExit) {
+                const auto* object = find(target);
+                const bool recorded = std::any_of(activationResets_.begin(), activationResets_.end(),
+                    [&](const ActivationReset& entry) { return entry.slot == &slot && entry.owner == target; });
+                if (object && !recorded) activationResets_.push_back({&slot, target, object->active});
+            }
+            setActive(target, on);
+        }
+    }
     // GameObject.SetActive from the game's own code (GameCameras.StartScene switches HudCamera on in gameplay scenes).
     void setActive(std::uint32_t owner, bool on) {
-        if (auto* o = find(owner); o && o->active != on) { o->active = on; o->changed = true; ++revision_; }
+        auto* o = find(owner);
+        if (!o) return;
+        if (o->active == on) return;
+        std::vector<std::pair<Slot*, bool>> affected;
+        collectSlotTree(owner, affected);
+        if (!on) {
+            for (const auto& entry : affected) {
+                Slot& s = *entry.first;
+                if (entry.second && s.started) s.fsm.send("DISABLE");
+            }
+        }
+        o->active = on; o->changed = true; ++revision_;
+        for (const auto& entry : affected) {
+            Slot& s = *entry.first;
+            const bool now = activeInHierarchy(s.fsm.owner());
+            if (entry.second && !now) {
+                if (s.started) {
+                    const bool restart = s.fsm.restartOnEnable();
+                    s.fsm.suspend(restart, !restart);
+                    if (restart) s.started = false;
+                }
+            } else if (!entry.second && now && s.fsm.restartOnEnable() && !s.started) {
+                begin(s);
+            }
+        }
     }
     void setAnimatorEnabled(std::uint32_t owner, bool on) {
         for (auto& play : animPlays_) if (play.owner == owner) play.on = on;
@@ -2488,6 +2575,7 @@ public:
     // damages_enemy attackType (0 nail, 2 spell) and direction (0 right, 90 up, 180 left, 270 down) they read.
     // damage: the hero's nail damage, taken from a HealthManager's hp (its death switches the object off).
     void nailHit(std::uint32_t owner, int attackType, float direction, int damage = 0) {
+        if (!activeInHierarchy(owner)) return;
         attackType_ = attackType; attackDirection_ = direction;
         // An external body (an enemy on the shared FSM body) keeps its HealthManager hp in the game's combat object.
         // Route the hit through that responder instead of mutating the room-table copy or leaving the body at its
@@ -2954,6 +3042,7 @@ private:
         // admit enemy colliders and send them Event (SendEventByName + SendEnemyMessage).
         bool enemyMessage = false;
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
+        bool canRun() const override { return room.runnable(*this); }
         void exitState() override {
             auto& resets = room.visibilityResets_;
             for (auto it = resets.begin(); it != resets.end();) {
@@ -2964,6 +3053,13 @@ private:
                     ++room.revision_;
                 }
                 it = resets.erase(it);
+            }
+            auto& activations = room.activationResets_;
+            for (auto it = activations.begin(); it != activations.end();) {
+                if (it->slot != this) { ++it; continue; }
+                const auto entry = *it;
+                it = activations.erase(it);
+                room.setActive(entry.owner, entry.active);
             }
         }
         bool playerBool(const char* n) override { return room.game_ && room.game_->playerBool(n); }
@@ -3013,6 +3109,9 @@ private:
     };
     struct VisibilityReset { Slot* slot; std::uint32_t owner; bool visible; };
     std::vector<VisibilityReset> visibilityResets_;
+    struct ActivationReset { Slot* slot; std::uint32_t owner; bool active; };
+    std::vector<ActivationReset> activationResets_;
+    std::unordered_map<std::uint32_t, std::vector<Slot*>> slotsByOwner_;
     struct EnemyTracker {
         std::uint32_t owner;
         std::vector<std::uint32_t> enemies, spawners;
@@ -3069,6 +3168,11 @@ private:
                                    [](const Object& o, std::uint32_t id) { return o.owner < id; });
         return it != objects_.end() && it->owner == owner ? &*it : nullptr;
     }
+    const Object* find(std::uint32_t owner) const {
+        auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
+                                   [](const Object& o, std::uint32_t id) { return o.owner < id; });
+        return it != objects_.end() && it->owner == owner ? &*it : nullptr;
+    }
     Object* findName(const char* name) {
         for (auto& o : objects_) if (!o.destroyed && !std::strcmp(o.name, name)) return &o;
         return nullptr;
@@ -3086,7 +3190,7 @@ private:
         }
         return true;
     }
-    bool activeInHierarchy(std::uint32_t owner) {
+    bool activeInHierarchy(std::uint32_t owner) const {
         for (int depth = 0; owner && depth < 64; ++depth) {
             const Object* o = find(owner);
             if (!o) return true;  // not in the table (prefab, global): treated as active
@@ -3095,7 +3199,7 @@ private:
         }
         return true;
     }
-    bool childOf(std::uint32_t owner, std::uint32_t parent) {
+    bool childOf(std::uint32_t owner, std::uint32_t parent) const {
         for (int depth = 0; owner && depth < 64; ++depth) {
             const Object* o = find(owner);
             if (!o) return false;
@@ -3105,7 +3209,7 @@ private:
         return false;
     }
 
-    bool runnable(Slot& s) {
+    bool runnable(const Slot& s) const {
         return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked && !s.disabledComponent &&
                (s.objectIndex >= 0 ? activeAt(s.objectIndex) : activeInHierarchy(s.fsm.owner()));
     }
@@ -3193,19 +3297,35 @@ private:
     // HealthManager.Die also sends KILLED to sendKilledTo (SetSendKilledToObject), which was stored but never sent.
     void kill(Object& o) {
         if (!o.dead && playEnemyDeath(o.owner, o.x, o.y) && game_) game_->enemyDeathFreeze();
-        o.hp = 0; o.dead = true; o.active = false; o.changed = true; ++revision_; enemyKilled(o.owner);
+        o.hp = 0; o.dead = true; setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
         if (o.sendKilledTo) sendTo("KILLED", o.sendKilledTo, false, nullptr);
     }
-    // Destroying an object ends the FSMs on it and on its children in the same frame.
-    void destroy(std::uint32_t owner) {
+    // DestroySelf/DestroyObject finishes the current action/state chain, then Unity destroys at frame end.
+    void destroy(std::uint32_t owner, bool detachChildren = false) {
         Object* o = find(owner);
-        if (!o) return;
-        if (lifetimeObserver_ && !o->destroyed) lifetimeObserver_(lifetimeContext_, owner, 0, o->parent, false);
-        o->destroyed = true; o->changed = true; ++revision_;
-        // Unity destroys the children with it: their renderers and colliders go too (Fungus3_02 One Way Wall
-        // Exit's black_solid collider stayed solid after DestroySelf).
-        for (auto& c : objects_) if (!c.destroyed && childOf(c.owner, owner)) { c.destroyed = true; c.changed = true; ++revision_; }
-        for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) s->fsm.stop();
+        if (!o || o->destroyed || o->pendingDestroy) return;
+        o->pendingDestroy = true;
+        pendingDestroys_.push_back({owner, detachChildren});
+    }
+    void applyPendingDestroys() {
+        for (const auto& pending : pendingDestroys_) {
+            Object* o = find(pending.owner);
+            if (!o || o->destroyed) continue;
+            setActive(pending.owner, false);
+            std::vector<std::uint32_t> children;
+            for (const auto& c : objects_) if (!c.destroyed && childOf(c.owner, pending.owner)) children.push_back(c.owner);
+            if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, pending.owner, 0, o->parent, false);
+            o->destroyed = true; o->pendingDestroy = false; o->changed = true; ++revision_;
+            for (const auto child : children) {
+                auto* c = find(child);
+                if (!c) continue;
+                if (pending.detachChildren) { c->parent = 0; c->parentIndex = -1; c->changed = true; ++revision_; continue; }
+                c->destroyed = true; c->pendingDestroy = false; c->changed = true; ++revision_;
+            }
+            for (auto& s : slots_) if (s->fsm.owner() == pending.owner ||
+                                        (!pending.detachChildren && childOf(s->fsm.owner(), pending.owner))) s->fsm.stop();
+        }
+        pendingDestroys_.clear();
     }
     // The Knight's transform sits above its body collider's bottom: BoxCollider2D offset y -0.75, size y 1.28125
     // (_private/knight-fsms resources.assets-13753). GetPosition / SetPosition work on the transform; with the feet
@@ -3957,8 +4077,10 @@ private:
                 else if (smallTitle_.activated < 0) smallTitle_.activated = clock_;
                 return true;
             }
-            if (game_->enemyActive(obj("gameObject"), f.flag(p.get("activate")))) return true;
-            if (auto* o = find(obj("gameObject"))) { o->active = f.flag(p.get("activate")); o->changed = true; ++revision_; }
+            const auto target = obj("gameObject");
+            game_->enemyActive(target, f.flag(p.get("activate")));
+            activateFromAction(s, target, f.flag(p.get("activate")), f.flag(p.get("recursive")),
+                               p.get("resetOnExit").boolean());
             return true;
         }
         // ActivateAllChildren: SetActive on each direct child of the object (Infected Parent, Slam Effect).
@@ -4459,16 +4581,9 @@ private:
         if (!std::strcmp(type, "PlayVibration")) return !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
         // PlayVibrationV2 (decompiled): loopAuto finishes at once; otherwise the same loopTime rule as PlayVibration.
         if (!std::strcmp(type, "PlayVibrationV2")) return f.flag(p.get("loopAuto")) || !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
-        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() when a boss scene runs. The controller
-        // raises its dead callback and then completes the scene transition; the PSP has no controller object, so retire
-        // the already-defeated room bodies here. This is intentionally generic: the authored FSM remains responsible for
-        // reaching the action, and living bodies are not touched.
+        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() raises its dead callback and
+        // completes the scene transition; the PSP has no controller object, so this action has no room-body side effects.
         if (!std::strcmp(type, "EndGGBossScene")) {
-            for (auto& boss : objects_) {
-                if (!boss.active || boss.destroyed || boss.hp > 0 || !boss.hasHealth()) continue;
-                boss.dead = true; boss.active = false; boss.visible = false; boss.colliderOn = false;
-                boss.changed = true; ++revision_;
-            }
             return true;
         }
         // RandomlyFlipFloat (decompiled): storeResult *= -1 when Random.value >= 0.5.
@@ -4865,7 +4980,7 @@ private:
         }
         if (!std::strcmp(type, "ActivateAllChildren")) {
             const auto go = obj("gameObject"); const bool on = f.flag(p.get("activate"));
-            if (go) for (auto& c : objects_) if (c.parent == go && !c.destroyed) { c.active = on; c.changed = true; ++revision_; }
+            if (go) for (const auto& child : objects_) if (child.parent == go && !child.destroyed) setActive(child.owner, on);
             return true;
         }
         // HUD Blanker (Crossroads_ShamanTemple Check Fall: black the screen, move the hero, fade back over 3 s).
@@ -5135,8 +5250,8 @@ private:
             }
             return true;
         }
-        if (!std::strcmp(type, "DestroySelf")) { destroy(f.owner()); return true; }
-        if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject")); return true; }
+        if (!std::strcmp(type, "DestroySelf")) { destroy(f.owner(), f.flag(p.get("detachChildren"))); return true; }
+        if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject"), f.flag(p.get("detachChildren"))); return true; }
         if (!std::strcmp(type, "GetPosition")) {
             const auto go = obj("gameObject"); float x = 0, y = 0;
             if (go == hero) { const auto b = g.heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; }
@@ -5682,7 +5797,7 @@ private:
             const auto go = obj("gameObject"); const bool off = f.flag(p.get("disable"));
             std::vector<std::uint32_t> kids;
             for (const auto& o : objects_) if (go && o.parent == go && !o.destroyed) kids.push_back(o.owner);
-            for (auto k : kids) { if (off) { if (auto* o = find(k)) { o->active = false; o->changed = true; ++revision_; } } else destroy(k); }
+            for (auto k : kids) { if (off) setActive(k, false); else destroy(k); }
             return true;
         }
         // The hero stands at the room entry from the first frame; the event follows on the next one.
@@ -8064,6 +8179,8 @@ private:
     struct DelayedSend { Slot* slot; unsigned gen; std::string event; int target; std::uint32_t go; bool children;
                          std::string fsmName; bool named; float time; bool finish; };
     std::vector<DelayedSend> delayedSends_;  // SendEvent* with delay
+    struct PendingDestroy { std::uint32_t owner; bool detachChildren; };
+    std::vector<PendingDestroy> pendingDestroys_;
     std::vector<InState> footsteps_;  // ForceHeroFootstepSound with endOnStateExit
     std::vector<InState> audioInState_;  // AudioPlayInState
     struct AudioWait { Slot* slot; unsigned gen; std::uint32_t go; int event; bool checked = false; };

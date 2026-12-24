@@ -139,13 +139,16 @@ def export(assets, asset, root, out):
     return {'key': f'{asset}-{root}.json', 'name': tree[0]['name'], 'tree': tree}
 
 
-CORPSE_CONTROLLERS = {'IK Control'}
+CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight'}
 
 
 def corpse_refs(assets, level, found):
     from export_room_health import component_prefab_refs
-    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
-    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
+    owners = {owner for owner, _name, fsm, _source in found
+              if fsm.get('fsm') in {'IK Control', 'Control', 'Stun Control'}}
+    return component_prefab_refs(
+        assets, level, {script: ('corpsePrefab',) for script in CORPSE_SCRIPTS}, sorted(owners)
+    ) if owners else ()
 def export_template(assets, asset, file_id, path_id, *, output=None):
     """Writes the FSM template file_id:path_id referenced from a prefab of `asset` into TEMPLATES; False if absent.
     Same-file references of spawned UI/effect prefabs are looked up in resources.assets too."""
@@ -191,13 +194,16 @@ def export_template(assets, asset, file_id, path_id, *, output=None):
     return False
 
 
-CORPSE_CONTROLLERS = {'IK Control'}
+CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight'}
 
 
 def corpse_refs(assets, level, found):
     from export_room_health import component_prefab_refs
-    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
-    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
+    owners = {owner for owner, _name, fsm, _source in found
+              if fsm.get('fsm') in {'IK Control', 'Control', 'Stun Control'}}
+    return component_prefab_refs(
+        assets, level, {script: ('corpsePrefab',) for script in CORPSE_SCRIPTS}, sorted(owners)
+    ) if owners else ()
 
 
 def room_fsms_with_templates(assets, erf, scene_dir, level, templates_dir, **kwargs):

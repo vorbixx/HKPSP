@@ -36,10 +36,17 @@ AUDIO_ACTIONS = ('Audio', 'ForceHeroFootstepSound')
 
 
 def parse_table(data, *, enabled_only=False):
-    """(action type, params) of every action in an HRF1/HFT1 table (tools/psp/compile_fsm_table.py)."""
-    if data[:4] == b'HRF1':
+    """(action type, params) of every action in an HRF1/2/3 HFT1 table."""
+    if data[:4] in (b'HRF1', b'HRF2', b'HRF3'):
         n = struct.unpack_from('<I', data, 4)[0]
-        data = data[8 + 4 * n:]
+        header = 8 + 4 * n
+        if data[:4] == b'HRF2':
+            disabled = struct.unpack_from('<I', data, header)[0]
+            header += 4 + 4 * disabled
+        elif data[:4] == b'HRF3':
+            disabled = struct.unpack_from('<I', data, header)[0]
+            header += 4 + 36 * disabled
+        data = data[header:]
     if data[:4] != b'HFT1':
         raise ValueError('not an HFT1 table')
     _, ns, nf, nst, ntr, nact, nval = struct.unpack_from('<7I', data, 4)

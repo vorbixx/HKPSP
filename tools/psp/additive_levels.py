@@ -16,6 +16,7 @@ from pathlib import Path
 # scene -> additive level folders under visuals/ joined into the room tables.
 ADDITIVE = {
     'Crossroads_10': ('level48',),
+    'Fungus1_04': ('level133',),
     'Deepnest_East_Hornet': ('level325',),
     'Mines_18': ('level261',),
     'Fungus3_23': ('level209',),
