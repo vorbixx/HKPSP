@@ -1056,7 +1056,9 @@ public:
             slots_.back()->objectIndex = indexOf(initial_, owners[i]);
             slotsByOwner_[owners[i]].push_back(slots_.back().get());
             slots_.back()->disabledComponent = std::any_of(disabledComponents.begin(), disabledComponents.end(), [&](const DisabledComponent& entry) {
-                return entry.owner == owners[i] && (entry.fsm.empty() || entry.fsm == slots_.back()->fsm.name());
+                const std::string name = slots_.back()->fsm.name();
+                return entry.owner == owners[i] && (entry.fsm.empty() ||
+                    entry.fsm == name.substr(0, 31));
             });
         }
         return true;

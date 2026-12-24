@@ -493,11 +493,12 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                 return False
             _rf=_fe.run(_rf,_native,scene,_under,_par,prefabs={int(e['owner']):e['prefab'] for e in spawns})
         _refs=_ero.fsm_object_refs(_rf)
+        _activation_roots=_ero.fsm_activation_roots(_rf)
         _rf=list(_rf)+_pf
         _rt=_Table(share=True)
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
-        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True,
+        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE] + sorted(_activation_roots),scan_respawns=True,
                            referenced=_refs)
         moving_damage={_o['moving_damage_source'] for _o in _objs if _o.get('moving_damage')}
         _mappings=[]

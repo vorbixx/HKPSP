@@ -308,8 +308,11 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
                 continue
             if folder.name == 'visuals' and level:
                 found.extend(boss_loaders(level, additive_levels.scene_of(folder)))
-            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=disabled_out,
+            nested_disabled = [] if disabled_out is not None else None
+            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=nested_disabled,
                                    additive=True)
+            if disabled_out is not None:
+                disabled_out.extend((owner + base, name) for owner, name in nested_disabled)
             for go, name, fsm, src in more:
                 fsm = additive_levels.shift_fsm(fsm, base) if src == 'own' else \
                     dict(fsm, variables=additive_levels.shift_fsm(fsm.get('variables'), base))
@@ -323,7 +326,11 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
 def pack_room_fsms(found, table, disabled_components=()):
     """Pack room FSM owners, disabled component records, and the shared table."""
     owners = [go for go, _, _, _ in found]
-    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii')[:31])
+    valid = {(owner, name) for owner, _, fsm, _ in found for name in (fsm.get('fsm'),)}
+    disabled_components = [(owner, name) for owner, name in disabled_components if (owner, name) in valid]
+    if len(disabled_components) > len(owners):
+        raise ValueError('disabled FSM component count exceeds packed FSM count')
+    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii', errors='replace')[:31])
                         for owner, name in disabled_components)
     return (b'HRF3' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
             struct.pack('<I', len(disabled_components)) + disabled + table.pack())

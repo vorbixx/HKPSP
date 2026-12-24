@@ -40,7 +40,8 @@ public:
         // Mines_33 also has no AreaTitleController; retain visit tracking.
         display_=std::strcmp(scene,"Fungus2_15")!=0&&std::strcmp(scene,"Room_ruinhouse")!=0&&std::strcmp(scene,"Mines_33")!=0&&std::strncmp(scene,"Deepnest_",9)!=0&&
             std::strcmp(scene,"Dream_Nailcollection")!=0&&std::strcmp(scene,"RestingGrounds_07")!=0;
-        region_=mapZone>=0?regionForMapZone(mapZone):!std::strncmp(scene,"Waterways_",10)?6:
+        const unsigned zoneRegion=mapZone>=0?regionForMapZone(mapZone):0;
+        region_=zoneRegion?zoneRegion:!std::strncmp(scene,"Waterways_",10)?6:
             !std::strncmp(scene,"Abyss_",6)?7:
             !std::strcmp(scene,"Fungus3_archive")||!std::strcmp(scene,"Fungus3_archive_02")?10:
             !std::strncmp(scene,"Fungus3_",8)?9:
@@ -78,7 +79,7 @@ public:
     unsigned artPart() const {return large_?(region_==6?1:region_==7?2:0):0;}
     const char* visitedField() const {return region_==1?"visitedDirtmouth":region_==2?"visitedCrossroads":
         region_==3?"visitedGreenpath":region_==6?"visitedWaterways":"visitedAbyss";}
-    unsigned areaId() const {return region_==6?7:region_==7?13:region_==5?12:region_==4?0:region_;}
+    unsigned areaId() const {return region_==6?7:region_==7?13:region_==5?12:region_==4?0:region_>=11?region_+3:region_;}
     const char* regionLabel() const {return region_==1?"DIRTMOUTH":region_==2?"FORGOTTEN CROSSROADS":
         region_==3?"GREENPATH":region_==4?"BLUE LAKE":region_==5?"RESTING GROUNDS":
         region_==6?"ROYAL WATERWAYS":region_==7?"ANCIENT BASIN":region_==8?"UUMUU":
@@ -119,7 +120,7 @@ private:
         case 11:return 15; case 14:return 16; case 15:return 5; case 16:return 17;
         case 18:return 18; case 19:return 7; case 21:return 23; case 23:return 6;
         case 24:return 19; case 25:return 20; case 26:return 21; case 27:return 22;
-        case 34:return 10; case 49:return 24; default:return 0;
+        case 34:return 10; case 37:return 24; case 44:return 4; default:return 0;
         }
     }
     float delay() const {return entry_==Entry::DirtmouthTrigger&&large_?0.f:areatitledata::entryDelay;}

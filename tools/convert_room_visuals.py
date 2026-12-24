@@ -312,25 +312,50 @@ def exclude_native_gate_owners(gate_profile, native_draws):
     return [gate for gate in gate_profile if gate['gate'] not in owners], owners
 
 
+def room_material_kind(material_names):
+    """Return the room draw material kind, or None when the shader is unsupported."""
+    names = set(material_names)
+    known = GRASS_MATERIAL_NAMES | {'Crossroads_Material', 'Sprites-Default',
+                                    'UIBlendScreen', 'UIBlendLinearLight',
+                                    'UIBlendLinearDodge', 'Sprites-Darkness-Cutout'}
+    if names - known:
+        return None
+    if 'UIBlendScreen' in names: return 1
+    if 'UIBlendLinearLight' in names: return 2
+    if 'Sprites-Darkness-Cutout' in names: return 3
+    if 'UIBlendLinearDodge' in names: return 5
+    return 0
+
+
 def fsm_activation_targets(entries):
     """Return local objects and parents whose direct children FSMs can turn on."""
     objects, children = set(), set()
     for owner, _, fsm, _ in entries:
+        objects.update(fsm.get('lookup_owners', ()))
         variables = fsm.get('variables') or {}
         lookup_variables = {}
         for state in fsm.get('states', ()):
             for action in state.get('actions', ()):
-                if action.get('type') not in ('FindChild', 'GetChild'):
+                if action.get('type') not in ('FindChild', 'GetChild', 'FindGameObject'):
                     continue
                 params = action.get('params') or {}
                 result = params.get('storeResult')
-                name = params.get('childName')
+                name = params.get('objectName', params.get('childName'))
                 if isinstance(result, dict):
                     result = result.get('name') or result.get('var')
                 if isinstance(name, dict):
                     name = name.get('value')
                 if result and name:
-                    lookup_variables[result] = name
+                    parent_target = params.get('gameObject', {'owner': True})
+                    if action.get('type') == 'FindGameObject':
+                        parent_id = None
+                    elif parent_target.get('owner'):
+                        parent_id = owner
+                    elif type(parent_target.get('go')) is int:
+                        parent_id = parent_target['go']
+                    else:
+                        parent_id = None
+                    lookup_variables[result] = (name, parent_id)
 
         def resolve(value):
             if isinstance(value, dict) and 'var' in value:
@@ -357,10 +382,19 @@ def fsm_activation_targets(entries):
                 target_id = owner if target.get('owner') else target.get('go') if set(target) == {'go'} else None
                 if target_id is None and set(target) == {'var'}:
                     target_id = lookup_variables.get(target['var'])
+                if target_id is None and target.get('lookup'):
+                    target_id = ('lookup', target['lookup'])
                 if target_id:
-                    (children if kind == 'ActivateAllChildren' else objects).add(target_id)
-                if kind != 'ActivateAllChildren' and target.get('lookup'):
-                    objects.update(fsm.get('lookup_owners', ()))
+                    if isinstance(target_id, tuple):
+                        if target_id[0] == 'lookup':
+                            lookup = target_id[1]
+                            if isinstance(lookup, tuple) and lookup[1] is None:
+                                objects.add(lookup)
+                        elif len(target_id) == 2 and target_id[1] is None:
+                            objects.add(target_id)
+                        continue
+                    recursive = (params.get('recursive') is True)
+                    (children if kind == 'ActivateAllChildren' or recursive else objects).add(target_id)
     return objects, children
 
 
@@ -444,15 +478,11 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             if item['active'] or item.get('_include_inactive') or not item.get('sprite') or runtime_owned(native):continue
             owner_id=int(item['go'].rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0)
             ancestor = owner_id
-            child_of_activation_parent = False
-            for _ in range(64):
-                if ancestor in parents:
-                    child_of_activation_parent = True
-                    break
-                ancestor = parent_of.get(ancestor, 0)
-                if not ancestor:
-                    break
-            if owner_id in targets or child_of_activation_parent or item.get('name') in targets:
+            child_of_activation_parent = parent_of.get(ancestor, 0) in parents
+            lookup_target = any(isinstance(target, tuple) and len(target) == 2 and
+                                item.get('name') == target[0] and (target[1] is None or parent_of.get(owner_id) == target[1])
+                                for target in targets)
+            if owner_id in targets or child_of_activation_parent or lookup_target:
                 item['_include_inactive']=True
                 fsm_activation_renderers.add(item['renderer'])
     from candle_glow_artwork import prepare as prepare_candles, animate_chain, compile_bank as compile_candles
@@ -744,16 +774,10 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         # Keep every active SpriteRenderer whose shader has a known visual
         # contract.  The old converter silently dropped these objects, which
         # removed room beams, light blobs and darkness cutouts from Tutorial_01.
-        unknown=[name for name in material_names if name not in GRASS_MATERIAL_NAMES and name not in
-                 ('Crossroads_Material','Sprites-Default','SwayingGrass_Crossroads',
-                 'UIBlendScreen','UIBlendLinearLight','UIBlendLinearDodge','Sprites-Darkness-Cutout')]
-        if unknown and mapping['scene']=='Tutorial_01':
+        unknown=[name for name in material_names if room_material_kind([name]) is None]
+        if unknown:
             omitted.append(dict(renderer=item['renderer'],reason='Unsupported material',materials=material_names));continue
-        material_kind=0
-        if 'UIBlendScreen' in material_names: material_kind=1
-        elif 'UIBlendLinearLight' in material_names: material_kind=2
-        elif 'Sprites-Darkness-Cutout' in material_names: material_kind=3
-        elif 'UIBlendLinearDodge' in material_names: material_kind=5
+        material_kind=room_material_kind(material_names)
         r=read(item['renderer']);chain=[read(k) for k in item['chain']]
         source_chain=chain
         chain=animate_chain(candle_profile,owner,chain)

@@ -202,6 +202,40 @@ def fsm_object_refs(entries):
     return owners
 
 
+def fsm_activation_roots(entries):
+    """Object roots whose children can be activated by an FSM action."""
+    roots = set()
+    for owner, _, fsm, _ in entries:
+        lookup = {}
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if action.get('type') not in ('FindChild', 'GetChild'):
+                    continue
+                params = action.get('params') or {}
+                result = params.get('storeResult')
+                name = params.get('childName')
+                if isinstance(result, dict):
+                    result = result.get('name') or result.get('var')
+                if isinstance(name, dict):
+                    name = name.get('value')
+                if result and name:
+                    target = params.get('gameObject', {'owner': True})
+                    lookup[result] = owner if target.get('owner') else target.get('go', 0)
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if not action.get('enabled', True) or action.get('type') not in (
+                        'ActivateGameObject', 'ActivateAllChildren', 'SetActive'):
+                    continue
+                target = (action.get('params') or {}).get('gameObject', {'owner': True})
+                if target.get('owner'):
+                    roots.add(owner)
+                elif type(target.get('go')) is int:
+                    roots.add(target['go'])
+                elif type(target.get('var')) is str and lookup.get(target['var']):
+                    roots.add(lookup[target['var']])
+    return roots
+
+
 def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False,
             scan_respawns=False, referenced=()):
     """Object rows of a room export; maps=(visuals map, terrain map) reads an additive level's flat export instead
