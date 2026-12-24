@@ -772,6 +772,11 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #endif
         if(!active||
            !object.canReceiveNailHit()||invincible||spent||!position||skipped.count(id))return;
+#ifndef __PSP__
+        // A body whose room GameObject is inactive (a pooled wave enemy parked inside the floor until its cage
+        // spawns it, Room_Colosseum_Gold) is not in the scene: the game cannot hit it, so it is no target.
+        if(game.roomFsms.object(id)&&!game.roomFsms.surveyActive(id))return;
+#endif
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
