@@ -1,0 +1,1 @@
+KIND = dict(stem='baby-centipede', prefabs=('Baby Centipede', None), fsms=('Centipede', 'Dig Decision'), asset='sharedassets278.assets', object=85, clips=('Appear', 'Walk', 'TurnToWalk', 'WalkToWall', 'Wall Climb', 'Climb Over', 'Leap Antic', 'Leap', 'Land', 'Dig', 'Death', 'Death Air', 'Death Land'))

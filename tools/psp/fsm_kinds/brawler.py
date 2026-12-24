@@ -1,0 +1,1 @@
+KIND = dict(stem='brawler', prefabs=('Mushroom Brawler', None), fsms=('Shroom Brawler', 'Slam Effects'), asset='sharedassets169.assets', object=223, clips=('Wake', 'Run', 'Turn', 'Spit', 'Bounce', 'Antic', 'Smash to Run', 'Smash Loop'))

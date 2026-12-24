@@ -1,0 +1,1 @@
+KIND = dict(stem='centipede-hatcher', prefabs=('Centipede Hatcher', None), fsms=('Centipede Hatcher', None), asset='sharedassets286.assets', object=73, clips=('Birth Antic', 'Birth', 'Angry', 'TurnToAngry', 'Idle', 'TurnToIdle'))

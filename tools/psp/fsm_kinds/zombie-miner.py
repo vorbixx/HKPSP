@@ -1,0 +1,1 @@
+KIND = dict(stem='zombie-miner', prefabs=('Zombie Miner', 'Zombie Miner 1', 'Zombie Myla'), fsms=('Zombie Miner', None), asset='sharedassets73.assets', object=179, clips=('Idle', 'Run', 'Turn', 'Attack', 'Evade', 'Mining', 'Startle'))

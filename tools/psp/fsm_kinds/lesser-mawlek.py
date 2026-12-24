@@ -1,0 +1,1 @@
+KIND = dict(stem='lesser-mawlek', prefabs=('Lesser Mawlek', None), fsms=('Lesser Mawlek', None), asset='sharedassets34.assets', object=1127, clips=('Rest', 'Rest To Run', 'Run Forward', 'Shoot', 'Slash', 'TurnToRun', 'Slash Recover 1', 'Run Back', 'Shoot Antic', 'Slash Antic', 'Slash Recover 2'))

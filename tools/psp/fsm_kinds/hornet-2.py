@@ -1,0 +1,1 @@
+KIND = dict(stem='hornet-2', prefabs=('Hornet Boss 1', 'Hornet Boss 2'), fsms=('Control', 'Stun Control'), asset='sharedassets105.assets', object=69, skip_unnamed=True, clips=('Idle', 'G Dash Antic', 'G Dash', 'Jump', 'Throw', 'Needle', 'Sphere Attack', 'Stun'))

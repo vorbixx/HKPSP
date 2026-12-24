@@ -1,0 +1,16 @@
+KIND = dict(
+    stem='radiance', prefabs=('Radiance', 'Absolute Radiance'),
+    fsms=('Attack Commands', 'Teleport', 'Attack Choices', 'Phase Control', 'Control'),
+    asset='sharedassets407.assets', object=264,
+    clips=('Sun Antic', 'Idle', 'Antic', 'Cast', 'Legs', 'Tele Out', 'Tele In',
+           'Nail Antic', 'Nail Fly', 'Beam Antic', 'Recover', 'Beam', 'Beam End',
+           'Spike Floor Antic', 'Spike Floor Idle', 'Spike Floor End', 'Spike Up',
+           'Spike Down', 'Stun', 'Stun Rise', 'Tendril1 Up', 'Tendril1 Down',
+           'Tendril4 Up', 'Tendril4 Down', 'Tendril2 Up', 'Tendril2 Down',
+           'Tendril3 Up', 'Tendril3 Down', 'Tendril5 Up', 'Tendril5 Down',
+           'Nail End', 'Orb Appear', 'Orb End', 'BG Shade 1', 'BG Shade 2',
+           'BG Shade 3', 'BG Shade 4', 'Death', 'Knight Ball', 'Knight Split',
+           'HollowShade Rise', 'HollowShade 1', 'HollowShade 2', 'HollowShade 3',
+           'HollowShade 4', 'Knight Form', 'Knight Idle', 'Eye Struggle',
+           'Slash1 Antic', 'Slash1', 'Slash2 Antic', 'Slash2', 'Knight Unform',
+           'Knight Pull', 'Knight Hang', 'Knight Split Antic'))

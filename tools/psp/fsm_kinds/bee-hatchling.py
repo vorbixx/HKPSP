@@ -1,0 +1,1 @@
+KIND = dict(stem='bee-hatchling', prefabs=('Bee Hatchling Ambient', None), fsms=('Bee', None), asset='sharedassets138.assets', object=135, clips=('Birth', 'Death Air', 'Idle', 'Jump', 'Run', 'TurnToRun', 'Turn', 'Bee Fly', 'Bee TurnToFly', 'Bee Death Air', 'Land', 'Jump Antic'))

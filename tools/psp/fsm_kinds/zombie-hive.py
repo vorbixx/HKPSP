@@ -1,0 +1,1 @@
+KIND = dict(stem='zombie-hive', prefabs=('Zombie Hive', None), fsms=('Hive Zombie', None), asset='sharedassets138.assets', object=135, clips=('Birth', 'Death Air', 'Idle', 'Jump', 'Run', 'TurnToRun', 'Turn', 'Bee Fly', 'Bee TurnToFly', 'Bee Death Air', 'Land', 'Jump Antic'))

@@ -1,0 +1,1 @@
+KIND = dict(stem='great-shield-zombie', prefabs=('Great Shield Zombie', 'Great Shield Zombie bottom', None), fsms=('ZombieShieldControl', None), asset='sharedassets83.assets', object=69, clips=('Attack1 Antic', 'Attack1 Slash', 'Idle'))

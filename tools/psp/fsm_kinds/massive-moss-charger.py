@@ -1,0 +1,1 @@
+KIND = dict(stem='massive-moss-charger', prefabs=('Mega Moss Charger', None), fsms=('Mossy Control', None), asset='sharedassets156.assets', object=309, clips=('Charge', 'Appear', 'Disappear 1', 'Disappear 3', 'Disappear 2', 'Disappear 4', 'Sleep', 'Shake', 'New Clip', 'Roar', 'Leap Antic', 'Leap', 'Death', 'Death Fall'))

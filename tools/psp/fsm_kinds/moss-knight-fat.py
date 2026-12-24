@@ -1,0 +1,1 @@
+KIND = dict(stem='moss-knight-fat', prefabs=('Moss Knight Fat', None), fsms=('Attack', 'FSM'), asset='sharedassets149.assets', object=104, clips=('Shield Front', 'Walk', 'Unshield Front', 'Slash Quick', 'Death Air'))

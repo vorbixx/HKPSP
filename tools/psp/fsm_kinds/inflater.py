@@ -1,0 +1,1 @@
+KIND = dict(stem='inflater', prefabs=('Inflater', None), fsms=('Inflater', None), asset='sharedassets349.assets', object=155, clips=('Death', 'Inflate', 'Inflate Bounce', 'Inflate Idle', 'Inflate TurnToIdle', 'Small Idle', 'Small TurnToIdle', 'Deflate'))

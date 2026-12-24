@@ -1,0 +1,1 @@
+KIND = dict(stem='galien', prefabs=('Ghost Warrior Galien', None), fsms=('Control', None), asset='sharedassets298.assets', object=61, clips=('Idle', 'Attack Antic', 'Attack', 'AttackToIdle', 'Stun', 'TurnToIdle', 'Weapon Idle', 'Weapon Spin', 'Death', 'Attack Full', 'AttackFullIdle'))

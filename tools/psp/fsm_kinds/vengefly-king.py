@@ -1,0 +1,1 @@
+KIND = dict(stem='vengefly-king', prefabs=('Giant Buzzer', 'Giant Buzzer Col'), fsms=('Big Buzzer', 'Encounter Control', 'FSM'), asset='sharedassets32.assets', object=829, clips=('Fly', 'Idle', 'Snap Antic', 'Startle', 'Idle Hit', 'Roar', 'Swoop', 'Snap', 'Swoop Antic', 'Death', 'Death Fall', 'Turn Fly'))

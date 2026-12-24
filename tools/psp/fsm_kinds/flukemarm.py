@@ -1,0 +1,1 @@
+KIND = dict(stem='flukemarm', prefabs=('Fluke Mother', None), fsms=('Fluke Mother', None), asset='sharedassets360.assets', object=8, clips=('Death Head', 'Vine Twitch', 'Rage Idle', 'Rest Idle', 'Roar', 'Vine Idle', 'Vine Rage', 'Remains Hit'))

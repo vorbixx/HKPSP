@@ -1,0 +1,1 @@
+KIND = dict(stem='mawlek-turret', prefabs=('Mawlek Turret', 'Mawlek Turret Ceiling'), fsms=('Mawlek Turret', None), asset='sharedassets344.assets', object=120, clips=('Death', 'Death Stun', 'Death Chunk 01', 'Death Chunk 02', 'Sleep', 'Death Chunk 03', 'Death Chunk 04', 'Active', 'Death Instant'))
