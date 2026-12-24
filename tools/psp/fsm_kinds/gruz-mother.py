@@ -1,1 +1,1 @@
-KIND = dict(stem='gruz-mother', prefabs=('Giant Fly', None), fsms=('Big Fly Control', 'bouncer_control'), asset='sharedassets138.assets', object=0, clips=())
+KIND = dict(stem='gruz-mother', prefabs=('Giant Fly', None), fsms=('Big Fly Control', 'bouncer_control'), asset='sharedassets32.assets', object=765, clips=('Fly', 'Sleep', 'Gurgle Loop', 'Gurgle Once', 'Charge Recover', 'Charge Antic', 'Charge', 'Slam Down', 'Slam Up', 'Death', 'Fall', 'Wiggle', 'Wake', 'Burst', 'Stop', 'Slam End'), skip_unnamed=True)
