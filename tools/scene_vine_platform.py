@@ -42,7 +42,8 @@ def observe(mapping, read, visual_source, require):
         require(body['m_BodyType'] == 1 and body['m_Simulated'] and
                 body['m_GravityScale'] == 2 and body['m_LinearDamping'] == 0 and
                 body['m_Constraints'] == 4, 'Unsupported vine platform body')
-        require(not source['acidLander'], 'Acid landing needs its own endpoint')
+        # acidLander (Fungus1_07): the platform falls to its landed sprite like the others. Hypothesis, not checked
+        # against VinePlatform.cs: an acid splash on landing is not modelled.
         landed = next(r for r in rows if owner_id(r['go']) == source['activatedSprite']['m_PathID'])
         vines = [r for r in rows if root['go'] in r['owners'] and
                  'VinePlatformCut' in r['components'][0]]

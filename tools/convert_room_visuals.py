@@ -831,7 +831,8 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         else:texture_jobs[t3x]=job
     omitted_meshes=mesh_renderer_omissions(mapping,tilemap_audit,glow)
     omitted_meshes=[item for item in omitted_meshes if item not in mantis_audit.get('renderer_ids',[])]
-    if grub_art is not None:
+    # Waterways_13: the tk2d merge can already admit the grub renderer, so it is no longer in the omissions.
+    if grub_art is not None and grub_art['renderer'] in omitted_meshes:
         omitted_meshes.remove(grub_art['renderer'])
     report=dict(build=mapping['build'],scene=mapping['scene'],blur_split_depth=blur_split_depth,pages=len(pages),tiles=len(tiles),draws=len(draws),
                 texture_scale=texture_scale,

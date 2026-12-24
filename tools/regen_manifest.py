@@ -777,7 +777,9 @@ def rules(*, actor_scenes=None, scene_filter=None):
         tuple(RESEARCH + e for e in ('room-visuals', 'plant-dependencies', 'grass-artwork-source',
                                     'room-dynamics', 'collapse-crumble', 'tablet-glow', 'terrain', 'assets/Physics2DSettings.json',
                                     'hero-light/level6-12820.json',
-                                    'breakable-owner-effects-v2', 'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + visuals_game + (TEX3DS,),
+                                    'breakable-owner-effects-v2', 'decompiled/all/PlayFromRandomFrameMecanim.cs')) + tutorial_scene_inputs() + visuals_game + (TEX3DS,)
+        # --preserve-source-dimensions imports psp.export_room_components (2026-12-24 release build audit).
+        + ('tools/psp/export_room_components.py',),
         (artwork + '/*', artwork_romfs + '/*'), scratch=(artwork_romfs,)))
     resident = CONVERTED + 'room-plants-resident'
     room_romfs = CONVERTED + 'room-plants-romfs'

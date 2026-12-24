@@ -871,6 +871,10 @@ def default_anim_artwork(mapping, read):
 
     by_level = {}
     for row in mapping['inventory']:
+        # Additive-level rows carry a folder prefix ('level48/level48-5.json', Crossroads_10 / Fungus2_15); their
+        # source files are not in this room's level map, so they get no default Animator art here.
+        if '/' in row['go']:
+            continue
         level, owner = row['go'].removesuffix('.json').rsplit('-', 1)
         if level.startswith('level') and owner.isdecimal():
             by_level.setdefault(level, {})[int(owner)] = row
