@@ -446,6 +446,10 @@ def rules(*, actor_scenes=None, scene_filter=None):
                                           if scene == 'Ruins2_Watcher_Room' else (),
                           # Old static files are temporary migration outputs removed during replacement.
                           temporary_outputs=((target + 'static-*',) if scene in ('Town', 'Crossroads_07') else ()) +
+                                            # convert_scenes keeps the scene-collectibles rule's collectibles.bin
+                                            # across a scene rebuild (reads and rewrites it); 2026-12-24 release
+                                            # build: Crossroads_03 failed the access audit on a rerun.
+                                            ((target + 'collectibles.bin',) if scene in COLLECTIBLE_SCENES else ()) +
                                             (CONVERTED + 'scenes/' + scene + '/.scene-*/*',) +
                                             # Enemy particle banks of room-FSM tail sections and their staging folder
                                             # (convert_scenes.py; 2026-12-09 Cliffs_02). Only rooms whose FSM enemies have
