@@ -31,7 +31,14 @@ def load_templates(directory, level):
     directory = Path(directory)
     externals_path = directory / f'{level}-externals.json'
     externals = json.loads(externals_path.read_text(encoding='utf-8')) if externals_path.is_file() else []
-    return externals, {p.stem: p for p in directory.glob('*.json') if not p.stem.endswith('-externals')}
+    templates = {p.stem: p for p in directory.glob('*.json') if not p.stem.endswith('-externals')}
+    # A checkout whose _private/fsm-templates holds only the *-externals.json files (task worktrees) has no
+    # templates: every templated FSM (npc_control, Geo Rock, Bench Control...) would be dropped without an error,
+    # and the written table loses NPC talk and more (Crossroads_ShamanTemple, 12-20). Refuse instead.
+    if directory.is_dir() and not templates and any(directory.glob('*-externals.json')):
+        raise FileNotFoundError(f'{directory} has no FSM templates, only externals files: copy _private/fsm-templates '
+                                'from a full checkout before exporting room FSMs')
+    return externals, templates
 
 
 def name_assets(value, externals):

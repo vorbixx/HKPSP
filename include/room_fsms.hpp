@@ -886,7 +886,7 @@ public:
                         cue.pathId = u32(objects, at + 8);
                         std::memcpy(cue.asset, objects.data() + at + 12, 32);
                         std::memcpy(&cue.volume, objects.data() + at + 44, 4);
-                        if (!cue.owner || cue.flags > (flip ? 5u : 3u) || !cue.pathId || !*cue.asset || cue.asset[31] ||
+                        if (!cue.owner || cue.flags > (flip ? 7u : 3u) || !cue.pathId || !*cue.asset || cue.asset[31] ||
                             !(cue.volume >= 0.f && cue.volume <= 1.f)) { clear(); return fail("dream audio record"); }
                         cues.push_back(cue);
                     }
