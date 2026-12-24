@@ -47,3 +47,39 @@ if os.environ.get('HKPSP_EXEC_LOG'):
             pass
 
     _sys.addaudithook(_log_exec)
+# FMOD (pyfmodex, used by UnityPy / fmod_toolkit to decode AudioClips) opens the machine's sound output in
+# System.init. A build machine without one (WSL, Colab, a headless server) fails with "OUTPUT INIT", and
+# parallel converters raced for the device (2026-12-24 Linux release build: regen abilityhero). Decoding needs
+# no device: every System runs with the non-realtime no-sound output.
+import importlib.abc as _abc
+import importlib.util as _util
+import sys as _sys2
+
+
+class _FmodNoSound(_abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name != 'pyfmodex.system':
+            return None
+        _sys2.meta_path.remove(self)
+        try:
+            spec = _util.find_spec(name)
+        finally:
+            _sys2.meta_path.insert(0, self)
+        if spec is None or spec.loader is None:
+            return spec
+        execute = spec.loader.exec_module
+
+        def exec_module(module):
+            execute(module)
+            from pyfmodex.enums import OUTPUTTYPE
+            init = module.System.init
+
+            def quiet_init(system, *args, **kwargs):
+                system.output = OUTPUTTYPE.NOSOUND_NRT
+                return init(system, *args, **kwargs)
+            module.System.init = quiet_init
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+_sys2.meta_path.insert(0, _FmodNoSound())

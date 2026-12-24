@@ -202,9 +202,13 @@ def main(argv=None):
         raise SystemExit(f'{args.output} is not empty; a release bundle starts from an empty folder.')
     bundle = assemble(manifest, source_root(), args.downloads, args.output)
     site = args.output / 'runtime/python/Lib/site-packages'
-    if args.platform == 'windows' and site.is_dir():
-        # Owner-only temp folders broke non-admin builds; see bundle/sitecustomize.py.
+    if args.platform != 'windows':
+        site = next(iter(sorted((args.output / 'runtime/python/lib').glob('python3*/site-packages'))), site)
+    if site.is_dir():
+        # Windows: owner-only temp folders broke non-admin builds. All: FMOD without a sound device.
+        # See bundle/sitecustomize.py.
         shutil.copy2(ROOT / 'tools/psp/bundle/sitecustomize.py', site / 'sitecustomize.py')
+    if args.platform == 'windows' and site.is_dir():
         add_msvcp140(site)
     if args.release:
         info = add_release(args.output, args.platform, eboot=args.eboot, pwsh=args.pwsh)
