@@ -692,10 +692,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             suffix = tuple(name.split("/"))
             copied = tuple(previous.parts[-len(suffix):]) == suffix
             if not copied or previous.stat().st_size != path.stat().st_size:
-                raise ValueError(f"Conflicting logical asset: {name}")
+                raise ValueError(f"Conflicting logical asset: {name}: {previous} vs {path}")
             with previous.open("rb") as a, path.open("rb") as b:
                 if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
-                    raise ValueError(f"Conflicting logical asset: {name}")
+                    raise ValueError(f"Conflicting logical asset: {name}: {previous} vs {path}")
         aliases[key] = name
         files[name] = path
 
@@ -705,6 +705,9 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         for stem, folder in SCENE_ENEMY_RENDER
     }
     packed_scene_enemy_pages = {}
+    # Kinds whose native scene-enemy art is a separate library (Broken Vessel: broken-vessel-art) use the same
+    # rooms/scene-enemy/<stem>-page-N.hpt names; those pages stay the native art's, as in the dev data.
+    separate_art = {stem for stem, folder in SCENE_ENEMY_RENDER if folder != f'{stem}/{stem}-anim'}
     for kind in FSM_BODY_KINDS:
         name = kind["stem"] + "-anim.bin"
         library = assets / "anim-libraries" / kind["stem"] / (kind["stem"] + "-anim")
@@ -718,6 +721,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         if not 0 < pages <= 16:
             raise ValueError(f"Invalid PSP FSM scene enemy page count {pages}: {table}")
         packed_scene_enemy_banks[name] = table
+        if kind["stem"] in separate_art:
+            continue
         for page in range(pages):
             packed_scene_enemy_pages[kind["stem"] + f"-page-{page}.hpt"] = library / f"page-{page}.hpt"
     for row in trace.read_text(encoding="utf-8-sig").splitlines():
@@ -797,20 +802,20 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from room_fsm_scenes import ROOM_FSM_SCENES
         for leaf in ('scene-shrooms.bin', 'room-shrooms.bin'):
-            path = local_root / 'scenes' / scene / leaf
+            path = scene_directory(local_root / 'scenes', scene, assets) / leaf
             if path.is_file():
                 add(f'scenes/{scene}/{leaf}', path)
         if scene not in ROOM_FSM_SCENES:
             for leaf in ('room-objects.bin', 'room-fsm-anims.bin'):
-                path = local_root / 'scenes' / scene / leaf
+                path = scene_directory(local_root / 'scenes', scene, assets) / leaf
                 if path.is_file():
                     add(f'scenes/{scene}/{leaf}', path)
         if scene in ROOM_FSM_SCENES:
             for leaf in ('room-fsms.bin', 'room-objects.bin', 'room-spawns.bin', 'room-fsm-anims.bin', 'room-health.bin'):
-                path = local_root / 'scenes' / scene / leaf
+                path = scene_directory(local_root / 'scenes', scene, assets) / leaf
                 if path.is_file():
                     add(f'scenes/{scene}/{leaf}', path)
-        for path in sorted((local_root / 'scenes' / scene).glob('enemy-particles*')):
+        for path in sorted((scene_directory(local_root / 'scenes', scene, assets)).glob('enemy-particles*')):
             add(f'scenes/{scene}/{path.name}', path)
         if scene in ('Crossroads_33', 'Fungus1_06', 'Fungus2_18', 'Abyss_04', 'Fungus2_25'):
             cornifer_package = assets / 'Crossroads_33'
@@ -1066,6 +1071,10 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         pages = struct.unpack_from('<I', header, 12)[0]
         if not 0 < pages <= 16:
             raise ValueError(f'Invalid PSP scene enemy page count {pages}: {table}')
+        # Broken Vessel / Uumuu have native art (<stem>-art) and an FSM animation bank (<stem>-anim) that name the
+        # same rooms/scene-enemy/<stem>-page-N.hpt pages; the native art keeps those names, as in the dev data.
+        if folder == f'{stem}/{stem}-anim' and any(s == stem and f != folder for s, f in SCENE_ENEMY_RENDER):
+            continue
         for page in range(pages):
             add(f'rooms/scene-enemy/{stem}-page-{page}.hpt', library / f'page-{page}.hpt')
     filled = complete_scene_sidecars(files, add, scenes, reference)
