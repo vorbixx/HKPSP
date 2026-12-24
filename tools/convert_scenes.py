@@ -728,6 +728,7 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
     dropped_owners=[]
     dropped_fsm_owners=set()
     dropped_fsm_frames=0
+    dropped_additive=[]
     exclude_fsm_animation=False
     while True:
         texture_jobs.clear()
@@ -770,6 +771,17 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
                 exclude_fsm_animation=True
                 print(f'Room texture budget fallback: {output.name}; retrying without FSM animation clips', flush=True)
                 continue
+            # Additive level art (a boss scene loaded over the room) is the next optional layer: Fungus2_15 with the
+            # Mantis Battle art needed 18 MiB of its 16 MiB budget at tile limit 126 (release build 2026-12-24).
+            if additive_sources:
+                dropped_additive=[str(item[0]) for item in additive_sources]
+                additive_sources=[]
+                # Without that layer, start the ladder again from the sharpest tiles and the FSM clips.
+                exclude_fsm_animation=False
+                tile_limit,previous_tile_limit=254,None
+                tile_limits=iter((126, 62) if retry_tiles else ())
+                print(f'Room texture budget fallback: {output.name}; dropped additive level art {dropped_additive}', flush=True)
+                continue
             candidates=set(visual_report.get('fsm_activation_renderers',()))
             if not candidates or excluded_renderers:
                 raise
@@ -805,8 +817,8 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
     manifest['texture_scale']=1
     manifest_path.write_text(json.dumps(manifest,indent=2)+'\n')
     report_path=output/'texture-budget-fallback.json'
-    if dropped_fsm_owners or excluded_renderers:
-        report=dict(room=output.name,dropped_fsm_owners=sorted(dropped_fsm_owners),
+    if dropped_fsm_owners or excluded_renderers or dropped_additive:
+        report=dict(room=output.name,dropped_additive=dropped_additive,dropped_fsm_owners=sorted(dropped_fsm_owners),
                     dropped_fsm_frames=dropped_fsm_frames,dropped_owners=dropped_owners,
                     dropped_renderers=sorted(excluded_renderers))
         report_path.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
