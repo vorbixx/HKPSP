@@ -707,6 +707,10 @@ private:
 #ifndef __PSP__
 static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
     auto& hero=game.simulation.hero;
+    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
+    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
+    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
+    if(nailOverride>0)hero.nailDamage=nailOverride;
     // HKPSP_FSM_TRACE=<file>: every FSM state change, in the original trace's columns (frame, kind, object, fsm,
     // value) with the object's own name, for tools/psp/fsm_trace_diff.py against the original's trace.
     static std::FILE* fsmTrace=nullptr;static bool fsmTraceOpened=false;
