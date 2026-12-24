@@ -394,6 +394,9 @@ def stage_dream_dialogue(source: Path, target: Path) -> Path:
 # The player build does not export it yet (tools/psp/export_music_cues.py needs dev-only room lists), 2026-12-10.
 OPTIONAL_ASSETS = frozenset(('kings-pass-fsms.bin', 'kings-pass-objects.bin', 'events-owners.bin',
                              'rooms/music-cues/music-cues.bin'))
+# Per-scene files the game opens only if present (psp/src/room_audio.cpp loadRegions, psp/src/audio_scene.cpp):
+# King's Pass (Tutorial_01) has no scene folder in a clean build, so its open attempts name missing files.
+OPTIONAL_SCENE_FILES = frozenset(('room-regions.bin', 'room-audio.bin'))
 
 
 def stage_motion(source, scene, bank, destination):
@@ -673,7 +676,8 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
                 path = local
         # Files the game opens only if present (psp/src/game_loop.cpp: absent King's Pass FSM tables keep the native
         # enemies). The host trace records the open attempt; a clean build has no such file (2026-12-08).
-        if name in OPTIONAL_ASSETS and not path.exists():
+        if (name in OPTIONAL_ASSETS or (name.startswith('scenes/') and name.rsplit('/', 1)[-1] in OPTIONAL_SCENE_FILES)) \
+                and not path.exists():
             return
         path = path.resolve(strict=True)
         if not path.is_file():
