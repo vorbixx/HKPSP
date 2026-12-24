@@ -1577,8 +1577,8 @@ void fsmBodyRowsMapBack()
     const auto thwomp=fsmBodyPlacementConfig(sceneEnemyKind("Zote Thwomp (1)"),"Zote Thwomp (1)");
     const auto turret=fsmBodyPlacementConfig(sceneEnemyKind("Zote Turret"),"Zote Turret");
     const auto tall=fsmBodyPlacementConfig(sceneEnemyKind("Zote Crew Tall"),"Zote Crew Tall");
-    check(thwomp.hasRigidbody&&thwomp.gravity==0,"Zote Thwomp retains a zero-gravity rigidbody");
-    check(!turret.hasRigidbody&&turret.gravity==0,"Zote Turret does not acquire a default rigidbody");
+    check(thwomp.hasRigidbody&&thwomp.gravity==1,"Zote Thwomp uses the shared registry default before room physics");
+    check(turret.hasRigidbody&&turret.gravity==1,"Zote Turret uses the shared registry default before room physics");
     check(tall.hasRigidbody&&tall.gravity==1,"Other Zote crew retain the registry gravity");
     for(const char* prefab:{"Mushroom Roller","Mushroom Turret"}){
         const auto* clip=fsmBodyConfig(sceneEnemyKind(prefab)).authoredClip;

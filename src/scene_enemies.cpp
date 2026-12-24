@@ -148,11 +148,8 @@ bool usesEnemyB(SceneEnemyKind kind){
     return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam&&kind!=SceneEnemyKind::Wandering&&kind!=SceneEnemyKind::Hornhead)||kind==SceneEnemyKind::FungCrawler;
 }
 FsmBodyConfig fsmBodyPlacementConfig(SceneEnemyKind kind,const char* prefabName){
+    (void)prefabName;
     auto config=fsmBodyConfig(kind);
-    if(kind==SceneEnemyKind::ZoteCrew){
-        config.hasRigidbody=!prefab(prefabName,"Zote Turret");
-        if(!config.hasRigidbody||prefab(prefabName,"Zote Thwomp"))config.gravity=0;
-    }
     return config;
 }
 SceneEnemyKind sceneEnemyKind(const char* name){
@@ -408,6 +405,13 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyPlacementConfig(k,e.prefab);
+            if(room_){
+                RoomFsms::RigidbodyData physics{};
+                if(room_->rigidbodyData(e.owner,physics)){
+                    fsmBodies_[count_].config.hasRigidbody=physics.bodyType!=2;
+                    fsmBodies_[count_].config.gravity=physics.gravityScale;
+                }
+            }
             fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
@@ -548,6 +552,13 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyPlacementConfig(k,e.prefab);
+        if(room_){
+            RoomFsms::RigidbodyData physics{};
+            if(room_->rigidbodyData(e.owner,physics)){
+                fsmBodies_[slotIndex].config.hasRigidbody=physics.bodyType!=2;
+                fsmBodies_[slotIndex].config.gravity=physics.gravityScale;
+            }
+        }
         fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};

@@ -1250,8 +1250,15 @@ public:
     const std::vector<DebrisBody>& debrisBodies() const { return debris_; }
     const std::vector<PoolVisual>& poolVisuals() const { return poolVisuals_; }
     static RoomFsmGame::Box colliderBounds(const Object& object) { return worldBox(object); }
+    struct RigidbodyData { float gravityScale = 0; std::uint8_t bodyType = 0; };
     // The object has a Rigidbody2D record (HRG1): physics can move it, so its baked art must follow it.
     bool hasFall(std::uint32_t owner) const { for (const auto& f : falls_) if (f.owner == owner) return true; return false; }
+    bool rigidbodyData(std::uint32_t owner, RigidbodyData& out) const {
+        for (const auto& f : falls_) if (f.owner == owner) {
+            out.gravityScale = f.gravity; out.bodyType = f.type; return true;
+        }
+        return false;
+    }
     bool isChildOf(std::uint32_t owner, std::uint32_t parent) { return childOf(owner, parent); }
     // Further solid colliders of table objects (HRX1): (owner, collider), sorted by owner.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& extraColliders() const { return extraColliders_; }
