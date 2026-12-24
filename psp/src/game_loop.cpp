@@ -884,7 +884,10 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             const float x=target.x+side*sign+(off*sign*(side>0?1.f:-1.f));
             if(groundBelow(x,approachY,40.f)){hero.position={x,approachY};hero.velocity={};placed=true;break;}
         }
-        if(!placed){hero.position={target.x+side,approachY};hero.velocity={};}
+        if(!placed){
+            skipped.insert(owner);skippedAt[owner]=step;current=0;
+            latch.sample(0,0,0);return;
+        }
         dx=target.x-hero.position.x;
     }
     const bool attack=step%12<2;
