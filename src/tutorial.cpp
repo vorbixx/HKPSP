@@ -3198,7 +3198,18 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         else if(auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr){if(!gz->alive())continue;p=gz->position;vel=gz->velocity;b=gz->bounds();injury=gz->injurySerial;
             // The body's contacts this step: CheckCollisionSide events (BONK UP / RIGHT / DOWN / LEFT).
             const unsigned bonks=gz->takeFsmBonks();for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}
-        else continue;
+        else{
+            if(auto* nativeHealth=sceneEnemies.combatObject(e.owner)){
+                const int previousHp=e.hpSeen;
+                const int hp=nativeHealth->health.hp;
+                if(hp!=previousHp){
+                    o->hp=hp;e.hpSeen=hp;
+                    if(previousHp>=0&&hp<previousHp)roomFsms.sendTo(e.owner,"TOOK DAMAGE");
+                    if(previousHp>0&&hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
+                }
+            }
+            continue;
+        }
         o->x=p.x;o->y=p.y;e.inX=p.x;e.inY=p.y;
         roomFsms.syncRecoilBounds(e.owner,p.x,p.y);
         // The body's velocity is news only after a physics step: with none since the FSM last set it, copying it back
@@ -3228,13 +3239,15 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         // The shared body keeps the HealthManager hp the FSM reads (GetHP / Check Health) and writes (SetHP).
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs, then with hasSpecialDeath a NonFatalHit
         // instead of dying.
-        if(e.body)if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
-            const int previousHp=e.hpSeen;
-            if(co->health.hp!=e.hpSeen){o->hp=co->health.hp;e.hpSeen=co->health.hp;}
-            if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
-            // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
-            // native HealthManager to perform the matching RoomFsms::kill transition.
-            if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
+        if(e.body){
+            if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
+                const int previousHp=e.hpSeen;
+                if(co->health.hp!=e.hpSeen){o->hp=co->health.hp;e.hpSeen=co->health.hp;}
+                if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
+                // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
+                // native HealthManager to perform the matching RoomFsms::kill transition.
+                if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
+            }
         }
     }
     for(auto& c:fsmEnemyChildren_){
