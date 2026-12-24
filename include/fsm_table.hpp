@@ -282,7 +282,7 @@ public:
     // HandleFixedUpdate; no OnUpdate). FloatMultiplyV2 / FloatAddV2 / FloatDivideV2 with fixedUpdate set skip OnUpdate
     // (brtrue fixedUpdate) and repeat in OnFixedUpdate (brfalse fixedUpdate). OnEnter runs each once either way.
     static bool fixedRepeat(const char* type, FsmTable::Value p) {
-        if (!std::strcmp(type, "SetVelocity2d")) return true;
+        if (!std::strcmp(type, "SetVelocity2d") || !std::strcmp(type, "GhostMovement")) return true;
         return (!std::strcmp(type, "FloatMultiplyV2") || !std::strcmp(type, "FloatAddV2") || !std::strcmp(type, "FloatDivideV2")) &&
                p.get("fixedUpdate").boolean();
     }
@@ -547,7 +547,8 @@ private:
             if (!t_.action(a).enabled) continue;
             const auto& action = t_.action(a);
             const auto params = t_.value(action.params);
-            const bool everyFrame = params.get("everyFrame").boolean() || params.get("everyframe").boolean();
+            const bool everyFrame = params.get("everyFrame").boolean() || params.get("everyframe").boolean() ||
+                                    !std::strcmp(t_.string(action.type), "GhostMovement");
             // BoolTest.OnEnter (IL RVA 0x154FDF) sends its event at once, every-frame or not (Radiance's Arena 2 Idle
             // RAGE when Ascend Ready was set before the state was entered).
             const int event = run(a);

@@ -7,7 +7,7 @@
 namespace hk3ds {
 // What the FSM does not set itself: Rigidbody2D gravity scale and the Walker component (walkSpeedL / R, clips), from
 // the original prefab (Zombie Miner: Mines_02 Walker walkSpeedL -5, walkSpeedR 5, rightScale 1, gravity 1).
-struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;};
+struct FsmBodyConfig{float gravity=0,walkL=0,walkR=0;const char* walkClip=nullptr;const char* turnClip=nullptr;bool authoredWakeTrigger=false;const char* authoredClip=nullptr;bool hasRigidbody=true;};
 struct FsmBodyKind{
     const char* stem;        // <stem>-anim.bin: the kind's bank, converted from its tk2d library
     const char* prefabs[8];  // scene.bin prefab names; several bodies may share one registry kind
@@ -55,6 +55,7 @@ struct WalkerConfig{const char* idleClip;const char* turnClip;const char* walkCl
 struct FsmBodyWalkerKind{const char* stem;WalkerConfig walker;};
 inline constexpr WalkerConfig sentryWalker{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false};
 inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
+    {"fat-fluke",{nullptr,"Turn","Crawl",2.0f,false,false,2.0f,1.5f,2.5f,4.0f,false,-1.0f,false,0,1.0f,false,0,-5,5,true,true,false,false}},
     {"brooding-mawlek",{"Body Idle","Idle Turn","Body Walk",.5f,true,false,1,3,1,3,true,-1.25f,true,0,0,false,0,-3,3,false,true,false,false}},
     {"flukeman",{"Idle",nullptr,"Walk",0.0f,false,true,2.0f,1.5f,2.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-3.0f,3.0f,false,true,false,false}},
     {"royal-zombie-coward",{"Idle","Turn","Walk",0.0f,false,false,2.5f,1.5f,4.0f,1.5f,true,-1.0f,false,65,1.0f,false,0.0f,-1.5f,1.5f,false,false,false,true}},

@@ -3071,6 +3071,10 @@ private:
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
         bool canRun() const override { return room.runnable(*this); }
         void exitState() override {
+            if (enableFsmReset) {
+                enableFsmReset->disabledComponent = enableFsmExitDisabled;
+                enableFsmReset = nullptr;
+            }
             auto& resets = room.visibilityResets_;
             for (auto it = resets.begin(); it != resets.end();) {
                 if (it->slot != this) { ++it; continue; }
@@ -3117,6 +3121,8 @@ private:
         int objectIndex = -1;  // the owner in objects_ (-1: not in the table)
         bool activatorBlocked = false;
         bool disabledComponent = false;
+        Slot* enableFsmReset = nullptr;
+        bool enableFsmExitDisabled = false;
         bool blocked = false;  // the owner or an ancestor is disabled (run natively)
         bool started = false, saved = false, variablesInitialized = false;
         unsigned traceState = ~0u;  // last state the test trace recorded
@@ -3578,10 +3584,53 @@ private:
         return nullptr;
     }
 
+    Slot* findSlot(std::uint32_t go, const char* fsmName) {
+        for (auto& slot : slots_)
+            if (slot->fsm.owner() == go && (!fsmName || !*fsmName || !std::strcmp(slot->fsm.name(), fsmName))) return slot.get();
+        return nullptr;
+    }
+
     bool action(Slot& s, const char* type, FsmTable::Value p) {
         auto& f = s.fsm;
         auto& g = *game_;
         const auto obj = [&](const char* key) { return f.object(p.get(key)); };
+        if (!std::strcmp(type, "MakeEnemyDreamnailReactionReady")) return true;
+        if (!std::strcmp(type, "EnableFSM")) {
+            const auto target = obj("gameObject");
+            const char* name = f.text(p.get("fsmName"));
+            if (auto* targetSlot = findSlot(target ? target : s.fsm.owner(), name)) {
+                const bool on = f.flag(p.get("enable"));
+                if (f.flag(p.get("resetOnExit"))) {
+                    s.enableFsmReset = targetSlot;
+                    s.enableFsmExitDisabled = on;
+                }
+                targetSlot->disabledComponent = !on;
+            }
+            return true;
+        }
+        if (!std::strcmp(type, "GhostMovement")) {
+            if (auto* body = find(obj("gameObject"))) {
+                const float xMin = f.num(p.get("xPosMin")), xMax = f.num(p.get("xPosMax"));
+                const float yMin = f.num(p.get("yPosMin")), yMax = f.num(p.get("yPosMax"));
+                const float ax = f.num(p.get("accel_x")), sx = f.num(p.get("speedMax_x"));
+                const float ay = f.num(p.get("accel_y")), sy = f.num(p.get("speedMax_y"));
+                int dx = f.integer(p.get("direction_x")), dy = f.integer(p.get("direction_y"));
+                const auto move = [](float pos, float min, float max, float accel, float speed, float& velocity, int& direction) {
+                    if (!direction) {
+                        if (velocity > -speed) velocity = std::max(-speed, velocity - accel);
+                        if (pos < min) direction = 1;
+                    } else {
+                        if (velocity < speed) velocity = std::min(speed, velocity + accel);
+                        if (pos > max) direction = 0;
+                    }
+                };
+                move(body->x, xMin, xMax, ax, sx, body->vx, dx);
+                move(body->y, yMin, yMax, ay, sy, body->vy, dy);
+                f.storeInt(p.get("direction_x"), dx); f.storeInt(p.get("direction_y"), dy);
+                if (!(body->flags & 128)) body->driven = hasDriven_ = true;
+            }
+            return true;
+        }
         // Events to other objects (Self is handled by the runtime).
         // SendEvent / SendEventByName / SendEventByNameV2 (decompiled; V2 takes the event name as an FsmString): with
         // delay < 0.001 the event goes out at once and the action finishes unless everyFrame; otherwise Fsm.DelayedEvent

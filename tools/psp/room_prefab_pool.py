@@ -561,7 +561,9 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         # Rigidbody2D or DamageHero component (False Knight Stun Effect). A corpse prefab reached only through a
         # death-effect reference gets its corpse copies, not a normal pool, unless an FSM also spawns it.
         corpse_only = (asset, pid) in corpses and not spawns_prefab(room, asset, pid)
-        spawned = bool(root.get('PlayMakerFSM') and (asset, pid) in nested_spawned and not corpse_only)
+        spawned = bool(root.get('PlayMakerFSM') and
+                       ((asset, pid) in nested_spawned or spawns_prefab(room, asset, pid)) and
+                       not corpse_only)
         corpse_copies = corpses.get((asset, pid), ())
         normal = (asset, pid) not in twinned and bool(effect or (root.get('PlayMakerFSM') and (
             root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned) and
@@ -628,3 +630,4 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
 def corpse_rows(rows, health):
     owners = {row[0] for row in health}
     return [row['corpse'] for row in rows if 'corpse' in row and row['corpse'][0] in owners]
+

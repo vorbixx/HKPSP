@@ -101,3 +101,8 @@ FSM_BODY_KIND("nailmasters", FSM_PREFABS("Mato","Oro"), FSM_FSMS("nailmaster"), 
 FSM_BODY_KIND("paintmaster-sheo", FSM_PREFABS("Sheo Boss"), FSM_FSMS("nailmaster_sheo","Stun Control"), FSM_CONFIG(3.f))
 FSM_BODY_KIND("great-nailsage-sly", FSM_PREFABS("Sly Boss"), FSM_FSMS("Control","Stun Control"), FSM_CONFIG(3.f))
 FSM_BODY_KIND("winged-nosk", FSM_PREFABS("Hornet Nosk"), FSM_FSMS("Hornet Nosk","Glob Audio"), FSM_CONFIG())
+FSM_BODY_KIND("zote-boss", FSM_PREFABS("Zote Boss","Zote Crew Normal"), FSM_FSMS("Control"), FSM_CONFIG(1.f))
+FSM_BODY_KIND("zote-crew", FSM_PREFABS("Zote Crew Fat","Zote Crew Tall","Zote Fluke","Zote Salubra","Zote Thwomp","Zote Turret"), FSM_FSMS("Control"), FSM_CONFIG(1.f))
+FSM_BODY_KIND("zoteling", FSM_PREFABS("Zoteling","Ordeal Zoteling","Zote Balloon","Zote Balloon Ordeal"), FSM_FSMS("Control"), FSM_CONFIG())
+FSM_BODY_KIND("pale-lurker", FSM_PREFABS("Pale Lurker"), FSM_FSMS("Lurker Control","hp_scaler","Hit Count"), FSM_CONFIG(1.f))
+FSM_BODY_KIND("fat-fluke", FSM_PREFABS("Fat Fluke"), FSM_FSMS("Control"), FSM_CONFIG(1.f,-5.f,5.f,"Crawl","Turn"))

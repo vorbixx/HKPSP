@@ -1,0 +1,3 @@
+KIND = dict(stem='zote-crew', prefabs=('Zote Crew Fat', 'Zote Crew Tall', 'Zote Fluke',
+                                       'Zote Salubra', 'Zote Thwomp', 'Zote Turret'), fsms=('Control',),
+            asset='sharedassets481.assets', object=87, clips=('Ghost Idle', 'Ghost Burst', 'Ghost Appear', 'Skull Idle', 'Skull Fall', 'Skull Land', 'Skull Crack', 'Fat Idle', 'Fat TurnToIdle', 'Fat Antic', 'Fat Land', 'Fat Jump', 'Fluke Antic', 'Fluke Emerge 1', 'Fluke Emerge 2', 'Fluke Idle', 'Turret Emerge', 'Turret Idle', 'Turret Fire', 'Tall Attack', 'Tall Fall', 'Tall GetUp', 'Tall Air', 'Tall Roar', 'Tall TurnToIdle', 'Tall Antic', 'Tall Idle', 'Counter Appear', 'Turret Retract', 'Counter Tick', 'Counter Tick Gold', 'Turret Antic'))

@@ -3139,9 +3139,6 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         else if(e.sentry){auto* st=sceneEnemies.sentry(e.owner);
             if(!st||!st->alive())continue;
             p=st->position;vel=st->velocity;b=st->bounds();injury=st->injurySerial;
-            // The native body is in play (the scene's activation placed it): its FSM object runs too. Ruins1_05's Fat B
-            // starts inactive in the table and its FSM never left Init (2026-12-07).
-            if(!o->active)roomFsms.setActive(e.owner,true);
             // Off the Walker the FSM owns the x velocity: hand it back what it last set. Copying the body's velocity
             // undid a one-shot SetVelocity2d whenever no physics step ran between two FSM frames (Single Recover's
             // x 0 was lost and the sentry dashed on at 23, Ruins1_17 2026-12-07).
@@ -3202,12 +3199,6 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             // The body's contacts this step: CheckCollisionSide events (BONK UP / RIGHT / DOWN / LEFT).
             const unsigned bonks=gz->takeFsmBonks();for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}
         else continue;
-        // King's Pass First Crawler: its parent starts inactive and the native contact trigger activates the crawler
-        // (activateCrawler); the FSM object follows, or its FSM would never run (Walk with no WalkLeftRight).
-        if(e.kind!=0){
-            if(const auto* parent=roomFsms.object(o->parent);parent&&!parent->active)roomFsms.setActive(o->parent,true);
-            if(!o->active)roomFsms.setActive(e.owner,true);
-        }
         o->x=p.x;o->y=p.y;e.inX=p.x;e.inY=p.y;
         roomFsms.syncRecoilBounds(e.owner,p.x,p.y);
         // The body's velocity is news only after a physics step: with none since the FSM last set it, copying it back

@@ -130,18 +130,34 @@ def main(argv):
             shutil.copy2(src, dst)
     if not into_existing:
         shutil.copytree(ROOT / '_private/research/crossroads-scenes' / scene, out, copy_function=link)
+    added = fill_existing(out, level)
+    print(scene, 'filled', len(added), sorted(added))
+    return 0
+
+
+def fill_existing(out, level):
     terrain = out / 'terrain'
     f = _level_file(level)
     todo = missing_children(terrain, level) + missing_fsm_parts(out, level, f)
-    if not todo:
-        print(scene, 'no missing children or FSM owners'); return 0
     # The checkout's game copy (a link to the game in a player build); a developer checkout may also
     # carry the pinned UnityPy under _private/tools/boss-python, a player build has it installed.
     packages = ROOT / '_private/tools/boss-python'
     if packages.is_dir():
         sys.path.insert(0, str(packages))
+    sys.path.insert(0, str(ROOT / 'tools/psp'))
+    from export_room_fsms import lookup_names, room_fsms
     added = []
-    while todo:
+    scanned_lookups = False
+    while todo or not scanned_lookups:
+        if not todo:
+            scanned_lookups = True
+            fsms, _ = room_fsms(out / 'visuals', level, ROOT / '_private/fsm-templates')
+            names = {name for _, _, fsm, _ in fsms for name in lookup_names(fsm)}
+            if names:
+                todo.extend(obj.path_id for obj in f.objects.values()
+                            if obj.type.name == 'GameObject' and obj.read().m_Name in names
+                            and not (terrain / f'{level}-{obj.path_id}.json').is_file())
+            continue
         pid = todo.pop()
         p = terrain / f'{level}-{pid}.json'
         if p.is_file():  # terrain/ itself: the terrain converter reads only this folder
@@ -175,8 +191,7 @@ def main(argv):
         father = d.get('m_Father')
         if father and not father['m_FileID'] and father['m_PathID']:
             todo.append(father['m_PathID'])
-    print(scene, 'filled', len(added), sorted(added))
-    return 0
+    return added
 
 
 if __name__ == '__main__':

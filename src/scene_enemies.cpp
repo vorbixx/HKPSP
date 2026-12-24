@@ -147,6 +147,14 @@ EnemyBConfig fungCrawlerConfig(){
 bool usesEnemyB(SceneEnemyKind kind){
     return (kind>=SceneEnemyKind::Wandering&&kind<=SceneEnemyKind::Goam&&kind!=SceneEnemyKind::Wandering&&kind!=SceneEnemyKind::Hornhead)||kind==SceneEnemyKind::FungCrawler;
 }
+FsmBodyConfig fsmBodyPlacementConfig(SceneEnemyKind kind,const char* prefabName){
+    auto config=fsmBodyConfig(kind);
+    if(kind==SceneEnemyKind::ZoteCrew){
+        config.hasRigidbody=!prefab(prefabName,"Zote Turret");
+        if(!config.hasRigidbody||prefab(prefabName,"Zote Thwomp"))config.gravity=0;
+    }
+    return config;
+}
 SceneEnemyKind sceneEnemyKind(const char* name){
     if(!name)return SceneEnemyKind::Unsupported;
     if(prefab(name,"Crawler")||prefab(name,"Crawler Fixed"))return SceneEnemyKind::Crawler;
@@ -399,7 +407,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             object.health.ignoreAcid=e.ignoreAcid;
             if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
-            fsmBodies_[count_].config=fsmBodyConfig(k);
+            fsmBodies_[count_].config=fsmBodyPlacementConfig(k,e.prefab);
             fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
@@ -491,7 +499,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(spawn>=spawns_.size())return false;
     const auto& e=spawns_[spawn];const auto k=placementKind(e,scene_);
     if(k==SceneEnemyKind::Unsupported)return true;
-    if(k>=SceneEnemyKind::GruzMother)return false;
+    if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))return false;
     if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
     if(k==SceneEnemyKind::Mawlek&&(flags_&TutorialSave::mawlekFlag))return true;
     const auto& reward=rewardFor(e,k);
@@ -539,7 +547,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
         if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
-        fsmBodies_[slotIndex].config=fsmBodyConfig(k);
+        fsmBodies_[slotIndex].config=fsmBodyPlacementConfig(k,e.prefab);
         fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
@@ -638,8 +646,8 @@ bool SceneEnemies::updateActivation(const SceneActivationState& activation,const
                 else if(slot.kind<SceneEnemyKind::GruzMother)objects_[i].colliderEnabled=false;
                 break;
             }
-            if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother)boss_->reset();
-        }else if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother){
+            if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(sceneEnemyKind(e.prefab)))boss_->reset();
+        }else if(sceneEnemyKind(e.prefab)>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(sceneEnemyKind(e.prefab))){
             const auto* boss=bossSpawn();
             if(!boss)return false;
             const auto kind=sceneEnemyKind(boss->prefab)==SceneEnemyKind::DungDefender?CrossroadsBossKind::DungDefender:
@@ -1339,7 +1347,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
             scale.x=-scale.x;velocity.x=-velocity.x;
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
     }
-    const Contacts contacts=moveBox(position,velocity,local,dt,terrain);
+    const Contacts contacts=config.hasRigidbody?moveBox(position,velocity,local,dt,terrain):Contacts{};
     if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
         scale.x=-scale.x;
         if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}

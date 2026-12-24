@@ -194,8 +194,12 @@ def fsm_object_refs(entries):
         elif isinstance(value, list):
             for child in value:
                 yield from visit(child)
-    return {owner for _, _, fsm, _ in entries
-            for field in ('variables', 'states') for owner in visit(fsm.get(field))}
+    owners = set()
+    for _, _, fsm, _ in entries:
+        owners.update(fsm.get('lookup_owners', ()))
+        for field in ('variables', 'states'):
+            owners.update(visit(fsm.get(field)))
+    return owners
 
 
 def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False,
@@ -658,7 +662,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         name = g.get('m_Name', '')
         x = y = angle = 0.0
         scale_x = scale_y = 1.0
-        resolved_chain = transform_chain(scene, g)
+        resolved_chain = transform_chain(scene, g, f'level{lvl}')
         chain = resolved_chain or r['chain']
         if resolved_chain:
             r['chain'] = resolved_chain

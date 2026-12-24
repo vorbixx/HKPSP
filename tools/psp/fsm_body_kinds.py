@@ -28,6 +28,7 @@ _KIND_STEMS = (
     "watcher-knights", "uumuu-body", "nightmare-grimm", "radiance",
     "royal-zombie-guard", "white-palace-fly", "white-palace-servant",
     "nailmasters", "paintmaster-sheo", "great-nailsage-sly", "winged-nosk",
+    "zote-boss", "zote-crew", "zoteling", "pale-lurker", "fat-fluke",
 )
 _KIND_MODULES = {path.stem: __import__("runpy").run_path(str(path))["KIND"]
                  for path in __import__("pathlib").Path(__file__).with_name("fsm_kinds").glob("*.py")}
@@ -42,11 +43,12 @@ BOSS_KIND_STEMS = frozenset((
     'crystal-guardian', 'enraged-guardian', 'traitor-lord', 'collector', 'hornet-2', 'vengefly-king',
     'grimm', 'dung-defender', 'mantis-lords', 'watcher-knights', 'uumuu-body', 'nightmare-grimm',
     'radiance', 'nailmasters', 'paintmaster-sheo', 'great-nailsage-sly', 'winged-nosk',
+    'zote-boss', 'zote-crew', 'zoteling', 'pale-lurker',
 ))
 BOSS_PREFABS = frozenset(prefab for stem in BOSS_KIND_STEMS
                          for prefab in _KIND_MODULES[stem]['prefabs'] if prefab) | {
     'HK Prime', 'Absolute Radiance', 'Mega Jellyfish GG', 'Mega Zombie Beam Miner (1)',
-    'Zombie Beam Miner Rematch', 'Mage Lord Phase2', 'Dream Mage Lord Phase2', 'Pale Lurker', 'Zote Boss',
+    'Zombie Beam Miner Rematch', 'Mage Lord Phase2', 'Dream Mage Lord Phase2',
 }
 
 # tk2d libraries of pooled prefabs that are not an enemy kind's (tools/psp/room_prefab_pool.py visual rows): one bank
