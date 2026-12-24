@@ -7,5 +7,5 @@
 // tests/psp/test_text_pack.py ties the text keys to `textKeysHash`.
 namespace hkpsp {
 inline constexpr unsigned dataFormat=1;
-inline constexpr const char* textKeysHash="0381bc435f995319";
+inline constexpr const char* textKeysHash="c91fa496625df718";
 }
