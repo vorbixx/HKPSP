@@ -470,7 +470,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     if scene in ROOM_FSM_SCENES:
         import export_room_fsms as _erf, export_room_objects as _ero
         _templates=ROOT/'_private/fsm-templates'
-        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates,read_bytes=source_bytes)
+        _disabled=[]
+        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates,
+                                    read_bytes=source_bytes,disabled_out=_disabled)
         # Prefabs the FSMs spawn with no scene twin and a Rigidbody2D (projectiles: the Shroom Turret's Spore Bomb)
         # get a small pool of instances with their own FSMs (tools/psp/room_prefab_pool.py).
         import room_spawns as _rs, room_prefab_pool as _rpp
@@ -507,7 +509,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         if _mappings:(target/'scene-fsm-owners.bin').write_bytes(b'HKO1'+struct.pack('<I',len(_mappings))+b''.join(struct.pack('<II',*_row) for _row in _mappings))
         else:(target/'scene-fsm-owners.bin').unlink(missing_ok=True)
         _entry=entry_event_records(_objs,_rf,_rt)
-        (target/'room-fsms.bin').write_bytes(b'HRF1'+struct.pack(f'<I{len(_ro)}I',len(_ro),*_ro)+_rt.pack())
+        (target/'room-fsms.bin').write_bytes(_erf.pack_room_fsms(_rf,_rt,_disabled))
         _twins=_rs.table(source/'visuals',_objs)
         _tw={(_a,_p) for _a,_p,_ in _twins}
         _objs=list(_objs)+_prows

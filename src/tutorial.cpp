@@ -4475,7 +4475,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     if(keep.flags&FuryChest::gotCharm6Flag)resting.saved.ownedCharms|=1u<<12;
     sceneSave_=keep;std::snprintf(sceneSave_.scene,32,"%s",scene);std::snprintf(sceneSave_.gate,32,"%s",gate);
     const bool crossroads=std::strncmp(scene,"Crossroads_",10)==0;
-    areaTitle.resetScene(scene,&playerData_);if(crossroads)sceneSave_.flags|=AreaTitle::visitedCrossroadsFlag;
+    areaTitle.resetScene(scene,&playerData_,mapZoneId(scene));if(crossroads)sceneSave_.flags|=AreaTitle::visitedCrossroadsFlag;
     sceneActive_=true;rules_=&rules;terrain_=&terrain;accumulator_=0;levelSeconds_=0;
     credits.begin(true);
     sceneAmbient_=false;ambientParticles.reset();

@@ -320,6 +320,15 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     return found, missing
 
 
+def pack_room_fsms(found, table, disabled_components=()):
+    """Pack room FSM owners, disabled component records, and the shared table."""
+    owners = [go for go, _, _, _ in found]
+    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii')[:31])
+                        for owner, name in disabled_components)
+    return (b'HRF3' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
+            struct.pack('<I', len(disabled_components)) + disabled + table.pack())
+
+
 EXACT_RE = re.compile(r'strcmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
 PREFIX_RE = re.compile(r'strncmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
 
@@ -405,18 +414,13 @@ def main(argv=None):
     table = Table(share=True)
     for _, _, fsm, _ in found:
         table.add_fsm(fsm)
-    blob = table.pack()
-    owners = [go for go, _, _, _ in found]
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    # HRF3, u32 n, u32 owner[n], u32 disabled, then (owner, FSM name[32]) records, HFT1 table.
-    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii')[:31])
-                        for owner, name in disabled_components)
-    args.out.write_bytes(b'HRF3' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
-                         struct.pack('<I', len(disabled_components)) + disabled + blob)
+    args.out.write_bytes(pack_room_fsms(found, table, disabled_components))
+    blob = table.pack()
     report = audit(found, missing, supported_actions(args.supported))
     report.update(room=args.scene_dir.parent.name if args.scene_dir.name == 'visuals' else args.scene_dir.name,
                   object_skips=dict(object_skips))
-    report.update(bytes=len(blob) + 8 + 4 * len(owners), states=len(table.states), actions=len(table.actions))
+    report.update(bytes=len(blob) + 8 + 4 * len(found), states=len(table.states), actions=len(table.actions))
     if args.audit:
         args.audit.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding='utf-8')
     print(f"{args.out}: {report['fsms']} FSMs ({report['templated']} from templates, "

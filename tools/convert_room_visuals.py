@@ -317,10 +317,25 @@ def fsm_activation_targets(entries):
     objects, children = set(), set()
     for owner, _, fsm, _ in entries:
         variables = fsm.get('variables') or {}
+        lookup_variables = {}
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if action.get('type') not in ('FindChild', 'GetChild'):
+                    continue
+                params = action.get('params') or {}
+                result = params.get('storeResult')
+                name = params.get('childName')
+                if isinstance(result, dict):
+                    result = result.get('name') or result.get('var')
+                if isinstance(name, dict):
+                    name = name.get('value')
+                if result and name:
+                    lookup_variables[result] = name
 
         def resolve(value):
             if isinstance(value, dict) and 'var' in value:
-                return variables.get(value['var'], {}).get('value')
+                resolved = variables.get(value['var'], {}).get('value')
+                return resolved if resolved is not None else {'lookup': lookup_variables.get(value['var'])}
             return value
 
         for state in fsm.get('states', ()):
@@ -340,8 +355,12 @@ def fsm_activation_targets(entries):
                 if not isinstance(target, dict):
                     continue
                 target_id = owner if target.get('owner') else target.get('go') if set(target) == {'go'} else None
+                if target_id is None and set(target) == {'var'}:
+                    target_id = lookup_variables.get(target['var'])
                 if target_id:
                     (children if kind == 'ActivateAllChildren' else objects).add(target_id)
+                if kind != 'ActivateAllChildren' and target.get('lookup'):
+                    objects.update(fsm.get('lookup_owners', ()))
     return objects, children
 
 
@@ -378,6 +397,17 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         starting = {'level394-3372.json': 'sharedassets394.assets-236.json',
                     'level394-3228.json': 'sharedassets394.assets-320.json',
                     'level394-3279.json': 'sharedassets394.assets-350.json'}
+        parent_of = {}
+        for item in mapping['inventory']:
+            for transform in item.get('chain', ()):
+                try:
+                    record = read(transform)
+                    game_object = int(record['m_GameObject']['m_PathID'])
+                    father = int(record.get('m_Father', {}).get('m_PathID') or 0)
+                    if father:
+                        parent_of[game_object] = father
+                except (KeyError, TypeError, ValueError):
+                    continue
         for item in mapping['inventory']:
             if item['renderer'] in starting:
                 item['sprite'] = starting[item['renderer']]
@@ -413,7 +443,16 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             native={k:v for k,v in item.get('components',{}).items() if k not in ('PlayMakerFSM','PersistentBoolItem')}
             if item['active'] or item.get('_include_inactive') or not item.get('sprite') or runtime_owned(native):continue
             owner_id=int(item['go'].rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0)
-            if owner_id in targets or owner_id in parents:
+            ancestor = owner_id
+            child_of_activation_parent = False
+            for _ in range(64):
+                if ancestor in parents:
+                    child_of_activation_parent = True
+                    break
+                ancestor = parent_of.get(ancestor, 0)
+                if not ancestor:
+                    break
+            if owner_id in targets or child_of_activation_parent or item.get('name') in targets:
                 item['_include_inactive']=True
                 fsm_activation_renderers.add(item['renderer'])
     from candle_glow_artwork import prepare as prepare_candles, animate_chain, compile_bank as compile_candles
