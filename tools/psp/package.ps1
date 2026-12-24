@@ -170,7 +170,7 @@ $files=@(Get-ChildItem -LiteralPath $package -Recurse -File)
 $bytes=($files | Measure-Object Length -Sum).Sum
 "Package: $package"
 "Package size: $bytes bytes; files=$($files.Count)"
-'Copy the PSP folder into the root of the PSP memory stick; launch Game > Memory Stick > HKPSP Tutorial_01.'
+'Copy the PSP folder into the root of the PSP memory stick; launch Game > Memory Stick > HKPSP.'
 'Play: tools/psp/ppsspp.ps1 -Play'
 if ($PerfSweep) { 'Profile: launch HKPSP perf SWEEP (11 x 600 tape frames, shared HKPSP/data); collect with tools/psp/read-perf.ps1 -Drive I:' }
 else { 'Profile: launch HKPSP perf (shipped config, 600 tape frames, shared HKPSP/data); collect with tools/psp/read-perf.ps1 -Drive I:' }

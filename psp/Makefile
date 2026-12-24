@@ -61,7 +61,7 @@ CXXFLAGS = -std=c++17
 LIBS = -lme-core -lstdc++ -lpspgu -lpsppower -lpspaudio -lz -lm
 PSP_EBOOT = EBOOT.PBP
 PSP_EBOOT_SFO = PARAM.SFO
-PSP_EBOOT_TITLE = HKPSP Tutorial_01
+PSP_EBOOT_TITLE = HKPSP
 # MEMSIZE=1 is ignored on a PSP-1000 (24 MiB partition, heap 18.7 MB; ppsspp.ps1 -Psp1000). PPSSPP 1.20.4 expands for MEMSIZE=1; the current
 # PSPSDK's default MEMSIZE=2 leaves this static EBOOT in the 24 MiB partition.
 PSP_LARGE_MEMORY = 1
