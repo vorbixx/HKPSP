@@ -1,0 +1,1 @@
+KIND = dict(stem='flukeman', prefabs=('Flukeman', None), fsms=('Flukeman', 'Drowner'), asset='sharedassets350.assets', object=92, clips=('Top Cry', 'Idle', 'Run', 'Startle', 'Bot Climb', 'Walk', 'Bot Air', 'Bot Land', 'Bot Revive', 'Bot Run', 'Bot Turn', 'Bot TurnToRun', 'Top Fall', 'Top Fly', 'Drown', 'Turn'))

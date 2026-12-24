@@ -1,0 +1,1 @@
+KIND = dict(stem='parasite-balloon', prefabs=('Parasite Balloon', None), fsms=('Control', 'flyer_receive_direction_msg'), asset='sharedassets343.assets', object=148, clips=('Spawn', 'Chase', 'Death', 'TurnToChase', 'Leave'))

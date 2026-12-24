@@ -1,0 +1,1 @@
+KIND = dict(stem='bee-stinger', prefabs=('Bee Stinger', None), fsms=('Bee Stinger', None), asset='sharedassets384.assets', object=170, clips=('Death Land', 'Fly', 'Attack Antic', 'Spawn', 'TurnToFly', 'Attack End', 'Death Air', 'Attack', 'Drill Effect'))

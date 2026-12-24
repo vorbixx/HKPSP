@@ -1,0 +1,1 @@
+KIND = dict(stem='heavy-flyer', prefabs=('Mantis Heavy Flyer', None), fsms=('Heavy Flyer', None), asset='sharedassets34.assets', object=936, clips=('Fly', 'Shot End', 'Shoot Antic', 'TurnToFly', 'Shot', 'Shoot'))

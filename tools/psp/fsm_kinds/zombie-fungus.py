@@ -1,0 +1,1 @@
+KIND = dict(stem='zombie-fungus', prefabs=('Zombie Fungus A', 'Zombie Fungus B', 'Mossman_Shaker'), fsms=('Fungus Zombie Attack', None), asset='sharedassets138.assets', object=160, clips=('Attack', 'Idle', 'Walk'))

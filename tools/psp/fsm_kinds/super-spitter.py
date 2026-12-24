@@ -1,0 +1,1 @@
+KIND = dict(stem='super-spitter', prefabs=('Super Spitter', None), fsms=('spitter', None), asset='sharedassets32.assets', object=733, clips=('Idle', 'Attack Antic', 'Attack', 'Death Air', 'TurnToFly'))

@@ -1,0 +1,1 @@
+KIND = dict(stem='spider-mini', prefabs=('Spider Mini', 'Grub Mimic', None), fsms=('Spider', 'Shoot'), asset='sharedassets279.assets', object=47, clips=('Run', 'Turn', 'Retreat', 'Spit Antic', 'Spit Fire'))

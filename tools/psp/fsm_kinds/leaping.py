@@ -1,0 +1,1 @@
+KIND = dict(stem='leaping', prefabs=('Zombie Leaper', None), fsms=('Zombie Leap', None), asset='sharedassets57.assets', object=82, clips=('Idle', 'Walk', 'Turn', 'Attack', 'Land', 'Death Air', 'Death Land'))

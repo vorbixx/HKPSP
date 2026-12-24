@@ -1,0 +1,1 @@
+KIND = dict(stem='collector', prefabs=('Collector', 'Jar Collector'), fsms=('Control',), asset='sharedassets126.assets', object=131, clips=('Idle', 'Antic', 'Hop 1', 'Hop 2', 'Hop 3', 'Lunge Air', 'Lunge Slash', 'Lunge Recover', 'Roar', 'Wound Air', 'Wound', 'Death', 'Wound Hit', 'Death Antic', 'Hop Land', 'Land', 'Wound Recover', 'Death Ready'))

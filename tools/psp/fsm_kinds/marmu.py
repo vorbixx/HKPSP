@@ -1,0 +1,1 @@
+KIND = dict(stem='marmu', prefabs=('Ghost Warrior Marmu', None), fsms=('Control', None), asset='sharedassets221.assets', object=34, clips=('Idle', 'Roll Start', 'Roll', 'Roll End', 'Death', 'TurnToIdle'))

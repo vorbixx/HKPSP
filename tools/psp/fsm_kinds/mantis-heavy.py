@@ -1,0 +1,1 @@
+KIND = dict(stem='mantis-heavy', prefabs=('Mantis Heavy', 'Mantis Heavy Spawn', 'Mantis'), fsms=('Mantis', None), asset='sharedassets34.assets', object=1059, clips=('Attack Antic', 'Jump Antic', 'Idle'))

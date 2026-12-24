@@ -1,0 +1,1 @@
+KIND = dict(stem='gorb', prefabs=('Ghost Warrior Gorb', 'Ghost Warrior Slug'), fsms=('Movement', None), asset='sharedassets161.assets', object=108, clips=('Idle', 'Attack Antic', 'Attack', 'Spear', 'Death', 'TurnToIdle'))

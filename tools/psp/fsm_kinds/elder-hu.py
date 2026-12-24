@@ -1,0 +1,1 @@
+KIND = dict(stem='elder-hu', prefabs=('Ghost Warrior Hu', None), fsms=('Control', None), asset='sharedassets194.assets', object=95, clips=('Idle', 'Attack Antic', 'Attack', 'Death', 'Ring Antic 1', 'Ring Down', 'Ring Impact 1', 'Ring Impact 2', 'Ring Antic 2'))

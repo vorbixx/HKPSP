@@ -1,0 +1,1 @@
+KIND = dict(stem='jellyfish', prefabs=('Jellyfish', None), fsms=('Jellyfish', None), asset='sharedassets140.assets', object=165, clips=('Lil Fly', 'Death', 'Egg Wobble', 'Jump', 'Idle', 'Lil Startle', 'Zap', 'Egg Idle', 'Egg Empty', 'Death Burn'))
