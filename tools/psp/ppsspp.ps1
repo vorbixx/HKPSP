@@ -250,20 +250,27 @@ try {
             }
         } elseif ($sameVolume) {
             $source=[IO.Path]::GetFullPath($Data).TrimEnd('\')
+            $staleLinks=$targetData.TrimEnd('\')+'-stale-links'
             $wanted=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($file in [IO.Directory]::EnumerateFiles($source,'*',[IO.SearchOption]::AllDirectories)) {
                 $relative=$file.Substring($source.Length+1); $null=$wanted.Add($relative)
                 $target=Join-Path $targetData $relative
                 $info=[IO.FileInfo]::new($file); $have=[IO.FileInfo]::new($target)
                 if ($have.Exists -and $have.Length -eq $info.Length -and $have.LastWriteTimeUtc -eq $info.LastWriteTimeUtc) { continue }
-                if ($have.Exists) { $have.Delete() }
+                # A shared scene file is read-only and hard-linked: rename the old link away; Git's rm drops it below
+                # without touching the attribute, which all links of the file share.
+                if ($have.Exists -and $have.IsReadOnly) { [IO.Directory]::CreateDirectory($staleLinks) | Out-Null; $have.MoveTo((Join-Path $staleLinks ([Guid]::NewGuid().ToString('N')))) }
+                elseif ($have.Exists) { $have.Delete() }
                 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
                 try { New-Item -ItemType HardLink -Path $target -Target $file -ErrorAction Stop | Out-Null }
                 catch { [IO.File]::Copy($file,$target,$true) }
             }
             foreach ($file in [IO.Directory]::EnumerateFiles($targetData,'*',[IO.SearchOption]::AllDirectories)) {
-                if (-not $wanted.Contains($file.Substring($targetData.TrimEnd('\').Length+1))) { [IO.File]::Delete($file) }
+                if ($wanted.Contains($file.Substring($targetData.TrimEnd('\').Length+1))) { continue }
+                if ([IO.FileInfo]::new($file).IsReadOnly) { [IO.Directory]::CreateDirectory($staleLinks) | Out-Null; [IO.File]::Move($file,(Join-Path $staleLinks ([Guid]::NewGuid().ToString('N')))) }
+                else { [IO.File]::Delete($file) }
             }
+            if (Test-Path -LiteralPath $staleLinks) { & "$env:ProgramFiles\Git\usr\bin\rm.exe" -rf -- $staleLinks }
         } else {
             $null = robocopy $Data $targetData /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1
             if ($LASTEXITCODE -ge 8) { throw "Data mirror failed (robocopy $LASTEXITCODE)" }
