@@ -355,7 +355,32 @@ def fsm_battle_links(scene, fsms):
     return sorted(out.items())
 
 
-def pack(rows, links=(), corpses=()):
+def boss_scene(scene):
+    vis = _vis(scene)
+    controller = None
+    for path in vis.glob('level*-*.json'):
+        raw = path.read_bytes()
+        if b'"bossesDeadWaitTime"' not in raw or b'"heroSpawn"' not in raw:
+            continue
+        fields = json.loads(raw).get('m_Structure') or {}
+        if not {'bosses', 'bossesDeadWaitTime', 'heroSpawn', 'endTransitionEvent'} <= fields.keys():
+            continue
+        if controller is not None:
+            raise ValueError(f'{scene}: multiple BossSceneControllers')
+        owners = []
+        level = path.name.rsplit('-', 1)[0]
+        for ref in fields['bosses'] or []:
+            if not ref['m_PathID']:
+                continue
+            if ref['m_FileID']:
+                raise ValueError(f'{path}: non-local boss HealthManager {ref}')
+            health = json.loads((vis / f"{level}-{ref['m_PathID']}.json").read_bytes())
+            owners.append(health['m_GameObject']['m_PathID'])
+        controller = (fields['bossesDeadWaitTime'], sorted(set(owners)))
+    return controller
+
+
+def pack(rows, links=(), corpses=(), controller=None):
     data = bytearray(b'HRH2' + struct.pack('<I', len(rows)))
     for owner, hp, inv, level1, level2, level3 in rows:
         data += struct.pack('<IiiiiBB2x', owner, hp, level1, level2, level3, inv & 1, inv >> 8)
@@ -367,6 +392,9 @@ def pack(rows, links=(), corpses=()):
         data += b'HRC1' + struct.pack('<I', len(corpses))
         for corpse in sorted(corpses):
             data += struct.pack('<IIIfff', *corpse)
+    if controller is not None:
+        wait, owners = controller
+        data += b'HBG1' + struct.pack(f'<If{len(owners)}I', len(owners), wait, *owners)
     return bytes(data)
 
 
@@ -379,8 +407,8 @@ def main(argv=None):
     b = args.objects.read_bytes()
     owners = {struct.unpack_from('<I', b, 8 + 76 * i)[0] for i in range(struct.unpack_from('<I', b, 4)[0])}
     rows = health(args.scene, owners)
-    args.out.write_bytes(pack(rows, battle_links(args.scene)))  # no FSM list here: names from the visuals map only
-    print(f'{args.out}: {len(rows)} HealthManagers {[(o, hp) for o, hp, _ in rows][:8]}')
+    args.out.write_bytes(pack(rows, battle_links(args.scene), controller=boss_scene(args.scene)))
+    print(f'{args.out}: {len(rows)} HealthManagers {[row[:2] for row in rows][:8]}')
 
 
 if __name__ == '__main__':

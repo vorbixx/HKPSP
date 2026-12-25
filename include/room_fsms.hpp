@@ -159,7 +159,7 @@ struct RoomFsmGame {
     // GameObject.FindGameObjectsWithTag(tag).Length for objects the game runs (Knight Hatchling); -1: not the game's tag.
     virtual int tagCount(const char* /*tag*/) { return -1; }
     // SendMessage to the hero: HeroController.<function>(value) (Hatchling Spawn: TakeMP 8).
-    virtual void heroMessage(const char* /*function*/, float /*value*/) {}
+    virtual bool heroMessage(const char* /*function*/, float /*value*/) { return false; }
     enum class ManagerMessage { Save, ResetSemiPersistent, SetRespawnZone, TimePasses, AddDreamPlant };
     virtual void managerMessage(ManagerMessage /*message*/) {}
     // PersistentBoolItem: an FSM's bool "Activated" is saved per scene under its GameObject name (Bone Gate stays open
@@ -209,6 +209,7 @@ struct RoomFsmGame {
     // HealthManager.OnDeath on one object (SendHealthManagerDeathEvent). Its only subscriber in the game,
     // BossSceneController (Godhome), is not in the port: no listener, as in every room the port has.
     virtual void healthManagerDeathEvent(std::uint32_t /*owner*/) {}
+    virtual void endBossScene() {}
 };
 
 class RoomFsms {
@@ -1077,6 +1078,7 @@ public:
     bool loadHealth(const std::vector<std::uint8_t>& b) {
         initialBattle_.clear();
         corpseLinks_.clear();
+        bossOwners_.clear(); bossSceneWait_ = -1.f;
         if (b.empty()) return true;
         if (b.size() < 8) return fail("health header");
         const bool scaled = !std::memcmp(b.data(), "HRH2", 4);
@@ -1095,12 +1097,11 @@ public:
             for (unsigned i = 0; i < m; ++i, tail += 8)
                 initialBattle_.push_back({u32(b, tail), u32(b, tail + 4), false});
         }
-        if (tail < b.size()) {
-            if (b.size() - tail < 8 || std::memcmp(b.data() + tail, "HRC1", 4)) return fail("corpse header");
+        if (b.size() - tail >= 8 && !std::memcmp(b.data() + tail, "HRC1", 4)) {
             const unsigned count = u32(b, tail + 4);
             tail += 8;
             constexpr std::size_t size = 24;
-            if ((b.size() - tail) % size || count != (b.size() - tail) / size) return fail("corpse size");
+            if (count > (b.size() - tail) / size) return fail("corpse size");
             for (unsigned i = 0; i < count; ++i, tail += size) {
                 CorpseLink link; link.enemy = u32(b, tail); link.owner = u32(b, tail + 4); link.flags = u32(b, tail + 8);
                 if (!link.enemy || !link.owner || link.owner == link.enemy || indexOf(initial_, link.owner) < 0)
@@ -1109,6 +1110,20 @@ public:
                 std::memcpy(&link.speed, b.data() + tail + 20, 4);
                 corpseLinks_.push_back(link);
             }
+        }
+        if (tail < b.size()) {
+            if (b.size() - tail < 12 || std::memcmp(b.data() + tail, "HBG1", 4)) return fail("boss scene header");
+            const auto count = u32(b, tail + 4);
+            if ((b.size() - tail - 12) % 4 || count != (b.size() - tail - 12) / 4) return fail("boss scene size");
+            float wait;
+            std::memcpy(&wait, b.data() + tail + 8, 4);
+            if (!std::isfinite(wait) || wait < 0.f) return fail("boss scene wait");
+            for (tail += 12; tail < b.size(); tail += 4) {
+                const auto owner = u32(b, tail);
+                if (!owner) return fail("boss scene owner");
+                bossOwners_.push_back(owner);
+            }
+            bossSceneWait_ = wait;
         }
         for (unsigned i = 0; i < n; ++i) {
             const std::size_t o = 8 + recordSize * i;
@@ -1445,6 +1460,7 @@ public:
     std::vector<std::uint8_t>* donor_ = nullptr;
     const char* loadError_ = "";
     void clear() {
+        bossOwners_.clear(); bossSceneWait_ = -1.f;
         movingDamage_.clear();
         pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
@@ -2313,6 +2329,11 @@ public:
     // decrements that FSM's Battle Enemies once (notifiedBattleScene); the arena's IntCompare then sends END.
     struct BattleLink { std::uint32_t enemy = 0, scene = 0; bool notified = false; };
     const std::vector<BattleLink>& battleLinks() const { return battleLinks_; }
+    bool hasBossScene() const { return bossSceneWait_ >= 0.f; }
+    float bossSceneWait() const { return bossSceneWait_; }
+    template<class IsDead> bool allBossesDead(IsDead isDead) const {
+        return !bossOwners_.empty() && std::all_of(bossOwners_.begin(), bossOwners_.end(), isDead);
+    }
     void linkBattle(std::uint32_t enemy, std::uint32_t scene) {
         for (auto& l : battleLinks_) if (l.enemy == enemy) { l.scene = scene; return; }
         battleLinks_.push_back({enemy, scene, false});
@@ -2358,6 +2379,8 @@ public:
     }
     std::vector<BattleLink> battleLinks_, initialBattle_;
     double bossGateAt_ = -1;
+    std::vector<std::uint32_t> bossOwners_;
+    float bossSceneWait_ = -1.f;
     // An event to one FSM by its owner object id and FSM name (HeroController -> ProxyFSM, Charm Effects / Thorn
     // Counter, Blocker Shield / Control on the Knight). Works without a room object table.
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {
@@ -3123,6 +3146,10 @@ public:
     // trace,frame,owner,fsm,state,event,heroBottom rows of the test trace.
     // Finish a scene-owned HealthManager death on its external room object.
     void killExternal(std::uint32_t owner) { if (auto* o = find(owner); o && !o->dead) kill(*o); }
+    bool hasDeathCorpse(std::uint32_t owner) const {
+        return std::any_of(corpseLinks_.begin(), corpseLinks_.end(),
+            [owner](const auto& link){ return link.enemy == owner; });
+    }
     void dumpTrace(std::FILE* f) const {
         for (unsigned k = 0; k < traced_; ++k) {
             const auto& t = trace_[k]; if (t.slot >= slots_.size()) continue; const auto& s = *slots_[t.slot];
@@ -4781,9 +4808,8 @@ private:
         if (!std::strcmp(type, "PlayVibration")) return !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
         // PlayVibrationV2 (decompiled): loopAuto finishes at once; otherwise the same loopTime rule as PlayVibration.
         if (!std::strcmp(type, "PlayVibrationV2")) return f.flag(p.get("loopAuto")) || !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
-        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() raises its dead callback and
-        // completes the scene transition; the PSP has no controller object, so this action has no room-body side effects.
         if (!std::strcmp(type, "EndGGBossScene")) {
+            g.endBossScene();
             return true;
         }
         // RandomlyFlipFloat (decompiled): storeResult *= -1 when Random.value >= 0.5.
@@ -6641,6 +6667,8 @@ private:
             if (!std::strcmp(method, "RelinquishControl")) { g.heroControl(false); return true; }
             if (!std::strcmp(method, "RegainControl")) { g.heroControl(true); return true; }
             if (!std::strcmp(method, "FaceLeft") || !std::strcmp(method, "FaceRight")) { g.setHeroFacing(method[4] == 'R'); return true; }
+            const std::string miss = std::string("CallMethodProper ") + behaviour + "." + method;
+            if (std::find(unsupported_.begin(), unsupported_.end(), miss) == unsupported_.end()) unsupported_.push_back(miss);
             return true;
         }
         if (!std::strcmp(type, "CreateUIMsgGetItem")) { g.itemMessage(f.owner()); return true; }
@@ -6742,7 +6770,11 @@ private:
         }
         if (!std::strcmp(type, "SendMessage") && isHero(obj("gameObject"))) {
             const auto call = p.get("functionCall");
-            if (const char* fn = call.valid() ? call.get("function").string() : nullptr) g.heroMessage(fn, f.num(call.get("value")));
+            const bool handled = call.valid() && g.heroMessage(call.get("function").string(), f.num(call.get("value")));
+            if (call.valid() && !handled) {
+                const char* fn = call.get("function").string();
+                if (fn && *fn && std::find(unsupported_.begin(), unsupported_.end(), fn) == unsupported_.end()) unsupported_.push_back(fn);
+            }
             return true;
         }
         // SendMessage / SendMessageV2 to anything else (decompiled FunctionCall through GameObject.SendMessage). The
@@ -6761,7 +6793,11 @@ private:
         // one frame early); shipped rooms use only delivery 0 on the hero (AddMPCharge, SoulGain). everyFrame repeats it.
         if ((!std::strcmp(type, "SendMessageV2") || !std::strcmp(type, "SendMessageV2 run")) && isHero(obj("gameObject"))) {
             const auto call = p.get("functionCall");
-            if (const char* fn = call.valid() ? call.get("function").string() : nullptr) g.heroMessage(fn, f.num(call.get("value")));
+            const bool handled = call.valid() && g.heroMessage(call.get("function").string(), f.num(call.get("value")));
+            if (call.valid() && !handled) {
+                const char* fn = call.get("function").string();
+                if (fn && *fn && std::find(unsupported_.begin(), unsupported_.end(), fn) == unsupported_.end()) unsupported_.push_back(fn);
+            }
             if (!type[13] && p.get("everyFrame").boolean()) repeats_.push_back({&s, s.fsm.generation(), "SendMessageV2 run", p, 0.f, 0.f});
             return !p.get("everyFrame").boolean();
         }

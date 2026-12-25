@@ -510,6 +510,7 @@ private:
         bool loadLevel(const char* scene,bool additive) override;
         int bossLoadResult() const override;
         bool bossScene() const override;
+        void endBossScene() override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
@@ -582,7 +583,7 @@ private:
         int* sharedEnemyHp(std::uint32_t owner) override;
         bool sharedEnemyPosition(std::uint32_t owner,Vec2& position) override;
         void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
-        void heroMessage(const char* function,float value) override;
+        bool heroMessage(const char* function,float value) override;
         void contactDamage(int damage,unsigned hazard,float originX,bool shadow) override;
         void managerMessage(ManagerMessage message) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
@@ -613,7 +614,7 @@ private:
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
         bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
         int tagCount(const char* tag) override;
-        void heroMessage(const char* function,float value) override;
+        bool heroMessage(const char* function,float value) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
     };
     KnightFsmBridge knightFsmBridge_;

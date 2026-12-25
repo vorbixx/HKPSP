@@ -165,9 +165,15 @@ def decode_actions(ad, *, on_skip=None):
             lst = L(LISTS[t]); d = lst[p] if p < len(lst) else None
             if t == 'FsmVar' and d:
                 vn = d.get('variableName')
-                return {'var': vn} if vn else {'type': d.get('type'), 'f': num(d.get('floatValue')),
-                                               'i': num(d.get('intValue')), 'b': num(d.get('boolValue')),
-                                               's': d.get('stringValue')}
+                if vn:
+                    return {'var': vn}
+                value_type = d.get('type')
+                if value_type == 6:
+                    vector = d.get('vector4Value') or {}
+                    return [num(vector.get('x')), num(vector.get('y')), num(vector.get('z'))]
+                return {'type': value_type, 'f': num(d.get('floatValue')),
+                        'i': num(d.get('intValue')), 'b': num(d.get('boolValue')),
+                        's': d.get('stringValue')}
             if t == 'FsmEnum' and d:
                 return {'var': d['name']} if used(d) and d.get('name') else num(d.get('intValue'))
             if t == 'FsmArray' and d:

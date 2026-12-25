@@ -19,7 +19,7 @@ inline bool spellOrbScene(const char* scene){
 }
 // Room interaction state; artwork and platform input remain in adapters.
 struct AbilityPickup {
-    enum class Kind { None, Spirit, Cloak, Claw, Wings, CrystalHeart, IsmasTear, ShadeCloak, ShadeSoul, SimpleKey, DreamNail, Memorial, CityCrest };
+    enum class Kind { None, Spirit, Quake, DescendingDark, Scream, Cloak, Claw, Wings, CrystalHeart, IsmasTear, ShadeCloak, ShadeSoul, SimpleKey, DreamNail, Memorial, CityCrest };
     enum class Phase { Idle, Dialogue, Item, Confirm, HeroDown, BigGetFlash, ItemClosing, HeroUp,
                        HeartMoveTo, HeartCollect, HeartBack, HeartFall, HeartLand,
                        MemorialPan, MemorialRead, MemorialClose, DreamerStart, DreamerRead,
@@ -252,6 +252,7 @@ struct AbilityPickup {
         case Kind::IsmasTear:return "ISMA'S TEAR";
         case Kind::ShadeCloak:return "SHADE CLOAK";
         case Kind::ShadeSoul:return "SHADE SOUL";
+        case Kind::DescendingDark:return "DESCENDING DARK";
         case Kind::SimpleKey:return "SIMPLE KEY";
         case Kind::CityCrest:return "CITY CREST";
         case Kind::DreamNail:return "DREAM NAIL";
@@ -290,7 +291,7 @@ struct AbilityPickup {
         if(row==0)return title();
         if(trinketSequence())return "";
         if(kind==Kind::ShadeSoul){
-            if(row==1)return "Tap Y or press ZR to cast.";
+            if(row==1)return kind==Kind::Quake?"Press Down + Circle to cast.":kind==Kind::DescendingDark?"Press Down + Circle to cast.":"Press Up + Circle to cast.";
             if(row==2)return "Conjure a powerful shadow.";
             if(row==3)return "Spells consume SOUL.";
         }
@@ -319,7 +320,12 @@ struct AbilityPickup {
             if(row==2)return "to perform a double jump.";
             if(row==3)return "Reach greater heights.";
         }
-        if(row==1)return kind==Kind::Spirit?"Tap Y or press ZR to cast.":"Press L to dash forwards.";
+        if(kind==Kind::Quake||kind==Kind::DescendingDark||kind==Kind::Scream){
+            if(row==1)return kind==Kind::Quake?"Press Down + Circle to cast.":kind==Kind::DescendingDark?"Press Down + Circle to cast.":"Press Up + Circle to cast.";
+            if(row==2)return "Spells consume SOUL.";
+            if(row==3)return kind==Kind::Scream?"@UI/INV_DESC_SPELL_SCREAM1":"@UI/INV_DESC_SPELL_QUAKE1";
+        }
+        if(row==1)return kind==Kind::Spirit?"Tap Y or press ZR to cast.":"Press R to dash forwards.";
         if(row==2)return kind==Kind::Spirit?"Spells consume SOUL.":"@Prompts/GET_DASH_2";
         if(row==3)return kind==Kind::Spirit?"@UI/INV_DESC_SPELL_FIREBALL1":"";
         return "B / X - Continue";
