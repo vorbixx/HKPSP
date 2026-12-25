@@ -766,6 +766,8 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         latch.sample(0,!std::strcmp(st,"In Range")&&hero.contacts.ground&&step%4<2?1.f:0.f,0);return;
     }
 #endif
+    // The last step any target lost hp: targets that are only unreachable must not keep an arena waiting for the hero.
+    static unsigned lastHit=0;if(step==0)lastHit=0;
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
@@ -773,13 +775,23 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
         // invincibleFromDirection leaves the other sides open (Crystal Crawler's back): blocked only if both sides are.
         const bool invincible=object.health.blocksDirection(hk3ds::Strike::Right)&&
-            object.health.blocksDirection(hk3ds::Strike::Left)&&!game.roomFsms.waitsForHit(id);
+            object.health.blocksDirection(hk3ds::Strike::Left)&&!game.roomFsms.waitsForHit(id)&&!game.roomFsms.waitsForBlockedHit(id);
         // At hp <= 0 a body the HealthManager left alive (special death: the FSM counts more hits) stays a target
         // while its FSM waits for a hit; one that is dead or waits for nothing is done.
         const bool spent=object.health.hp<=0&&(object.health.dead||!game.roomFsms.waitsForHit(id,true));
 #else
         const bool invincible=object.health.invincible;
         const bool spent=object.health.hp<=0;
+#endif
+#ifndef __PSP__
+        // HKPSP_AUTOFIGHT_DEBUG=1: why each owner is or is not a target, every 300 steps.
+        static const bool debug=std::getenv("HKPSP_AUTOFIGHT_DEBUG")!=nullptr;
+        if(debug&&step%300==5)std::cout<<"autofight-debug "<<step<<" owner "<<id<<" active "<<active<<" collider "
+            <<object.colliderEnabled<<" dead "<<object.health.dead<<" hp "<<object.health.hp<<" invincible "
+            <<object.health.invincible<<'/'<<object.health.invincibleFromDirection<<" skipped "<<skipped.count(id)
+            <<" survey "<<game.roomFsms.surveyActive(id)<<" at "<<(position?position->x:0.f)<<','<<(position?position->y:0.f)
+            <<" hero "<<hero.position.x<<','<<hero.position.y<<" control "<<hero.controlEnabled<<" input "<<hero.inputEnabled
+            <<" current "<<current<<"\n";
 #endif
         if(!active||
            !object.canReceiveNailHit()||invincible||spent||!position||skipped.count(id))return;
@@ -791,7 +803,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
-        if(hp!=int(object.health.hp)||!since){hp=int(object.health.hp);since=step;}
+        if(hp!=int(object.health.hp)||!since){if(since)lastHit=step;hp=int(object.health.hp);since=step;}
     });
     // Room-FSM-only health owners (child parts such as a boss head): same rule, the game's own flags decide.
     for(const auto& object:game.roomFsms.objects()){
@@ -812,7 +824,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         const float dx=aim.x-hero.position.x,dy=aim.y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=aim;owner=object.owner;found=true;}
         auto& [hp,since]=seen[object.owner];
-        if(hp!=object.hp||!since){hp=object.hp;since=step;}
+        if(hp!=object.hp||!since){if(since)lastHit=step;hp=object.hp;since=step;}
     }
     // No live target: keep tapping attack so open dialogue (Jump or Attack advance it) and arena intros move on.
     // Nothing to hit but an active boss challenge prompt (FSM "Challenge Start", as at the Mantis Lords): stand at it
@@ -829,20 +841,37 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     }
 #ifndef __PSP__
     // Nothing to hit and no prompt: walk into an authored hero trigger an FSM is waiting on (arena start regions),
-    // each once for 120 steps per room. Generic: no per-boss rule.
-    if(!found){
+    // each once for 120 steps per room. Generic: no per-boss rule. Also when targets exist but none was hit for 900 steps
+    // (Crossroads_04: parked Gruzzers below the floor, the sleeping boss is invincible).
+    // One trigger at a time, then 400 steps at the targets it may have woken.
+    static unsigned resumeAt=0;if(step==0)resumeAt=0;
+    const bool stalled=step-lastHit>900&&step>=resumeAt;
+    if(!found||stalled){
         static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
         if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
-        if(triggerOwner&&step-triggerSince>120){tried.insert(triggerOwner);triggerOwner=0;}
+        bool longPause=false;
+        if(triggerOwner&&step-triggerSince>120){tried.insert(triggerOwner);triggerOwner=0;if(found){resumeAt=step+400;longPause=true;}}
         bool walking=false;
         // Only after nothing was hittable for 900 steps in a row: a boss between phases (False Knight's stun) is not
         // hittable for a short while, but the fight is on; an arena that waits for the hero stays empty.
         static unsigned idleSince=0;static unsigned lastFound=0;
         if(step==0||lastFound+1<step)idleSince=step;
         lastFound=step;
-        const bool longIdle=step-idleSince>900;
-        if(longIdle)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
+        const bool longIdle=stalled||step-idleSince>900;
+        // Triggers that belong to an enemy (Soul Master's Start Range) come before the room's own: a scripted one
+        // (Ruins1_24 Quake Fake) takes the hero's control when it runs out of order.
+        bool enemyTrigger=false;
+        const auto ofEnemy=[&](std::uint32_t o){
+            for(unsigned depth=0;o&&depth<8;++depth){
+                const auto* object=game.roomFsms.object(o);if(!object)return false;
+                if(object->hasHealth())return true;
+                o=object->parent;}
+            return false;};
+        if(longIdle&&!longPause&&!triggerOwner)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float,float){
+            if(!tried.count(o)&&ofEnemy(o))enemyTrigger=true;});
+        if(longIdle&&!longPause)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
             if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
+            if(!triggerOwner&&enemyTrigger&&!ofEnemy(o))return;
             // A trigger at a room gate (an enemy detector spanning the doorway) would walk the hero out of the room.
             if(const auto* rules=game.roomRules())for(const auto& gate:rules->gates)
                 if(x>gate.trigger.left-2.f&&x<gate.trigger.right+2.f&&y>gate.trigger.bottom-2.f&&y<gate.trigger.top+2.f){tried.insert(o);return;}

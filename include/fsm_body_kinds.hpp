@@ -75,6 +75,13 @@ inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
     {"zombie-miner",{nullptr,"Turn","Run",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,1.0f,true,0,1.0f,false,0.0f,-5.0f,5.0f,false,false,false,false}},
     {"zombie-guard",{"Idle","Turn","Walk",0.0f,false,false,1.0f,1.0f,1.0f,1.0f,false,1.0f,false,0,1.0f,false,0.0f,-5.0f,5.0f,false,false,false,false}},
 };
+// Prefabs that share a walker kind's FSM but have no Walker component in the original scenes (GameObject components of
+// Mines_18_boss, Crossroads_01, Crossroads_21): their FSM alone moves them. The Crystal Guardian slid about asleep.
+inline bool fsmBodyWithoutWalker(const char* prefab){
+    for(const char* name:{"Mega Zombie Beam Miner","Mender Bug","Zombie Guard"})
+        if(prefab&&!std::strncmp(prefab,name,std::strlen(name)))return true;
+    return false;
+}
 inline const WalkerConfig* fsmBodyWalker(const char* stem){
     for(const auto& k:fsmBodyWalkers)if(!std::strcmp(k.stem,stem))return &k.walker;
     return nullptr;}

@@ -1835,7 +1835,8 @@ bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h
     if(o->onHit)o->onHit(o->receiver,hit,result);
     s->roomFsms.sendTo(h.source,"DEALT DAMAGE");
     if(result==HitOutcome::Ignored)return true;
-    if(result==HitOutcome::Blocked){s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
+    if(result==HitOutcome::Blocked){for(auto& enemy:s->fsmEnemies_)if(enemy.owner==target)enemy.blocksSeen=int(o->health.blocks);
+        s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
     s->roomFsms.sendTo(target,"HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");
     if(auto* roomObject=s->roomFsms.sharedObject(target))roomObject->hp=o->health.hp;
     for(auto& enemy:s->fsmEnemies_)if(enemy.owner==target){enemy.hpSeen=o->health.hp;break;}
@@ -3368,6 +3369,12 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         // HealthManager.TakeDamage sends TOOK DAMAGE to the enemy's FSMs (chaser: Idle -> Startles?).
         const bool injured=injury!=e.injury;
         if(injured){e.injury=injury;roomFsms.sendTo(e.owner,"TOOK DAMAGE");}
+        // HealthManager.Invincible (decompiled): a blocked hit sends BLOCKED HIT to the enemy (wakes the sleeping Crystal
+        // Guardian, starts shield counters).
+        if(const auto* co=fsmEnemyCombatObject(e.owner)){
+            const int blocks=int(co->health.blocks);
+            const bool blocked=blocks>e.blocksSeen;e.blocksSeen=blocks;
+            if(blocked)roomFsms.sendTo(e.owner,"BLOCKED HIT");}
         // The shared body keeps the HealthManager hp the FSM reads (GetHP / Check Health) and writes (SetHP).
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs, then with hasSpecialDeath a NonFatalHit
         // instead of dying.

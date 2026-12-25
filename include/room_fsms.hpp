@@ -2763,6 +2763,11 @@ public:
                                          (s->fsm.handlesNow("TAKE DAMAGE") || (tookDamage && s->fsm.handlesNow("TOOK DAMAGE")))) return true;
         return false;
     }
+    // An invincible body whose running state answers a blocked nail hit (the sleeping Crystal Guardian wakes on it).
+    bool waitsForBlockedHit(std::uint32_t owner) const {
+        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.handlesNow("BLOCKED HIT")) return true;
+        return false;
+    }
     bool reachedDeadEnd(std::uint32_t owner) const {
         for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
         return false;
