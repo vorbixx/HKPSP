@@ -151,6 +151,50 @@ def lookup_names(fsm):
                 lookups.append(variable.get('value'))
     return names
 
+def _original_additive_fsms(level, seen, records):
+    """Add missing additive PlayMakerFSM records directly from the original level asset."""
+    if not re.fullmatch(r'level\d+', level):
+        return 0
+    from export_enemy_particles import room_level, tree
+    environment, _ = room_level(level)
+    asset = next((file for file in environment.files.values() if getattr(file, 'name', '') == level), None)
+    if asset is None:
+        return 0
+    objects = asset.objects
+    added = 0
+    for reader in objects.values():
+        if reader.type.name != 'MonoBehaviour':
+            continue
+        data = tree(reader)
+        if isinstance(data, dict) and isinstance(data.get('fsm'), dict) and 'm_Structure' not in data:
+            data = dict(data, m_Structure={key: value for key, value in data.items()
+                                        if key not in ('m_GameObject', 'm_Enabled', 'm_Script', 'm_Name')})
+        structure = data.get('m_Structure') if isinstance(data, dict) else None
+        if not isinstance(structure, dict) or not isinstance(structure.get('fsm'), dict):
+            continue
+        component_name = f'{level}-{reader.path_id}.json'
+        if component_name in seen:
+            continue
+        owner = int((data.get('m_GameObject') or {}).get('m_PathID') or 0)
+        if not owner:
+            continue
+        owner_name = f'{level}-{owner}.json'
+        owner_reader = objects.get(owner)
+        if owner_reader is not None and owner_name not in seen:
+            owner_data = tree(owner_reader)
+            components = []
+            for item in owner_data.get('m_Component', ()):
+                reference = item.get('component') if isinstance(item, dict) else None
+                if isinstance(reference, dict):
+                    components.append({'m_Component': reference})
+            records[owner_name] = dict(m_Name=owner_data.get('m_Name', '?'),
+                                       m_IsActive=owner_data.get('m_IsActive', True),
+                                       m_Components=components)
+            seen[owner_name] = Path(owner_name)
+        records[component_name] = data
+        seen[component_name] = Path(component_name)
+        added += 1
+    return added
 
 def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None, disabled_out=None, additive=False):
     """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
@@ -164,18 +208,33 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     folders = [scene_dir] + ([scene_dir.parent / d for d in ('terrain', 'tk2d') if (scene_dir.parent / d).is_dir()]
                              if scene_dir.name == 'visuals' else [])
     seen = {}
+    records = {}
     lookup_owners = {}
     for d in folders:
         for q in d.glob('*-*.json'):
             if prefab_asset is None or q.name.rsplit('-', 1)[0] == prefab_asset:
                 seen.setdefault(q.name, q)
+    if additive:
+        imported = _original_additive_fsms(level, seen, records)
+        if imported:
+            print(f'{room_name}: imported {imported} original FSMs for {level}', file=sys.stderr)
     def sibling(name):
         return seen.get(name)
+    def object_json(path):
+        if path is None:
+            return None
+        if path.name in records:
+            return records[path.name]
+        return json.loads(path.read_text(encoding='utf-8'))
+    def object_bytes(path):
+        if path.name in records:
+            return json.dumps(records[path.name]).encode('utf-8')
+        return read_bytes(path)
     parents = {}  # GameObject path id -> (its Transform file, the father Transform path id)
     triggers, controllers, activators = [], {}, {}
     for p in sorted(seen.values(), key=lambda q: q.name):
         try:
-            raw = read_bytes(p)
+            raw = object_bytes(p)
             if b'"m_Father"' not in raw and b'"m_Structure"' not in raw and b'"m_Name"' not in raw and b'\\' not in raw:
                 continue
             j = json.loads(raw.decode('utf-8'))
@@ -202,7 +261,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             owner = j['m_GameObject']['m_PathID']
             obj = sibling(f"{p.name.rsplit('-', 1)[0]}-{owner}.json")
             # A sibling with the owner's id can be another asset's object (joined additive levels share ids).
-            components = json.loads(read_bytes(obj)).get('m_Components') if obj else None
+            components = object_json(obj).get('m_Components') if obj else None
             if components is not None:
                 activators[owner] = (bool(s['activateStaggered']),
                                      [item['m_Component']['m_PathID'] for item in components])
@@ -216,7 +275,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             continue  # an FsmTemplate asset, run only through the components that use it
         go = int((j.get('m_GameObject') or {}).get('m_PathID') or 0)
         g = sibling(f"{p.name.rsplit('-', 1)[0]}-{go}.json")
-        name = json.loads(g.read_text(encoding='utf-8')).get('m_Name') if go and g else '?'
+        name = object_json(g).get('m_Name') if go and g else '?'
         source = 'own'
         ref = objref(s.get('fsmTemplate'))
         if ref:
@@ -312,7 +371,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
         }} for trigger, key in ((0, 'enterEvent'), (2, 'exitEvent')) if component[key]]
         if actions:
             go_file = sibling(f'{prefix}-{owner}.json')
-            name = json.loads(read_bytes(go_file)).get('m_Name', '?') if go_file else '?'
+            name = object_json(go_file).get('m_Name', '?') if go_file else '?'
             found.append((owner, name, {'fsm': f'Trigger Events {path.stem}', 'start': 'Listen',
                          'states': [{'name': 'Listen', 'actions': actions}]}, 'own'))
     # Runtime snapshots can include authored FSMs below objects whose names end in '(Clone)'. Keep those owners
@@ -323,7 +382,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     def name_of(go_id):
         g = sibling(f"{prefix}-{go_id}.json") if prefix else None
         try:
-            return json.loads(g.read_text(encoding='utf-8')).get('m_Name') or '' if g else ''
+            return object_json(g).get('m_Name') or '' if g else ''
         except (OSError, ValueError):
             return ''
     # The scene's own file (levelN), the prefix of most exported objects; shared assets sit beside it.

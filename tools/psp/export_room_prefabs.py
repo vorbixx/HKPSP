@@ -304,7 +304,8 @@ def main(argv=None):
                     pending.extend(spawn_refs(row for row in nested if (asset, row[0]) in new_owners))
             stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
-            (out / 'corpse-links.json').write_text(json.dumps(sorted(corpses)), encoding='utf-8')
+            # An enemy with two EnemyDeathEffects (the Mantis Lords) still leaves one corpse: HealthManager uses the first.
+            (out / 'corpse-links.json').write_text(json.dumps(sorted(set(corpses))), encoding='utf-8')
             (out / 'nested-corpse-links.json').write_text(json.dumps(sorted(nested_corpses)), encoding='utf-8')
             print(f'{scene}: {len(manifest)} prefabs in {time.time() - t0:.1f} s', flush=True)
         except erf.MissingFsmTemplate as error:

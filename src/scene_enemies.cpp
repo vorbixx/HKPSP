@@ -276,7 +276,19 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
         }
     boss_=&boss;
     watcherRoom_=sceneName&&!std::strcmp(sceneName,"Ruins2_03");watcherProgress_=progress;nailSmithUpgrades_=upgrades;
-    mantisRoom_=!std::strcmp(scene_,"Fungus2_15");mantisDefeated_=mantisDefeated;
+    const auto joinedMantisLords = [&] {
+        if (!roomFsmTableBound || !room) return false;
+        unsigned count = 0;
+        bool battleControl = false;
+        for (const auto& object : room->loadedObjects()) {
+            if (room->fsm(object.owner, "Battle Control")) battleControl = true;
+            if (std::strncmp(object.name, "Mantis Lord", 11)) continue;
+            if (room->fsm(object.owner, "Mantis Lord") || room->fsm(object.owner, "Mantis Lord S1") ||
+                room->fsm(object.owner, "Mantis Lord S2") || room->fsm(object.owner, "Mantis Lord S3")) ++count;
+        }
+        return battleControl && count >= MantisLords::capacity;
+    };
+    mantisRoom_=!std::strcmp(scene_,"Fungus2_15")&&!joinedMantisLords();mantisDefeated_=mantisDefeated;
     brokenRoom_=!std::strcmp(scene_,"Abyss_19");brokenProgress_=brokenProgress;
     // Gruz Mother's art is the room's own boss bank (CrossroadsBossArt); the player data has no root boss-art.bin.
     if(watcherRoom_||mantisRoom_)used_[7]=true;

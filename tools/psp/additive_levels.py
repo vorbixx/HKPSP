@@ -27,6 +27,7 @@ ADDITIVE = {
     'Fungus3_40': ('level221',),
     'Fungus3_archive_02': ('level229',),
     'Ruins2_03': ('level115',),
+    'Fungus2_15': ('level180',),
 }
 _ID = re.compile(r'-(\d+)\.json$')
 _LEVEL = re.compile(r'level\d+$')
@@ -89,6 +90,20 @@ def exported_boss(visuals, scene):
     return None
 
 
+def has_fsms(folder, level):
+    """Whether an additive level contains an authored FSM component for its level asset."""
+    for path in Path(folder).glob(f'{level}-*.json'):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        structure = data.get('m_Structure') if isinstance(data, dict) else None
+        fsm = structure.get('fsm') if isinstance(structure, dict) else None
+        if isinstance(fsm, dict) and 'states' in fsm:
+            return True
+    return False
+
+
 def levels(visuals):
     """[(level, folder, base)] of the additive levels joined for this visuals folder; [] for every other room."""
     visuals = Path(visuals)
@@ -97,8 +112,13 @@ def levels(visuals):
     scene = scene_of(visuals)
     entries = [(name, visuals / name) for name in ADDITIVE.get(scene, ())]
     boss = exported_boss(visuals, scene)
-    if boss and boss[0] not in dict(entries) and not (visuals / boss[0]).is_dir():
-        entries.append(boss)
+    if boss:
+        entry_names = dict(entries)
+        if boss[0] not in entry_names and not (visuals / boss[0]).is_dir():
+            entries.append(boss)
+        elif boss[0] in entry_names and entry_names[boss[0]].is_dir() \
+                and not has_fsms(entry_names[boss[0]], boss[0]):
+            entries = [(name, boss[1] if name == boss[0] else folder) for name, folder in entries]
     if not entries:
         return []
     base = primary_base(visuals)
