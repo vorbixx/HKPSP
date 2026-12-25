@@ -4051,7 +4051,13 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
         const auto l=roomFsms.battleLinks()[i];if(l.notified)continue;
         bool found=false;bool dead=sceneEnemies.ownerDead(l.enemy,found);
         if(!found)dead=greenpath.ownerGone(l.enemy,found);
-        if(found&&dead)roomFsms.enemyKilled(l.enemy);
+        if(!found||!dead)continue;
+        // A shared body dies as HealthManager.Die does, corpse included: Mawlek's corpse ends the battle (BATTLE END).
+        // Counting it here first marked the object dead, so its corpse never came and the gates stayed closed.
+        const bool body=std::any_of(fsmEnemies_.begin(),fsmEnemies_.end(),[&](const FsmEnemy& e){return e.owner==l.enemy&&e.body;});
+        const auto* object=roomFsms.object(l.enemy);
+        if(body&&object&&!object->dead&&!sceneEnemies.fsmBodyDeathManaged(l.enemy))roomFsms.killExternal(l.enemy);
+        else roomFsms.enemyKilled(l.enemy);
     }
     if(!nativeInteraction&&b.pending[0]&&ui.opened()){ui.read(b.pending);b.pending[0]=0;}
     // The player ends a conversation on its last page: DialogueManager CONVO_FINISH.
