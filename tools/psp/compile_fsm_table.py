@@ -25,7 +25,11 @@ class Table:
         # share: FSMs with identical states and global transitions (40 charm_show_if_collected, 18 equip_position...)
         # point at one copy of their state/transition/action records and keep only their own variables. The runtime
         # reads them through each FSM record's firstState / firstGlobal and keeps per-FSM state in the instance.
+        # Below whole FSMs, equal params trees and equal runs of transitions, actions and states are stored once too:
+        # the pooled copies of a prefab differ only where they name their own objects (Colosseum Gold: 2.24 -> 0.32 MB;
+        # the game refuses a table over 1 MiB, and the PSP-1000 has no room for one).
         self.share, self.bodies = share, {}
+        self.known_values, self.known_runs = {}, {}
         self.strings, self.index = [], {}
         self.fsms, self.states, self.trans, self.actions = [], [], [], []
         self.values = bytearray()
@@ -56,34 +60,53 @@ class Table:
         else:
             raise TypeError(type(v))
 
+    def tree(self, v):
+        """Offset of a params / variables tree."""
+        at = len(self.values)
+        self.value(v)
+        if not self.share:
+            return at
+        known = self.known_values.setdefault(bytes(self.values[at:]), at)
+        if known != at:
+            del self.values[at:]
+        return known
+
+    def run(self, pool, items):
+        """Index of a run of records in pool."""
+        at = len(pool)
+        if self.share and items:
+            at = self.known_runs.setdefault((id(pool), tuple(items)), at)
+        if at == len(pool):
+            pool.extend(items)
+        return at
+
     def add_fsm(self, d):
         states = d.get('states') or []
         local = {st.get('name'): i for i, st in enumerate(states)}
         key = json.dumps([states, d.get('global'), d.get('start')], sort_keys=True, default=str) if self.share else None
         if key in self.bodies:
             first_state, first_global, n_global = self.bodies[key]
-            var_offset = len(self.values); self.value(d.get('variables'))
+            var_offset = self.tree(d.get('variables'))
             if d.get('restart', 1): var_offset |= 0x80000000
             self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
                               first_global, n_global, var_offset))
             return
-        first_state, first_global = len(self.states), len(self.trans)
-        for t in d.get('global') or []:
-            self.trans.append((self.s(t.get('event')), local.get(t.get('to'), 0xffff)))
-        n_global = len(self.trans) - first_global
+        globals_ = [(self.s(t.get('event')), local.get(t.get('to'), 0xffff)) for t in d.get('global') or []]
+        first_global, n_global = self.run(self.trans, globals_), len(globals_)
+        records = []
         for st in states:
-            first_tr = len(self.trans)
-            for t in st.get('transitions') or []:
-                self.trans.append((self.s(t.get('event')), local.get(t.get('to'), 0xffff)))
-            first_act = len(self.actions)
+            trans = [(self.s(t.get('event')), local.get(t.get('to'), 0xffff)) for t in st.get('transitions') or []]
+            first_tr = self.run(self.trans, trans)
+            actions = []
             for a in st.get('actions') or []:
-                offset = len(self.values); self.value(a.get('params'))
-                self.actions.append((self.s(a.get('type')), 1 if a.get('enabled', True) else 0, offset))
-            self.states.append((self.s(st.get('name')), first_tr, len(self.trans) - first_tr,
-                                first_act, len(self.actions) - first_act))
+                offset = self.tree(a.get('params'))
+                actions.append((self.s(a.get('type')), 1 if a.get('enabled', True) else 0, offset))
+            first_act = self.run(self.actions, actions)
+            records.append((self.s(st.get('name')), first_tr, len(trans), first_act, len(actions)))
+        first_state = self.run(self.states, records)
         if key is not None:
             self.bodies[key] = (first_state, first_global, n_global)
-        var_offset = len(self.values); self.value(d.get('variables'))
+        var_offset = self.tree(d.get('variables'))
         if d.get('restart', 1): var_offset |= 0x80000000
         self.fsms.append((self.s(d.get('fsm')), local.get(d.get('start'), 0), first_state, len(states),
                           first_global, n_global, var_offset))
