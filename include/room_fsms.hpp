@@ -2508,8 +2508,12 @@ public:
                     s.fsm.suspend(restart, !restart);
                     if (restart) s.started = false;
                 }
-            } else if (!entry.was && now && s.fsm.restartOnEnable() && !s.started) {
-                begin(s);
+            } else if (!entry.was && now) {
+                // An enemy switched on with its parent (Deepnest_East_06 Hopper Spawn: its child Giant Hopper): the game's
+                // body for it starts too, as for an enemy an action activates itself.
+                if (const auto* body = find(entry.owner); game_ && body && body->hasHealth() && !body->dead)
+                    game_->enemyActive(entry.owner, true);
+                if (s.fsm.restartOnEnable() && !s.started) begin(s);
             }
         }
     }
