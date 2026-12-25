@@ -40,10 +40,9 @@ def scene_of(visuals):
     root = visuals.parent if visuals.name == 'visuals' else visuals
     manifest = root / 'visuals/room-visuals-map.json'
     if manifest.is_file():
-        scene = json.loads(manifest.read_text(encoding='utf-8'))['scene']
-        if scene.endswith('_boss') and scene[:-5] in ADDITIVE:
-            return scene[:-5]
-        return scene
+        scene = json.loads(manifest.read_text(encoding='utf-8')).get('scene')
+        if scene:
+            return scene[:-5] if scene.endswith('_boss') and scene[:-5] in ADDITIVE else scene
     import eastern_rooms
     for scene in ADDITIVE:
         src = eastern_rooms.scene_source(scene)
