@@ -327,6 +327,13 @@ def room_material_kind(material_names):
     return 0
 
 
+def unsupported_materials(scene, material_names):
+    """Materials whose sprite is left out. Only Tutorial_01 was checked shader by shader; elsewhere every sprite is drawn."""
+    if scene != 'Tutorial_01':
+        return []
+    return [name for name in material_names if room_material_kind([name]) is None]
+
+
 def fsm_activation_targets(entries):
     """Return local objects and parents whose direct children FSMs can turn on."""
     objects, children = set(), set()
@@ -765,10 +772,11 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         # Keep every active SpriteRenderer whose shader has a known visual
         # contract.  The old converter silently dropped these objects, which
         # removed room beams, light blobs and darkness cutouts from Tutorial_01.
-        unknown=[name for name in material_names if room_material_kind([name]) is None]
+        unknown=unsupported_materials(mapping['scene'],material_names)
         if unknown:
             omitted.append(dict(renderer=item['renderer'],reason='Unsupported material',materials=material_names));continue
-        material_kind=room_material_kind(material_names)
+        # Another material (tk2d atlas0, SwayingRag, Sprites-Diffuse) is a plain sprite: kind 0.
+        material_kind=room_material_kind([name for name in material_names if room_material_kind([name]) is not None])
         r=read(item['renderer']);chain=[read(k) for k in item['chain']]
         source_chain=chain
         chain=animate_chain(candle_profile,owner,chain)
