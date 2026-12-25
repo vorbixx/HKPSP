@@ -1883,6 +1883,10 @@ static bool applyHeroMessageCommon(TutorialSession* session, Hero& h, const char
     if(!function)return false;
     if(!std::strcmp(function,"NailParry")){h.invulnerableTime=std::max(h.invulnerableTime,0.25f);return true;}
     if(!std::strcmp(function,"NailParryRecover")){h.nail.cooldown=0;h.stopAttack();return true;}
+    if(!std::strcmp(function,"AcceptInput")){h.inputEnabled=true;return true;}
+    if(!std::strcmp(function,"AffectedByGravity")){h.gravityEnabled=value!=0;return true;}
+    if(!std::strcmp(function,"StartAnimationControl")){h.animationControl=true;return true;}
+    if(!std::strcmp(function,"StopAnimationControl")){h.animationControl=false;return true;}
     if(!std::strcmp(function,"RecoilLeft")||!std::strcmp(function,"RecoilLeftLong")){h.reactToNailContact(Strike::Right,!std::strcmp(function,"RecoilLeftLong"),false);return true;}
     if(!std::strcmp(function,"RecoilRight")||!std::strcmp(function,"RecoilRightLong")){h.reactToNailContact(Strike::Left,!std::strcmp(function,"RecoilRightLong"),false);return true;}
     if(!std::strcmp(function,"RecoilDown")){h.reactToNailContact(Strike::Up,false,false);return true;}
@@ -2740,6 +2744,9 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
     return true;
 }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
+bool TutorialSession::RoomFsmBridge::bossFirstScene() const { return s && s->bossSceneFirst_; }
+bool TutorialSession::RoomFsmBridge::bossTransitionIn() const { return s && s->bossSceneTransitionWait_<0 && s->flow.phase == RoomPhase::Transition && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] && (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3)))); }
+void TutorialSession::RoomFsmBridge::bossTransitionInComplete() { if (s) s->bossSceneFirst_=false; }
 bool TutorialSession::RoomFsmBridge::bossScene() const {
     // Room data without the HBG1 boss-scene table: dream and Godhome rooms by name, as before the table existed.
     return s && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] &&
@@ -3603,6 +3610,10 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
 {
     bossSceneDeathWait_=bossSceneTransitionWait_=-1.f;
     bossSceneTransitionOut_=false;
+    simulation.hero.animationControl=true;  // a scene change that interrupts a cut-scene must not leave the pose frozen
+    const bool bossSequence = sceneName()[0] && !std::strncmp(sceneName(),"GG_",3);
+    bossSceneFirst_=bossSequence&&!bossSequenceStarted_;
+    bossSequenceStarted_=bossSequence;
     roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).

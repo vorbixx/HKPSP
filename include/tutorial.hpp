@@ -510,6 +510,9 @@ private:
         bool loadLevel(const char* scene,bool additive) override;
         int bossLoadResult() const override;
         bool bossScene() const override;
+        bool bossFirstScene() const override;
+        bool bossTransitionIn() const override;
+        void bossTransitionInComplete() override;
         void endBossScene() override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
@@ -768,6 +771,8 @@ private:
     float bossSceneDeathWait_=-1.f;
     float bossSceneTransitionWait_=-1.f;
     bool bossSceneTransitionOut_=false;
+    bool bossSceneFirst_=true;
+    bool bossSequenceStarted_=false;
     void updateLighting();
     const RoomConfig* rules_=nullptr;
     TerrainBank* terrain_=nullptr;

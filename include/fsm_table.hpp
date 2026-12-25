@@ -230,6 +230,16 @@ public:
     // NPC Event after his special death. The autofight check counts such an owner at hp <= 0 as finished.
     bool atDeadEnd() const { return cur_ != f_.start && t_.state(f_.firstState + cur_).trs == 0; }
     unsigned stateCount() const { return f_.states; }
+#ifndef __PSP__
+    bool hasAction(const char* type) const {  // check runs: any state holds this enabled action
+        for (unsigned i = 0; i < f_.states; ++i) {
+            const auto& st = t_.state(f_.firstState + i);
+            for (unsigned k = 0; k < st.acts; ++k)
+                if (t_.action(st.firstAct + k).enabled && !std::strcmp(t_.string(t_.action(st.firstAct + k).type), type)) return true;
+        }
+        return false;
+    }
+#endif
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;

@@ -2449,10 +2449,40 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                             comma=",";
                         });
                     }
+                    surveyState<<"},\"unsupported\":[";
+                    {
+                        const auto writeJsonString=[&](const std::string& value){
+                            surveyState<<'"';
+                            for(const unsigned char character:value){
+                                switch(character){
+                                case '"':surveyState<<"\\\"";break;
+                                case '\\':surveyState<<"\\\\";break;
+                                case '\b':surveyState<<"\\b";break;
+                                case '\f':surveyState<<"\\f";break;
+                                case '\n':surveyState<<"\\n";break;
+                                case '\r':surveyState<<"\\r";break;
+                                case '\t':surveyState<<"\\t";break;
+                                default:
+                                    if(character<0x20){
+                                        constexpr char hex[]="0123456789abcdef";
+                                        surveyState<<"\\u00"<<hex[character>>4]<<hex[character&0xf];
+                                    }else surveyState<<character;
+                                }
+                            }
+                            surveyState<<'"';
+                        };
+                        const char* comma="";
+                        for(const auto& miss:game.roomFsms.unsupported()){
+                            surveyState<<comma;
+                            writeJsonString(miss);
+                            comma=",";
+                        }
+                    }
+                    surveyState<<']';
 #else
-                    surveyState<<"},\"authored_health\":{";
+                    surveyState<<"},\"authored_health\":{}";
 #endif
-                    surveyState<<"},\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}";
+                    surveyState<<",\"coverage\":{\"room_objects\":"<<game.roomFsms.objects().size()<<"}";
                     if(!std::strcmp(game.sceneName(),"Fungus1_28")){
                         surveyState<<",\"stalactites\":[";
                         for(unsigned slot=0;slot<game.stalactiteCount;++slot){

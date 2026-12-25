@@ -126,4 +126,6 @@ def keep(entry, native, scene=None):
     name = fsm.get('fsm')
     if scene in NATIVE_ROOMS:
         return scene == 'Crossroads_ShamanTemple' and owner == 933 and owner in native and name == 'Zombie Swipe'
-    return owner in native and name in FSM_RUN
+    # Every FSM of the enemy stays unless the native adapter replaces it. FSM_RUN alone is not the whole list:
+    # Grub Mimic, Zombie Spider Chase and Centipede Attack Decision are in no kind's list and were lost with it.
+    return owner in native and (name in FSM_RUN or name not in FSM_DENY)

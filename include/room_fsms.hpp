@@ -108,6 +108,9 @@ struct RoomFsmGame {
     // SceneAdditiveLoadConditional admission: -1 rejected, 0 waiting, 1 loaded.
     virtual int bossLoadResult() const { return -1; }
     virtual bool bossScene() const { return false; }
+    virtual bool bossFirstScene() const { return false; }
+    virtual bool bossTransitionIn() const { return false; }
+    virtual void bossTransitionInComplete() {}
     // EventRegister events (SendEventToRegister), e.g. HIDE INTERACT REMINDER.
     virtual void eventRegister(const char* /*event*/) {}
     virtual void heroControl(bool /*enabled*/) {}
@@ -1501,6 +1504,7 @@ public:
         entryTriggers_.clear();
         entryEvents_.clear();
         killEvents_.clear();
+        eventRegisters_.clear();
         awakenTargets_.clear();
         particleLifecycle_.clear();
         rubble_.clear();
@@ -2598,7 +2602,18 @@ public:
         }
     }
     // EventRegister.SendEvent from engine-owned systems such as BossSceneController.
-    void sendEventRegister(const char* event) { if (event && *event) sendKillEvent(event); }
+    void addEventRegister(std::uint32_t owner, const char* event) {
+        if (!owner || !event || !*event) return;
+        for (const auto& registration : eventRegisters_)
+            if (registration.owner == owner && registration.event == event) return;
+        eventRegisters_.push_back({owner, event});
+    }
+    void sendEventRegister(const char* event) {
+        if (!event || !*event) return;
+        sendKillEvent(event);
+        for (const auto& registration : eventRegisters_)
+            if (registration.event == event) sendTo(registration.owner, event);
+    }
     bool acceptsEvents(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
@@ -2693,6 +2708,10 @@ public:
             // the warrior grave).
             const char* name = listener.slot->fsm.name();
             if (name && !std::strcmp(name, "npc_dream_dialogue")) continue;
+#ifndef __PSP__
+            // A listener that leads to another room ends the fight check here (sleeping Grimm -> Grimm_Nightmare).
+            if (listener.slot->fsm.hasAction("BeginSceneTransition")) continue;
+#endif
             if (position(listener.object, x, y)) return true;
         }
         for (const auto& slot : slots_) {
@@ -4814,6 +4833,21 @@ private:
             defer(s, e, 0, true);
             return false;
         }
+        // GGCheckIfFirstBossScene (decompiled): BossSceneController.IsFirstBossScene picks the authored first-scene
+        // event, otherwise the repeat-scene event, then finishes. The session tracks this per boss-scene entry.
+        if (!std::strcmp(type, "GGCheckIfFirstBossScene")) {
+            const int e = f.eventId(p.get(g.bossFirstScene() ? "trueEvent" : "falseEvent"));
+            if (e < 0) return true;
+            defer(s, e, 0, true);
+            return false;
+        }
+        // GGWaitForBossSceneTransitionIn (decompiled): wait until BossSceneController's transition-in phase ends,
+        // then finish. The bridge exposes the room transition phase rather than guessing a fixed delay.
+        if (!std::strcmp(type, "GGWaitForBossSceneTransitionIn")) {
+            if (g.bossTransitionIn()) return false;
+            g.bossTransitionInComplete();
+            return true;
+        }
         // VibrationPlayerPlay / VibrationPlayerStop (decompiled): VibrationPlayer.Play / Stop, then Finish. The PSP has no
         // vibration motor, so nothing plays and no state changes. [no-op port]
         if (!std::strcmp(type, "VibrationPlayerPlay")) return true;
@@ -6108,11 +6142,12 @@ private:
             defer(s, f.eventId(p.get(n && cur && !std::strcmp(n, cur) ? "equalEvent" : "notEqualEvent")), 0, true);
             return false;
         }
+        if (!std::strcmp(type, "AddEventRegister")) {
+            if (const char* event = f.text(p.get("eventName"))) addEventRegister(f.owner(), event);
+            return true;
+        }
         if (!std::strcmp(type, "SendEventToRegister")) {
-            if (const char* event = f.text(p.get("eventName"))) {
-                sendKillEvent(event);
-                g.eventRegister(event);
-            }
+            if (const char* event = f.text(p.get("eventName"))) { sendEventRegister(event); g.eventRegister(event); }
             return true;
         }
         // tk2d.
@@ -6128,6 +6163,10 @@ private:
                 std::string key = name && *name ? std::string("#") + name : "#" + std::to_string(f.integer(p.get("spriteID")));
                 if (name && *name ? true : o->clip != key) { o->clip = key; o->clipFrame = 0; ++o->clipPlays; clipsChanged_ = true; }
             }
+            return true;
+        }
+        if (!std::strcmp(type, "Tk2dPauseAnimation")) {
+            if (auto* actor = find(obj("gameObject"))) actor->clipPaused = p.get("pause").valid() ? p.get("pause").boolean() : true;
             return true;
         }
         if (!std::strcmp(type, "Tk2dStopAnimation")) {
@@ -6677,6 +6716,10 @@ private:
             const char* behaviour = f.text(p.get("behaviour")); const char* method = f.text(p.get("methodName"));
             if (!behaviour || !method) return true;
             const auto args = p.get("parameters");
+            if (!std::strcmp(behaviour, "SceneManager") && !std::strcmp(method, "GetDarknessLevel")) {
+                f.storeInt(p.get("storeResult"), g.sceneDarkness());
+                return true;
+            }
             if (!std::strcmp(method, "StartConversation")) {
                 // Literal parameters carry "s"; Dream Dialogue passes FSM variables (Convo Name, Sheet Name).
                 const char* key = args.at(0).get("s").string(); const char* sheet = args.at(1).get("s").string();
@@ -7374,6 +7417,8 @@ private:
     std::vector<EntryEvent> entryEvents_;
     std::vector<EntryTrigger> entryTriggers_;
     struct KillEvent { std::uint32_t owner, receiver, slot; std::string name; bool dispatching; };
+    struct EventRegistration { std::uint32_t owner; std::string event; };
+    std::vector<EventRegistration> eventRegisters_;
     std::vector<KillEvent> killEvents_;
     void sendKillEvent(const char* name) {
         auto event = std::lower_bound(killEvents_.begin(), killEvents_.end(), name,
