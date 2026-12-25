@@ -2003,8 +2003,11 @@ public:
                 if (o.external || !((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
                 if (o.driven) {
                     // Transform children keep their local position (the talk area of Hornet's corpse, thrown on her death).
+                    // The children of a pooled copy's root move with it below (roots), not here as well: Hornet's corpse from
+                    // her prefab left its talk area 3.4 units behind the gate, and the room never opened.
                     const float fromX = o.x, fromY = o.y;
-                    place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep); carryChildren(o.owner, fromX, fromY);
+                    place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep);
+                    if (!(o.flags & 128) || o.parent) carryChildren(o.owner, fromX, fromY);
                     continue;
                 }
                 if (const Fall* fb = fallOf(o.owner); fb && fb->type == 0) continue;  // a dynamic body: stepFalls moved it
@@ -2406,6 +2409,15 @@ public:
             if (battle) taken = s->fsm.send("BOSS DEATH") || taken;
         }
         if (!taken && !scene) broadcast("BG OPEN");
+    }
+    // The same corpse standing in the room itself, switched off (Hornet Sentinel). Its parts have their own places,
+    // which room data exported before 2026-12-26 lost for a prefab's parts: her talk area lay below the Knight.
+    std::uint32_t placedTwin(std::uint32_t corpse) const {
+        const auto* copy = loadedObject(corpse);
+        if (copy) for (const auto& o : initial_)
+            if (!o.parent && o.owner < 60000 && !o.active && !std::strncmp(o.name, "Corpse ", 7) && !std::strcmp(o.name, copy->name))
+                return o.owner;
+        return corpse;
     }
     // Room data without corpse links, whose boss scene holds the corpse itself, switched off (Hornet Sentinel: her
     // corpse talks, leaves and opens the gates): the boss leaves that corpse where it died.
@@ -3626,7 +3638,7 @@ private:
                 } else if (cardinal == 1) { angle = range(75.f, 105.f); speed *= 1.3f; }
                 pose.vx = std::cos(angle * .017453293f) * speed; pose.vy = std::sin(angle * .017453293f) * speed;
             }
-            respawn(link.owner, true, x, y, true, 0, &pose);
+            respawn(placedTwin(link.owner), true, x, y, true, 0, &pose);
             break;
         }
         setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);

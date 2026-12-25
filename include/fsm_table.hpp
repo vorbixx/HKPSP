@@ -360,7 +360,10 @@ public:
     void suspend(bool exitState, bool keepActions = false) {
         if (exitState && gen_) host_.exitState();
         if (exitState) stopped_ = true;
+        const bool entering = entering_ && entering_ == gen_;
         ++gen_;
+        // Switched off by an action of the state being entered: enter() still runs that state's other actions.
+        tail_ = entering ? gen_ : 0;
         if (!keepActions) { waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
     }
     bool stopped() const { return stopped_; }
@@ -558,6 +561,7 @@ private:
         if (s < entries_.size()) ++entries_[s];
         stateElapsed_ = 0;
         const unsigned gen = ++gen_;
+        entering_ = gen;
         const auto& st = t_.state(f_.firstState + s);
         for (unsigned i = 0; i < st.acts; ++i) {
             const unsigned a = st.firstAct + i;
@@ -569,12 +573,36 @@ private:
             // BoolTest.OnEnter (IL RVA 0x154FDF) sends its event at once, every-frame or not (Radiance's Arena 2 Idle
             // RAGE when Ascend Ready was set before the state was entered).
             const int event = run(a);
-            if (gen != gen_) return;  // the host sent this FSM an event that changed its state
+            if (gen != gen_) {  // the host sent this FSM an event that changed its state, or switched its object off
+                if (tail_ == gen_) runTail(st, i + 1);
+                return;
+            }
             if (event == pending) { ++pending_; continue; }
             if (everyFrame) (fixedRepeat(t_.string(action.type), params) ? fixed_ : repeat_).push_back(a);
             if (event >= 0 && transit(event, depth)) return;
         }
+        entering_ = 0;
         if (!pending_ && repeat_.empty() && fixed_.empty()) transit(t_.finished(), depth);
+    }
+    // FsmState.ActivateActions (PlayMaker): an action that switches the FSM's own object off stops the FSM, but only a
+    // state change ends the loop, so the actions after it still run. The Traitor Lord's corpse sends itself CORPSE BLOW,
+    // which switches it off, and then BOSS DEATH, which opens the room. A stopped FSM takes no events, so what the
+    // actions return is dropped; an FSM that keeps its state over the switch keeps their waits and repeats too.
+    template <class State> void runTail(const State& st, unsigned first) {
+        const unsigned gen = gen_;
+        const bool keep = !stopped_;
+        for (unsigned i = first; i < st.acts && gen == gen_; ++i) {
+            const unsigned a = st.firstAct + i;
+            const auto& action = t_.action(a);
+            if (!action.enabled) continue;
+            const auto params = t_.value(action.params);
+            const int event = run(a);
+            if (gen != gen_) return;
+            if (event == pending) ++pending_;
+            else if (params.get("everyFrame").boolean() || params.get("everyframe").boolean())
+                (fixedRepeat(t_.string(action.type), params) ? fixed_ : repeat_).push_back(a);
+        }
+        if (!keep && gen == gen_) { waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
     }
     static float pick(float a, float b, bool highest) { return highest ? (a > b ? a : b) : (a < b ? a : b); }
     int compare(float x, float y, float tolerance, FsmTable::Value p, const char* eq, const char* lt, const char* gt) const {
@@ -983,6 +1011,7 @@ private:
     FsmTable::Fsm f_;
     FsmHost& host_;
     unsigned cur_ = 0, pending_ = 0, gen_ = 0;
+    unsigned entering_ = 0, tail_ = 0;  // generation of the state being entered; of a suspend during that entry
     int prev_ = -1, depth_ = 0;
     static constexpr int kNextFinish = -2;  // NextFrameEvent with no event: finish only
     int next_ = -1, lastEvent_ = -1;
