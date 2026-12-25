@@ -218,7 +218,7 @@ public:
             for(const char* name:row.fsms)if(name&&roomFsms.fsm(owner,name))return true;
             return false;
         };
-        const auto canInferPlacement=[&](const RoomFsms::Object& object){
+        const auto canInferPlacement=[&](const RoomFsms::Authored& object){
             if(!object.active&&!object.parent)return false;
             std::uint32_t parent=object.parent;
             for(unsigned depth=0;parent&&depth<64;++depth){

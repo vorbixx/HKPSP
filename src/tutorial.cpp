@@ -3113,7 +3113,8 @@ void TutorialSession::bindFsmEnemies()
                     if(up==e.owner){descendant=true;break;}
                     const auto* parent=roomFsms.object(up);if(!parent)break;up=parent->parent;
                 }
-                if(!initialClip&&descendant&&child.renderer&&!child.clip.empty()){initialClip=child.clip.c_str();initialFrame=child.clipFrame;}
+                const auto* live=!initialClip&&descendant&&child.renderer?roomFsms.object(child.owner):nullptr;
+                if(live&&!live->clip.empty()){initialClip=live->clip.c_str();initialFrame=live->clipFrame;}
             }
             if(initialClip)sceneEnemies.fsmBodyClip(e.owner,initialClip,initialFrame);
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
@@ -3127,7 +3128,7 @@ void TutorialSession::bindFsmEnemies()
             if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
                 // Bind from the serialized HealthManager row, not the live FSM object: a room-entry reset can already
                 // have replaced the live one when this attaches the shared body (bosses read hp 1 from it).
-                const auto* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
+                const RoomFsms::Authored* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
                 if(h->hasHealth()){
                     co->health.ignoreAcid|=h->ignoreAcid;
                     co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;

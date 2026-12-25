@@ -219,38 +219,22 @@ class RoomFsms {
 private:
     struct Slot;
 public:
-    struct Object {
+    // An object as the room's files describe it. Everything the loader sets lives here, so the table kept for
+    // respawns stays small: Room_Colosseum_Gold has 5723 objects and a second full copy (1.5 MB) stopped a PSP-1000.
+    struct Authored {
         std::uint32_t owner = 0, parent = 0, renderer = 0, collider = 0;
         // Index of the parent in the sorted object table (-1: root or not in the table), set at load.
         int parentIndex = -1;
-        float drawDepthOffset = 0.f;
         float x = 0, y = 0, scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
         float scaleY = 1;  // localScale.y an FSM set (SetScale); the room art is baked at the serialized scale
-        float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
-        // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
-        float angleX = 0, angleY = 0;
-        // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
-        float vx = 0, vy = 0;
-        // A non-pooled Rigidbody2D an FSM drives by velocity (AccelerateVelocity: Ruins1_28 Rope Plat): moved like a pooled one.
-        bool driven = false;
-        // A body the game moves and collides itself (an enemy run on its FSM): CheckCollisionSide registers its events
-        // but adds no gravity and casts no rays; the game reports the sides it touched (sideHit).
-        bool external = false;
-        // Rigidbody2D.gravityScale while a CheckCollisionSide(Enter) watches the body fall (Physics2D gravity -60).
-        float gravity = 0;
         float initialX = 0, initialY = 0;  // serialized position the room art was baked at
-        // Material alpha an FSM faded (iTweenFadeTo: Secret Mask, Remasker); the game may draw the object with it.
-        float alpha = 1;
-        // Colour r, g, b a colour action set (Tk2dSpriteSetColor, SetMaterialColor); white as exported. Drawn as a tint.
-        float red = 1, green = 1, blue = 1;
-        // WaveEffectControl (flag 64): accelStart, and the running wave's timer (-1: not running) and accel.
-        float waveAccelStart = 0, waveTimer = -1, waveAccel = 0;
+        float waveAccelStart = 0;  // WaveEffectControl (flag 64) accelStart
         // DamageHero.damageDealt an FSM set (SetDamageHeroAmount); -1: the serialized amount.
         int damageHero = -1;
         RoomFsmGame::Box box;
         std::uint8_t flags = 0;
         char name[32] = {};
-        bool active = true, visible = false, colliderOn = false, destroyed = false, pendingDestroy = false, transformCollider = false;
+        bool active = true, visible = false, colliderOn = false;
         // BoxCollider2D.isTrigger (export flag 32); SetBoxColliderTrigger switches it (Quake Floor Solid/Transient).
         bool trigger = false;
         // A C# DeactivateIfPlayerdataTrue/False component switches the object by a PlayerData bool at scene start
@@ -272,7 +256,7 @@ public:
         // once hp reached 0 (Fungus2_04 Shroom Turrets: 25 hp).
         int hp = -1;
         int hpScale1 = 0, hpScale2 = 0, hpScale3 = 0;
-        bool invincible = false, dead = false;
+        bool invincible = false;
         bool specialDeath = false;  // HealthManager.hasSpecialDeath (HRH1 flags bit 0)
         bool ignoreAcid = false;
         bool hasHealth() const { return hp >= 0 || specialDeath; }
@@ -282,8 +266,32 @@ public:
             health.specialDeath = specialDeath;
             health.ignoreAcid |= ignoreAcid;
         }
-        bool canDieInstantly() const { return !dead && (hasHealth() || external); }
         std::uint8_t hitFlash = 0;  // the hit-effect receiver's SpriteFlash (HRH1 flags bits 1-2; SceneEnemies::FsmBody)
+    };
+    // The live object: the authored part and what the scripts and the game change on top of it.
+    struct Object : Authored {
+        Object() = default;
+        explicit Object(const Authored& authored) : Authored(authored) {}
+        bool destroyed = false, pendingDestroy = false, transformCollider = false, dead = false;
+        float waveTimer = -1, waveAccel = 0;  // WaveEffectControl: the running wave's timer (-1: not running) and accel
+        float drawDepthOffset = 0.f;
+        float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
+        // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
+        float angleX = 0, angleY = 0;
+        // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
+        float vx = 0, vy = 0;
+        // A non-pooled Rigidbody2D an FSM drives by velocity (AccelerateVelocity: Ruins1_28 Rope Plat): moved like a pooled one.
+        bool driven = false;
+        // A body the game moves and collides itself (an enemy run on its FSM): CheckCollisionSide registers its events
+        // but adds no gravity and casts no rays; the game reports the sides it touched (sideHit).
+        bool external = false;
+        // Rigidbody2D.gravityScale while a CheckCollisionSide(Enter) watches the body fall (Physics2D gravity -60).
+        float gravity = 0;
+        // Material alpha an FSM faded (iTweenFadeTo: Secret Mask, Remasker); the game may draw the object with it.
+        float alpha = 1;
+        // Colour r, g, b a colour action set (Tk2dSpriteSetColor, SetMaterialColor); white as exported. Drawn as a tint.
+        float red = 1, green = 1, blue = 1;
+        bool canDieInstantly() const { return !dead && (hasHealth() || external); }
         // HealthManager.damageOverride (SetDamageOverride): SubtractHealth then takes 1 whatever the damage.
         bool damageOverride = false;
         // HealthManager geo drop an FSM set (SetGeoDrop; -1: the serialized amount) and SetSendKilledToObject's target.
@@ -972,7 +980,7 @@ public:
                 x.mark = std::uint8_t(objects[o + record - 1]);
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
-            std::sort(initial_.begin(), initial_.end(), [](const Object& a, const Object& b) { return a.owner < b.owner; });
+            std::sort(initial_.begin(), initial_.end(), [](const Authored& a, const Authored& b) { return a.owner < b.owner; });
             for (const auto owner : disabledColliders) {
                 const int index = indexOf(initial_, owner);
                 if (index < 0 || !initial_[index].colliderOn) { clear(); return fail("disabled collider owner"); }
@@ -1598,7 +1606,7 @@ public:
     bool canDamageHero(const Object& object) const {
         return object.damageHero > 0 && object.colliderOn && activeAt(int(&object - objects_.data()));
     }
-    std::size_t bytes() const { return table_ ? table_->bytes() + initial_.size() * 2 * sizeof(Object) : 0; }
+    std::size_t bytes() const { return table_ ? table_->bytes() + initial_.size() * (sizeof(Object) + sizeof(Authored)) : 0; }
 
     // Room entry: every FSM on an active object runs its start state.
     void start(RoomFsmGame& game) {
@@ -1617,7 +1625,7 @@ public:
             trigger.contact.prev.clear();
             trigger.heroInside = false;
         }
-        game_ = &game; objects_ = initial_; animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        game_ = &game; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
@@ -2324,7 +2332,7 @@ public:
     bool disabledInHierarchy(std::uint32_t owner) const {
         if (disabled(owner)) return true;
         const auto it = std::lower_bound(initial_.begin(), initial_.end(), owner,
-            [](const Object& object, std::uint32_t id) { return object.owner < id; });
+            [](const Authored& object, std::uint32_t id) { return object.owner < id; });
         if (it == initial_.end() || it->owner != owner) return false;
         for (int index = it->parentIndex, depth = 0; index >= 0 && depth < 64; ++depth) {
             const auto& parent = initial_[std::size_t(index)];
@@ -2432,7 +2440,7 @@ public:
         for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) hit = s.get();
         const int k = indexOf(initial_, owner);
         if (!hit || k < 0 || objects_.size() != initial_.size()) return false;
-        objects_[std::size_t(k)] = initial_[std::size_t(k)];
+        objects_[std::size_t(k)] = Object(initial_[std::size_t(k)]);
         hit->blocked = false; hit->variablesInitialized = false; begin(*hit); hit->blocked = true;
         return true;
     }
@@ -2836,8 +2844,8 @@ public:
             1.f - (age - areatitledata::appear) / areatitledata::fadeOut), 0.f, 1.f);
     }
     // The loaded table before start() copies it into objects(): for setup the game does before the room starts.
-    const std::vector<Object>& loadedObjects() const { return initial_; }
-    const Object* loadedObject(std::uint32_t owner) const {
+    const std::vector<Authored>& loadedObjects() const { return initial_; }
+    const Authored* loadedObject(std::uint32_t owner) const {
         const int index = indexOf(initial_, owner);
         return index < 0 ? nullptr : &initial_[std::size_t(index)];
     }
@@ -3381,8 +3389,8 @@ private:
         for (auto& o : objects_) if (!o.destroyed && !std::strcmp(o.name, name)) return &o;
         return nullptr;
     }
-    static int indexOf(const std::vector<Object>& v, std::uint32_t owner) {
-        auto it = std::lower_bound(v.begin(), v.end(), owner, [](const Object& o, std::uint32_t id) { return o.owner < id; });
+    template<class T> static int indexOf(const std::vector<T>& v, std::uint32_t owner) {
+        auto it = std::lower_bound(v.begin(), v.end(), owner, [](const Authored& o, std::uint32_t id) { return o.owner < id; });
         return it != v.end() && it->owner == owner ? int(it - v.begin()) : -1;
     }
     // Walks precomputed parent indices: the binary search per ancestor was a third of the temple FSM update.
@@ -3453,7 +3461,7 @@ private:
             const auto id = initial_[k].owner;
             if (id != owner && !childOf(id, owner)) continue;
             const bool external = objects_[k].external;
-            objects_[k] = initial_[k]; objects_[k].external = external;
+            objects_[k] = Object(initial_[k]); objects_[k].external = external;
             objects_[k].x += dx; objects_[k].y += dy; objects_[k].changed = true; ++revision_;
             // A pooled prefab instance (export flag 128) is stored inactive; spawning it switches its root on.
             if (activate && id == owner) objects_[k].active = true;
@@ -7065,7 +7073,8 @@ private:
     std::vector<std::pair<std::uint32_t, std::size_t>> shopBindings_;
     struct VirtualChildren { std::uint32_t id; std::string prefix; };
     std::vector<VirtualChildren> virtualChildren_;
-    std::vector<Object> objects_, initial_;
+    std::vector<Object> objects_;
+    std::vector<Authored> initial_;
     std::vector<unsigned> pooledIds_, waveIds_;
     bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;
     double clock_ = 0;  // runtime seconds (update), for clip times
