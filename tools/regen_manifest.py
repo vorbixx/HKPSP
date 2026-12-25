@@ -432,6 +432,8 @@ def rules(*, actor_scenes=None, scene_filter=None):
                                 (('stag',) if scene in {entry[0] for entry in ORIGINAL_STAG_STATIONS} else ()) +
                                 (('broken-vessel-combat', 'broken-vessel-art') if scene == 'Abyss_19' else ()) +
                                 (('dung-defender-art',) if scene == 'Waterways_05' else ()) +
+                                # The page budget reads these banks (2026-12-25 clean build: 19 rooms ran before them).
+                                (('enemy-b', 'enemy-c') if scene.startswith('Crossroads_') else ()) +
                                 (('decor-effects',) if scene.startswith('Fungus2_') else ()) +
                                 (('bretta-quest', 'bretta-quest-art') if scene == 'Fungus2_23' else ()) +
                                 (('world-quests', 'world-quest-art') if scene == 'Room_ruinhouse' else ()) +

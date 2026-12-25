@@ -2612,7 +2612,11 @@ public:
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
     }
     void setAdditiveOverlayActive(bool active) {
-        for (const auto& object : objects_) if (object.additiveOverlay()) setActive(object.owner, active);
+        // Loading the boss scene switches on what is serialized active there; the rest waits for its own FSM. Ruins1_24
+        // played "Knight Get Quake Fake" on entry (hero control off for the whole Soul Master fight, 2026-12-25).
+        const bool known = initial_.size() == objects_.size();
+        for (std::size_t k = 0; k < objects_.size(); ++k)
+            if (objects_[k].additiveOverlay()) setActive(objects_[k].owner, active && (!known || initial_[k].active));
     }
     template<class FindBody> void bindHitReceivers(FindBody findBody) {
         for (auto& receiver : infectedHits_) {
