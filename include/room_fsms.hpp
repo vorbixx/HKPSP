@@ -2882,6 +2882,17 @@ public:
             visit(l.object, (b.left + b.right) * .5f, (b.bottom + b.top) * .5f);
         }
     }
+    // Objects whose running state waits for a nail slash in their collider (Trigger2dEvent "Nail Attack"): owner and
+    // box centre. The autofight check strikes them when nothing is hittable (the chains that hold the Hollow Knight).
+    template <class F> void eachNailTrigger(F visit) {
+        for (const auto& l : listeners_) {
+            if (l.kind != Listener::Nail || l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            Object* o = find(l.object);
+            if (!o || !o->colliderOn || !activeInHierarchy(l.object)) continue;
+            const auto b = worldBox(*o);
+            visit(l.object, (b.left + b.right) * .5f, (b.bottom + b.top) * .5f);
+        }
+    }
     // A harness or scene transition may move the hero without a frame at the old position. Unity still emits Exit for
     // every trigger occupied before that move, so clear those contacts before the next room-FSM update.
     void heroTeleported() {

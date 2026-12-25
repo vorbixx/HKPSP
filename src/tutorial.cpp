@@ -3511,6 +3511,23 @@ void TutorialSession::syncFsmEnemiesOut()
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){co->health.invincible=o->invincible;
                         // Without an exported box (Jellyfish, Plant Trap) the body keeps its own.
                         co->colliderEnabled=(e.boxless||o->colliderOn)&&roomFsms.objectActive(*o);
+                        // Bodies whose hit areas are children (Hollow Knight Boss / Colliders): with the own collider
+                        // off, the active child collider on the enemy layer takes nail hits and touches the hero.
+                        // HitTaker looks at the hit object and two parents; a child with its own health is another target.
+                        fb->childHitOn=false;
+                        if(!co->colliderEnabled&&roomFsms.objectActive(*o))for(const auto& c:fsmEnemyChildren_){
+                            if(c.enemy!=e.owner)continue;
+                            const auto* child=roomFsms.object(c.owner);
+                            if(!child||!child->colliderOn||child->destroyed||child->hasHealth()||
+                               !roomFsms.isEnemyLayer(c.owner)||!roomFsms.objectActive(*child))continue;
+                            const auto* parent=child->parent==e.owner?nullptr:roomFsms.object(child->parent);
+                            if(child->parent!=e.owner&&(!parent||parent->parent!=e.owner))continue;
+                            const Rect box{child->box.left-o->x,child->box.bottom-o->y,child->box.right-o->x,child->box.top-o->y};
+                            if(box.right<=box.left||box.top<=box.bottom)continue;
+                            fb->childHit=fb->childHitOn?Rect{std::min(fb->childHit.left,box.left),std::min(fb->childHit.bottom,box.bottom),
+                                                             std::max(fb->childHit.right,box.right),std::max(fb->childHit.top,box.top)}:box;
+                            fb->childHitOn=co->colliderEnabled=true;
+                        }
                         co->health.invincibleFromDirection=roomFsms.invincibleFrom(e.owner);}
                     // Translate / SetPosition / ObjectJitter moved the object this step: the body follows.
                     if(o->x!=e.inX||o->y!=e.inY)fb->position={o->x,o->y};

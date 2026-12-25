@@ -538,6 +538,9 @@ private:
         Rect bounds()const{return boxBounds(position,local,1);}
         float angle=0;
         float fsmGravity=0;
+        // The body's own collider is off and a child collider on the enemy layer stands in for it (Hollow Knight Boss /
+        // Colliders: Idle, Slash, Dash ...): its box from the body position. HitTaker passes a hit on it to the body.
+        Rect childHit{};bool childHitOn=false;
         PresentationPosition presentation;
         struct Part{std::uint32_t owner=0,plays=0;Vec2 position{};float scaleX=1,depth=0;AnimationPlayer animation;bool show=false;};
         std::array<Part,4> parts{};

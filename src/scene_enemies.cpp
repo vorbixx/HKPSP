@@ -1379,8 +1379,8 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
         if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
         bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
     }
-    object.bounds=bounds();
-    if(frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
+    object.bounds=childHitOn?Rect{position.x+childHit.left,position.y+childHit.bottom,position.x+childHit.right,position.y+childHit.top}:bounds();
+    if(!childHitOn&&frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
         const auto index=animation.clip->first+std::min(animation.frame,animation.clip->count-1);
         if(index<frameBodies->size()){
             const auto body=(*frameBodies)[index];

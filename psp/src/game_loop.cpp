@@ -778,7 +778,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(dream&&!dreamNailed&&(game.roomFsms.dreamNailLanded!=dreamLanded||step>=600))dreamNailed=true;
     if(dream&&!dreamNailed&&step%60==0){
         float x=0,y=0;
-        if(game.roomFsms.dreamNailTarget(x,y)){
+        bool reachable=game.roomFsms.dreamNailTarget(x,y);
+#ifndef __PSP__
+        // A listener over a pit (Dream_03_Infected_Knight) is no place to stand: the hero fell out of the dream.
+        if(const auto* bank=game.terrainBank();reachable&&bank){
+            float d=0;reachable=hk3ds::rayTerrain({x,y},{0.f,-1.f},40.f,bank->world(),d);
+            if(!reachable)dreamNailed=true;
+        }
+#endif
+        if(reachable){
             game.simulation.hero.position={x,y-.5f};
             game.simulation.hero.velocity={};
             latch.sample(0,0,hk3ds::Dream);
@@ -879,6 +887,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // One trigger at a time, then 400 steps at the targets it may have woken.
     static unsigned resumeAt=0;if(step==0)resumeAt=0;
     const bool stalled=step-lastHit>900&&step>=resumeAt;
+    bool triggersDone=false;
     if(!found||stalled){
         static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
         if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
@@ -915,6 +924,42 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             walking=true;
         });
         if(walking){current=0;latch.sample(0,0,0);return;}
+        triggersDone=longIdle&&!longPause;
+    }
+#endif
+#ifndef __PSP__
+    // Still nothing for 900 steps and no trigger left to walk into: strike the objects an FSM waits to be struck
+    // (Trigger2dEvent "Nail Attack": the Hollow Knight's chains, levers), nearest first, 600 steps each at most.
+    static unsigned strikeSince=0;static std::uint32_t strikeOwner=0;static std::set<std::uint32_t> struck;
+    if(step==0){strikeSince=0;strikeOwner=0;struck.clear();}
+    if(found&&strikeOwner){struck.insert(strikeOwner);strikeOwner=0;}
+    // For 300 steps in a row: a trigger's FSM can start to wait again shortly after another one was visited.
+    static unsigned doneSince=0;if(step==0||found||!triggersDone)doneSince=step;
+    if(!found&&step-doneSince>300){
+        std::uint32_t next=0;hk3ds::Vec2 at{};float nearest=1e30f;bool same=false;
+        game.roomFsms.eachNailTrigger([&](std::uint32_t o,float x,float y){
+            if(struck.count(o)||same)return;
+            const float ex=x-hero.position.x,ey=y-hero.position.y,d=ex*ex+ey*ey;
+            if(o==strikeOwner){same=true;next=o;at={x,y};}
+            else if(d<nearest){nearest=d;next=o;at={x,y};}
+        });
+        if(strikeOwner&&step-strikeSince>600){struck.insert(strikeOwner);strikeOwner=0;latch.sample(0,0,0);return;}
+        // Between two hits the FSM leaves its waiting state for a moment: hold the place for 60 steps.
+        static unsigned lastWaiting=0;if(same)lastWaiting=step;
+        if(strikeOwner&&!same&&step-lastWaiting<60){latch.sample(0,0,0);return;}
+        if(next){
+            if(next!=strikeOwner){
+                strikeOwner=next;strikeSince=lastWaiting=step;
+                const auto* t=game.roomFsms.object(next);
+                std::cout<<"autofight: striking "<<next<<' '<<(t?t->name:"?")<<" at "<<at.x<<','<<at.y<<" step "<<step<<"\n";
+            }
+            current=0;
+            const float side=at.x>hero.position.x?1.f:-1.f;
+            if((step-strikeSince)%12==0){hero.position={at.x-side*1.2f,at.y};hero.velocity={};}
+            latch.sample((step-strikeSince)%12<2?side*.4f:0.f,0,(step-strikeSince)%12>=4&&(step-strikeSince)%12<6?hk3ds::Attack:0);
+            return;
+        }
+        strikeOwner=0;
     }
 #endif
     if(!found){current=0;latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
