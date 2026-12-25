@@ -1286,6 +1286,19 @@ public:
         }
         return false;
     }
+    bool damageHeroData(std::uint32_t owner, int& amount) const {
+        const auto* object = loadedObject(owner);
+        if (!object || object->damageHero < 0) return false;
+        amount = object->damageHero;
+        return true;
+    }
+    bool recoilData(std::uint32_t owner, float& speed, float& duration, std::uint8_t& flags) const {
+        const auto it = std::lower_bound(recoilsInit_.begin(), recoilsInit_.end(), owner,
+            [](const RecoilComp& recoil, std::uint32_t value) { return recoil.owner < value; });
+        if (it == recoilsInit_.end() || it->owner != owner) return false;
+        speed = it->speedBase; duration = it->duration; flags = it->flags;
+        return true;
+    }
     bool isChildOf(std::uint32_t owner, std::uint32_t parent) { return childOf(owner, parent); }
     // Further solid colliders of table objects (HRX1): (owner, collider), sorted by owner.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& extraColliders() const { return extraColliders_; }

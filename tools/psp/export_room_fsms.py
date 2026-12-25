@@ -253,14 +253,21 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
         controllers[p.name] = (go, decoded['fsm'])
     if not prefab_asset:
         names_by_fsm = [lookup_names(fsm) for _, _, fsm, _ in found]
-        if additive and (names := set().union(*names_by_fsm)):
+        names = set().union(*names_by_fsm)
+        if not additive:
+            names = {action['params']['objectName']
+                     for _, _, fsm, _ in found for state in fsm['states']
+                     for action in state.get('actions', ())
+                     if action['type'] == 'FindGameObject' and action.get('enabled', True)
+                     and isinstance((action.get('params') or {}).get('objectName'), str)
+                     and action['params']['objectName']} - lookup_owners.keys()
+        if names and re.fullmatch(r'level\d+', level):
             from export_enemy_particles import room_level
             environment, _ = room_level(level)
             asset = next(file for file in environment.files.values() if getattr(file, 'name', '') == level)
-            original_owners = {reader.read().m_Name: reader.path_id for reader in asset.objects.values()
-                               if reader.type.name == 'GameObject' and reader.read().m_Name in names}
-            for name, owner in original_owners.items():
-                lookup_owners.setdefault(name, set()).add(owner)
+            for reader in asset.objects.values():
+                if reader.type.name == 'GameObject' and (name := reader.read().m_Name) in names:
+                    lookup_owners.setdefault(name, set()).add(reader.path_id)
         for (_, _, fsm, _), names in zip(found, names_by_fsm):
             fsm['lookup_owners'] = sorted({owner for name in names
                                           for owner in lookup_owners.get(name, ())})

@@ -545,7 +545,8 @@ private:
         int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
         bool dead=false,gone=false,show=true,transformDriven=false;
         int contactDamage=-1;
-        float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
+        float recoilTime=0,recoilSpeed=15,recoilBaseSpeed=15,recoilDuration=.15f,recoilDx=0,recoilDy=0;
+        bool recoilEnabled=true,recoilFreeze=false,preventRecoilUp=false;
         FsmBodyConfig config{};
         const std::vector<Rect>* frameBodies=nullptr;
         void initWalker(SceneEnemyKind kind,bool startInactive);
@@ -623,7 +624,8 @@ public:
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
     bool fsmBodyDeathManaged(std::uint32_t owner)const{
-        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)return isDreamWarriorKind(slots_[i].kind);
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)
+            return isDreamWarriorKind(slots_[i].kind);
         return false;
     }
 private:

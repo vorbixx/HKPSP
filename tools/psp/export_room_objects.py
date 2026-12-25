@@ -1552,7 +1552,11 @@ def main(argv=None):
     vis_map = json.loads((args.scene / "visuals/room-visuals-map.json").read_text(encoding="utf-8"))
     lvl_name = "level" + scene_level(vis_map)
     owners = [o["owner"] for o in objs]
-    comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
+    import export_room_health as erh
+    all_health_owners = {ident(item["go"]) for item in vis_map["inventory"] + vis_map.get("mesh_renderer_audit", [])}
+    health_owners = {row[0] for row in erh.health(args.scene, all_health_owners)}
+    fall_owners = sorted(set(owners) | health_owners)
+    comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, fall_owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
     comps += erc.dream_audio_section(lvl_name, objs) + erc.flip_audio_section(lvl_name, objs)
     gate_records = erc.bank_gate_records(args.out.read_bytes()) if args.out.is_file() else b''
     blob = pack(objs, emitters + comps, gameplay=erc.gameplay_section(objs, gate_records))
