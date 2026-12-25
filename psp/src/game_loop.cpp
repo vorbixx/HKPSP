@@ -764,6 +764,8 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
     static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
     if(talk){
+        // A script that opens the box itself (Grimm's battle lines) has no npc_control: any open box is paged.
+        if(game.worldQuestDialogue.visible()&&!game.worldQuestDialogue.choiceVisible){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
         int talking=0;float npcX=0;
         game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
             if(!fsm||!state||std::strcmp(fsm,"npc_control"))return;
@@ -1496,6 +1498,12 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 throw std::runtime_error("Town Tiso table missing or invalid");
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
 #ifndef __PSP__
+            // HKPSP_GRIMMCHILD=1..4: the check save wears the Grimmchild charm at this level (host surveys only).
+            if(const char* level=std::getenv("HKPSP_GRIMMCHILD");survey&&level&&*level>='1'&&*level<='4'){
+                auto save=game.conditionalEvents.saved();
+                save.flags|=hk3ds::ConditionalSave::Grimmchild;save.grimmChildLevel=unsigned(*level-'0');save.flamesRequired=3;
+                game.conditionalEvents.reset(save);
+            }
             if(fight){
                 if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
                 if(!game.setPlayerData("hornetOutskirtsDefeated",0)||!game.setPlayerData("encounteredHornet",0)||
