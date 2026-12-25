@@ -487,6 +487,13 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         for level, owner, asset, pid, flags, x, y, speed in json.loads(corpse_file.read_text(encoding='utf-8')):
             corpses.setdefault((asset, pid), []).extend(
                 [(owner + bases.get(level, 0), flags, x, y, speed)] * (2 if flags & 1 else 1))
+    # Corpses of the pooled enemies themselves, by (asset, enemy GameObject) of the prefab.
+    nested_file = folder / 'nested-corpse-links.json'
+    nested_corpses = {}
+    if nested_file.is_file():
+        for asset, owner, corpse_asset, pid, flags, x, y, speed in json.loads(nested_file.read_text(encoding='utf-8')):
+            nested_corpses.setdefault((asset, owner), []).append(((corpse_asset, pid), flags, x, y, speed))
+    enemy_copies = []  # (corpse prefab, (pooled enemy, flags, x, y, speed))
     twinned = {(a, p) for a, p, _ in twins}
     decoded = {}
     fsms, rows, spawns = [], [], []
@@ -522,6 +529,42 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                     pending.append(child)
     nxt = base
     timed_budget = TIMED_POOL_BUDGET
+
+    def place(asset, pid, tree, gos, own, look, corpse):
+        nonlocal nxt
+        start = len(rows)
+        ids = {g: nxt + i for i, g in enumerate(gos)}
+        nxt += len(gos)
+        stack = []
+        for n, g in zip(tree, gos):
+            del stack[n['depth']:]
+            parent = ids[stack[-1]] if stack else 0
+            stack.append(g)
+            col = _collider(folder, n['components'])
+            has_fsm = any(x[0] == g for x in own)
+            flags = POOLED | (2 if has_fsm else 0) | (1 if n['depth'] and n.get('active', True) else 0)
+            if col:
+                flags |= 16 | (32 if col[1] else 0)
+            rows.append(dict(owner=ids[g], parent=parent, renderer=0, collider=0, x=0.0, y=0.0,
+                             bounds=col[0] if col else [0.0] * 4, flags=flags, name=n['name'][:31],
+                             source=(asset, g)))  # its GameObject in the prefab's asset file (particle emitters)
+            if look and not n['depth']:
+                rows[-1]['visual'] = look
+                # The root's renderer as serialized (tk2d meshes are enabled; a SpriteRenderer may start off):
+                # the game draws the copy only while it is on (SetSpriteRenderer / SetMeshRenderer).
+                if look['enabled']:
+                    rows[-1]['flags'] |= 4
+        for g, name, fsm, src in own:
+            fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids), src))
+        if corpse is None:
+            spawns.append((asset, pid, ids[gos[0]]))
+        else:
+            enemy, flags, x, y, speed = corpse
+            rows[start]['corpse'] = (enemy, ids[gos[0]], flags, x, y, speed)
+        if corpse is None:
+            for g in gos:
+                for prefab, flags, x, y, speed in nested_corpses.get((asset, g), ()):
+                    enemy_copies.append((prefab, (ids[g], flags, x, y, speed)))
     for ref, entry in sorted(manifest.items()):
         asset, pid = ref.rsplit(':', 1)
         pid = int(pid)
@@ -606,35 +649,20 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             timed_budget -= extra * copy_bytes
         instances = [None] * (copies + extra if normal else 0) + list(corpse_copies)
         for corpse in instances:
-            start = len(rows)
-            ids = {g: nxt + i for i, g in enumerate(gos)}
-            nxt += len(gos)
-            stack = []
-            for n, g in zip(tree, gos):
-                del stack[n['depth']:]
-                parent = ids[stack[-1]] if stack else 0
-                stack.append(g)
-                col = _collider(folder, n['components'])
-                has_fsm = any(x[0] == g for x in own)
-                flags = POOLED | (2 if has_fsm else 0) | (1 if n['depth'] and n.get('active', True) else 0)
-                if col:
-                    flags |= 16 | (32 if col[1] else 0)
-                rows.append(dict(owner=ids[g], parent=parent, renderer=0, collider=0, x=0.0, y=0.0,
-                                 bounds=col[0] if col else [0.0] * 4, flags=flags, name=n['name'][:31],
-                                 source=(asset, g)))  # its GameObject in the prefab's asset file (particle emitters)
-                if look and not n['depth']:
-                    rows[-1]['visual'] = look
-                    # The root's renderer as serialized (tk2d meshes are enabled; a SpriteRenderer may start off):
-                    # the game draws the copy only while it is on (SetSpriteRenderer / SetMeshRenderer).
-                    if look['enabled']:
-                        rows[-1]['flags'] |= 4
-            for g, name, fsm, src in own:
-                fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids), src))
-            if corpse is None:
-                spawns.append((asset, pid, ids[gos[0]]))
-            else:
-                enemy, flags, x, y, speed = corpse
-                rows[start]['corpse'] = (enemy, ids[gos[0]], flags, x, y, speed)
+            place(asset, pid, tree, gos, own, look, corpse)
+    # A pooled enemy's corpse matters when an FSM runs on it (Corpse Grub Mimic ends the Colosseum's wave).
+    for (asset, pid), corpse in enemy_copies:
+        entry = manifest.get(f'{asset}:{pid}')
+        if not entry:
+            continue
+        tree = entry['tree']
+        gos = [_id(n['go']) for n in tree]
+        if asset not in decoded:
+            decoded[asset] = [(g, n, dict(f, states=erf.name_template_clips(f.get('states'), asset)), s)
+                              for g, n, f, s in erf.room_fsms(folder, asset, templates, prefab_asset=asset)[0]]
+        own = [x for x in decoded[asset] if x[0] in gos]
+        if own:
+            place(asset, pid, tree, gos, own, visual(folder, asset, tree[0]['components']), corpse)
     return fsms, rows, spawns
 
 

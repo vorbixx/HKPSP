@@ -2901,6 +2901,8 @@ public:
         return index < 0 ? nullptr : &initial_[std::size_t(index)];
     }
     const Object* object(std::uint32_t owner) const { return const_cast<RoomFsms*>(this)->find(owner); }
+    // Active with every current parent (objectActive follows the authored parents).
+    bool activeNow(std::uint32_t owner) const { return activeInHierarchy(owner); }
     float clipElapsed(const Object& object) const {
         return (object.clipFrame ? object.clipOffset : 0.f) + (object.clipPlays != object.clipSeen ? 0.f : float(clock_ - object.clipStart));
     }

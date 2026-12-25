@@ -187,10 +187,11 @@ def export_template(assets, asset, file_id, path_id, *, output=None):
 CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight'}
 
 
-def corpse_refs(assets, level):
+def corpse_refs(assets, level, owners=None):
     from export_room_health import component_prefab_refs
     fields = {script: ('corpsePrefab',) for script in CORPSE_SCRIPTS}
-    for asset, path, data in component_prefab_refs(assets, level, fields, details=True):
+    only = {} if owners is None else {'owners': owners}
+    for asset, path, data in component_prefab_refs(assets, level, fields, details=True, **only):
         owner = data['m_GameObject']['m_PathID']
         point = data.get('corpseSpawnPoint') or {}
         flags = sum(1 << bit for bit, field in enumerate(('isCorpseRecyclable', 'rotateCorpse',
@@ -271,6 +272,7 @@ def main(argv=None):
             out.mkdir(parents=True, exist_ok=True)
             manifest = {}
             prefab_owners = set()
+            nested_corpses = set()  # corpses of enemies that are prefabs themselves (Grub Mimic out of its bottle)
             pending = sorted(refs)
             while pending:
                 asset, pid = pending.pop()
@@ -281,6 +283,9 @@ def main(argv=None):
                 entry = manifest[key] = export(assets, asset, pid, out)
                 owners = [int(Path(node['go']).stem.rsplit('-', 1)[1]) for node in entry['tree']]
                 pending.extend(sorted(set(hit_prefab_refs(assets, asset, owners))))
+                corpse_rows = list(corpse_refs(assets, asset, owners))
+                nested_corpses.update(corpse_rows)
+                pending.extend(sorted({(row[2], row[3]) for row in corpse_rows}))
                 new_owners = {(asset, owner) for owner in owners} - prefab_owners
                 prefab_owners.update(new_owners)
                 if new_owners and any('PlayMakerFSM' in node['components'] for node in entry['tree']):
@@ -300,6 +305,7 @@ def main(argv=None):
             stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
             (out / 'corpse-links.json').write_text(json.dumps(sorted(corpses)), encoding='utf-8')
+            (out / 'nested-corpse-links.json').write_text(json.dumps(sorted(nested_corpses)), encoding='utf-8')
             print(f'{scene}: {len(manifest)} prefabs in {time.time() - t0:.1f} s', flush=True)
         except erf.MissingFsmTemplate as error:
             failed.append(scene)

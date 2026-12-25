@@ -2036,9 +2036,10 @@ void TutorialSession::roomFsmSpellHit(Rect swept,const SpiritProjectile& spell)
     for(auto& target:roomFsmTargets_){
         if(!roomFsmGoverned(target.owner)||target.spellSerials[slot]==spell.castSerial)continue;
         const auto* object=roomFsms.object(target.owner);
-        if(!object||!(object->flags&16)||!roomFsms.objectActive(*object))continue;
+        if(!object||!(object->flags&16)||!object->active||object->destroyed)continue;
         const auto bounds=RoomFsms::colliderBounds(*object);
-        if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
+        if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top})||
+           !roomFsms.activeNow(target.owner))continue;
         target.spellSerials[slot]=spell.castSerial;
         roomFsms.nailHit(target.owner,int(AttackType::Spell),spell.direction>0?0.f:180.f,spell.damage);
     }
@@ -3659,7 +3660,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;bossLoadResult_=-1;
     roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
-    fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
+    fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();roomFsmTargetSerial_=0;
     if(terrain_)for(auto& lift:terrain_->lifts)lift.fsmChains.clear();
     if(scene.roomFsms.empty()){
         if(scene.roomObjects.empty()){roomFsms.clear();return true;}
@@ -4105,12 +4106,24 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
         roomFsms.broadcast("UPDATE SHAMAN");
     }
     // damages_enemy on the slash: each slash (serial) hits a Geo Rock once, while its collider is on.
+    // Targets are collected when the room loads; an object spawned from the pool or enabled later (the Colosseum's Grub
+    // Mimic bottle) starts to wait for a slash after that. Checked once per slash.
+    if(available&&nails_&&h.nail.hitbox&&h.nail.serial!=roomFsmTargetSerial_){
+        roomFsmTargetSerial_=h.nail.serial;
+        roomFsms.eachNailTrigger([&](std::uint32_t owner,float,float){
+            for(const auto& t:roomFsmTargets_)if(t.owner==owner)return;
+            roomFsmTargets_.push_back({owner,0});
+        });
+    }
     if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
         if(t.serial==h.nail.serial)continue;
         const auto* o=roomFsms.object(t.owner);
-        if(!o||!o->colliderOn||!roomFsms.objectActive(*o))continue;
+        if(!o||!o->colliderOn||!o->active||o->destroyed)continue;
         if(o->external&&(o->flags&128)&&!std::strcmp(o->name,"Spawn Roller v2"))continue;
-        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
+        // A pooled copy keeps its bounds around its origin and may hang under another parent than the authored one.
+        const auto bounds=RoomFsms::colliderBounds(*o);
+        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{bounds.left,bounds.bottom,bounds.right,bounds.top})||
+           !roomFsms.activeNow(t.owner))continue;
         t.serial=h.nail.serial;
         const auto d=h.nail.direction;
         roomFsms.nailHit(t.owner,0,d==Strike::Right?0.f:d==Strike::Up?90.f:d==Strike::Left?180.f:270.f,h.effectiveNailDamage());

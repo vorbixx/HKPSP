@@ -174,9 +174,43 @@ def _health(scene, owners):
     if not manifest.is_file():
         manifest = vis / 'terrain-map.json'
     m = json.loads(manifest.read_text(encoding='utf-8'))
-    return _health_rows(vis, ((ident(item['go']), item)
-                              for item in m['inventory'] + m.get('mesh_renderer_audit', [])
-                              if ident(item['go']) in owners))
+    items = [(ident(item['go']), item) for item in m['inventory'] + m.get('mesh_renderer_audit', [])
+             if ident(item['go']) in owners]
+    return _health_rows(vis, items + _unlisted_health(vis, owners - {go for go, _item in items}))
+
+
+def _unlisted_health(vis, owners):
+    """Inventory items for owners with a HealthManager that no renderer or collider entry lists: the first Mantis Lord
+    of level180 has its colliders on children only, so it had no health row and died of one hit."""
+    found = {}
+    for path in vis.glob('level*-*.json'):
+        level, _, number = path.stem.rpartition('-')
+        if not number.isdigit() or int(number) not in owners:
+            continue
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for entry in (data.get('m_Components') or []) if isinstance(data, dict) else []:
+            component = vis / f"{level}-{(entry.get('m_Component') or {}).get('m_PathID')}.json"
+            if component.is_file() and b'"hpScale"' in component.read_bytes():
+                found[int(number)] = level
+                break
+    if not found:
+        return []
+    from export_room_prefabs import Assets
+    assets = Assets()
+    items = []
+    for go, level in sorted(found.items()):
+        source = assets.file(level)
+        components = {}
+        for entry in source.objects[go].read_typetree()['m_Component']:
+            path_id = entry['component']['m_PathID']
+            reader = source.objects.get(path_id)
+            if reader is None or reader.type.name != 'MonoBehaviour':
+                continue
+            script = reader.parse_monobehaviour_head().m_Script
+            name = assets.script_class(source, {'m_Script': dict(m_FileID=script.m_FileID, m_PathID=script.m_PathID)})
+            components.setdefault(name, []).append(f'{level}-{path_id}.json')
+        items.append((go, dict(go=f'{level}-{go}.json', components=components)))
+    return items
 
 
 def pooled_health(scene, objects):

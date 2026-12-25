@@ -604,6 +604,7 @@ private:
         std::array<std::uint32_t,SpiritProjectiles::capacity> spellSerials{};
     };
     std::vector<RoomFsmTarget> roomFsmTargets_;
+    std::uint32_t roomFsmTargetSerial_=0; // the slash the late targets were last looked up for
     // Gate index -> owner of its running Door Control FSM (0: the native door handles it).
     std::vector<std::uint32_t> fsmDoorOwners_;
     int fsmDoorGate(std::uint32_t owner) const;
