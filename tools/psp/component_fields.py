@@ -60,6 +60,23 @@ PARTIAL_PORT_PATHS = {
 }
 UNUSED_ORIGINAL_FIELDS = {('Recoil', 'stopVelocityXWhenRecoilingUp')}
 EXPORTED_NOT_READ_FIELDS = {('AudioSource', 'm_PlayOnAwake')}
+def prefab_folder(visuals):
+    """Where a room's spawned prefabs are read: <visuals>/prefabs, or $HKPSP_ROOM_PREFABS/<scene> (the --out folder of
+    export_room_prefabs.py) when that room is there, so new exports can be tried without touching the source exports."""
+    import os
+    visuals = Path(visuals)
+    root = os.environ.get('HKPSP_ROOM_PREFABS')
+    if root:
+        # Export folders have other names than their rooms (crossroads-04-room): the level number decides.
+        from room_fsm_scenes import ROOM_FSM_SCENES
+        first = next(visuals.glob('level*-*.json'), None)
+        level = first.name.split('-', 1)[0] if first else ''
+        for scene in (name for name, value in ROOM_FSM_SCENES.items() if value == level):
+            if (Path(root) / scene / 'manifest.json').is_file():
+                return Path(root) / scene
+    return visuals / 'prefabs'
+
+
 SPAWN_FIELDS = {'gameObject', 'gameObjects', 'prefab', 'prefabs', 'prefabObject', 'objectToSpawn', 'spawnObject'}
 POOL_TYPES = {'ObjectPool', 'PersonalObjectPool', 'GlobalObjectPool'}
 NATIVE_SPAWN_FIELDS = {

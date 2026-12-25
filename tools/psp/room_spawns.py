@@ -60,7 +60,9 @@ def _scene_fsms(visuals, owner):
 def table(visuals, objects):
     """[(asset, path id, twin owner)]; objects: room object rows (owner, name) the runtime knows."""
     visuals = Path(visuals)
-    path = visuals / 'prefabs/manifest.json'
+    from component_fields import prefab_folder
+    folder = prefab_folder(visuals)
+    path = folder / 'manifest.json'
     if not path.is_file():
         return []
     manifest = json.loads(path.read_text(encoding='utf-8'))
@@ -70,7 +72,7 @@ def table(visuals, objects):
         keys = root['components'].get('PlayMakerFSM') or []
         if not keys:
             continue
-        want = _fsms(visuals / 'prefabs', keys)
+        want = _fsms(folder, keys)
         asset, pid = ref.rsplit(':', 1)
         twins = [o['owner'] for o in objects if o['name'] == entry['name'] and _scene_fsms(visuals, o['owner']) == want]
         if len(twins) == 1:

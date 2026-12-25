@@ -39,6 +39,9 @@ FSM_RUN = {'Crawler', 'chaser', 'Bouncer Control', 'Zombie Swipe', 'spitter', 'F
            }
 # Enemies with no native code on the shared FsmBody: their FSMs (tools/psp/fsm_body_kinds.py).
 FSM_RUN |= {f for kind in FSM_BODY_KINDS for f in kind['fsms']}
+# Native controller names are not room-run FSMs even when a body-kind registry
+# lists them; an explicit registry entry can still opt one back in for a kind.
+FSM_RUN -= FSM_DENY
 # Fungoon baby: Sleep / Wake / Idle / Bump (2026-12-06)
 
 
@@ -123,4 +126,6 @@ def keep(entry, native, scene=None):
     name = fsm.get('fsm')
     if scene in NATIVE_ROOMS:
         return scene == 'Crossroads_ShamanTemple' and owner == 933 and owner in native and name == 'Zombie Swipe'
-    return owner in native and name not in FSM_DENY
+    # Every FSM of the enemy stays unless the native adapter replaces it. FSM_RUN alone is not the whole list:
+    # Grub Mimic, Zombie Spider Chase and Centipede Attack Decision are in no kind's list and were lost with it.
+    return owner in native and (name in FSM_RUN or name not in FSM_DENY)

@@ -1,0 +1,2 @@
+KIND = dict(stem='pale-lurker', prefabs=('Pale Lurker',), fsms=('Lurker Control', 'hp_scaler', 'Hit Count'),
+            asset='sharedassets451.assets', object=93, clips=('Idle', 'LookBack', 'LookForward', 'Roar', 'Throw Antic', 'Throw', 'Wall Cling', 'Hop', 'DigIn 1', 'DigIn 2', 'Barb Ball', 'Barb Antic', 'Barb Spike', 'Barb Retract', 'Death Air', 'Death Land', 'Hop Antic', 'Turn', 'Land', 'Wallhop Antic', 'Fall', 'Slash Antic', 'Slash 1', 'Slash 2', 'Slash End', 'Slash Ball', 'DigOut', 'Barb Burst'))

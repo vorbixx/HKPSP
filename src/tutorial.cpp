@@ -1835,7 +1835,8 @@ bool TutorialSession::RoomFsmBridge::hitObject(std::uint32_t target,const Hit& h
     if(o->onHit)o->onHit(o->receiver,hit,result);
     s->roomFsms.sendTo(h.source,"DEALT DAMAGE");
     if(result==HitOutcome::Ignored)return true;
-    if(result==HitOutcome::Blocked){s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
+    if(result==HitOutcome::Blocked){for(auto& enemy:s->fsmEnemies_)if(enemy.owner==target)enemy.blocksSeen=int(o->health.blocks);
+        s->roomFsms.sendTo(target,"BLOCKED HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");return true;}
     s->roomFsms.sendTo(target,"HIT");s->roomFsms.sendTo(h.source,"HIT LANDED");
     if(auto* roomObject=s->roomFsms.sharedObject(target))roomObject->hp=o->health.hp;
     for(auto& enemy:s->fsmEnemies_)if(enemy.owner==target){enemy.hpSeen=o->health.hp;break;}
@@ -1860,7 +1861,6 @@ bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec
 void TutorialSession::RoomFsmBridge::healthManagerDeathEvent(std::uint32_t owner)
 {
     s->sceneEnemies.fsmBodyEnd(owner);
-    if (bossScene() && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_) s->bossSceneDeathWait_=5.f;
 }
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)
 {
@@ -1878,33 +1878,83 @@ void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,fl
     s->flow.damageHero(hero,s->simulation,damage,hazard,originX<hero.position.x?1:-1,
                        hazard==3&&hero.abilities.acidArmour);
 }
-void TutorialSession::RoomFsmBridge::heroMessage(const char* function,float value)
+static bool applyHeroMessageCommon(TutorialSession* session, Hero& h, const char* function, float value, bool* result=nullptr)
 {
-    auto& h=s->simulation.hero;
-    if(!std::strcmp(function,"SoulGain")){h.vitals.gainSoul(h.charms);return;}
+    if(!function)return false;
+    if(!std::strcmp(function,"NailParry")){h.invulnerableTime=std::max(h.invulnerableTime,0.25f);return true;}
+    if(!std::strcmp(function,"NailParryRecover")){h.nail.cooldown=0;h.stopAttack();return true;}
+    if(!std::strcmp(function,"AcceptInput")){h.inputEnabled=true;return true;}
+    if(!std::strcmp(function,"AffectedByGravity")){h.gravityEnabled=value!=0;return true;}
+    if(!std::strcmp(function,"StartAnimationControl")){h.animationControl=true;return true;}
+    if(!std::strcmp(function,"StopAnimationControl")){h.animationControl=false;return true;}
+    if(!std::strcmp(function,"RecoilLeft")||!std::strcmp(function,"RecoilLeftLong")){h.reactToNailContact(Strike::Right,!std::strcmp(function,"RecoilLeftLong"),false);return true;}
+    if(!std::strcmp(function,"RecoilRight")||!std::strcmp(function,"RecoilRightLong")){h.reactToNailContact(Strike::Left,!std::strcmp(function,"RecoilRightLong"),false);return true;}
+    if(!std::strcmp(function,"RecoilDown")){h.reactToNailContact(Strike::Up,false,false);return true;}
+    if(!std::strcmp(function,"Bounce")){h.reactToNailContact(Strike::Down,false,false);return true;}
+    if(!std::strcmp(function,"CancelHeroJump")){h.stopJump();if(h.velocity.y>0)h.velocity.y=0;return true;}
+    if(!std::strcmp(function,"MaxHealth")){h.vitals.health=h.vitals.maxHealth;h.vitals.blueHealth=charmBlueHealth(h.charms);h.shellHits=4;return true;}
+    if(!std::strcmp(function,"MaxHealthKeepBlue")){h.vitals.health=h.vitals.maxHealth;return true;}
+    if(!std::strcmp(function,"AddHealth")){h.vitals.heal(int(value));return true;}
+    if(!std::strcmp(function,"TryAddMPChargeSpa")){
+        auto& v=h.vitals;
+        const int soul=v.soul;
+        const int reserve=v.reserve;
+        const int amount=std::max(0,int(value));
+        const int overflow=std::max(0,v.soul+amount-v.maxSoul);
+        v.soul=std::min(v.maxSoul,v.soul+amount);
+        v.reserve=std::min(v.reserveMax,v.reserve+overflow);
+        const bool changed=v.soul!=soul||v.reserve!=reserve;
+        if(changed)++v.soulGainSerial;
+        if(result)*result=changed;
+        return true;
+    }
+    if(!std::strcmp(function,"SoulGain")){h.vitals.gainSoul(h.charms);return true;}
     if(!std::strcmp(function,"AddGeo")){
         const auto amount=std::isfinite(value)&&value>0?static_cast<unsigned>(value):0u;
-        if(amount){const auto before=s->geo;s->geo=std::min(9999999u,s->geo+amount);if(s->geo!=before)++s->saveRevision;}
-        return;
+        if(amount){const auto before=session->geo;session->geo=std::min(9999999u,session->geo+amount);if(session->geo!=before)++session->saveRevision;}
+        return true;
     }
-    // HeroController.RelinquishControl / RegainControl through SendMessage (Dream_Guardian_* Control Return Control):
-    // the same as the CallMethodProper calls (heroControl).
-    if(!std::strcmp(function,"RelinquishControl")){heroControl(false);return;}
-    if(!std::strcmp(function,"RegainControl")){heroControl(true);return;}
     if(!std::strcmp(function,"AddMPCharge")){
         auto& v=h.vitals;++v.soulGainSerial;const int amount=int(value);
         if(v.soul+amount>v.maxSoul){if(v.reserve<v.reserveMax)v.reserve=std::min(v.reserveMax,v.reserve+amount-(v.maxSoul-v.soul));v.soul=v.maxSoul;}
         else v.soul+=amount;
-        return;
+        return true;
     }
-    if(!std::strcmp(function,"TakeMP")){h.vitals.soul=std::max(0,h.vitals.soul-int(value));return;}
-    if(!std::strcmp(function,"SetMPCharge")){h.vitals.soul=std::clamp(int(value),0,h.vitals.maxSoul);return;}
-    if(!std::strcmp(function,"FlipSprite")){h.facingRight=!h.facingRight;h.wallSliding=false;return;}
+    if(!std::strcmp(function,"TakeMP")){h.vitals.soul=std::max(0,h.vitals.soul-int(value));return true;}
+    if(!std::strcmp(function,"SetMPCharge")){h.vitals.soul=std::clamp(int(value),0,h.vitals.maxSoul);return true;}
+    if(!std::strcmp(function,"FlipSprite")){h.facingRight=!h.facingRight;h.wallSliding=false;return true;}
+    return false;
+}
+bool TutorialSession::RoomFsmBridge::heroMessage(const char* function,float value)
+{
+    auto& h=s->simulation.hero;
+    if(applyHeroMessageCommon(s,h,function,value))return true;
+    if(!function)return false;
+    if(!std::strcmp(function,"RelinquishControl")){heroControl(false);return true;}
+    if(!std::strcmp(function,"RegainControl")){heroControl(true);return true;}
+    if(!std::strcmp(function,"FaceLeft")){setHeroFacing(false);return true;}
+    if(!std::strcmp(function,"FaceRight")){setHeroFacing(true);return true;}
+    if(!std::strcmp(function,"TakeGeo")){
+        const auto amount=std::isfinite(value)&&value>0?static_cast<unsigned>(value):0u;
+        s->geo-=std::min(s->geo,amount);
+        return true;
+    }
+    return false;
 }
 bool TutorialSession::RoomFsmBridge::heroState(const char* name)
 {
-    if(name&&!std::strcmp(name,"lookingDown"))return s->simulation.hero.lookDown;
-    return RoomFsmGame::heroState(name);
+    const auto& h=s->simulation.hero;if(!name)return false;
+    if(!std::strcmp(name,"lookingDown"))return h.lookDown;
+    if(!std::strcmp(name,"onGround"))return h.contacts.ground;
+    if(!std::strcmp(name,"shadowDashing"))return h.shadeDashing;
+    if(!std::strcmp(name,"dashing"))return h.dashing;
+    if(!std::strcmp(name,"willHardLand"))return h.willHardLand;
+    if(!std::strcmp(name,"wallSliding"))return h.wallSliding;
+    if(!std::strcmp(name,"attacking"))return h.nail.active;
+    if(!std::strcmp(name,"upAttacking"))return h.nail.active&&h.nail.direction==Strike::Up;
+    if(!std::strcmp(name,"downAttacking"))return h.nail.active&&h.nail.direction==Strike::Down;
+    if(!std::strcmp(name,"bouncing"))return h.bouncing;
+    return false;
 }
 void TutorialSession::RoomFsmBridge::setHeroWalkZone(bool inside)
 {
@@ -2348,7 +2398,7 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     // sprite so the spell leaves away from the wall) and onGround (On Ground?: Desolate Dive, not in the port).
     if(!std::strcmp(method,"GetState")){
         const char* name=params.get("parameters").at(0).get("s").string();if(!name)name="";
-        const bool v=!std::strcmp(name,"wallSliding")?h.wallSliding:!std::strcmp(name,"onGround")?h.contacts.ground:false;
+        const bool v=!std::strcmp(name,"wallSliding")?h.wallSliding:!std::strcmp(name,"onGround")?h.contacts.ground:!std::strcmp(name,"shadowDashing")?h.shadeDashing:!std::strcmp(name,"dashing")?h.dashing:!std::strcmp(name,"willHardLand")?h.willHardLand:!std::strcmp(name,"attacking")?h.nail.active:false;
         fsm.store(params.get("storeResult"),v?1.f:0.f);return true;
     }
     // StartMPDrain(time): drain 1 MP every time seconds; StopMPDrain stops it.
@@ -2381,18 +2431,21 @@ int TutorialSession::KnightFsmBridge::tagCount(const char* tag)
 {
     return !std::strcmp(tag,"Knight Hatchling")?int(s->combat.hatchlingCount()):-1;
 }
-void TutorialSession::KnightFsmBridge::heroMessage(const char* function,float value)
+bool TutorialSession::KnightFsmBridge::heroMessage(const char* function,float value)
 {
-    // HeroController.TakeMP: MPCharge -= amount, not below 0 (Reserve MP is not in the port).
-    if(!std::strcmp(function,"TakeMP")){auto& soul=s->simulation.hero.vitals.soul;soul=std::max(0,soul-int(value));}
-    // HeroController.RelinquishControl / RegainControl (Spell Control focus and casts).
-    if(!std::strcmp(function,"RelinquishControl")){auto& h=s->simulation.hero;h.controlEnabled=false;h.velocity.x=0;}
-    if(!std::strcmp(function,"RegainControl"))s->simulation.hero.controlEnabled=true;
-    // HeroController.FlipSprite (Spell Control Wallside?): the hero turns away from the wall it slides on. The slide ends
-    // with the cast, as Hero::startCast ends it on the native path; otherwise leaving the wall would flip the hero back.
-    if(!std::strcmp(function,"FlipSprite")){auto& h=s->simulation.hero;h.facingRight=!h.facingRight;h.wallSliding=false;}
-    // HeroController.SetMPCharge: MPCharge = amount.
-    if(!std::strcmp(function,"SetMPCharge"))s->simulation.hero.vitals.soul=std::max(0,int(value));
+    auto& h=s->simulation.hero;
+    if(applyHeroMessageCommon(s,h,function,value))return true;
+    if(!function)return false;
+    if(!std::strcmp(function,"RelinquishControl")){h.controlEnabled=false;h.velocity.x=0;return true;}
+    if(!std::strcmp(function,"RegainControl")){h.controlEnabled=true;return true;}
+    if(!std::strcmp(function,"FaceLeft")){h.facingRight=false;return true;}
+    if(!std::strcmp(function,"FaceRight")){h.facingRight=true;return true;}
+    if(!std::strcmp(function,"TakeGeo")){
+        const auto amount=std::isfinite(value)&&value>0?static_cast<unsigned>(value):0u;
+        s->geo-=std::min(s->geo,amount);
+        return true;
+    }
+    return false;
 }
 void TutorialSession::knightSpellPhase()
 {
@@ -2691,9 +2744,17 @@ bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
     return true;
 }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
+bool TutorialSession::RoomFsmBridge::bossFirstScene() const { return s && s->bossSceneFirst_; }
+bool TutorialSession::RoomFsmBridge::bossTransitionIn() const { return s && s->bossSceneTransitionWait_<0 && s->flow.phase == RoomPhase::Transition && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] && (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3)))); }
+void TutorialSession::RoomFsmBridge::bossTransitionInComplete() { if (s) s->bossSceneFirst_=false; }
 bool TutorialSession::RoomFsmBridge::bossScene() const {
-    return s && (s->dreamReturnScene_[0] || (s->sceneName()[0] &&
+    // Room data without the HBG1 boss-scene table: dream and Godhome rooms by name, as before the table existed.
+    return s && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] &&
         (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3))));
+}
+void TutorialSession::RoomFsmBridge::endBossScene() {
+    if(bossScene() && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_)
+        s->bossSceneDeathWait_=s->roomFsms.hasBossScene()?s->roomFsms.bossSceneWait():5.f;
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
@@ -2761,7 +2822,53 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
         s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
         return true;
     }
+    if((!std::strcmp(behaviour,"GameManager")||!std::strcmp(behaviour,"HeroController"))&&!std::strcmp(method,"GetEntryGateName")){
+        const auto* gate=s->flow.entryGate();fsm.storeString(params.get("storeResult"),gate?gate->name:s->sceneSave_.gate);return true;
+    }
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"GetCurrentMapZone")){
+        const char* zone=s->mapZoneName(s->sceneName());fsm.storeString(params.get("storeResult"),zone?zone:"NONE");return true;
+    }
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"GetSceneNameString")){fsm.storeString(params.get("storeResult"),s->sceneName());return true;}
+    if(!std::strcmp(behaviour,"RuinsLift")&&!std::strcmp(method,"IsCurrentPositionTerminus")){
+        const auto owner=fsm.owner();for(const auto& lift:s->terrain_->lifts){if(std::find(lift.owners.begin(),lift.owners.end(),owner)==lift.owners.end())continue;const float y=lift.position.y;const bool at=!lift.stops.empty()&&(std::fabs(y-lift.stops.front())<.01f||std::fabs(y-lift.stops.back())<.01f);fsm.storeInt(params.get("storeResult"),at);return true;}fsm.storeInt(params.get("storeResult"),0);return true;
+    }
+    if(!std::strcmp(behaviour,"RuinsLift")&&!std::strcmp(method,"KeepInBounds")){
+        const auto owner=fsm.owner();
+        for(const auto& lift:s->terrain_->lifts){
+            if(std::find(lift.owners.begin(),lift.owners.end(),owner)==lift.owners.end())continue;
+            const int position=fsm.integer(params.get("parameters").at(0));
+            fsm.storeInt(params.get("storeResult"),(position<1||position>int(lift.stops.size()))?1:position);
+            return true;
+        }
+        return false;
+    }
     if(std::strcmp(behaviour,"HeroController"))return false;
+    const auto heroArg=params.get("parameters").at(0);
+    const float heroValue=heroArg.get("var").valid()?fsm.num(heroArg):float(heroArg.get("f").number());
+    if(!std::strcmp(method,"SetHazardRespawn")){
+        const auto args=params.get("parameters");
+        float x=0,y=0,z=0;
+        if(!fsm.vec(heroArg,x,y,z)){
+            if(const char* marker=fsm.text(heroArg))for(const auto& object:s->roomFsms.loadedObjects()){
+                if(std::strcmp(object.name,marker))continue;
+                x=object.x;
+                y=object.y;
+                break;
+            }
+        }
+        s->flow.hazardMarker={x,y};
+        s->flow.hazardRight=fsm.integer(args.at(1))!=0;
+        return true;
+    }
+    bool heroResult=false;
+    if(applyHeroMessageCommon(s,s->simulation.hero,method,heroValue,&heroResult)){
+        if(!std::strcmp(method,"TryAddMPChargeSpa"))fsm.storeInt(params.get("storeResult"),heroResult);
+        return true;
+    }
+    if(!std::strcmp(method,"TakeGeo")){const auto amount=unsigned(std::max(0,int(heroValue)));s->geo-=std::min(s->geo,amount);return true;}
+    if(!std::strcmp(method,"FaceLeft")){s->simulation.hero.facingRight=false;return true;}
+    if(!std::strcmp(method,"FaceRight")){s->simulation.hero.facingRight=true;return true;}
+    if(!std::strcmp(method,"SetBenchRespawn")){const auto a=params.get("parameters");const char* marker=fsm.text(a.at(0));const char* scene=fsm.text(a.at(1));if(!marker||!scene||std::strcmp(scene,s->sceneName()))return false;Vec2 point{};bool right=false;if(!s->roomFsms.respawnMarker(marker,point.x,point.y,right))return false;std::snprintf(s->resting.saved.benchScene,sizeof(s->resting.saved.benchScene),"%s",scene);s->resting.saved.benchX=point.x;s->resting.saved.benchY=point.y;++s->saveRevision;return true;}
     if(applyHeroGeo(s->geo,method,fsm,params))return true;
     // HeroController.FindGroundPoint (decompiled): ray down on the terrain layer from the hero, result y = hit point
     // + collider half height - collider offset + .01, in transform space (the hero position). The spell cutscenes
@@ -2856,16 +2963,21 @@ void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 }
 // CreateUIMsgGetItem (Knight Cutscene Animator Spawn Msg): the shared spell board shows the item; the room FSM waits
 // for GET ITEM MSG END. Without it the hero stayed frozen after taking Vengeful Spirit (PSP 2026-11-29).
-void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t)
+void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t owner)
 {
+    const auto* msg=s->roomFsms.fsm(owner,"Msg Control");
+    const auto* item=msg?msg->variable("Item"):nullptr;
+    const char* name=msg&&item&&item->type=='s'?msg->stringOf(item->i):nullptr;
     auto& p=s->abilityPickup;
-    const bool orb=spellOrbScene(s->sceneName());
-    if(p.kind!=AbilityPickup::Kind::Spirit&&!orb){s->roomFsms.itemMessageFinished();return;}
-    if(!s->collectAbility(AbilityReward::VengefulSpirit)){
-        s->roomFsms.itemMessageFinished();
-        return;
-    }
-    p.collected=true;p.phase=AbilityPickup::Phase::Item;p.age=0;item=true;
+    if(!name||!*name){s->roomFsms.itemMessageFinished();return;}
+    if(!std::strcmp(name,"Quake")){p.kind=AbilityPickup::Kind::Quake;}
+    else if(!std::strcmp(name,"Quake 2")){p.kind=AbilityPickup::Kind::DescendingDark;}
+    else if(!std::strcmp(name,"Scream")){p.kind=AbilityPickup::Kind::Scream;}
+    else if(!std::strcmp(name,"Fireball")){
+        if(!s->collectAbility(AbilityReward::VengefulSpirit)){s->roomFsms.itemMessageFinished();return;}
+        p.kind=AbilityPickup::Kind::Spirit;
+    }else{s->roomFsms.itemMessageFinished();return;}
+    p.phase=AbilityPickup::Phase::Item;p.age=0;this->item=true;
 }
 Crawler* TutorialSession::fsmCrawler(const FsmEnemy& e)
 {
@@ -3264,6 +3376,12 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         // HealthManager.TakeDamage sends TOOK DAMAGE to the enemy's FSMs (chaser: Idle -> Startles?).
         const bool injured=injury!=e.injury;
         if(injured){e.injury=injury;roomFsms.sendTo(e.owner,"TOOK DAMAGE");}
+        // HealthManager.Invincible (decompiled): a blocked hit sends BLOCKED HIT to the enemy (wakes the sleeping Crystal
+        // Guardian, starts shield counters).
+        if(const auto* co=fsmEnemyCombatObject(e.owner)){
+            const int blocks=int(co->health.blocks);
+            const bool blocked=blocks>e.blocksSeen;e.blocksSeen=blocks;
+            if(blocked)roomFsms.sendTo(e.owner,"BLOCKED HIT");}
         // The shared body keeps the HealthManager hp the FSM reads (GetHP / Check Health) and writes (SetHP).
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs, then with hasSpecialDeath a NonFatalHit
         // instead of dying.
@@ -3377,7 +3495,16 @@ void TutorialSession::syncFsmEnemiesOut()
                 else{
                     const bool walkerOwnsHorizontal=fb->ownsHorizontal();
                     if(!walkerOwnsHorizontal)fb->velocity.x=o->vx;
-                    fb->velocity.y=o->vy;fb->angle=o->angle;fb->contactDamage=o->damageHero;fb->fsmGravity=o->gravity;
+                    fb->velocity.y=o->vy;fb->angle=o->angle;
+                    int contactDamage=o->damageHero;
+                    if(contactDamage<0){
+                        contactDamage=0;
+                        for(const auto& c:fsmEnemyChildren_){if(c.enemy!=e.owner)continue;
+                            const auto* child=roomFsms.object(c.owner);
+                            if(child&&child->damageHero>=0&&child->colliderOn&&roomFsms.objectActive(*child)){contactDamage=child->damageHero;break;}
+                        }
+                    }
+                    fb->contactDamage=contactDamage;fb->fsmGravity=o->gravity;
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp!=e.hpSeen){co->health.hp=o->hp;e.hpSeen=o->hp;}
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.
@@ -3481,6 +3608,12 @@ void TutorialSession::syncFsmEnemiesOut()
 }
 bool TutorialSession::bindRoomFsms(const SceneBank& scene)
 {
+    bossSceneDeathWait_=bossSceneTransitionWait_=-1.f;
+    bossSceneTransitionOut_=false;
+    simulation.hero.animationControl=true;  // a scene change that interrupts a cut-scene must not leave the pose frozen
+    const bool bossSequence = sceneName()[0] && !std::strncmp(sceneName(),"GG_",3);
+    bossSceneFirst_=bossSequence&&!bossSequenceStarted_;
+    bossSequenceStarted_=bossSequence;
     roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
     enemyOnlyFsms_=false;fsmEnemies_.clear();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
@@ -3874,9 +4007,15 @@ void TutorialSession::RoomFsmBridge::ignoreOwnColliders(std::uint32_t owner,bool
 void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
 {
     auto& ui=worldQuestDialogue;auto& h=simulation.hero;auto& b=roomFsmBridge_;
+    if (roomFsms.hasBossScene() && bossSceneDeathWait_<0 && !bossSceneTransitionOut_ &&
+        roomFsms.allBossesDead([&](std::uint32_t owner){
+            if (const auto* object=roomFsms.object(owner); object && object->dead) return true;
+            const auto* combat=fsmEnemyCombatObject(owner);
+            return combat && combat->health.dead;
+        })) b.endBossScene();
     if (bossSceneDeathWait_>=0) {
         bossSceneDeathWait_=std::max(0.f,bossSceneDeathWait_-seconds);
-        if (bossSceneDeathWait_==0) { roomFsms.sendEventRegister("GG TRANSITION OUT STATUE"); bossSceneTransitionWait_=0.5f; bossSceneDeathWait_=-1; }
+        if (bossSceneDeathWait_==0) { bossSceneTransitionOut_=true; roomFsms.sendEventRegister("GG TRANSITION OUT STATUE"); bossSceneTransitionWait_=0.5f; bossSceneDeathWait_=-1; }
     } else if (bossSceneTransitionWait_>=0) {
         bossSceneTransitionWait_=std::max(0.f,bossSceneTransitionWait_-seconds);
         if (bossSceneTransitionWait_==0) { roomFsms.sendEventRegister("GG TRANSITION END"); bossSceneTransitionWait_=-1; }

@@ -35,8 +35,12 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
             }
             if(ok)end=(offset+bytes+2047)/2048*2048;
         }
-        ok=ok&&end==total&&size&&std::fseek(f,long(base),SEEK_SET)==0;
-    }else{
+        ok=ok&&end==total;
+        // A pack older than the clip (data built before audio-HeroWalk existed, error E-1781): use the file beside it.
+        if(ok&&!size){std::fclose(f);f=nullptr;base=0;}
+        else ok=ok&&std::fseek(f,long(base),SEEK_SET)==0;
+    }
+    if(!f){
         // Loose HPA1 remains supported for standalone tools and synthetic banks.
         path=filename;f=std::fopen(filename.c_str(),"rb");
         if(!f)throw std::runtime_error("Audio open: "+filename);

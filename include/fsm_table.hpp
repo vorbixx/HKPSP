@@ -230,6 +230,16 @@ public:
     // NPC Event after his special death. The autofight check counts such an owner at hp <= 0 as finished.
     bool atDeadEnd() const { return cur_ != f_.start && t_.state(f_.firstState + cur_).trs == 0; }
     unsigned stateCount() const { return f_.states; }
+#ifndef __PSP__
+    bool hasAction(const char* type) const {  // check runs: any state holds this enabled action
+        for (unsigned i = 0; i < f_.states; ++i) {
+            const auto& st = t_.state(f_.firstState + i);
+            for (unsigned k = 0; k < st.acts; ++k)
+                if (t_.action(st.firstAct + k).enabled && !std::strcmp(t_.string(t_.action(st.firstAct + k).type), type)) return true;
+        }
+        return false;
+    }
+#endif
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;
@@ -532,7 +542,14 @@ private:
         // (Mage) retries Select Target -> Try Again! up to 50 times in one frame: about 104 levels, which the old
         // limit of 64 threw on (Ruins1_09/23/25/30, 2026-12-07). Host: about 160 B of stack per level, so 1000
         // levels stay well inside the 1 MB PSP main thread stack.
-        if (depth > 1000) throw std::runtime_error(std::string("HFT1: transition loop in ") + name() + " at " + state() + " -> " + t_.string(t_.state(f_.firstState + s).name));
+        // Past the limit PlayMaker disables that FSM component and logs an error; the game goes on. Vespa's Appear FSM
+        // loops when the hero arrives inside both of its ranges at once (Hive_05, 2026-12-25).
+        if (depth > 1000) {
+#ifndef __PSP__
+            std::fprintf(stderr, "HFT1: transition loop in %s at %s -> %s, FSM stopped\n", name(), state(), t_.string(t_.state(f_.firstState + s).name));
+#endif
+            stop(); return;
+        }
         // GotoPreviousState (PlayMaker): Fsm.PreviousActiveState is the state this entry leaves.
         if (gen_) host_.exitState();
         prev_ = int(cur_); depth_ = depth;

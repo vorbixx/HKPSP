@@ -31,7 +31,14 @@ def load_templates(directory, level):
     directory = Path(directory)
     externals_path = directory / f'{level}-externals.json'
     externals = json.loads(externals_path.read_text(encoding='utf-8')) if externals_path.is_file() else []
-    return externals, {p.stem: p for p in directory.glob('*.json') if not p.stem.endswith('-externals')}
+    templates = {p.stem: p for p in directory.glob('*.json') if not p.stem.endswith('-externals')}
+    # A checkout whose _private/fsm-templates holds only the *-externals.json files (task worktrees) has no
+    # templates: every templated FSM (npc_control, Geo Rock, Bench Control...) would be dropped without an error,
+    # and the written table loses NPC talk and more (Crossroads_ShamanTemple, 12-20). Refuse instead.
+    if directory.is_dir() and not templates and any(directory.glob('*-externals.json')):
+        raise FileNotFoundError(f'{directory} has no FSM templates, only externals files: copy _private/fsm-templates '
+                                'from a full checkout before exporting room FSMs')
+    return externals, templates
 
 
 def name_assets(value, externals):
@@ -77,6 +84,20 @@ def name_template_clips(value, own_asset):
     return value
 
 
+def name_own_spawns(states, own_asset):
+    """The prefab of a spawn action in an FSM that lives in an asset file (a template or a spawned prefab), named by a
+    bare {"go"} (FileID 0) -> {"go", "asset": own_asset}: "Corpse Big Fly 1" creates "Corpse Big Fly Burster" of its own
+    sharedassets40 (Gruz Mother's babies), which no pool could find without the file name (2026-12-25)."""
+    for state in states or ():
+        for action in state.get('actions') or ():
+            if action.get('type') not in ('CreateObject', 'SpawnObjectFromGlobalPool'):
+                continue
+            target = (action.get('params') or {}).get('gameObject')
+            if isinstance(target, dict) and target.get('go') and not {'file', 'asset', 'var', 'owner'} & target.keys():
+                action['params']['gameObject'] = {'go': target['go'], 'asset': own_asset}
+    return states
+
+
 def template_externals(directory, asset):
     p = Path(directory) / f'{asset}-externals.json' if directory else None
     return json.loads(p.read_text(encoding='utf-8')) if p and p.is_file() else []
@@ -105,7 +126,33 @@ def boss_loaders(level, scene):
               'states': [{'name': 'Load', 'actions': [action]}]}, 'own'
 
 
-def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None, disabled_out=None):
+def lookup_names(fsm):
+    fields = {'FindGameObject': 'objectName', 'FindChild': 'childName', 'GetChild': 'childName'}
+    variables = fsm.get('variables') or {}
+    lookups = []
+    for state in fsm['states']:
+        for action in state.get('actions', ()):
+            if not action.get('enabled', True):
+                continue
+            kind = action['type']
+            params = action.get('params') or {}
+            if kind in fields:
+                lookups.append(params.get(fields[kind]))
+    names = set()
+    visited = set()
+    while lookups:
+        value = lookups.pop()
+        if isinstance(value, str) and value:
+            names.add(value)
+        elif isinstance(value, dict) and (name := value.get('var')) and name not in visited:
+            visited.add(name)
+            variable = variables.get(name, {})
+            if variable.get('type') == 'string':
+                lookups.append(variable.get('value'))
+    return names
+
+
+def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_bytes, input_skips=None, prefab_asset=None, disabled_out=None, additive=False):
     """[(owner_id, owner_name, fsm_json, source)] for every FSM in the room; source is 'own' or 'template'.
     Also returns templated FSMs whose template is missing."""
     externals, templates = load_templates(templates_dir, level)
@@ -117,7 +164,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     folders = [scene_dir] + ([scene_dir.parent / d for d in ('terrain', 'tk2d') if (scene_dir.parent / d).is_dir()]
                              if scene_dir.name == 'visuals' else [])
     seen = {}
-    object_names = {}
+    lookup_owners = {}
     for d in folders:
         for q in d.glob('*-*.json'):
             if prefab_asset is None or q.name.rsplit('-', 1)[0] == prefab_asset:
@@ -132,9 +179,11 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             if b'"m_Father"' not in raw and b'"m_Structure"' not in raw and b'"m_Name"' not in raw and b'\\' not in raw:
                 continue
             j = json.loads(raw.decode('utf-8'))
-            if isinstance(j, dict) and 'm_Name' in j and 'm_IsActive' in j:
+            if not prefab_asset and isinstance(j, dict) and 'm_Name' in j and 'm_IsActive' in j:
                 try:
-                    object_names[j['m_Name']] = int(p.stem.rsplit('-', 1)[1])
+                    collection, owner = p.stem.rsplit('-', 1)
+                    if not level or collection == level:
+                        lookup_owners.setdefault(j['m_Name'], set()).add(int(owner))
                 except (IndexError, ValueError):
                     pass
         except (OSError, ValueError) as error:
@@ -148,11 +197,6 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             continue
         if isinstance(j, dict) and 'm_Father' in j and 'm_GameObject' in j:
             parents[int(j['m_GameObject'].get('m_PathID') or 0)] = (p, int(j['m_Father'].get('m_PathID') or 0))
-        if isinstance(j, dict) and 'm_Name' in j and 'm_IsActive' in j:
-            try:
-                object_names[j['m_Name']] = int(p.stem.rsplit('-', 1)[1])
-            except (IndexError, ValueError):
-                pass
         s = j.get('m_Structure') if isinstance(j, dict) else None
         if isinstance(s, dict) and 'activateStaggered' in s and j.get('m_Enabled', 1):
             owner = j['m_GameObject']['m_PathID']
@@ -214,17 +258,36 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             asset_ext = template_externals(templates_dir, key.rsplit('-', 1)[0])
             decoded['states'] = name_template_clips(name_assets(decoded['states'], asset_ext), key.rsplit('-', 1)[0])
             decoded['variables'] = name_assets(decoded.get('variables'), externals)
+            name_own_spawns(decoded['states'], key.rsplit('-', 1)[0])
         else:
             decoded = name_assets(decoded, externals)
-        for variable_name, variable in (decoded.get('variables') or {}).items():
-            if (isinstance(variable, dict) and variable.get('type') in ('gameobject', 'object')
-                    and variable.get('value') is None and variable_name in object_names):
-                variable['value'] = {'go': object_names[variable_name]}
+            if prefab_asset:
+                name_own_spawns(decoded.get('states'), prefab_asset)
         decoded['component_id'] = int(p.stem.split('-', 1)[1])
         if not j.get('m_Enabled', 1):
             decoded['component_disabled'] = True
         found.append((go, name, decoded, source))
         controllers[p.name] = (go, decoded['fsm'])
+    if not prefab_asset:
+        names_by_fsm = [lookup_names(fsm) for _, _, fsm, _ in found]
+        names = set().union(*names_by_fsm)
+        if not additive:
+            names = {action['params']['objectName']
+                     for _, _, fsm, _ in found for state in fsm['states']
+                     for action in state.get('actions', ())
+                     if action['type'] == 'FindGameObject' and action.get('enabled', True)
+                     and isinstance((action.get('params') or {}).get('objectName'), str)
+                     and action['params']['objectName']} - lookup_owners.keys()
+        if names and re.fullmatch(r'level\d+', level):
+            from export_enemy_particles import room_level
+            environment, _ = room_level(level)
+            asset = next(file for file in environment.files.values() if getattr(file, 'name', '') == level)
+            for reader in asset.objects.values():
+                if reader.type.name == 'GameObject' and (name := reader.read().m_Name) in names:
+                    lookup_owners.setdefault(name, set()).add(reader.path_id)
+        for (_, _, fsm, _), names in zip(found, names_by_fsm):
+            fsm['lookup_owners'] = sorted({owner for name in names
+                                          for owner in lookup_owners.get(name, ())})
     disabled_components = []
     for owner, _, decoded, _ in found:
         component_disabled = decoded.pop('component_disabled', False)
@@ -233,7 +296,7 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             decoded['fsm_activator'] = (staggered, order.index(decoded['component_id']))
         elif component_disabled:
             if disabled_out is not None:
-                disabled_out.append(owner)
+                disabled_out.append((owner, decoded['fsm']))
     for path, owner, reference, component in triggers:
         prefix = path.name.rsplit('-', 1)[0]
         if reference.get('m_FileID', 0):
@@ -276,14 +339,32 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
                 continue
             if folder.name == 'visuals' and level:
                 found.extend(boss_loaders(level, additive_levels.scene_of(folder)))
-            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=disabled_out)
+            nested_disabled = [] if disabled_out is not None else None
+            more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=nested_disabled,
+                                   additive=True)
+            if disabled_out is not None:
+                disabled_out.extend((owner + base, name) for owner, name in nested_disabled)
             for go, name, fsm, src in more:
                 fsm = additive_levels.shift_fsm(fsm, base) if src == 'own' else \
                     dict(fsm, variables=additive_levels.shift_fsm(fsm.get('variables'), base))
+                fsm['lookup_owners'] = [owner + base for owner in fsm.get('lookup_owners', ())]
                 found.append((go + base, name, fsm, src))
             missing += [dict(m, owner=m['owner'] + base, level=m.get('level', lvl)) for m in gone]
     found.sort(key=lambda x: x[0])
     return found, missing
+
+
+def pack_room_fsms(found, table, disabled_components=()):
+    """Pack room FSM owners, disabled component records, and the shared table."""
+    owners = [go for go, _, _, _ in found]
+    valid = {(owner, name) for owner, _, fsm, _ in found for name in (fsm.get('fsm'),)}
+    disabled_components = [(owner, name) for owner, name in disabled_components if (owner, name) in valid]
+    if len(disabled_components) > len(owners):
+        raise ValueError('disabled FSM component count exceeds packed FSM count')
+    disabled = b''.join(struct.pack('<I32s', owner, name.encode('ascii', errors='replace')[:31])
+                        for owner, name in disabled_components)
+    return (b'HRF3' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
+            struct.pack('<I', len(disabled_components)) + disabled + table.pack())
 
 
 EXACT_RE = re.compile(r'strcmp\(\s*type\s*,\s*"([A-Za-z0-9]+)"')
@@ -371,16 +452,13 @@ def main(argv=None):
     table = Table(share=True)
     for _, _, fsm, _ in found:
         table.add_fsm(fsm)
-    blob = table.pack()
-    owners = [go for go, _, _, _ in found]
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    # HRF1, u32 n, u32 owner[n] (one per FSM, same order as the HFT1 table), HFT1 table.
-    args.out.write_bytes(b'HRF2' + struct.pack(f'<I{len(owners)}I', len(owners), *owners) +
-                         struct.pack(f'<I{len(disabled_components)}I', len(disabled_components), *disabled_components) + blob)
+    args.out.write_bytes(pack_room_fsms(found, table, disabled_components))
+    blob = table.pack()
     report = audit(found, missing, supported_actions(args.supported))
     report.update(room=args.scene_dir.parent.name if args.scene_dir.name == 'visuals' else args.scene_dir.name,
                   object_skips=dict(object_skips))
-    report.update(bytes=len(blob) + 8 + 4 * len(owners), states=len(table.states), actions=len(table.actions))
+    report.update(bytes=len(blob) + 8 + 4 * len(found), states=len(table.states), actions=len(table.actions))
     if args.audit:
         args.audit.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding='utf-8')
     print(f"{args.out}: {report['fsms']} FSMs ({report['templated']} from templates, "

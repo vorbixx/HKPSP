@@ -20,7 +20,7 @@ TABLES = ('room-fsms.bin', 'room-fsm-anims.bin', 'room-objects.bin', 'room-spawn
 
 def owners(path):
     data = path.read_bytes()
-    return struct.unpack_from('<I', data, 4)[0] if data[:4] == b'HRF1' and len(data) >= 8 else None
+    return struct.unpack_from('<I', data, 4)[0] if data[:4] in (b'HRF1', b'HRF2', b'HRF3') and len(data) >= 8 else None
 
 
 def compare(package, reference, ratio, scenes=None):

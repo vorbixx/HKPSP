@@ -410,11 +410,18 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
                     fsmBodies_[count_].config.hasRigidbody=physics.bodyType!=2;
                     fsmBodies_[count_].config.gravity=physics.bodyType==0?physics.gravityScale:0;
                 }else fsmBodies_[count_].config.hasRigidbody=false, fsmBodies_[count_].config.gravity=0;
+                int damage=0;
+                fsmBodies_[count_].contactDamage=room_->damageHeroData(e.owner,damage)?damage:0;
+                float speed=0,duration=0;std::uint8_t recoilFlags=0;
+                if(room_->recoilData(e.owner,speed,duration,recoilFlags)){
+                    fsmBodies_[count_].recoilSpeed=speed;fsmBodies_[count_].recoilBaseSpeed=speed;fsmBodies_[count_].recoilDuration=duration;
+                    fsmBodies_[count_].recoilFreeze=(recoilFlags&1)!=0;fsmBodies_[count_].preventRecoilUp=(recoilFlags&2)!=0;
+                }else fsmBodies_[count_].recoilEnabled=false;
             }
             fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
-            fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+            if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -561,7 +568,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
-        fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+        if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
@@ -1328,15 +1335,16 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
 }
 void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const NailContact*){
     auto& body=*static_cast<FsmBody*>(context);
-    if(body.dead||body.gone||body.recoilTime>0)return;
+    if(body.dead||body.gone||body.recoilTime>0||!body.recoilEnabled)return;
+    if(hit.direction==Strike::Up&&body.preventRecoilUp)return;
     switch(hit.direction){
     case Strike::Right:body.recoilDx=1;body.recoilDy=0;break;
     case Strike::Up:body.recoilDx=0;body.recoilDy=1;break;
     case Strike::Left:body.recoilDx=-1;body.recoilDy=0;break;
     case Strike::Down:body.recoilDx=0;body.recoilDy=-1;break;
     }
-    body.recoilSpeed=15.f*hit.recoilMultiplier;
-    body.recoilTime=.15f;
+    body.recoilSpeed=body.recoilBaseSpeed*hit.recoilMultiplier;
+    body.recoilTime=body.recoilDuration;
 }
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
@@ -1349,7 +1357,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
         if(fsmGravity!=0)velocity.y+=tuning::gravity*fsmGravity*dt;
         world=terrain;hasWorld=true;heroPos=hero.position;
         if(recoilTime>0){
-            velocity={recoilDx*recoilSpeed,recoilDy*recoilSpeed};
+            velocity=recoilFreeze?Vec2{}:Vec2{recoilDx*recoilSpeed,recoilDy*recoilSpeed};
             recoilTime=std::max(0.f,recoilTime-dt);
         }else if(walker)walkerUpdate(dt);
         else if(walking){
@@ -1362,7 +1370,9 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
                 scale.x=-scale.x;velocity.x=-velocity.x;
                 if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
         }
-        const Contacts contacts=config.hasRigidbody?moveBox(position,velocity,local,dt,terrain):Contacts{};
+        // A room FSM can add gravity through SetGravity2dScale without an HRG1 export row. It still owns a
+        // dynamic Rigidbody2D in the original, so its body must collide with the room terrain while falling.
+        const Contacts contacts=(config.hasRigidbody||fsmGravity!=0)?moveBox(position,velocity,local,dt,terrain):Contacts{};
         if(!walker&&walking&&((contacts.right&&scale.x>0)||(contacts.left&&scale.x<0))){
             scale.x=-scale.x;
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}

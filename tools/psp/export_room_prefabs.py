@@ -139,13 +139,6 @@ def export(assets, asset, root, out):
     return {'key': f'{asset}-{root}.json', 'name': tree[0]['name'], 'tree': tree}
 
 
-CORPSE_CONTROLLERS = {'IK Control'}
-
-
-def corpse_refs(assets, level, found):
-    from export_room_health import component_prefab_refs
-    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
-    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
 def export_template(assets, asset, file_id, path_id, *, output=None):
     """Writes the FSM template file_id:path_id referenced from a prefab of `asset` into TEMPLATES; False if absent.
     Same-file references of spawned UI/effect prefabs are looked up in resources.assets too."""
@@ -191,13 +184,18 @@ def export_template(assets, asset, file_id, path_id, *, output=None):
     return False
 
 
-CORPSE_CONTROLLERS = {'IK Control'}
+CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight'}
 
 
-def corpse_refs(assets, level, found):
+def corpse_refs(assets, level):
     from export_room_health import component_prefab_refs
-    owners = {owner for owner, _name, fsm, _source in found if fsm['fsm'] in CORPSE_CONTROLLERS}
-    return component_prefab_refs(assets, level, {'EnemyDeathEffects': ('corpsePrefab',)}, sorted(owners)) if owners else ()
+    fields = {script: ('corpsePrefab',) for script in CORPSE_SCRIPTS}
+    for asset, path, data in component_prefab_refs(assets, level, fields, details=True):
+        owner = data['m_GameObject']['m_PathID']
+        point = data.get('corpseSpawnPoint') or {}
+        flags = sum(1 << bit for bit, field in enumerate(('isCorpseRecyclable', 'rotateCorpse',
+                                                          'corpseFacesRight', 'lowCorpseArc')) if data.get(field))
+        yield (level, owner, asset, path, flags, point.get('x', 0), point.get('y', 0), data.get('corpseFlingSpeed', 0))
 
 
 def room_fsms_with_templates(assets, erf, scene_dir, level, templates_dir, **kwargs):
@@ -261,9 +259,11 @@ def main(argv=None):
             stage = 'prefab-discovery'
             refs = set(spawn_refs(found))
             refs.update(hit_prefab_refs(assets, level))
-            refs.update(corpse_refs(assets, level, found))
-            for name in additive_levels.ADDITIVE.get(scene, ()):
+            corpses = list(corpse_refs(assets, level))
+            for name, _folder, _base in additive_levels.levels(vis):
                 refs.update(hit_prefab_refs(assets, name))
+                corpses.extend(corpse_refs(assets, name))
+            refs.update((row[2], row[3]) for row in corpses)
             if not found and not refs:
                 stage = 'room-fsm-input'
                 raise ValueError(f'no FSMs or hit prefabs decoded from {vis} {level!r}')
@@ -299,6 +299,7 @@ def main(argv=None):
                     pending.extend(spawn_refs(row for row in nested if (asset, row[0]) in new_owners))
             stage = 'manifest-write'
             (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
+            (out / 'corpse-links.json').write_text(json.dumps(sorted(corpses)), encoding='utf-8')
             print(f'{scene}: {len(manifest)} prefabs in {time.time() - t0:.1f} s', flush=True)
         except erf.MissingFsmTemplate as error:
             failed.append(scene)

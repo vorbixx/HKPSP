@@ -510,6 +510,10 @@ private:
         bool loadLevel(const char* scene,bool additive) override;
         int bossLoadResult() const override;
         bool bossScene() const override;
+        bool bossFirstScene() const override;
+        bool bossTransitionIn() const override;
+        void bossTransitionInComplete() override;
+        void endBossScene() override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
         float clipCompletionSeconds(std::uint32_t object,const char* clip,std::uint32_t frame) override;
         float clipTriggerSeconds(std::uint32_t object,const char* clip,float after) override;
@@ -582,7 +586,7 @@ private:
         int* sharedEnemyHp(std::uint32_t owner) override;
         bool sharedEnemyPosition(std::uint32_t owner,Vec2& position) override;
         void nailImpact(Vec2 target,Vec2 offset,Strike direction) override;
-        void heroMessage(const char* function,float value) override;
+        bool heroMessage(const char* function,float value) override;
         void contactDamage(int damage,unsigned hazard,float originX,bool shadow) override;
         void managerMessage(ManagerMessage message) override;
         void preventInvincibleEffect(std::uint32_t owner,bool set) override;
@@ -613,7 +617,7 @@ private:
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
         bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
         int tagCount(const char* tag) override;
-        void heroMessage(const char* function,float value) override;
+        bool heroMessage(const char* function,float value) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
     };
     KnightFsmBridge knightFsmBridge_;
@@ -704,7 +708,7 @@ private:
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1;float startX=0;unsigned kind=0,index=0;bool boxless=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
+    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1,blocksSeen=0;float startX=0;unsigned kind=0,index=0;bool boxless=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
         unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
         int walkerIndex=-1;};
@@ -767,6 +771,8 @@ private:
     float bossSceneDeathWait_=-1.f;
     float bossSceneTransitionWait_=-1.f;
     bool bossSceneTransitionOut_=false;
+    bool bossSceneFirst_=true;
+    bool bossSequenceStarted_=false;
     void updateLighting();
     const RoomConfig* rules_=nullptr;
     TerrainBank* terrain_=nullptr;

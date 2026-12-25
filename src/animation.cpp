@@ -269,6 +269,8 @@ void HeroAnimator::update(const Hero& h, const AnimationBank& bank, float dt, co
     if(overrideClip&&h.actor!=Actor::Damage&&h.actor!=Actor::Dead){
         slash={};player.play(overrideClip);player.advance(dt);return;
     }
+    // HeroAnimationController.StopControl: no clip is chosen from the hero's state; the running one goes on.
+    if(!h.animationControl){player.advance(dt);slash.advance(dt);return;}
     if (!h.nail.active) slash={};
     else if (lastAttack!=h.nail.serial && nails && nails->ready())
     {

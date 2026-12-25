@@ -161,6 +161,9 @@ public:
     // The room bank is replaced on every scene load: draws are found again before the next present.
     void attach(RoomVisualBank* room) { room_ = room; bound_ = false; }
     const RoomVisualBank* room() const { return room_; }
+    // Find the draws before a renderer sorts them into fixed and moving ones: animates() knows the art that follows a
+    // physics body only after this. A renderer that asked earlier cached walking enemies as fixed art.
+    void prepare(const RoomFsms& fsms) { if (room_ && !bound_) bind(fsms); }
     // Objects whose baked draw this bank re-poses (clip frames, facing, position): renderers must not cache them.
     bool animates(std::uint32_t owner) const { for (const auto& e : entries_) if (e.owner == owner) return true; return false; }
     // Test dump: owner, bound to its art (draw found), clip playing, sprite swaps so far.

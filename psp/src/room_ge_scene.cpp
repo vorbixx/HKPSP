@@ -105,36 +105,46 @@ void expandRoomGe(const DrawList& source,DrawList& destination){
     const auto& scene=*source.roomGe();
     if(!scene.room)throw std::logic_error("GE scene has no room");
     destination.quads.clear();destination.quads.reserve(source.nextOrder());
-    unsigned cpu=0,command=0,ge=0;
+    unsigned cpu=0,command=0,ge=0,clipped=0;
+    // Orders count the quads listed here: a command the GE clips leaves no gap.
+    const auto copy=[&](unsigned first,unsigned last){
+        for(;first<last;++first){
+            destination.quads.push_back(source.quads[first]);auto& order=destination.quads.back().order;
+            if(order)order-=clipped;  // HUD quads carry no order
+        }
+    };
     const hk3ds::Vec2 camera{source.info.cameraX,source.info.cameraY};
     for(const auto& span:scene.spans){
         if(!span.plan||span.firstCpu<cpu||span.lastCpu<span.firstCpu||span.lastCpu>source.quads.size()||
            span.firstCommand!=command||span.lastCommand<span.firstCommand||span.lastCommand>scene.commands.size())
             throw std::logic_error("Invalid ordered GE span");
-        destination.quads.insert(destination.quads.end(),source.quads.begin()+cpu,source.quads.begin()+span.firstCpu);
+        copy(cpu,span.firstCpu);
         unsigned nextCpu=span.firstCpu;
         for(;command<span.lastCommand;++command){
             const auto& c=scene.commands[command];
             if(c.source&roomGeCpuBit){
                 const auto id=c.source&~roomGeCpuBit;
                 if(id!=nextCpu++||id>=span.lastCpu)throw std::logic_error("Nonsequential GE CPU slot");
-                destination.quads.push_back(source.quads[id]);
+                copy(id,id+1);
             }else{
                 const auto& plan=*span.plan;const auto& e=plan.buffers.ordered.at(c.source);
                 if(e.geometry&roomGeCpuBit)throw std::logic_error("CPU cache submitted as GE geometry");
                 const auto& run=plan.buffers.runs.at(e.geometry);
                 if(run.count!=1)throw std::logic_error("Unproved GE scene batch ordering");
                 const auto& draw=scene.room->draws.at(e.draw);RoomQuadCache cache;Quad q;
-                if(!cacheRoomQuad(scene.room->atlas.sprites.at(draw.sprite),draw,plan.background,scene.room->blurSplitDepth,cache)||
-                   !projectRoomQuad(cache,camera,plan.focal,q))throw std::logic_error("GE scene admission changed");
-                q.order=c.order;destination.quads.push_back(q);++ge;
+                if(!cacheRoomQuad(scene.room->atlas.sprites.at(draw.sprite),draw,plan.background,scene.room->blurSplitDepth,cache))
+                    throw std::logic_error("GE scene admission changed");
+                ++ge;
+                // An object an FSM moved off the screen keeps its command: the GE clips it, so it is no quad here.
+                if(!projectRoomQuad(cache,camera,plan.focal,q)){++clipped;continue;}
+                q.order=c.order-clipped;destination.quads.push_back(q);
             }
         }
         if(nextCpu!=span.lastCpu)throw std::logic_error("GE span lost CPU payloads");
         cpu=span.lastCpu;
     }
     if(command!=scene.commands.size()||ge!=DrawList::geQuads)throw std::logic_error("GE scene lost commands");
-    destination.quads.insert(destination.quads.end(),source.quads.begin()+cpu,source.quads.end());
+    copy(cpu,static_cast<unsigned>(source.quads.size()));
 }
 #endif
 }

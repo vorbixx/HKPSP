@@ -100,6 +100,7 @@ struct Hero
     bool doubleJumpUsed = false, airDashUsed = false, dashing = false, shadeDashing = false, downDash = false;
     bool wallSliding = false, wallLocked = false, bouncing = false, mushroomBouncing = false;
     bool gravityEnabled = true, falling = false, willHardLand = false, controlEnabled = true, inputEnabled = true;
+    bool animationControl = true;
     int wallSide = 0, wallJumpDirection = 0, jumpStep = 0, jumpedSteps = 0, doubleStep = 0;
     int wallLockStep = 0, wallUnstickStep = 0, ledgeSteps = 0, headSteps = 0;
     int jumpQueued = -1, doubleQueued = -1, dashQueued = -1, attackQueued = -1;

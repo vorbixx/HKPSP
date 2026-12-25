@@ -704,12 +704,34 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             assets / 'anim-libraries' / folder / f'{SCENE_ENEMY_ART.get(stem, f"{stem}-anim.bin").replace(".bin", ".psp.bin")}'
         for stem, folder in SCENE_ENEMY_RENDER
     }
+    packed_scene_enemy_pages = {}
+    # Kinds whose native scene-enemy art is a separate library (Broken Vessel: broken-vessel-art) use the same
+    # rooms/scene-enemy/<stem>-page-N.hpt names; those pages stay the native art's, as in the dev data.
+    separate_art = {stem for stem, folder in SCENE_ENEMY_RENDER if folder != f'{stem}/{stem}-anim'}
+    for kind in FSM_BODY_KINDS:
+        name = kind["stem"] + "-anim.bin"
+        library = assets / "anim-libraries" / kind["stem"] / (kind["stem"] + "-anim")
+        table = library / name.replace(".bin", ".psp.bin")
+        if not table.is_file():
+            continue
+        header = table.read_bytes()[:16]
+        if len(header) != 16 or header[:4] != b"PSA1":
+            raise ValueError(f"Invalid PSP FSM scene enemy table: {table}")
+        pages = struct.unpack_from("<I", header, 12)[0]
+        if not 0 < pages <= 16:
+            raise ValueError(f"Invalid PSP FSM scene enemy page count {pages}: {table}")
+        packed_scene_enemy_banks[name] = table
+        if kind["stem"] in separate_art:
+            continue
+        for page in range(pages):
+            packed_scene_enemy_pages[kind["stem"] + f"-page-{page}.hpt"] = library / f"page-{page}.hpt"
     for row in trace.read_text(encoding="utf-8-sig").splitlines():
         fields = row.split("\t")
         if len(fields) != 2:
             raise ValueError(f"Invalid trace row: {row}")
         if fields[0].startswith('rooms/scene-enemy/'):
-            packed = packed_scene_enemy_banks.get(fields[0].rsplit('/', 1)[-1])
+            leaf = fields[0].rsplit("/", 1)[-1]
+            packed = packed_scene_enemy_banks.get(leaf) or packed_scene_enemy_pages.get(leaf)
             if packed is not None:
                 fields[1] = str(packed)
         # FSM audio (tools/psp/export_fsm_audio.py: rooms/fsm-audio-<n>/audio.pak, scenes/<Scene>/room-audio.bin,

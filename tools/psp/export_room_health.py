@@ -55,7 +55,7 @@ def hit_prefab_refs(assets, level, owners=None):
     return component_prefab_refs(assets, level, HIT_PREFABS, owners)
 
 
-def component_prefab_refs(assets, level, fields_by_script, owners=None):
+def component_prefab_refs(assets, level, fields_by_script, owners=None, details=False):
     source = assets.file(level)
     scripts = {}
     readers = source.objects.values() if owners is None else (
@@ -77,7 +77,8 @@ def component_prefab_refs(assets, level, fields_by_script, owners=None):
             ref = data.get(field) or {}
             if ref.get('m_PathID'):
                 file_id = ref['m_FileID']
-                yield (source.externals[file_id - 1].path.split('/')[-1] if file_id else level, ref['m_PathID'])
+                asset = source.externals[file_id - 1].path.split('/')[-1] if file_id else level
+                yield (asset, ref['m_PathID'], data) if details else (asset, ref['m_PathID'])
 
 
 def infected_effects(level, owners):
@@ -180,7 +181,8 @@ def _health(scene, owners):
 
 def pooled_health(scene, objects):
     """Export each pooled copy's serialized health under its own room owner."""
-    folder = _vis(scene) / 'prefabs'
+    from component_fields import prefab_folder
+    folder = prefab_folder(_vis(scene))
     manifest = folder / 'manifest.json'
     if not manifest.is_file():
         return []
@@ -211,6 +213,9 @@ def _health_rows(vis, items):
             if not p.is_file():
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
+            component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
+            if component_owner and component_owner != go:
+                continue
             s = d.get('m_Structure', d)
             # The hit-effect receiver's SpriteFlash (decompiled RecieveHitEffect): flags bits 1-2.
             comps = components
@@ -272,6 +277,9 @@ def _battle_links(scene, fsms=()):
             if not p.is_file():
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
+            component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
+            if component_owner and component_owner != go:
+                continue
             st = d.get('m_Structure', d)
             b = st.get('battleScene') or {}
             k = st.get('sendKilledToObject') or {}
@@ -348,7 +356,32 @@ def fsm_battle_links(scene, fsms):
     return sorted(out.items())
 
 
-def pack(rows, links=()):
+def boss_scene(scene):
+    vis = _vis(scene)
+    controller = None
+    for path in vis.glob('level*-*.json'):
+        raw = path.read_bytes()
+        if b'"bossesDeadWaitTime"' not in raw or b'"heroSpawn"' not in raw:
+            continue
+        fields = json.loads(raw).get('m_Structure') or {}
+        if not {'bosses', 'bossesDeadWaitTime', 'heroSpawn', 'endTransitionEvent'} <= fields.keys():
+            continue
+        if controller is not None:
+            raise ValueError(f'{scene}: multiple BossSceneControllers')
+        owners = []
+        level = path.name.rsplit('-', 1)[0]
+        for ref in fields['bosses'] or []:
+            if not ref['m_PathID']:
+                continue
+            if ref['m_FileID']:
+                raise ValueError(f'{path}: non-local boss HealthManager {ref}')
+            health = json.loads((vis / f"{level}-{ref['m_PathID']}.json").read_bytes())
+            owners.append(health['m_GameObject']['m_PathID'])
+        controller = (fields['bossesDeadWaitTime'], sorted(set(owners)))
+    return controller
+
+
+def pack(rows, links=(), corpses=(), controller=None):
     data = bytearray(b'HRH2' + struct.pack('<I', len(rows)))
     for owner, hp, inv, level1, level2, level3 in rows:
         data += struct.pack('<IiiiiBB2x', owner, hp, level1, level2, level3, inv & 1, inv >> 8)
@@ -356,6 +389,13 @@ def pack(rows, links=()):
         data += b'HRB1' + struct.pack('<I', len(links))
         for enemy, battle in links:
             data += struct.pack('<II', enemy, battle)
+    if corpses:
+        data += b'HRC1' + struct.pack('<I', len(corpses))
+        for corpse in sorted(corpses):
+            data += struct.pack('<IIIfff', *corpse)
+    if controller is not None:
+        wait, owners = controller
+        data += b'HBG1' + struct.pack(f'<If{len(owners)}I', len(owners), wait, *owners)
     return bytes(data)
 
 
@@ -368,8 +408,8 @@ def main(argv=None):
     b = args.objects.read_bytes()
     owners = {struct.unpack_from('<I', b, 8 + 76 * i)[0] for i in range(struct.unpack_from('<I', b, 4)[0])}
     rows = health(args.scene, owners)
-    args.out.write_bytes(pack(rows, battle_links(args.scene)))  # no FSM list here: names from the visuals map only
-    print(f'{args.out}: {len(rows)} HealthManagers {[(o, hp) for o, hp, _ in rows][:8]}')
+    args.out.write_bytes(pack(rows, battle_links(args.scene), controller=boss_scene(args.scene)))
+    print(f'{args.out}: {len(rows)} HealthManagers {[row[:2] for row in rows][:8]}')
 
 
 if __name__ == '__main__':

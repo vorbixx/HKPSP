@@ -470,7 +470,9 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     if scene in ROOM_FSM_SCENES:
         import export_room_fsms as _erf, export_room_objects as _ero
         _templates=ROOT/'_private/fsm-templates'
-        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates,read_bytes=source_bytes)
+        _disabled=[]
+        _rf,_missing=_erf.room_fsms(source/'visuals',ROOM_FSM_SCENES[scene],_templates,
+                                    read_bytes=source_bytes,disabled_out=_disabled)
         # Prefabs the FSMs spawn with no scene twin and a Rigidbody2D (projectiles: the Shroom Turret's Spore Bomb)
         # get a small pool of instances with their own FSMs (tools/psp/room_prefab_pool.py).
         import room_spawns as _rs, room_prefab_pool as _rpp
@@ -491,11 +493,12 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                 return False
             _rf=_fe.run(_rf,_native,scene,_under,_par,prefabs={int(e['owner']):e['prefab'] for e in spawns})
         _refs=_ero.fsm_object_refs(_rf)
+        _activation_roots=_ero.fsm_activation_roots(_rf)
         _rf=list(_rf)+_pf
         _rt=_Table(share=True)
         for _go,_name,_fsm,_src in _rf:_rt.add_fsm(_fsm)
         _ro=[_go for _go,_,_,_ in _rf]
-        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE],scan_respawns=True,
+        _objs=_ero.objects(source,[_o for _o in _ro if _o<_rpp.BASE] + sorted(_activation_roots),scan_respawns=True,
                            referenced=_refs)
         moving_damage={_o['moving_damage_source'] for _o in _objs if _o.get('moving_damage')}
         _mappings=[]
@@ -507,7 +510,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         if _mappings:(target/'scene-fsm-owners.bin').write_bytes(b'HKO1'+struct.pack('<I',len(_mappings))+b''.join(struct.pack('<II',*_row) for _row in _mappings))
         else:(target/'scene-fsm-owners.bin').unlink(missing_ok=True)
         _entry=entry_event_records(_objs,_rf,_rt)
-        (target/'room-fsms.bin').write_bytes(b'HRF1'+struct.pack(f'<I{len(_ro)}I',len(_ro),*_ro)+_rt.pack())
+        (target/'room-fsms.bin').write_bytes(_erf.pack_room_fsms(_rf,_rt,_disabled))
         _twins=_rs.table(source/'visuals',_objs)
         _tw={(_a,_p) for _a,_p,_ in _twins}
         _objs=list(_objs)+_prows
@@ -525,11 +528,12 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         _hp=sorted(_erh.health(source,{_o['owner'] for _o in _objs})+_erh.pooled_health(source,_prows))
         # Enemies an arena counts: HealthManager.battleScene, and SetBattleScene on a named object at the arena's Init.
         _bl=sorted(dict(_erh.battle_links(source,_rf)+_erh.fsm_battle_links(source,_rf)).items())
-        if _hp or _bl:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl))
+        _controller=_erh.boss_scene(source)
+        if _hp or _bl or _controller is not None:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl,_rpp.corpse_rows(_prows,_hp),_controller))
         else:(target/'room-health.bin').unlink(missing_ok=True)
         # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
         _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]
-        if _sp:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp,_rpp.visual_rows(_prows)))
+        if _sp or _prows:(target/'room-spawns.bin').write_bytes(_rs.pack(_sp,_rpp.visual_rows(_prows)))
         else:(target/'room-spawns.bin').unlink(missing_ok=True)
         _audit=_erf.audit(_rf,_missing,_erf.supported_actions([ROOT/'include/fsm_table.hpp',ROOT/'include/scene_gate_fsms.hpp',ROOT/'include/room_fsms.hpp']))
         (target/'room-fsm-audit.json').write_text(json.dumps(_audit,indent=1,ensure_ascii=False),encoding='utf-8')

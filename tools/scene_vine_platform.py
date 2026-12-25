@@ -14,6 +14,14 @@ def visual_groups(inventory, sprite, hidden_roots):
     return sorted(moving - hidden), sorted(hidden)
 
 
+def lower_position(initial, points, landed_points, *, acid_lander=False, acid_target_y=None):
+    if acid_lander:
+        if acid_target_y is None:
+            raise ValueError('acidTargetY is required for an acid vine platform')
+        return initial + acid_target_y - min(point[1] for point in points)
+    return initial + max(point[1] for point in landed_points) - max(point[1] for point in points)
+
+
 def observe(mapping, read, visual_source, require):
     if not any('VinePlatform' in row['components'][0] for row in mapping['inventory']):
         return [], {}
@@ -42,8 +50,6 @@ def observe(mapping, read, visual_source, require):
         require(body['m_BodyType'] == 1 and body['m_Simulated'] and
                 body['m_GravityScale'] == 2 and body['m_LinearDamping'] == 0 and
                 body['m_Constraints'] == 4, 'Unsupported vine platform body')
-        # acidLander (Fungus1_07): the platform falls to its landed sprite like the others. Hypothesis, not checked
-        # against VinePlatform.cs: an acid splash on landing is not modelled.
         landed = next(r for r in rows if owner_id(r['go']) == source['activatedSprite']['m_PathID'])
         vines = [r for r in rows if root['go'] in r['owners'] and
                  'VinePlatformCut' in r['components'][0]]
@@ -56,7 +62,9 @@ def observe(mapping, read, visual_source, require):
                 'Changed vine cut collider')
         points = contour(root)
         initial = transform_point([0, 0], [read(k) for k in root['chain']])[1]
-        lower = initial + max(p[1] for p in contour(landed)) - max(p[1] for p in points)
+        lower = lower_position(initial, points, contour(landed),
+                               acid_lander=source.get('acidLander', False),
+                               acid_target_y=source.get('acidTargetY'))
         require(lower < initial, 'Vine platform must fall down')
         item = read(group['PersistentBoolItem'][0])['m_Structure']
         require(not item['dontSave'] and not item['semiPersistent'], 'Unsupported vine persistence')

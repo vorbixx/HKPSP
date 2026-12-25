@@ -153,8 +153,8 @@ def fsm_owners(path):
     if not path:
         return []
     b = Path(path).read_bytes()
-    if b[:4] != b'HRF1':
-        raise ValueError(f'{path}: not HRF1')
+    if b[:4] not in (b'HRF1', b'HRF2', b'HRF3'):
+        raise ValueError(f'{path}: not HRF1/HRF2/HRF3')
     n = struct.unpack_from('<I', b, 4)[0]
     return list(struct.unpack_from(f'<{n}I', b, 8))
 
@@ -194,8 +194,46 @@ def fsm_object_refs(entries):
         elif isinstance(value, list):
             for child in value:
                 yield from visit(child)
-    return {owner for _, _, fsm, _ in entries
-            for field in ('variables', 'states') for owner in visit(fsm.get(field))}
+    owners = set()
+    for _, _, fsm, _ in entries:
+        owners.update(fsm.get('lookup_owners', ()))
+        for field in ('variables', 'states'):
+            owners.update(visit(fsm.get(field)))
+    return owners
+
+
+def fsm_activation_roots(entries):
+    """Object roots whose children can be activated by an FSM action."""
+    roots = set()
+    for owner, _, fsm, _ in entries:
+        lookup = {}
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if action.get('type') not in ('FindChild', 'GetChild'):
+                    continue
+                params = action.get('params') or {}
+                result = params.get('storeResult')
+                name = params.get('childName')
+                if isinstance(result, dict):
+                    result = result.get('name') or result.get('var')
+                if isinstance(name, dict):
+                    name = name.get('value')
+                if result and name:
+                    target = params.get('gameObject', {'owner': True})
+                    lookup[result] = owner if target.get('owner') else target.get('go', 0)
+        for state in fsm.get('states', ()):
+            for action in state.get('actions', ()):
+                if not action.get('enabled', True) or action.get('type') not in (
+                        'ActivateGameObject', 'ActivateAllChildren', 'SetActive'):
+                    continue
+                target = (action.get('params') or {}).get('gameObject', {'owner': True})
+                if target.get('owner'):
+                    roots.add(owner)
+                elif type(target.get('go')) is int:
+                    roots.add(target['go'])
+                elif type(target.get('var')) is str and lookup.get(target['var']):
+                    roots.add(lookup[target['var']])
+    return roots
 
 
 def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_only=False,
@@ -658,7 +696,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         name = g.get('m_Name', '')
         x = y = angle = 0.0
         scale_x = scale_y = 1.0
-        resolved_chain = transform_chain(scene, g)
+        resolved_chain = transform_chain(scene, g, f'level{lvl}')
         chain = resolved_chain or r['chain']
         if resolved_chain:
             r['chain'] = resolved_chain
@@ -712,7 +750,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
-                        collider_disabled=collider_disabled,
+                        collider_disabled=collider_disabled, renderer_disabled=False,
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only or anchors:
         from export_room_health import HIT_PREFABS
@@ -777,7 +815,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if o['owner'] in kill_events:
             o['kill_events'] = list(kill_events[o['owner']].values())
         if o['owner'] in off:
-            o['flags'] &= ~4
+            o['renderer_disabled'] = True
     if scan_respawns:
         from export_room_components import authored_noninventory_objects
         by_owner = {row['owner']: row for row in out}
@@ -1120,6 +1158,9 @@ def pack(objs, emitters=b'', *, gameplay=b''):
     disabled = [o['owner'] for o in objs if o.get('collider_disabled')]
     if disabled:
         data += struct.pack(f'<4sI{len(disabled)}I', b'HRCD', len(disabled), *disabled)
+    hidden = [o['owner'] for o in objs if o.get('renderer_disabled')]
+    if hidden:
+        data += struct.pack(f'<4sI{len(hidden)}I', b'HRRD', len(hidden), *hidden)
     damage = [(row['owner'], *row['moving_damage']) for row in objs if row.get('moving_damage')]
     if damage:
         data += b'HMD1' + struct.pack('<I', len(damage))
@@ -1511,7 +1552,11 @@ def main(argv=None):
     vis_map = json.loads((args.scene / "visuals/room-visuals-map.json").read_text(encoding="utf-8"))
     lvl_name = "level" + scene_level(vis_map)
     owners = [o["owner"] for o in objs]
-    comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
+    import export_room_health as erh
+    all_health_owners = {ident(item["go"]) for item in vis_map["inventory"] + vis_map.get("mesh_renderer_audit", [])}
+    health_owners = {row[0] for row in erh.health(args.scene, all_health_owners)}
+    fall_owners = sorted(set(owners) | health_owners)
+    comps = erc.section(lvl_name, owners, gameplay=False) + erc.fall_section(lvl_name, fall_owners, erc.rubble_owners(objs)) + erc.recoil_section(lvl_name, owners) + erc.anim_section(lvl_name, owners, dream_animators(objs))
     comps += erc.dream_audio_section(lvl_name, objs) + erc.flip_audio_section(lvl_name, objs)
     gate_records = erc.bank_gate_records(args.out.read_bytes()) if args.out.is_file() else b''
     blob = pack(objs, emitters + comps, gameplay=erc.gameplay_section(objs, gate_records))
