@@ -19,7 +19,7 @@ namespace hk3ds {
 class RoomFsms;
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, RoyalZombieGuard, WhitePalaceFly, WhitePalaceServant, FatFluke, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2, MossKnightFat, ParasiteBalloon, MantisLords, WatcherKnights, UumuuBody, NightmareGrimm, Radiance, Nailmasters, PaintmasterSheo, GreatNailsageSly, WingedNosk, ZoteBoss, ZoteCrew, Zoteling, PaleLurker };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, RoyalZombieGuard, WhitePalaceFly, WhitePalaceServant, FatFluke, ColosseumShield, ColosseumMiner, ColosseumRoller, ColosseumWorm, ColosseumSentry, ColosseumMosquito, ColosseumBuzzer, ColosseumBlobble, ColosseumHopper, ColosseumMawlek, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2, MossKnightFat, ParasiteBalloon, MantisLords, WatcherKnights, UumuuBody, NightmareGrimm, Radiance, Nailmasters, PaintmasterSheo, GreatNailsageSly, WingedNosk, ZoteBoss, ZoteCrew, Zoteling, PaleLurker };
 bool usesEnemyB(SceneEnemyKind kind);
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
@@ -52,6 +52,8 @@ inline constexpr SceneEnemyKind fsmBodySceneKinds[]={
     SceneEnemyKind::RoyalZombieGuard, SceneEnemyKind::WhitePalaceFly, SceneEnemyKind::WhitePalaceServant,
     SceneEnemyKind::Nailmasters, SceneEnemyKind::PaintmasterSheo, SceneEnemyKind::GreatNailsageSly, SceneEnemyKind::WingedNosk,
     SceneEnemyKind::ZoteBoss, SceneEnemyKind::ZoteCrew, SceneEnemyKind::Zoteling, SceneEnemyKind::PaleLurker, SceneEnemyKind::FatFluke,
+    SceneEnemyKind::ColosseumShield, SceneEnemyKind::ColosseumMiner, SceneEnemyKind::ColosseumRoller, SceneEnemyKind::ColosseumWorm, SceneEnemyKind::ColosseumSentry, SceneEnemyKind::ColosseumMosquito,
+    SceneEnemyKind::ColosseumBuzzer, SceneEnemyKind::ColosseumBlobble, SceneEnemyKind::ColosseumHopper, SceneEnemyKind::ColosseumMawlek,
 };
 inline bool isFsmBodyKind(SceneEnemyKind k){
     for(auto entry:fsmBodySceneKinds)if(entry==k)return true;
@@ -538,6 +540,9 @@ private:
         Rect bounds()const{return boxBounds(position,local,1);}
         float angle=0;
         float fsmGravity=0;
+        // The body's own collider is off and a child collider on the enemy layer stands in for it (Hollow Knight Boss /
+        // Colliders: Idle, Slash, Dash ...): its box from the body position. HitTaker passes a hit on it to the body.
+        Rect childHit{};bool childHitOn=false;
         PresentationPosition presentation;
         struct Part{std::uint32_t owner=0,plays=0;Vec2 position{};float scaleX=1,depth=0;AnimationPlayer animation;bool show=false;};
         std::array<Part,4> parts{};
@@ -623,6 +628,11 @@ public:
         if(walk&&!f->walking&&f->bank)if(const auto* c=f->bank->find(f->config.walkClip))f->animation.play(c,0,true);
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
+    // Quirrel shares Uumuu's body; without a health row he has no HealthManager. Other kinds always have one.
+    bool fsmBodyWithoutHealth(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)return slots_[i].kind==SceneEnemyKind::UumuuBody;
+        return false;
+    }
     bool fsmBodyDeathManaged(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)
             return isDreamWarriorKind(slots_[i].kind);

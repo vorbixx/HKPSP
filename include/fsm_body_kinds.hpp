@@ -55,6 +55,10 @@ struct WalkerConfig{const char* idleClip;const char* turnClip;const char* walkCl
 struct FsmBodyWalkerKind{const char* stem;WalkerConfig walker;};
 inline constexpr WalkerConfig sentryWalker{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false};
 inline constexpr FsmBodyWalkerKind fsmBodyWalkers[]={
+    {"colosseum-shield",{"Idle","Turn","Walk",0,false,false,.75f,1.5f,3,1.5f,true,-1,false,0,1,false,0,-2,2,false,false,false,true}},
+    {"colosseum-miner",{nullptr,"Turn","Run",0,false,false,1,1,1,1,false,1,false,0,.25f,false,0,-5,5,false,false,false,false}},
+    {"colosseum-mawlek",{"Body Idle","Idle Turn","Body Walk",.5f,true,false,1,3,1,3,true,-1,true,0,0,false,0,-3,3,false,true,false,false}},
+    {"colosseum-worm",{"Idle","Turn","Walk",0,false,false,1,1,1,1,false,-1.15f,false,0,1,false,0,-2.4f,2.4f,false,false,false,false}},
     {"fat-fluke",{nullptr,"Turn","Crawl",2.0f,false,false,2.0f,1.5f,2.5f,4.0f,false,-1.0f,false,0,1.0f,false,0,-5,5,true,true,false,false}},
     {"brooding-mawlek",{"Body Idle","Idle Turn","Body Walk",.5f,true,false,1,3,1,3,true,-1.25f,true,0,0,false,0,-3,3,false,true,false,false}},
     {"flukeman",{"Idle",nullptr,"Walk",0.0f,false,true,2.0f,1.5f,2.5f,4.0f,true,-1.0f,false,0,1.0f,false,0.0f,-3.0f,3.0f,false,true,false,false}},

@@ -1780,9 +1780,17 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
         if(on&&!e.spawned)e.spawned=s->greenpath.spawnOwned(GreenpathKind(e.kind),{e.x,e.y},handle);
         return true;}
     // Scene enemy bodies follow the object, but the authored action still activates the room object itself.
-    if(s->terrain_)s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world());
+    if(s->terrain_){
+        auto* object=s->roomFsms.sharedObject(handle);
+        const auto owner=object?object->owner:handle;
+        const bool admitted=s->sceneEnemies.setRoomEnemyActive(owner,on,s->terrain_->world());
+        if(on&&object&&object->hasHealth()&&!admitted&&s->sceneEnemies.addRoomEnemy(owner,object->name,{object->x,object->y},{object->scaleX,object->scaleY},s->terrain_->world()))
+            if(std::none_of(s->fsmEnemies_.begin(),s->fsmEnemies_.end(),[owner](const FsmEnemy& e){return e.owner==owner;}))
+                s->fsmEnemies_.push_back({owner,0});
+    }
     return false;
 }
+bool TutorialSession::RoomFsmBridge::enemyPrefab(const char* name){return isFsmBodyKind(sceneEnemyKind(name));}
 bool TutorialSession::RoomFsmBridge::enemyDead(std::uint32_t handle)
 {
     if(s->terrain_){ bool found=false; return s->sceneEnemies.ownerDead(handle,found) && found; }
@@ -1881,6 +1889,9 @@ void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,fl
 static bool applyHeroMessageCommon(TutorialSession* session, Hero& h, const char* function, float value, bool* result=nullptr)
 {
     if(!function)return false;
+    // HeroController.SetDarkness and SetWieldingLantern only write wieldingLantern, which no script and no FSM of the game
+    // reads; the light follows PlayerData.hasLantern and the darkness regions (DarknessState).
+    if(!std::strcmp(function,"SetDarkness")||!std::strcmp(function,"SetWieldingLantern"))return true;
     if(!std::strcmp(function,"NailParry")){h.invulnerableTime=std::max(h.invulnerableTime,0.25f);return true;}
     if(!std::strcmp(function,"NailParryRecover")){h.nail.cooldown=0;h.stopAttack();return true;}
     if(!std::strcmp(function,"AcceptInput")){h.inputEnabled=true;return true;}
@@ -2583,6 +2594,10 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
     // Saves from before the spell wrote PlayerData carry Vengeful Spirit only as an ability flag. Shaman Meeting
     // reads fireballLevel: at 0 it falls into Check Summoned and resets shaman to 2 (temple session test).
     const int value=s->playerData_.get(name);
+    // PlayerData starts it at 2 (Hunter's Journal kills left) and each Crystal Guardian's death takes one. The rematch's
+    // Battle Scene reads 0 as "already won" and then never opens the gates.
+    if(!value&&!std::strcmp(name,"killsMegaBeamMiner"))
+        return 2-(s->playerData_.get("defeatedMegaBeamMiner")?1:0)-(s->playerData_.get("defeatedMegaBeamMiner2")?1:0);
     if((!std::strcmp(name,"fireballLevel")||!std::strcmp(name,"hasSpell"))&&s->hasAbility(AbilityReward::VengefulSpirit))
         return value>0?value:1;
     return value;
@@ -2748,12 +2763,12 @@ bool TutorialSession::RoomFsmBridge::bossFirstScene() const { return s && s->bos
 bool TutorialSession::RoomFsmBridge::bossTransitionIn() const { return s && s->bossSceneTransitionWait_<0 && s->flow.phase == RoomPhase::Transition && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] && (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3)))); }
 void TutorialSession::RoomFsmBridge::bossTransitionInComplete() { if (s) s->bossSceneFirst_=false; }
 bool TutorialSession::RoomFsmBridge::bossScene() const {
-    // Room data without the HBG1 boss-scene table: dream and Godhome rooms by name, as before the table existed.
-    return s && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] &&
-        (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3))));
+    // BossSceneController.IsBossScene: only Godhome's rooms have the controller (HBG1 table; by name without it).
+    // A dream is a regular scene there: the White Defender sleeps until the Knight enters his arena.
+    return s && (s->roomFsms.hasBossScene() || !std::strncmp(s->sceneName(),"GG_",3));
 }
 void TutorialSession::RoomFsmBridge::endBossScene() {
-    if(bossScene() && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_)
+    if((bossScene() || s->dreamReturnScene_[0] || !std::strncmp(s->sceneName(),"Dream_",6)) && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_)
         s->bossSceneDeathWait_=s->roomFsms.hasBossScene()?s->roomFsms.bossSceneWait():5.f;
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
@@ -3113,7 +3128,8 @@ void TutorialSession::bindFsmEnemies()
                     if(up==e.owner){descendant=true;break;}
                     const auto* parent=roomFsms.object(up);if(!parent)break;up=parent->parent;
                 }
-                if(!initialClip&&descendant&&child.renderer&&!child.clip.empty()){initialClip=child.clip.c_str();initialFrame=child.clipFrame;}
+                const auto* live=!initialClip&&descendant&&child.renderer?roomFsms.object(child.owner):nullptr;
+                if(live&&!live->clip.empty()){initialClip=live->clip.c_str();initialFrame=live->clipFrame;}
             }
             if(initialClip)sceneEnemies.fsmBodyClip(e.owner,initialClip,initialFrame);
             if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
@@ -3127,12 +3143,11 @@ void TutorialSession::bindFsmEnemies()
             if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
                 // Bind from the serialized HealthManager row, not the live FSM object: a room-entry reset can already
                 // have replaced the live one when this attaches the shared body (bosses read hp 1 from it).
-                const auto* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
+                const RoomFsms::Authored* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
                 if(h->hasHealth()){
                     co->health.ignoreAcid|=h->ignoreAcid;
                     co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;
-                }
-
+                }else if(sceneEnemies.fsmBodyWithoutHealth(e.owner))co->hasHealth=false;
             }
             e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
@@ -3511,6 +3526,23 @@ void TutorialSession::syncFsmEnemiesOut()
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){co->health.invincible=o->invincible;
                         // Without an exported box (Jellyfish, Plant Trap) the body keeps its own.
                         co->colliderEnabled=(e.boxless||o->colliderOn)&&roomFsms.objectActive(*o);
+                        // Bodies whose hit areas are children (Hollow Knight Boss / Colliders): with the own collider
+                        // off, the active child collider on the enemy layer takes nail hits and touches the hero.
+                        // HitTaker looks at the hit object and two parents; a child with its own health is another target.
+                        fb->childHitOn=false;
+                        if(!co->colliderEnabled&&roomFsms.objectActive(*o))for(const auto& c:fsmEnemyChildren_){
+                            if(c.enemy!=e.owner)continue;
+                            const auto* child=roomFsms.object(c.owner);
+                            if(!child||!child->colliderOn||child->destroyed||child->hasHealth()||
+                               !roomFsms.isEnemyLayer(c.owner)||!roomFsms.objectActive(*child))continue;
+                            const auto* parent=child->parent==e.owner?nullptr:roomFsms.object(child->parent);
+                            if(child->parent!=e.owner&&(!parent||parent->parent!=e.owner))continue;
+                            const Rect box{child->box.left-o->x,child->box.bottom-o->y,child->box.right-o->x,child->box.top-o->y};
+                            if(box.right<=box.left||box.top<=box.bottom)continue;
+                            fb->childHit=fb->childHitOn?Rect{std::min(fb->childHit.left,box.left),std::min(fb->childHit.bottom,box.bottom),
+                                                             std::max(fb->childHit.right,box.right),std::max(fb->childHit.top,box.top)}:box;
+                            fb->childHitOn=co->colliderEnabled=true;
+                        }
                         co->health.invincibleFromDirection=roomFsms.invincibleFrom(e.owner);}
                     // Translate / SetPosition / ObjectJitter moved the object this step: the body follows.
                     if(o->x!=e.inX||o->y!=e.inY)fb->position={o->x,o->y};
@@ -4033,7 +4065,13 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
         const auto l=roomFsms.battleLinks()[i];if(l.notified)continue;
         bool found=false;bool dead=sceneEnemies.ownerDead(l.enemy,found);
         if(!found)dead=greenpath.ownerGone(l.enemy,found);
-        if(found&&dead)roomFsms.enemyKilled(l.enemy);
+        if(!found||!dead)continue;
+        // A shared body dies as HealthManager.Die does, corpse included: Mawlek's corpse ends the battle (BATTLE END).
+        // Counting it here first marked the object dead, so its corpse never came and the gates stayed closed.
+        const bool body=std::any_of(fsmEnemies_.begin(),fsmEnemies_.end(),[&](const FsmEnemy& e){return e.owner==l.enemy&&e.body;});
+        const auto* object=roomFsms.object(l.enemy);
+        if(body&&object&&!object->dead&&!sceneEnemies.fsmBodyDeathManaged(l.enemy))roomFsms.killExternal(l.enemy);
+        else roomFsms.enemyKilled(l.enemy);
     }
     if(!nativeInteraction&&b.pending[0]&&ui.opened()){ui.read(b.pending);b.pending[0]=0;}
     // The player ends a conversation on its last page: DialogueManager CONVO_FINISH.

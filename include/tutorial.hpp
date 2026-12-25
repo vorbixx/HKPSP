@@ -218,7 +218,7 @@ public:
             for(const char* name:row.fsms)if(name&&roomFsms.fsm(owner,name))return true;
             return false;
         };
-        const auto canInferPlacement=[&](const RoomFsms::Object& object){
+        const auto canInferPlacement=[&](const RoomFsms::Authored& object){
             if(!object.active&&!object.parent)return false;
             std::uint32_t parent=object.parent;
             for(unsigned depth=0;parent&&depth<64;++depth){
@@ -239,7 +239,9 @@ public:
             SceneSpawn spawn{};spawn.owner=object.owner;
             const auto* prefab=inferred?fsmBodyKinds[fsmBodyIndex(kind)].prefabs[0]:object.name;
             std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab?prefab:object.name);
-            spawn.position={object.x,object.y};spawn.scale={object.scaleX,object.scaleY};spawn.active=true;spawn.saveActive=true;
+            spawn.position={object.x,object.y};spawn.scale={object.scaleX,object.scaleY};
+            // A pooled copy (flag 128) is no enemy yet: it gets its body when an FSM creates one from it.
+            spawn.active=spawn.saveActive=!(object.flags&128);
             enemyScene.enemies.push_back(spawn);
         }
         if(!sceneEnemies.bind(enemyScene,root,*nails_,*crawlerBank_,crawlerConfig_,random_,terrain_->world(),sceneSave_.flags,crossroadsBoss,
@@ -580,6 +582,7 @@ private:
         std::uint32_t createEnemy(const char* asset,std::uint32_t path,float x,float y) override;
         bool enemyActive(std::uint32_t handle,bool on) override;
         bool enemyDead(std::uint32_t handle) override;
+        bool enemyPrefab(const char* name) override;
         bool placeEnemy(std::uint32_t handle,float x,float y) override;
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;

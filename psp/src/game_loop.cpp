@@ -760,6 +760,27 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(step%60==0)std::fflush(fsmTrace);
     }
+    // HKPSP_AUTOFIGHT_TALK=1: walk to anyone whose own npc_control waits for the Knight, press up, then page the text
+    // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
+    static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
+    if(talk){
+        int talking=0;float npcX=0;
+        game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+            if(!fsm||!state||std::strcmp(fsm,"npc_control"))return;
+            const auto* npc=game.roomFsms.object(owner);
+            if(!std::strcmp(state,"Convo Start"))talking=2;
+            else if(npc&&!talking&&(!std::strcmp(state,"Idle")||!std::strncmp(state,"In Range",8))){float y=0;talking=1;game.roomFsms.objectNamed(npc->name,owner,npcX,y);}
+        });
+        static const bool debugTalk=std::getenv("HKPSP_AUTOFIGHT_DEBUG")!=nullptr;
+        if(talking==1){
+            if(debugTalk&&step%120==0)std::cout<<"autofight: talk npc x "<<npcX<<" hero "<<hero.position.x<<","<<hero.position.y<<"\n";
+            const float away=npcX-hero.position.x;
+            if(std::fabs(away)>.3f)latch.sample(away>0?1.f:-1.f,0,0);
+            else latch.sample(0,step%30<4?1.f:0.f,0);
+            return;
+        }
+        if(talking==2){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
+    }
     // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
@@ -778,7 +799,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(dream&&!dreamNailed&&(game.roomFsms.dreamNailLanded!=dreamLanded||step>=600))dreamNailed=true;
     if(dream&&!dreamNailed&&step%60==0){
         float x=0,y=0;
-        if(game.roomFsms.dreamNailTarget(x,y)){
+        bool reachable=game.roomFsms.dreamNailTarget(x,y);
+#ifndef __PSP__
+        // A listener over a pit (Dream_03_Infected_Knight) is no place to stand: the hero fell out of the dream.
+        if(const auto* bank=game.terrainBank();reachable&&bank){
+            float d=0;reachable=hk3ds::rayTerrain({x,y},{0.f,-1.f},40.f,bank->world(),d);
+            if(!reachable)dreamNailed=true;
+        }
+#endif
+        if(reachable){
             game.simulation.hero.position={x,y-.5f};
             game.simulation.hero.velocity={};
             latch.sample(0,0,hk3ds::Dream);
@@ -879,6 +908,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // One trigger at a time, then 400 steps at the targets it may have woken.
     static unsigned resumeAt=0;if(step==0)resumeAt=0;
     const bool stalled=step-lastHit>900&&step>=resumeAt;
+    bool triggersDone=false;
     if(!found||stalled){
         static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
         if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
@@ -915,6 +945,42 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             walking=true;
         });
         if(walking){current=0;latch.sample(0,0,0);return;}
+        triggersDone=longIdle&&!longPause;
+    }
+#endif
+#ifndef __PSP__
+    // Still nothing for 900 steps and no trigger left to walk into: strike the objects an FSM waits to be struck
+    // (Trigger2dEvent "Nail Attack": the Hollow Knight's chains, levers), nearest first, 600 steps each at most.
+    static unsigned strikeSince=0;static std::uint32_t strikeOwner=0;static std::set<std::uint32_t> struck;
+    if(step==0){strikeSince=0;strikeOwner=0;struck.clear();}
+    if(found&&strikeOwner){struck.insert(strikeOwner);strikeOwner=0;}
+    // For 300 steps in a row: a trigger's FSM can start to wait again shortly after another one was visited.
+    static unsigned doneSince=0;if(step==0||found||!triggersDone)doneSince=step;
+    if(!found&&step-doneSince>300){
+        std::uint32_t next=0;hk3ds::Vec2 at{};float nearest=1e30f;bool same=false;
+        game.roomFsms.eachNailTrigger([&](std::uint32_t o,float x,float y){
+            if(struck.count(o)||same)return;
+            const float ex=x-hero.position.x,ey=y-hero.position.y,d=ex*ex+ey*ey;
+            if(o==strikeOwner){same=true;next=o;at={x,y};}
+            else if(d<nearest){nearest=d;next=o;at={x,y};}
+        });
+        if(strikeOwner&&step-strikeSince>600){struck.insert(strikeOwner);strikeOwner=0;latch.sample(0,0,0);return;}
+        // Between two hits the FSM leaves its waiting state for a moment: hold the place for 60 steps.
+        static unsigned lastWaiting=0;if(same)lastWaiting=step;
+        if(strikeOwner&&!same&&step-lastWaiting<60){latch.sample(0,0,0);return;}
+        if(next){
+            if(next!=strikeOwner){
+                strikeOwner=next;strikeSince=lastWaiting=step;
+                const auto* t=game.roomFsms.object(next);
+                std::cout<<"autofight: striking "<<next<<' '<<(t?t->name:"?")<<" at "<<at.x<<','<<at.y<<" step "<<step<<"\n";
+            }
+            current=0;
+            const float side=at.x>hero.position.x?1.f:-1.f;
+            if((step-strikeSince)%12==0){hero.position={at.x-side*1.2f,at.y};hero.velocity={};}
+            latch.sample((step-strikeSince)%12<2?side*.4f:0.f,0,(step-strikeSince)%12>=4&&(step-strikeSince)%12<6?hk3ds::Attack:0);
+            return;
+        }
+        strikeOwner=0;
     }
 #endif
     if(!found){current=0;latch.sample(0,0,step%12<2?hk3ds::Attack:0);return;}
@@ -1432,7 +1498,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifndef __PSP__
             if(fight){
                 if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
-                if(!game.setPlayerData("hornetOutskirtsDefeated",1)||!game.setPlayerData("encounteredHornet",0)||
+                if(!game.setPlayerData("hornetOutskirtsDefeated",0)||!game.setPlayerData("encounteredHornet",0)||
                    !game.setPlayerData("crystalGuardianDefeated",0)||!game.setPlayerData("killedCrystalGuardian",0)||
                    !game.setPlayerData("enragedGuardianDefeated",0)||!game.setPlayerData("killedEnragedGuardian",0)||
                    !game.setPlayerData("noskDefeated",0)||!game.setPlayerData("killedNosk",0)||
