@@ -760,6 +760,27 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(step%60==0)std::fflush(fsmTrace);
     }
+    // HKPSP_AUTOFIGHT_TALK=1: walk to anyone whose own npc_control waits for the Knight, press up, then page the text
+    // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
+    static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
+    if(talk){
+        int talking=0;float npcX=0;
+        game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+            if(!fsm||!state||std::strcmp(fsm,"npc_control"))return;
+            const auto* npc=game.roomFsms.object(owner);
+            if(!std::strcmp(state,"Convo Start"))talking=2;
+            else if(npc&&!talking&&(!std::strcmp(state,"Idle")||!std::strncmp(state,"In Range",8))){float y=0;talking=1;game.roomFsms.objectNamed(npc->name,owner,npcX,y);}
+        });
+        static const bool debugTalk=std::getenv("HKPSP_AUTOFIGHT_DEBUG")!=nullptr;
+        if(talking==1){
+            if(debugTalk&&step%120==0)std::cout<<"autofight: talk npc x "<<npcX<<" hero "<<hero.position.x<<","<<hero.position.y<<"\n";
+            const float away=npcX-hero.position.x;
+            if(std::fabs(away)>.3f)latch.sample(away>0?1.f:-1.f,0,0);
+            else latch.sample(0,step%30<4?1.f:0.f,0);
+            return;
+        }
+        if(talking==2){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
+    }
     // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
@@ -1477,7 +1498,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifndef __PSP__
             if(fight){
                 if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
-                if(!game.setPlayerData("hornetOutskirtsDefeated",1)||!game.setPlayerData("encounteredHornet",0)||
+                if(!game.setPlayerData("hornetOutskirtsDefeated",0)||!game.setPlayerData("encounteredHornet",0)||
                    !game.setPlayerData("crystalGuardianDefeated",0)||!game.setPlayerData("killedCrystalGuardian",0)||
                    !game.setPlayerData("enragedGuardianDefeated",0)||!game.setPlayerData("killedEnragedGuardian",0)||
                    !game.setPlayerData("noskDefeated",0)||!game.setPlayerData("killedNosk",0)||

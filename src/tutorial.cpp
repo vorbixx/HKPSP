@@ -2748,12 +2748,12 @@ bool TutorialSession::RoomFsmBridge::bossFirstScene() const { return s && s->bos
 bool TutorialSession::RoomFsmBridge::bossTransitionIn() const { return s && s->bossSceneTransitionWait_<0 && s->flow.phase == RoomPhase::Transition && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] && (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3)))); }
 void TutorialSession::RoomFsmBridge::bossTransitionInComplete() { if (s) s->bossSceneFirst_=false; }
 bool TutorialSession::RoomFsmBridge::bossScene() const {
-    // Room data without the HBG1 boss-scene table: dream and Godhome rooms by name, as before the table existed.
-    return s && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] &&
-        (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3))));
+    // BossSceneController.IsBossScene: only Godhome's rooms have the controller (HBG1 table; by name without it).
+    // A dream is a regular scene there: the White Defender sleeps until the Knight enters his arena.
+    return s && (s->roomFsms.hasBossScene() || !std::strncmp(s->sceneName(),"GG_",3));
 }
 void TutorialSession::RoomFsmBridge::endBossScene() {
-    if(bossScene() && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_)
+    if((bossScene() || s->dreamReturnScene_[0] || !std::strncmp(s->sceneName(),"Dream_",6)) && s->bossSceneDeathWait_<0 && !s->bossSceneTransitionOut_)
         s->bossSceneDeathWait_=s->roomFsms.hasBossScene()?s->roomFsms.bossSceneWait():5.f;
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
@@ -3132,8 +3132,7 @@ void TutorialSession::bindFsmEnemies()
                 if(h->hasHealth()){
                     co->health.ignoreAcid|=h->ignoreAcid;
                     co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;
-                }
-
+                }else if(sceneEnemies.fsmBodyWithoutHealth(e.owner))co->hasHealth=false;
             }
             e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame

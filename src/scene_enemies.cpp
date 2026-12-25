@@ -555,7 +555,10 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(!room_){objects_[slotIndex].acceptedHitReceiver=&fsmBodies_[slotIndex];
             objects_[slotIndex].onAcceptedHit=&FsmBody::acceptedHit;}
         objects_[slotIndex].health.ignoreAcid=e.ignoreAcid;
-        if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(objects_[slotIndex].health);
+        if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr){
+            loaded->applyBodyHealth(objects_[slotIndex].health);
+            if(k==SceneEnemyKind::UumuuBody&&!loaded->hasHealth())objects_[slotIndex].hasHealth=false;
+        }
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyPlacementConfig(k,e.prefab);
         if(room_){
@@ -579,6 +582,10 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
                 body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
             objects_[slotIndex].bounds=body.bounds();
             object->applyBodyHealth(objects_[slotIndex].health);
+            // Quirrel shares Uumuu's body and has no HealthManager. Other enemies without a health row do have one
+            // (Grass Hopper), so the missing row alone says nothing.
+            if(k==SceneEnemyKind::UumuuBody&&!object->hasHealth())
+                objects_[slotIndex].hasHealth=false;
         }
         slots_[slotIndex]={k,slotIndex,asset(k),spawn,e.scale.y,true,e.owner,reward};
         if(slotIndex==count_)++count_;

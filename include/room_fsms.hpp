@@ -1891,6 +1891,7 @@ public:
                 if (o->external) { sides_.push_back(c); continue; }
                 o->vy += gravityY * o->gravity * fixedStep;
                 // Half extents from the collider (scene bounds are world space at the serialized position).
+                const float fromX = o->x, fromY = o->y;
                 const bool box = o->box.right > o->box.left;
                 const float ext[4] = {box ? o->box.top - o->initialY : 0, box ? o->box.right - o->initialX : 0,
                                       box ? o->initialY - o->box.bottom : 0, box ? o->initialX - o->box.left : 0};
@@ -1911,6 +1912,7 @@ public:
                     }
                     c.touching[k] = touch;
                 }
+                carryChildren(o->owner, fromX, fromY);
                 sides_.push_back(c);
             }
             for (auto& r : recoils_) recoilStep(r, fixedStep);
@@ -1995,7 +1997,12 @@ public:
             for (std::size_t k = 0; k < count; ++k) {
                 auto& o = objects_[sparse ? pooledIds_[k] : k];
                 if (o.external || !((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
-                if (o.driven) { place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep); continue; }
+                if (o.driven) {
+                    // Transform children keep their local position (the talk area of Hornet's corpse, thrown on her death).
+                    const float fromX = o.x, fromY = o.y;
+                    place(o.owner, o.x + o.vx * fixedStep, o.y + o.vy * fixedStep); carryChildren(o.owner, fromX, fromY);
+                    continue;
+                }
                 if (const Fall* fb = fallOf(o.owner); fb && fb->type == 0) continue;  // a dynamic body: stepFalls moved it
                 o.x += o.vx * fixedStep; o.y += o.vy * fixedStep;
             }
@@ -2377,12 +2384,27 @@ public:
         }
         if (!taken && !scene) broadcast("BG OPEN");
     }
+    // Room data without corpse links, whose boss scene holds the corpse itself, switched off (Hornet Sentinel: her
+    // corpse talks, leaves and opens the gates): the boss leaves that corpse where it died.
+    bool placedCorpse(std::uint32_t enemy) {
+        const Object* boss = find(enemy);
+        const Authored* corpse = nullptr;
+        for (const auto& o : initial_) {
+            if (o.parent || o.owner >= 60000 || o.active || std::strncmp(o.name, "Corpse ", 7)) continue;
+            if (corpse) return false;
+            corpse = &o;
+        }
+        if (!boss || !corpse || activeInHierarchy(corpse->owner)) return false;
+        respawn(corpse->owner, true, boss->x, boss->y, true, 0);
+        return true;
+    }
     void enemyKilled(std::uint32_t enemy) {
         // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
         // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
         // The corpses of these bosses end the battle; a room exported without the corpse still has to open its gates.
         if (const auto* source = loadedObject(enemy); source && source->hp >= 200 &&
-            std::none_of(corpseLinks_.begin(), corpseLinks_.end(), [&](const CorpseLink& link) { return link.enemy == enemy; }))
+            std::none_of(corpseLinks_.begin(), corpseLinks_.end(), [&](const CorpseLink& link) { return link.enemy == enemy; }) &&
+            !placedCorpse(enemy))
             bossGateAt_ = clock_ + 2;
         if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; o->changed = true; ++revision_; }
         for (auto& l : battleLinks_) {
@@ -3463,6 +3485,7 @@ private:
             const bool external = objects_[k].external;
             objects_[k] = Object(initial_[k]); objects_[k].external = external;
             objects_[k].x += dx; objects_[k].y += dy; objects_[k].changed = true; ++revision_;
+            if (id != owner) animTranslate(objects_[k], dx, dy);  // a level child's box is in world space
             // A pooled prefab instance (export flag 128) is stored inactive; spawning it switches its root on.
             if (activate && id == owner) objects_[k].active = true;
         }

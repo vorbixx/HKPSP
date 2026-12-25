@@ -626,6 +626,11 @@ public:
         if(walk&&!f->walking&&f->bank)if(const auto* c=f->bank->find(f->config.walkClip))f->animation.play(c,0,true);
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
+    // Quirrel shares Uumuu's body; without a health row he has no HealthManager. Other kinds always have one.
+    bool fsmBodyWithoutHealth(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)return slots_[i].kind==SceneEnemyKind::UumuuBody;
+        return false;
+    }
     bool fsmBodyDeathManaged(std::uint32_t owner)const{
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)
             return isDreamWarriorKind(slots_[i].kind);
