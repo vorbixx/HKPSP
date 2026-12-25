@@ -1889,6 +1889,9 @@ void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,fl
 static bool applyHeroMessageCommon(TutorialSession* session, Hero& h, const char* function, float value, bool* result=nullptr)
 {
     if(!function)return false;
+    // HeroController.SetDarkness and SetWieldingLantern only write wieldingLantern, which no script and no FSM of the game
+    // reads; the light follows PlayerData.hasLantern and the darkness regions (DarknessState).
+    if(!std::strcmp(function,"SetDarkness")||!std::strcmp(function,"SetWieldingLantern"))return true;
     if(!std::strcmp(function,"NailParry")){h.invulnerableTime=std::max(h.invulnerableTime,0.25f);return true;}
     if(!std::strcmp(function,"NailParryRecover")){h.nail.cooldown=0;h.stopAttack();return true;}
     if(!std::strcmp(function,"AcceptInput")){h.inputEnabled=true;return true;}
