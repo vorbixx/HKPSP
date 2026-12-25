@@ -771,7 +771,9 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
 #ifndef __PSP__
         // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
-        const bool invincible=object.health.invincible&&!game.roomFsms.waitsForHit(id);
+        // invincibleFromDirection leaves the other sides open (Crystal Crawler's back): blocked only if both sides are.
+        const bool invincible=object.health.blocksDirection(hk3ds::Strike::Right)&&
+            object.health.blocksDirection(hk3ds::Strike::Left)&&!game.roomFsms.waitsForHit(id);
         // At hp <= 0 a body the HealthManager left alive (special death: the FSM counts more hits) stays a target
         // while its FSM waits for a hit; one that is dead or waits for nothing is done.
         const bool spent=object.health.hp<=0&&(object.health.dead||!game.roomFsms.waitsForHit(id,true));
@@ -2074,6 +2076,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         pendingEvent=false;
         const bool watchEvent=!capturedEvent&&captureEvent!=CaptureEvent::None;
         const unsigned beforeEvent=watchEvent?eventCounter():0;
+#ifndef __PSP__
+        // Some warrior ghosts leave without the lantern (No Eyes: Ghost Warrior NPC / FSM / Check reads hasLantern).
+        if(surveying&&frame&&surveyWalks[frame].dream)game.setPlayerData("hasLantern",1);
+#endif
         if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight,surveyWalks[frame].dream);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
         unsigned surveyEntryTicks=0;

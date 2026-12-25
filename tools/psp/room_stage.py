@@ -891,7 +891,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             with art.open('rb') as stream:
                 if stream.read(16) != struct.pack('<4s3I', b'PSA1', 1, 512, 10):
                     raise ValueError('Invalid PSP Gruz Mother table')
-            add(f'rooms/{scene}/boss-art.bin', art)
+            add(f'rooms/{scene}/boss-visual.bin', art)  # BossArt::load reads <stem>-visual.bin
             for page in range(10):
                 add(f'rooms/{scene}/boss-page-{page}.hpt', library / f'page-{page}.hpt')
         if scene == 'Waterways_05':

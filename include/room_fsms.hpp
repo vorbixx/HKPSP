@@ -1478,7 +1478,7 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
@@ -1757,6 +1757,7 @@ public:
     void update(float dt) {
         if (!game_) return;
         clock_ += dt;
+        if (bossGateAt_ >= 0 && clock_ >= bossGateAt_) { bossGateAt_ = -1; endBossBattle(); }
         // Charm Tute Msg Down waits 1 s, then Regain Control? (Input false) goes to Destroy.
         if (itemMsg_.tute && itemMsg_.closed >= 0 && clock_ - itemMsg_.closed >= 1) {
             itemMsg_.tute = false; itemMsg_.started = -1; broadcast("SHOP REGION ACTIVE");
@@ -2318,9 +2319,25 @@ public:
     }
     // scene with killedLink set: health_manager_enemy "Send KILLED to" (tools/psp/export_room_health.py KILLED_LINK).
     static constexpr std::uint32_t killedLink = 0x80000000u;
+    // Stand-in for a missing boss corpse (Mawlek, Hive Knight: BATTLE END; Hornet 1, whose room has no battle
+    // scene: BG OPEN to the gates).
+    void endBossBattle() {
+        bool taken = false, scene = false;
+        for (auto& s : slots_) {
+            const Object* o = find(s->fsm.owner());
+            if (!o || !s->started || !runnable(*s)) continue;
+            scene = scene || !std::strncmp(o->name, "Battle Scene", 12) || !std::strncmp(o->name, "Battle Control", 14);
+            taken = s->fsm.send("BATTLE END") || taken;
+        }
+        if (!taken && !scene) broadcast("BG OPEN");
+    }
     void enemyKilled(std::uint32_t enemy) {
         // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
         // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
+        // The corpses of these bosses end the battle; a room exported without the corpse still has to open its gates.
+        if (const auto* source = loadedObject(enemy); source && source->hp >= 200 &&
+            std::none_of(corpseLinks_.begin(), corpseLinks_.end(), [&](const CorpseLink& link) { return link.enemy == enemy; }))
+            bossGateAt_ = clock_ + 2;
         if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; o->changed = true; ++revision_; }
         for (auto& l : battleLinks_) {
             if (l.enemy != enemy || l.notified) continue;
@@ -2340,6 +2357,7 @@ public:
         return freeze;
     }
     std::vector<BattleLink> battleLinks_, initialBattle_;
+    double bossGateAt_ = -1;
     // An event to one FSM by its owner object id and FSM name (HeroController -> ProxyFSM, Charm Effects / Thorn
     // Counter, Blocker Shield / Control on the Knight). Works without a room object table.
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {

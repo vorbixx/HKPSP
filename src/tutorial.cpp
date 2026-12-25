@@ -17,6 +17,8 @@ namespace {
 constexpr unsigned cityCrestOwner=1466, waterwaysMachineOwner=238, waterwaysManholeOwner=147;
 constexpr unsigned crossroadsSwitchOwners[]={611,809,1180};
 constexpr unsigned crossroadsStagTollOwners[]={206,209,205,17};
+// Mines Lever, Mines Exit Lift, Cage Closed / Open and the Jiji door: the native lift and door own them.
+constexpr unsigned townMechanismOwners[]={316,703,712,687,818};
 }
 bool TutorialSession::checkNativeRoomOwners(const unsigned* first,const unsigned* end)
 {
@@ -2977,6 +2979,8 @@ void TutorialSession::bindFsmEnemies()
         if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.pendingFsmBody(e.owner)){
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
+            // No collider box exported (Jellyfish, Plant Trap); later steps write the body's own box into the object.
+            if(const auto* o=roomFsms.object(e.owner))e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);
 
             if(!fb){++i;continue;}
             for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
@@ -3355,7 +3359,8 @@ void TutorialSession::syncFsmEnemiesOut()
                         bodyBounds(simulation.hero.position));
                     break;
                 }
-                if(!hasWakeRegion&&o->active)wake=true;
+                // WAKE / SLEEP are the Wake Region child's messages; a body without one is woken by its own FSMs.
+                if(!hasWakeRegion)e.awake=wake=o->active;
                 if(fb->config.authoredWakeTrigger)e.awake=o->active;
                 else if(wake!=e.awake&&roomFsms.acceptsEvents(e.owner)){
                     e.awake=wake;
@@ -3377,7 +3382,8 @@ void TutorialSession::syncFsmEnemiesOut()
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){co->health.invincible=o->invincible;
-                        co->colliderEnabled=o->colliderOn&&roomFsms.objectActive(*o);
+                        // Without an exported box (Jellyfish, Plant Trap) the body keeps its own.
+                        co->colliderEnabled=(e.boxless||o->colliderOn)&&roomFsms.objectActive(*o);
                         co->health.invincibleFromDirection=roomFsms.invincibleFrom(e.owner);}
                     // Translate / SetPosition / ObjectJitter moved the object this step: the body follows.
                     if(o->x!=e.inX||o->y!=e.inY)fb->position={o->x,o->y};
@@ -3543,6 +3549,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         for(const auto owner:crossroadsSwitchOwners)roomFsms.disable(owner);
     if(!std::strcmp(sceneName(),"Crossroads_47"))
         for(const auto owner:crossroadsStagTollOwners)roomFsms.disable(owner);
+    if(!std::strcmp(sceneName(),"Town"))
+        for(const auto owner:townMechanismOwners)roomFsms.disable(owner);
     const bool nativeDungGates=!std::strcmp(sceneName(),"Waterways_05");
     if(nativeDungGates)
         for(const auto& gate:scene.bossRoom.gates)
@@ -3708,11 +3716,11 @@ void TutorialSession::startRoomFsms()
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
         const bool dreamBody=isDreamWarriorKind(kind)||kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel||
             (kind==SceneEnemyKind::HollowKnight&&health&&health->hasHealth()&&roomFsms.hasOwnerFsm(e.owner));
-        if(!health||(!health->specialDeath&&!hornetBoss&&!falseKnightBody&&!vengeflyKingBody&&!dreamBody)||roomFsms.disabled(e.owner))continue;
+        if(!health||roomFsms.disabled(e.owner))continue;
         // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
         // admission list (God Tamer's Lancer receives ZERO HP in Death Detect and sets Control.Death).
         // Dung Defender and Soul Master keep their native bodies; admit their authored chains as well.
-        if(fsmEnemy||((health->specialDeath||hornetBoss)&&sceneEnemies.pendingFsmBody(e.owner))||falseKnightBody||vengeflyKingBody||dreamBody){
+        if(fsmEnemy||hornetBoss||sceneEnemies.pendingFsmBody(e.owner)||falseKnightBody||vengeflyKingBody||dreamBody){
             fsmEnemies_.push_back({e.owner,0});continue;
         }
     }
