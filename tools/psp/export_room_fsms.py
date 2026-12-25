@@ -84,6 +84,20 @@ def name_template_clips(value, own_asset):
     return value
 
 
+def name_own_spawns(states, own_asset):
+    """The prefab of a spawn action in an FSM that lives in an asset file (a template or a spawned prefab), named by a
+    bare {"go"} (FileID 0) -> {"go", "asset": own_asset}: "Corpse Big Fly 1" creates "Corpse Big Fly Burster" of its own
+    sharedassets40 (Gruz Mother's babies), which no pool could find without the file name (2026-12-25)."""
+    for state in states or ():
+        for action in state.get('actions') or ():
+            if action.get('type') not in ('CreateObject', 'SpawnObjectFromGlobalPool'):
+                continue
+            target = (action.get('params') or {}).get('gameObject')
+            if isinstance(target, dict) and target.get('go') and not {'file', 'asset', 'var', 'owner'} & target.keys():
+                action['params']['gameObject'] = {'go': target['go'], 'asset': own_asset}
+    return states
+
+
 def template_externals(directory, asset):
     p = Path(directory) / f'{asset}-externals.json' if directory else None
     return json.loads(p.read_text(encoding='utf-8')) if p and p.is_file() else []
@@ -244,8 +258,11 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
             asset_ext = template_externals(templates_dir, key.rsplit('-', 1)[0])
             decoded['states'] = name_template_clips(name_assets(decoded['states'], asset_ext), key.rsplit('-', 1)[0])
             decoded['variables'] = name_assets(decoded.get('variables'), externals)
+            name_own_spawns(decoded['states'], key.rsplit('-', 1)[0])
         else:
             decoded = name_assets(decoded, externals)
+            if prefab_asset:
+                name_own_spawns(decoded.get('states'), prefab_asset)
         decoded['component_id'] = int(p.stem.split('-', 1)[1])
         if not j.get('m_Enabled', 1):
             decoded['component_disabled'] = True

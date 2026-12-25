@@ -181,7 +181,8 @@ def _health(scene, owners):
 
 def pooled_health(scene, objects):
     """Export each pooled copy's serialized health under its own room owner."""
-    folder = _vis(scene) / 'prefabs'
+    from component_fields import prefab_folder
+    folder = prefab_folder(_vis(scene))
     manifest = folder / 'manifest.json'
     if not manifest.is_file():
         return []

@@ -5512,7 +5512,8 @@ private:
             if (go && position(obj("targetObject"), x, y)) {
                 if (FsmInstance::given(p.get("xOffset"))) x += f.num(p.get("xOffset"));
                 if (FsmInstance::given(p.get("yOffset"))) y += f.num(p.get("yOffset"));
-                if (!game_->placeEnemy(go, x, y)) place(go, x, y);
+                float fromX = x, fromY = y; position(go, fromX, fromY);
+                if (!game_->placeEnemy(go, x, y)) { place(go, x, y); if (go != hero) carryChildren(go, fromX, fromY); }
             }
             return true;
         }
@@ -5558,6 +5559,8 @@ private:
         if (!std::strcmp(type, "WaitForFinishedEnteringScene")) { defer(s, f.eventId(p.get("sendEvent")), 0, false); return true; }
         if (!std::strcmp(type, "SetPosition")) {
             const auto go = obj("gameObject");
+            const Object* moved = go == hero ? nullptr : find(go);
+            const float fromX = moved ? moved->x : 0, fromY = moved ? moved->y : 0;
             const bool gx = given(p.get("x")), gy = given(p.get("y"));
             // SetPosition (decompiled): vector (when set) is the new position, then each given axis replaces its part
             // (Radiance's Teleport Arrive moves the boss to its Destination vector; without it she stayed off screen).
@@ -5582,6 +5585,7 @@ private:
                     if (gy) ly = f.num(p.get("y"));
                     toWorld(*parent, lx, ly, o->x, o->y);
                 } else { if (gx) o->x = f.num(p.get("x")); if (gy) o->y = f.num(p.get("y")); }
+                carryChildren(go, fromX, fromY);
             }
             return true;
         }
@@ -5906,12 +5910,14 @@ private:
             if (p.get("perSecond").boolean()) { dx *= f.deltaTime(); dy *= f.deltaTime(); }
             float x, y;
             if (!position(go, x, y)) return true;
+            const float fromX = x, fromY = y;
             x += dx; y += dy;
             if (type[9] == 'V') {
                 if (given(p.get("yMin")) && y < f.num(p.get("yMin"))) y = f.num(p.get("yMin"));
                 if (given(p.get("yMax")) && y > f.num(p.get("yMax"))) y = f.num(p.get("yMax"));
             }
             place(go, x, y);
+            if (go != hero) carryChildren(go, fromX, fromY);
             return true;
         }
         if (!std::strcmp(type, "iTweenMoveTo") || !std::strcmp(type, "iTweenMoveBy")) {
@@ -9013,9 +9019,7 @@ private:
             animTranslateChildren(descendant.owner, dx, dy, depth + 1);
         }
     }
-    void animPlace(Object& object, float x, float y) {
-        const float dx = x - object.x, dy = y - object.y;
-        if (dx == 0.f && dy == 0.f) return;
+    void refreshHierarchy() {
         if (animHierarchyDirty_) {
             animChildren_.clear();
             for (unsigned index = 0; index < objects_.size(); ++index) {
@@ -9024,6 +9028,21 @@ private:
             std::sort(animChildren_.begin(), animChildren_.end());
             animHierarchyDirty_ = false;
         }
+    }
+    // An FSM moved a Transform (SetPosition, SetPositionToObject, Translate): its children keep their local position
+    // ("Fly Spawn" brings Gruz Mother's flies from under the room to her corpse). The game moves an enemy's children.
+    void carryChildren(std::uint32_t owner, float fromX, float fromY) {
+        const Object* o = find(owner);
+        if (!o || o->external) return;
+        const float dx = o->x - fromX, dy = o->y - fromY;
+        if (dx == 0.f && dy == 0.f) return;
+        refreshHierarchy();
+        animTranslateChildren(owner, dx, dy);
+    }
+    void animPlace(Object& object, float x, float y) {
+        const float dx = x - object.x, dy = y - object.y;
+        if (dx == 0.f && dy == 0.f) return;
+        refreshHierarchy();
         animTranslate(object, dx, dy);
         object.x = x; object.y = y;
         animTranslateChildren(object.owner, dx, dy);

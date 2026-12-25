@@ -463,7 +463,8 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     twins: spawn rows of prefabs the scene already holds (tools/psp/room_spawns.py), which are not pooled.
     room: the room's FSMs (export_room_fsms.room_fsms rows); a prefab a spawn loop makes in series gets as many copies
     as the loop can make (series_bound)."""
-    folder = Path(visuals) / 'prefabs'
+    from component_fields import prefab_folder
+    folder = prefab_folder(visuals)
     path = folder / 'manifest.json'
     if not path.is_file():
         return [], [], []
