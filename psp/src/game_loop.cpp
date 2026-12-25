@@ -515,6 +515,12 @@ public:
                  <<" candidate_slots="<<candidateSlots<<" zero_pairs_removed="<<zeroPairs<<'\n';
 #endif
         (void)zeroPairs;
+#ifndef __PSP__
+        if(std::getenv("HKPSP_STATIC_MOVES")){
+            loadedDraws.assign(room.draws.begin(),room.draws.end());staticState.resize(room.draws.size());
+            for(unsigned i=0;i<room.draws.size();++i)staticState[i]=dynamic[i]?0:animated[i]?2:1;
+        }
+#endif
     }
     void beginFrame(DrawList& list,const hk3ds::RoomVisualBank& room){
         if(worldGeometry)geScene.clear(list,room);
@@ -550,6 +556,15 @@ public:
             draw[2]=base[2]+offset.x;draw[5]=base[5]+offset.y;
             draw[10]=hazard.active()?base[10]:0;
         }
+#ifndef __PSP__
+        // Diagnostics: name each draw treated as immovable whose record changed after the room was loaded.
+        for(unsigned i=0;i<staticState.size();++i)if(staticState[i]&&std::memcmp(&loadedDraws[i],&room.draws[i],sizeof(hk3ds::RoomDraw))){
+            const auto& a=loadedDraws[i];const auto& b=room.draws[i];
+            std::cerr<<"static move: draw "<<i<<" owner "<<b.owner<<(staticState[i]==2?" animated":" static")<<" sprite "<<a.sprite<<"->"<<b.sprite;
+            for(unsigned k=0;k<a.values.size();++k)if(a.values[k]!=b.values[k])std::cerr<<" v"<<k<<' '<<a.values[k]<<"->"<<b.values[k];
+            std::cerr<<'\n';staticState[i]=0;
+        }
+#endif
         const bool grouped=cpu::roomCandidates;
         movingVisible.clear();
         if(grouped)movingVisible.resize(moving.size());
@@ -711,6 +726,10 @@ public:
     }
 private:
     std::vector<unsigned> movingVisible;
+#ifndef __PSP__
+    std::vector<hk3ds::RoomDraw> loadedDraws;
+    std::vector<unsigned char> staticState;  // 0 dynamic or reported, 1 static, 2 animated within its envelope
+#endif
     struct MovingBounds {hk3ds::RoomDraw draw;hk3ds::RoomCameraBounds bounds;bool valid=false;};
     std::vector<MovingBounds> movingBounds;
 };
@@ -1603,6 +1622,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 (game.jijiDoor.bound()&&owner==jijiDoorData.owner)||game.cityLift.moves(owner)||
                 (game.cityCrest.bound()&&owner==game.cityCrest.data().owner);
         },worldActorRemap?&*worldActorRemap:nullptr);
+        game.roomFsmAnimation.prepare(game.roomFsms);  // the index asks which draws follow a moving object
         if(!survey||std::strcmp(gate.scene,"Cutscene_Boss_Door"))
             roomIndex.emplace(room,terrain,dynamics,plants,grass,game.roomAmbient,&particles,&roomTiles,&worldActorArt,platform.roomGeEnabled(),
                               &game.fsmAnimation(),game.stalactiteCount&& !std::strcmp(game.sceneName(),"Fungus1_28"),&game.roomBreakables,&game.roomFsms);
