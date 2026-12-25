@@ -50,6 +50,26 @@ def _collider(folder, components):
     return None
 
 
+def _child_pose(folder, components, parent):
+    """(x, y, a, b, c, d) of a prefab node in the root's space: its place and the 2x2 matrix for its own children.
+    The root is the origin with its own scale and angle left out: the runtime applies those to the whole copy."""
+    if parent is None:
+        return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0
+    t = {}
+    for kind in ('Transform', 'RectTransform'):
+        for key in components.get(kind) or []:
+            if (folder / key).is_file():
+                t = json.loads((folder / key).read_text(encoding='utf-8'))
+    p, s, q = t.get('m_LocalPosition') or {}, t.get('m_LocalScale') or {}, t.get('m_LocalRotation') or {}
+    x, y = float(p.get('m_X', 0)), float(p.get('m_Y', 0))
+    sx, sy = float(s.get('m_X', 1)), float(s.get('m_Y', 1))
+    angle = 2 * math.atan2(float(q.get('m_Z', 0)), float(q.get('m_W', 1)))
+    cos, sin = math.cos(angle), math.sin(angle)
+    px, py, a, b, c, d = parent
+    return (px + a * x + b * y, py + c * x + d * y, (a * cos + b * sin) * sx, (b * cos - a * sin) * sy,
+            (c * cos + d * sin) * sx, (d * cos - c * sin) * sy)
+
+
 # Sorting-layer ordinal of the camera vignette split (psp/src/game_loop.cpp vignetteSplit).
 OVER_LAYER = 13
 
@@ -538,14 +558,15 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         stack = []
         for n, g in zip(tree, gos):
             del stack[n['depth']:]
-            parent = ids[stack[-1]] if stack else 0
-            stack.append(g)
+            parent = ids[stack[-1][0]] if stack else 0
+            pose = _child_pose(folder, n['components'], stack[-1][1] if stack else None)
+            stack.append((g, pose))
             col = _collider(folder, n['components'])
             has_fsm = any(x[0] == g for x in own)
             flags = POOLED | (2 if has_fsm else 0) | (1 if n['depth'] and n.get('active', True) else 0)
             if col:
                 flags |= 16 | (32 if col[1] else 0)
-            rows.append(dict(owner=ids[g], parent=parent, renderer=0, collider=0, x=0.0, y=0.0,
+            rows.append(dict(owner=ids[g], parent=parent, renderer=0, collider=0, x=pose[0], y=pose[1],
                              bounds=col[0] if col else [0.0] * 4, flags=flags, name=n['name'][:31],
                              source=(asset, g)))  # its GameObject in the prefab's asset file (particle emitters)
             if look and not n['depth']:

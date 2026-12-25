@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/psp'))
-TEMPLATES = ROOT / '_private/fsm-templates'
+TEMPLATES = Path(os.environ.get('HKPSP_FSM_TEMPLATES') or ROOT / '_private/fsm-templates')
 from component_fields import DIRECT_ROOM_SPAWNS, TIMED_ROOM_SPAWNS, references
 
 SPAWNERS = DIRECT_ROOM_SPAWNS | TIMED_ROOM_SPAWNS
@@ -292,7 +292,14 @@ def main(argv=None):
                     nested = None
                     for _ in range(8):
                         try:
-                            nested, _ = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                            nested, gone = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                            # Without HKPSP_STRICT a missing template is only listed, and the script was lost from
+                            # the prefab (Nosk's corpse never sent BOSS DEATH): export it and decode again.
+                            if any([export_template(assets, asset, *t['template']) for t in gone]):
+                                nested, gone = erf.room_fsms(out, asset, TEMPLATES, prefab_asset=asset)
+                            for t in gone:
+                                skips.append(dict(room=scene, reason='missing-fsm-template', owner=t['owner']))
+                                print(f'{scene}: {asset} owner {t["owner"]} has no FSM template {t["template"]}', flush=True)
                             break
                         except erf.MissingFsmTemplate as error:
                             # 2026-12-20: templates of nested spawns (bottles, Flamebearers, Text Press) are known
