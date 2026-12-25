@@ -86,6 +86,14 @@ inline bool fsmBodyWithoutWalker(const char* prefab){
         if(prefab&&!std::strncmp(prefab,name,std::strlen(name)))return true;
     return false;
 }
+// Walker.startInactive per placement: of the 360 Walkers in the original levels only these three differ from the other
+// placements of their prefab (Great Shield Zombie, Moss Knight, Zombie Runner).
+inline bool walkerStartsInactive(const char* scene,std::uint32_t owner){
+    struct Placement{const char* scene;std::uint32_t owner;};
+    static constexpr Placement placements[]={{"Ruins_House_01",80},{"Fungus1_21",1839},{"Crossroads_ShamanTemple",933}};
+    for(const auto& p:placements)if(p.owner==owner&&scene&&!std::strcmp(p.scene,scene))return true;
+    return false;
+}
 inline const WalkerConfig* fsmBodyWalker(const char* stem){
     for(const auto& k:fsmBodyWalkers)if(!std::strcmp(k.stem,stem))return &k.walker;
     return nullptr;}

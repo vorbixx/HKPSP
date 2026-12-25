@@ -434,7 +434,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             fsmBodies_[count_].playAuthoredClip();
             if(k==SceneEnemyKind::Leaping)fsmBodies_[count_].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[count_].local={-1.625f,-3.875f,.984375f,.34375f};
-            if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[count_].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+            if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[count_].initWalker(k,walkerStartsInactive(scene_,e.owner));
         }else if(k==SceneEnemyKind::Crawler){
             if(nc==crawlers_.size())return (failLine=__LINE__,false);
             slot.actor=nc++;
@@ -587,7 +587,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         fsmBodies_[slotIndex].playAuthoredClip();
         if(k==SceneEnemyKind::Leaping)fsmBodies_[slotIndex].local={-.390625f,-1.46875f,.375f,1.109375f};
         if(k==SceneEnemyKind::ZombieGuard)fsmBodies_[slotIndex].local={-1.625f,-3.875f,.984375f,.34375f};
-        if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[slotIndex].initWalker(k,k==SceneEnemyKind::Wandering&&!std::strcmp(scene_,"Crossroads_ShamanTemple")&&e.owner==933);
+        if(!fsmBodyWithoutWalker(e.prefab))fsmBodies_[slotIndex].initWalker(k,walkerStartsInactive(scene_,e.owner));
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
