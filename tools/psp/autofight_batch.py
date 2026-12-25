@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KEEP_STATE = False
 
 
-def run_room(host, data, out, room, steps):
+def run_room(host, data, out, room, steps, limit=300):
     folder = out / 'rooms' / room
     folder.mkdir(parents=True, exist_ok=True)
     survey = folder / 'survey.txt'
@@ -31,11 +31,11 @@ def run_room(host, data, out, room, steps):
     try:
         proc = subprocess.run([str(host), '--data', str(data), '--assets', 'unused', '--source', 'unused',
                                '--room-ge', '--autofight', '--fast', '--frames', '2', '--every', '1', '--output', str(folder)],
-                              env=env, capture_output=True, text=True, errors='replace', timeout=300)
+                              env=env, capture_output=True, text=True, errors='replace', timeout=limit)
         log = proc.stdout + proc.stderr
         status = 'ok' if proc.returncode == 0 else 'stop: ' + (log.strip().splitlines() or ['exit %d' % proc.returncode])[-1][:200]
     except subprocess.TimeoutExpired:
-        log, status = '', 'stop: timeout 300 s'
+        log, status = '', 'stop: timeout %d s' % limit
     (folder / 'log.txt').write_text(log, encoding='utf-8')
     owners = {}
     kinds = {}
@@ -84,6 +84,7 @@ def main():
     parser.add_argument('--rooms', default='')
     parser.add_argument('--steps', type=int, default=1500)
     parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--timeout', type=int, default=300, help='Seconds one room may run')
     parser.add_argument('--keep-state', action='store_true', help='Keep each room survey-state.jsonl')
     parser.add_argument('--host', default=str(ROOT / 'build/psp/host/hkpsp-host.exe'))
     args = parser.parse_args()
@@ -95,7 +96,7 @@ def main():
         p.name for p in (data / 'scenes').iterdir() if p.is_dir() and p.name != 'Tutorial_01')
     results = []
     with cf.ThreadPoolExecutor(args.jobs) as pool:
-        futures = [pool.submit(run_room, Path(args.host), data, out, room, args.steps) for room in rooms]
+        futures = [pool.submit(run_room, Path(args.host), data, out, room, args.steps, args.timeout) for room in rooms]
         for done, future in enumerate(cf.as_completed(futures), 1):
             results.append(future.result())
             if done % 25 == 0:
