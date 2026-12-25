@@ -3488,7 +3488,16 @@ void TutorialSession::syncFsmEnemiesOut()
                 else{
                     const bool walkerOwnsHorizontal=fb->ownsHorizontal();
                     if(!walkerOwnsHorizontal)fb->velocity.x=o->vx;
-                    fb->velocity.y=o->vy;fb->angle=o->angle;fb->contactDamage=o->damageHero;fb->fsmGravity=o->gravity;
+                    fb->velocity.y=o->vy;fb->angle=o->angle;
+                    int contactDamage=o->damageHero;
+                    if(contactDamage<0){
+                        contactDamage=0;
+                        for(const auto& c:fsmEnemyChildren_){if(c.enemy!=e.owner)continue;
+                            const auto* child=roomFsms.object(c.owner);
+                            if(child&&child->damageHero>=0&&child->colliderOn&&roomFsms.objectActive(*child)){contactDamage=child->damageHero;break;}
+                        }
+                    }
+                    fb->contactDamage=contactDamage;fb->fsmGravity=o->gravity;
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp!=e.hpSeen){co->health.hp=o->hp;e.hpSeen=o->hp;}
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.

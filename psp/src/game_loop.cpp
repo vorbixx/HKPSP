@@ -676,9 +676,23 @@ public:
 #ifndef __PSP__
             DrawList actual;expandRoomGe(list,actual);
             if(actual.quads.size()!=expected.quads.size()||(!actual.quads.empty()&&
-               std::memcmp(actual.quads.data(),expected.quads.data(),actual.quads.size()*sizeof(Quad))))
-                throw std::runtime_error("Production mixed/full-scan quad mismatch at frame "+
-                    std::to_string(list.info.frame)+" pass "+std::to_string(p));
+               std::memcmp(actual.quads.data(),expected.quads.data(),actual.quads.size()*sizeof(Quad)))){
+                // Name the first difference; HKPSP_QUAD_CHECK=warn goes on (fight captures).
+                std::size_t i=0;const auto n=std::min(actual.quads.size(),expected.quads.size());
+                while(i<n&&!std::memcmp(&actual.quads[i],&expected.quads[i],sizeof(Quad)))++i;
+                std::cerr<<"quad mismatch: drawn "<<actual.quads.size()<<" full scan "<<expected.quads.size()<<" first "<<i<<"\n";
+                const auto show=[&](const char* name,const DrawList& from){
+                    if(i>=from.quads.size())return;
+                    const auto& q=from.quads[i];
+                    std::cerr<<"  "<<name<<" page "<<q.page<<" clut "<<q.clut<<" order "<<q.order<<" material "<<int(q.material)<<" blend "<<int(q.blend)
+                        <<" flash "<<q.whiteFlash<<" rgba "<<q.rgba[0]<<','<<q.rgba[1]<<','<<q.rgba[2]<<','<<q.rgba[3]<<" uv "<<q.u0<<','<<q.v0<<','<<q.u1<<','<<q.v1
+                        <<" at "<<q.positions[0].x<<','<<q.positions[0].y<<' '<<q.positions[2].x<<','<<q.positions[2].y<<" w "<<q.inverseDepth[0]<<"\n";};
+                show("drawn",actual);show("full ",expected);
+                static const char* mode=std::getenv("HKPSP_QUAD_CHECK");
+                if(!mode||std::strcmp(mode,"warn"))
+                    throw std::runtime_error("Production mixed/full-scan quad mismatch at frame "+
+                        std::to_string(list.info.frame)+" pass "+std::to_string(p));
+            }
 #endif
             return;
         }
@@ -2282,7 +2296,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         if(game.flow.transition)throw std::runtime_error("Room survey placement left the scene: "+std::string(game.sceneName()));
                     }
                 }
-                const unsigned ticks=walk.stimulus?900:walk.fight?walk.wait:walk.ticks+walk.wait;
+                unsigned ticks=walk.stimulus?900:walk.fight?walk.wait:walk.ticks+walk.wait;
                 if(walk.fight){
                     // As the start pose: in play, hero under control (a gate arrival would hold control off).
                     game.testInvulnerable=true;game.flow.phase=hk3ds::RoomPhase::Playing;
@@ -2373,6 +2387,19 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         break;
                     }
 #ifndef __PSP__
+                    // HKPSP_AUTOFIGHT_STOP_HIT=N[:owner]: the fight ends 4 steps after hit N on that owner (default: on all
+                    // owners together), so the frame drawn after the walk shows the enemy next to the hero.
+                    if(walk.fight){
+                        static const char* stopHit=std::getenv("HKPSP_AUTOFIGHT_STOP_HIT");
+                        unsigned wanted=0,only=0;
+                        if(stopHit&&std::sscanf(stopHit,"%u:%u",&wanted,&only)>=1&&wanted){
+                            unsigned hits=0;
+                            game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool,const hk3ds::CombatObject& body,const hk3ds::Vec2*,const hk3ds::Vec2*){
+                                if(!only||id==only)hits+=unsigned(body.health.hits);});
+                            if(hits>=wanted&&tick+5<ticks){ticks=tick+5;
+                                std::cout<<"autofight: stop at hit "<<hits<<" step "<<tick<<"\n";}
+                        }
+                    }
                     if(walk.fight&&tick%60&&tick+1<ticks)continue;
 #endif
                     surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
