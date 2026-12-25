@@ -173,6 +173,7 @@ class FsmInstance;
 struct FsmHost {
     virtual ~FsmHost() = default;
     virtual void exitState() {}
+    virtual bool canRun() const { return true; }
     // One action the runtime does not run itself. Return false while it is still running; the host then calls
     // FsmInstance::finishAction, with the event the action ends with if it has one. An action with everyFrame set
     // that returns true is called again every update.
@@ -210,7 +211,7 @@ public:
     std::uint32_t owner() const { return owner_; }
     const char* name() const { return t_.string(f_.name); }
     // keepVariables: the host already reset and seeded variables (resetVariables, then e.g. a saved Activated).
-    void start(bool keepVariables = false) { if (!keepVariables) reset(); enter(f_.start, 0); }
+    void start(bool keepVariables = false) { stopped_ = false; if (!keepVariables) reset(); enter(f_.start, 0); }
     void resetVariables() { reset(); }
     bool send(const char* event) { const int id = t_.find(event); return id >= 0 && sendId(id); }
     bool sendId(int id) { lastEvent_ = id; return transit(id, 0); }
@@ -228,6 +229,7 @@ public:
     // The current state is a dead end the FSM moved into (no own transitions, not the start state): Grimm's Send
     // NPC Event after his special death. The autofight check counts such an owner at hp <= 0 as finished.
     bool atDeadEnd() const { return cur_ != f_.start && t_.state(f_.firstState + cur_).trs == 0; }
+    unsigned stateCount() const { return f_.states; }
     void finishAction(const char* event = nullptr) {
         if (pending_) --pending_;
         if (event && send(event)) return;
@@ -251,14 +253,16 @@ public:
             if (e >= 0 && transit(e, 0)) return;
             if (!pending_ && repeat_.empty() && fixed_.empty()) { transit(t_.finished(), 0); return; }
         }
+        int repeatEvent = -1;
         for (std::size_t i = 0; i < repeat_.size(); ++i) {
             const unsigned action = repeat_[i];
             // BoolTest.OnUpdate (Assembly-CSharp IL, RVA 0x155015): Fsm.Event(boolVariable ? isTrue : isFalse) every
             // frame, with no change check (BoolChanged is the action that keeps a previousValue).
             const int e = run(action);
             if (gen != gen_) return;
-            if (e >= 0 && transit(e, 0)) return;
+            if (e >= 0) repeatEvent = e;
         }
+        if (repeatEvent >= 0 && transit(repeatEvent, 0)) return;
     }
     // One FixedUpdate step (the host's 0.02 s physics clock): the state's everyFrame actions that run in
     // OnFixedUpdate instead of OnUpdate (fixedRepeat), in action order. Time.deltaTime there is the fixed step.
@@ -278,7 +282,7 @@ public:
     // HandleFixedUpdate; no OnUpdate). FloatMultiplyV2 / FloatAddV2 / FloatDivideV2 with fixedUpdate set skip OnUpdate
     // (brtrue fixedUpdate) and repeat in OnFixedUpdate (brfalse fixedUpdate). OnEnter runs each once either way.
     static bool fixedRepeat(const char* type, FsmTable::Value p) {
-        if (!std::strcmp(type, "SetVelocity2d")) return true;
+        if (!std::strcmp(type, "SetVelocity2d") || !std::strcmp(type, "GhostMovement")) return true;
         return (!std::strcmp(type, "FloatMultiplyV2") || !std::strcmp(type, "FloatAddV2") || !std::strcmp(type, "FloatDivideV2")) &&
                p.get("fixedUpdate").boolean();
     }
@@ -343,7 +347,14 @@ public:
     }
     // The owner was destroyed (DestroySelf/DestroyObject): the FSM ends at once, the rest of its state does not run.
     void stop() { host_.exitState(); stopped_ = true; ++gen_; waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
+    void suspend(bool exitState, bool keepActions = false) {
+        if (exitState && gen_) host_.exitState();
+        if (exitState) stopped_ = true;
+        ++gen_;
+        if (!keepActions) { waits_.clear(); repeat_.clear(); fixed_.clear(); next_ = -1; pending_ = 0; }
+    }
     bool stopped() const { return stopped_; }
+    bool restartOnEnable() const { return (f_.vars & 0x80000000u) != 0; }
     // Bumped on every state entry: hosts drop listeners an older state registered.
     unsigned generation() const { return gen_; }
     float stateElapsed() const { return stateElapsed_; }
@@ -370,7 +381,11 @@ public:
     Var* variable(const char* name) { return name ? var(t_.find(name)) : nullptr; }
     Var* variableById(int id) { return var(id); }
     const Var* variable(const char* name) const { return name ? var(t_.find(name)) : nullptr; }
-    void setObjectVar(const char* name, std::uint32_t object) { if (auto* v = var(t_.find(name))) { v->i = std::int32_t(object); v->asset = 0; } }
+    void setObjectVar(const char* name, std::uint32_t object) {
+        const int id = t_.find(name);
+        if (auto* v = var(id)) { v->i = std::int32_t(object); v->asset = 0; }
+        else setDynamicObject(name, object);
+    }
     FsmTable::Value assetRef(FsmTable::Value operand) const {
         if (!operand.get("var").valid()) return operand;
         const auto* variable = ref(operand);
@@ -403,6 +418,8 @@ public:
         if (v.get("var").valid()) {
             const auto* x = ref(v);
             if (x && x->i) return std::uint32_t(x->i);
+            const auto dynamic = dynamicObject(v.get("var").string());
+            if (dynamic) { return dynamic; }
             const char* n = v.get("var").string();
             return n ? host_.globalObject(n) : 0;
         }
@@ -411,7 +428,10 @@ public:
     }
     void store(FsmTable::Value target, float value) { if (auto* x = ref(target)) { if (x->type == 'f') x->f = value; else x->i = std::int32_t(value); } }
     void storeInt(FsmTable::Value target, int value) { if (auto* x = ref(target)) { if (x->type == 'f') x->f = float(value); else x->i = value; } }
-    void storeObject(FsmTable::Value target, std::uint32_t object) { if (auto* x = ref(target)) { x->i = std::int32_t(object); x->asset = 0; } }
+    void storeObject(FsmTable::Value target, std::uint32_t object) {
+        if (auto* x = ref(target)) { x->i = std::int32_t(object); x->asset = 0; }
+        else if (target.tag() == 7) { setDynamicObject(target.get("var").string(), object); }
+    }
     // Strings outside the table (an object's name from GetName) are kept per FSM after the table's own ids.
     int intern(const char* s) {
         if (!s) return -1;
@@ -450,9 +470,19 @@ private:
     }
     const Var* var(int id) const { if (id >= 0) for (const auto& x : vars_) if (x.name == id) return &x; return nullptr; }
     Var* var(int id) { if (id >= 0) for (auto& x : vars_) if (x.name == id) return &x; return nullptr; }
+    std::uint32_t dynamicObject(const char* name) const {
+        if (!name) return 0;
+        for (const auto& entry : dynamicObjects_) if (entry.first == name) return entry.second;
+        return 0;
+    }
+    void setDynamicObject(const char* name, std::uint32_t object) {
+        if (!name) return;
+        for (auto& entry : dynamicObjects_) if (entry.first == name) { entry.second = object; return; }
+        dynamicObjects_.push_back({name, object});
+    }
     void reset() {
         stateElapsed_ = 0;
-        vars_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
+        vars_.clear(); dynamicObjects_.clear(); waits_.clear(); repeat_.clear(); fixed_.clear(); pending_ = 0; next_ = -1; cur_ = 0; prev_ = -1; lastEvent_ = -1; stopped_ = false;
         const auto v = t_.value(FsmTable::variablesOffset(f_));
         for (unsigned k = 0; k < v.size(); ++k) {
             const auto item = v.item(k), value = item.get("value");
@@ -482,7 +512,7 @@ private:
         }
     }
     bool transit(int event, int depth) {
-        if (event < 0 || stopped_) return false;
+        if (event < 0 || stopped_ || !host_.canRun()) return false;
 #ifndef __PSP__
         host_.observeDispatch(*this, t_.string(unsigned(event)));
 #endif
@@ -517,7 +547,8 @@ private:
             if (!t_.action(a).enabled) continue;
             const auto& action = t_.action(a);
             const auto params = t_.value(action.params);
-            const bool everyFrame = params.get("everyFrame").boolean() || params.get("everyframe").boolean();
+            const bool everyFrame = params.get("everyFrame").boolean() || params.get("everyframe").boolean() ||
+                                    !std::strcmp(t_.string(action.type), "GhostMovement");
             // BoolTest.OnEnter (IL RVA 0x154FDF) sends its event at once, every-frame or not (Radiance's Arena 2 Idle
             // RAGE when Ascend Ready was set before the state was entered).
             const int event = run(a);
@@ -547,7 +578,12 @@ private:
             if (auto* x = ref(p.get(gt))) x->i = d > tol;
         };
         // Flow and timing.
-        if (!std::strcmp(type, "Wait")) { waits_.push_back({num(p.get("time")), eventId(p.get("finishEvent"))}); return pending; }
+        if (!std::strcmp(type, "Wait")) {
+            const float time = num(p.get("time"));
+            const int event = eventId(p.get("finishEvent"));
+            if (time <= 0) return event;
+            waits_.push_back({time, event}); return pending;
+        }
         // RandomWait (decompiled): waits Random.Range(min, max) seconds, then finishEvent; at once when that is <= 0.
         if (!std::strcmp(type, "RandomWait")) {
             const float lo = num(p.get("min")), hi = num(p.get("max")), t = lo + (hi - lo) * float(random() & 0xffff) / 65536.f;
@@ -940,6 +976,7 @@ private:
     std::vector<unsigned> repeat_, fixed_;  // everyFrame actions run in OnUpdate / OnFixedUpdate
     std::vector<unsigned> entries_;  // per state: entries counted in enter()
     std::vector<Var> vars_;
+    std::vector<std::pair<std::string, std::uint32_t>> dynamicObjects_;
     std::vector<std::string> extra_;
 };
 

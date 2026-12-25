@@ -176,18 +176,69 @@ public:
             std::snprintf(roomFsmFailure_,sizeof(roomFsmFailure_),"room fsms: %s",roomFsmLoadError_);return fail(roomFsmFailure_);}
         placeAuthoredRespawn();
         SceneBank enemyScene=scene;
+        const auto fsmBodyVariantKind=[&](std::uint32_t owner,const char* prefab){
+            const auto kind=sceneEnemyKind(prefab);
+            if(findGreenpathEnemy(prefab)||isFsmBodyKind(kind))return kind;
+            const auto* object=roomFsms.loadedObject(owner);
+            if(!object||!object->hasHealth())return kind;
+            const auto fsmSetMatches=[&](const FsmBodyKind& row){
+                unsigned expected=0,actual=0;
+                for(const char* name:row.fsms)if(name)++expected;
+                for(std::size_t i=0;i<roomFsms.count();++i){
+                    const auto& fsm=roomFsms.at(i);
+                    if(fsm.owner()!=owner)continue;
+                    ++actual;
+                    bool listed=false;
+                    for(const char* name:row.fsms)
+                        if(name&&!std::strcmp(name,fsm.name())){listed=true;break;}
+                    if(!listed)return false;
+                }
+                if(actual!=expected)return false;
+                for(const char* name:row.fsms)
+                    if(name&&!roomFsms.fsm(owner,name))return false;
+                return true;
+            };
+            unsigned match=fsmBodyKindCount;
+            for(unsigned index=0;index<fsmBodyKindCount;++index){
+                if(!fsmSetMatches(fsmBodyKinds[index]))continue;
+                if(match!=fsmBodyKindCount)return kind;
+                match=index;
+            }
+            return match==fsmBodyKindCount?kind:fsmBodySceneKinds[match];
+        };
+        for(auto& spawn:enemyScene.enemies){
+            const auto kind=fsmBodyVariantKind(spawn.owner,spawn.prefab);
+            if(kind==sceneEnemyKind(spawn.prefab)||!isFsmBodyKind(kind))continue;
+            const auto* prefab=fsmBodyKinds[fsmBodyIndex(kind)].prefabs[0];
+            if(prefab)std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab);
+        }
         const auto hasBodyFsm=[&](std::uint32_t owner,SceneEnemyKind kind){
             if(!isFsmBodyKind(kind))return false;
             const auto& row=fsmBodyKinds[fsmBodyIndex(kind)];
             for(const char* name:row.fsms)if(name&&roomFsms.fsm(owner,name))return true;
             return false;
         };
+        const auto canInferPlacement=[&](const RoomFsms::Object& object){
+            if(!object.active&&!object.parent)return false;
+            std::uint32_t parent=object.parent;
+            for(unsigned depth=0;parent&&depth<64;++depth){
+                const auto* ancestor=roomFsms.loadedObject(parent);
+                if(!ancestor||!ancestor->active)return false;
+                parent=ancestor->parent;
+            }
+            return !parent;
+        };
         for(const auto& object:roomFsms.loadedObjects()){
             if(std::any_of(enemyScene.enemies.begin(),enemyScene.enemies.end(),[&](const auto& spawn){return spawn.owner==object.owner;}))continue;
-            const auto kind=sceneEnemyKind(object.name);
+            const auto namedKind=sceneEnemyKind(object.name);
+            const auto kind=fsmBodyVariantKind(object.owner,object.name);
+            const bool inferred=kind!=namedKind;
+            if(inferred&&!canInferPlacement(object))continue;
             if(!object.additiveOverlay()&&(!object.hasHealth()||!hasBodyFsm(object.owner,kind)))continue;
             if(!isFsmBodyKind(kind))continue;
-            SceneSpawn spawn{};spawn.owner=object.owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",object.name);
+            SceneSpawn spawn{};spawn.owner=object.owner;
+            const auto* prefab=inferred?fsmBodyKinds[fsmBodyIndex(kind)].prefabs[0]:object.name;
+            std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab?prefab:object.name);
             spawn.position={object.x,object.y};spawn.scale={object.scaleX,object.scaleY};spawn.active=true;spawn.saveActive=true;
             enemyScene.enemies.push_back(spawn);
         }
@@ -514,6 +565,7 @@ private:
         void hudBlankerWhiteEvent(const char* event) override;
         void hudBlankerWhiteFloat(const char* variable,float value) override;
         void sceneTransition(std::uint32_t owner,const char* scene,const char* gate,float entryDelay) override;
+        void eventRegister(const char* event) override;
         int sceneInt(const char* object,int fallback) override;
         void setSceneInt(const char* object,int value) override;
         void fling(const char* asset,int prefab,float x,float y,int count,float speedMin,float speedMax,
@@ -523,6 +575,7 @@ private:
         std::vector<Summoned> summoned;
         std::uint32_t createEnemy(const char* asset,std::uint32_t path,float x,float y) override;
         bool enemyActive(std::uint32_t handle,bool on) override;
+        bool enemyDead(std::uint32_t handle) override;
         bool placeEnemy(std::uint32_t handle,float x,float y) override;
         unsigned enemyBodies(EnemyBody* out,unsigned max) override;
         bool hitObject(std::uint32_t target,const Hit& hit) override;
@@ -651,7 +704,7 @@ private:
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1;float startX=0;unsigned kind=0,index=0;bool spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
+    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1;float startX=0;unsigned kind=0,index=0;bool boxless=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
         unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
         int walkerIndex=-1;};
@@ -711,6 +764,9 @@ private:
     void requestRestTransition(const char* scene,const char* entry);
     const LightingConfig* lightingConfig_=nullptr;
     std::uint32_t lightDamageSerial_=0;
+    float bossSceneDeathWait_=-1.f;
+    float bossSceneTransitionWait_=-1.f;
+    bool bossSceneTransitionOut_=false;
     void updateLighting();
     const RoomConfig* rules_=nullptr;
     TerrainBank* terrain_=nullptr;

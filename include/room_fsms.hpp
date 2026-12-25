@@ -21,6 +21,7 @@
 #include <new>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
 #include <string>
 #include <vector>
 #include <utility>
@@ -153,6 +154,7 @@ struct RoomFsmGame {
     // (0: not a game enemy); it stays hidden until activated, and appears where it was last placed.
     virtual std::uint32_t createEnemy(const char* /*asset*/, std::uint32_t /*path*/, float /*x*/, float /*y*/) { return 0; }
     virtual bool enemyActive(std::uint32_t /*handle*/, bool /*on*/) { return false; }
+    virtual bool enemyDead(std::uint32_t /*handle*/) { return false; }
     virtual bool placeEnemy(std::uint32_t /*handle*/, float /*x*/, float /*y*/) { return false; }
     // GameObject.FindGameObjectsWithTag(tag).Length for objects the game runs (Knight Hatchling); -1: not the game's tag.
     virtual int tagCount(const char* /*tag*/) { return -1; }
@@ -210,6 +212,8 @@ struct RoomFsmGame {
 };
 
 class RoomFsms {
+private:
+    struct Slot;
 public:
     struct Object {
         std::uint32_t owner = 0, parent = 0, renderer = 0, collider = 0;
@@ -242,7 +246,7 @@ public:
         RoomFsmGame::Box box;
         std::uint8_t flags = 0;
         char name[32] = {};
-        bool active = true, visible = false, colliderOn = false, destroyed = false, transformCollider = false;
+        bool active = true, visible = false, colliderOn = false, destroyed = false, pendingDestroy = false, transformCollider = false;
         // BoxCollider2D.isTrigger (export flag 32); SetBoxColliderTrigger switches it (Quake Floor Solid/Transient).
         bool trigger = false;
         // A C# DeactivateIfPlayerdataTrue/False component switches the object by a PlayerData bool at scene start
@@ -315,6 +319,15 @@ public:
         }
         return true;
     }
+    bool rendererShownInHierarchy(std::uint32_t owner) const {
+        bool found = false;
+        for (const auto& o : objects_) {
+            if (!o.renderer || (o.owner != owner && !childOf(o.owner, owner))) continue;
+            found = true;
+            if (shownInHierarchy(o)) return true;
+        }
+        return !found;
+    }
     bool load(const char* fsmsPath, const char* objectsPath) {
         std::vector<std::uint8_t> a, b;
         if (!read(fsmsPath, a)) { clear(); return true; }  // a room without the file has no room FSMs
@@ -335,22 +348,35 @@ public:
     bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
         loadError_ = "";
         clear();
-        if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4))) return fail("fsms header");
-        const bool hasDisabledComponents = !std::memcmp(fsms.data(), "HRF2", 4);
+        if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4) &&
+                                std::memcmp(fsms.data(), "HRF3", 4))) return fail("fsms header");
+        const bool hasDisabledComponents = !std::memcmp(fsms.data(), "HRF2", 4) || !std::memcmp(fsms.data(), "HRF3", 4);
+        const bool namedDisabledComponents = !std::memcmp(fsms.data(), "HRF3", 4);
         const unsigned n = u32(fsms, 4);
         if (n > 4096 || fsms.size() < 8 + 4 * std::size_t(n)) return fail("fsms owners");
         std::vector<std::uint32_t> owners(n);
         for (unsigned i = 0; i < n; ++i) owners[i] = u32(fsms, 8 + 4 * i);
-        std::vector<std::uint32_t> disabledComponents;
+        struct DisabledComponent { std::uint32_t owner = 0; std::string fsm; };
+        std::vector<DisabledComponent> disabledComponents;
         std::size_t headerBytes = 8 + 4 * std::size_t(n);
         if (hasDisabledComponents) {
             if (fsms.size() < headerBytes + 4) return fail("fsms disabled components");
             const unsigned disabled = u32(fsms, headerBytes);
             headerBytes += 4;
-            if (disabled > n || fsms.size() < headerBytes + 4 * std::size_t(disabled)) return fail("fsms disabled components");
+            const std::size_t disabledBytes = namedDisabledComponents ? 36 : 4;
+            if (disabled > n || fsms.size() < headerBytes + disabledBytes * std::size_t(disabled)) return fail("fsms disabled components");
             disabledComponents.reserve(disabled);
-            for (unsigned i = 0; i < disabled; ++i) disabledComponents.push_back(u32(fsms, headerBytes + 4 * i));
-            headerBytes += 4 * std::size_t(disabled);
+            for (unsigned i = 0; i < disabled; ++i) {
+                const std::size_t at = headerBytes + disabledBytes * i;
+                DisabledComponent entry; entry.owner = u32(fsms, at);
+                if (namedDisabledComponents) {
+                    char name[33] = {};
+                    std::memcpy(name, fsms.data() + at + 4, 32);
+                    entry.fsm = name;
+                }
+                disabledComponents.push_back(std::move(entry));
+            }
+            headerBytes += disabledBytes * std::size_t(disabled);
         }
         try {
             if (donor_ == &fsms) {
@@ -391,8 +417,9 @@ public:
             bool haveCentipedes = false;
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
-            bool haveDisabledColliders = false;
+            bool haveDisabledColliders = false, haveDisabledRenderers = false;
             std::vector<std::uint32_t> disabledColliders;
+            std::vector<std::uint32_t> disabledRenderers;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
@@ -914,6 +941,12 @@ public:
                     if (count > m || objects.size() < at + 8 + 4 * std::size_t(count)) { clear(); return fail("disabled colliders size"); }
                     for (unsigned i = 0; i < count; ++i) disabledColliders.push_back(u32(objects, at + 8 + 4 * i));
                     at += 8 + 4 * std::size_t(count);
+                } else if (!std::memcmp(tag, "HRRD", 4) && !haveDisabledRenderers) {
+                    haveDisabledRenderers = true;
+                    const unsigned count = u32(objects, at + 4);
+                    if (count > m || objects.size() < at + 8 + 4 * std::size_t(count)) { clear(); return fail("disabled renderers size"); }
+                    for (unsigned i = 0; i < count; ++i) disabledRenderers.push_back(u32(objects, at + 8 + 4 * i));
+                    at += 8 + 4 * std::size_t(count);
                 } else { clear(); return fail("section tag"); }
             }
             initial_.resize(m);
@@ -940,6 +973,11 @@ public:
                 const int index = indexOf(initial_, owner);
                 if (index < 0 || !initial_[index].colliderOn) { clear(); return fail("disabled collider owner"); }
                 initial_[index].colliderOn = false;
+            }
+            for (const auto owner : disabledRenderers) {
+                const int index = indexOf(initial_, owner);
+                if (index < 0 || !(initial_[index].flags & 4)) { clear(); return fail("disabled renderer owner"); }
+                initial_[index].visible = false;
             }
             for (auto& x : initial_) x.parentIndex = indexOf(initial_, x.parent);
             for (const auto& activator : fsmActivators_) {
@@ -1025,7 +1063,12 @@ public:
         for (unsigned i = 0; i < n; ++i) {
             slots_.push_back(std::make_unique<Slot>(*this, *table_, i, owners[i]));
             slots_.back()->objectIndex = indexOf(initial_, owners[i]);
-            slots_.back()->disabledComponent = std::find(disabledComponents.begin(), disabledComponents.end(), owners[i]) != disabledComponents.end();
+            slotsByOwner_[owners[i]].push_back(slots_.back().get());
+            slots_.back()->disabledComponent = std::any_of(disabledComponents.begin(), disabledComponents.end(), [&](const DisabledComponent& entry) {
+                const std::string name = slots_.back()->fsm.name();
+                return entry.owner == owners[i] && (entry.fsm.empty() ||
+                    entry.fsm == name.substr(0, 31));
+            });
         }
         return true;
     }
@@ -1033,7 +1076,9 @@ public:
     // u8 flags (1 hasSpecialDeath), pad[2]. Call after load(), before start().
     bool loadHealth(const std::vector<std::uint8_t>& b) {
         initialBattle_.clear();
+        corpseLinks_.clear();
         if (b.empty()) return true;
+        if (b.size() < 8) return fail("health header");
         const bool scaled = !std::memcmp(b.data(), "HRH2", 4);
         const bool legacy = !std::memcmp(b.data(), "HRH1", 4);
         if (b.size() < 8 || (!scaled && !legacy)) return fail("health header");
@@ -1042,11 +1087,28 @@ public:
         const std::size_t end = 8 + recordSize * std::size_t(n);
         if (b.size() < end) return fail("health size");
         // Serialized HealthManager.battleScene links (HRB1 block, tools/psp/export_room_health.py).
-        if (b.size() != end) {
-            if (b.size() < end + 8 || std::memcmp(b.data() + end, "HRB1", 4)) return fail("battle header");
-            const unsigned m = u32(b, end + 4);
-            if (b.size() != end + 8 + 8 * std::size_t(m)) return fail("battle size");
-            for (unsigned i = 0; i < m; ++i) initialBattle_.push_back({u32(b, end + 8 + 8 * i), u32(b, end + 12 + 8 * i), false});
+        std::size_t tail = end;
+        if (b.size() - tail >= 8 && !std::memcmp(b.data() + tail, "HRB1", 4)) {
+            const unsigned m = u32(b, tail + 4);
+            if (m > (b.size() - tail - 8) / 8) return fail("battle size");
+            tail += 8;
+            for (unsigned i = 0; i < m; ++i, tail += 8)
+                initialBattle_.push_back({u32(b, tail), u32(b, tail + 4), false});
+        }
+        if (tail < b.size()) {
+            if (b.size() - tail < 8 || std::memcmp(b.data() + tail, "HRC1", 4)) return fail("corpse header");
+            const unsigned count = u32(b, tail + 4);
+            tail += 8;
+            constexpr std::size_t size = 24;
+            if ((b.size() - tail) % size || count != (b.size() - tail) / size) return fail("corpse size");
+            for (unsigned i = 0; i < count; ++i, tail += size) {
+                CorpseLink link; link.enemy = u32(b, tail); link.owner = u32(b, tail + 4); link.flags = u32(b, tail + 8);
+                if (!link.enemy || !link.owner || link.owner == link.enemy || indexOf(initial_, link.owner) < 0)
+                    return fail("corpse owner");
+                std::memcpy(&link.x, b.data() + tail + 12, 4); std::memcpy(&link.y, b.data() + tail + 16, 4);
+                std::memcpy(&link.speed, b.data() + tail + 20, 4);
+                corpseLinks_.push_back(link);
+            }
         }
         for (unsigned i = 0; i < n; ++i) {
             const std::size_t o = 8 + recordSize * i;
@@ -1200,8 +1262,15 @@ public:
     const std::vector<DebrisBody>& debrisBodies() const { return debris_; }
     const std::vector<PoolVisual>& poolVisuals() const { return poolVisuals_; }
     static RoomFsmGame::Box colliderBounds(const Object& object) { return worldBox(object); }
+    struct RigidbodyData { float gravityScale = 0; std::uint8_t bodyType = 0; };
     // The object has a Rigidbody2D record (HRG1): physics can move it, so its baked art must follow it.
     bool hasFall(std::uint32_t owner) const { for (const auto& f : falls_) if (f.owner == owner) return true; return false; }
+    bool rigidbodyData(std::uint32_t owner, RigidbodyData& out) const {
+        for (const auto& f : falls_) if (f.owner == owner) {
+            out.gravityScale = f.gravity; out.bodyType = f.type; return true;
+        }
+        return false;
+    }
     bool isChildOf(std::uint32_t owner, std::uint32_t parent) { return childOf(owner, parent); }
     // Further solid colliders of table objects (HRX1): (owner, collider), sorted by owner.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& extraColliders() const { return extraColliders_; }
@@ -1246,7 +1315,7 @@ public:
     void conclude(PoolVisual& v, Object& o, const DebrisBody& d) {
         if (v.finish == 1) { o.scaleX = o.scaleY = v.shrinkStart; v.scale = v.shrinkStart; }
         v.finish = 2;
-        if (d.conclusion == 0) { o.active = false; o.changed = true; ++revision_; }
+        if (d.conclusion == 0) setActive(v.owner, false);
         else destroy(v.owner);  // Recycle; Destroy: a pooled copy is reused either way
     }
     void stepBodies(float dt) {
@@ -1356,7 +1425,7 @@ public:
                 const float s = (1 + v.waveTimer * 4) * v.waveScale;
                 o->scaleX = s; o->scaleY = s; o->alpha = 1 - v.waveTimer; o->changed = true;
                 if (v.waveTimer > 1) {
-                    if (v.flags & 512) { o->active = false; ++revision_; } else destroy(v.owner);
+                    if (v.flags & 512) setActive(v.owner, false); else destroy(v.owner);
                     continue;
                 }
             }
@@ -1380,6 +1449,7 @@ public:
         pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
         visibilityResets_.clear();
+        activationResets_.clear();
         prepared_.clear();
         enemyTrackers_.clear();
         shopBindings_.clear(); masterStock_.clear();
@@ -1408,12 +1478,12 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
-        listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
-        spawns_.clear(); slots_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
+        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -1505,6 +1575,7 @@ public:
     void start(RoomFsmGame& game, BeforeEntry beforeEntry) {
         ignoredPairs_.clear();
         visibilityResets_.clear();
+        activationResets_.clear();
         prepared_.clear();
         enemyTrackers_.clear();
         shopBindings_.clear();
@@ -1686,6 +1757,7 @@ public:
     void update(float dt) {
         if (!game_) return;
         clock_ += dt;
+        if (bossGateAt_ >= 0 && clock_ >= bossGateAt_) { bossGateAt_ = -1; endBossBattle(); }
         // Charm Tute Msg Down waits 1 s, then Regain Control? (Input false) goes to Destroy.
         if (itemMsg_.tute && itemMsg_.closed >= 0 && clock_ - itemMsg_.closed >= 1) {
             itemMsg_.tute = false; itemMsg_.started = -1; broadcast("SHOP REGION ACTIVE");
@@ -1937,7 +2009,7 @@ public:
         }
         auto& due = dueScratch_; due.clear(); due.swap(deferred_);
         for (auto& d : due) {
-            if (d.gen != d.slot->fsm.generation()) continue;
+            if (d.gen != d.slot->fsm.generation() || !runnable(*d.slot)) continue;
             if (d.animator) {
                 const auto* actor = find(d.animator);
                 if (!actor || actor->clipPaused || actor->clipPlays != d.play) continue;
@@ -1955,8 +2027,11 @@ public:
             if (d.pending) d.slot->fsm.finishAction(e);
             else if (e) d.slot->fsm.sendId(d.event);
         }
-        // Delayed SendEvent / SendEventByName(V2): sent when due, also after their state has left; the action finishes then.
+        // Delayed SendEvent / SendEventByName(V2): PlayMaker drops these when the state generation changes.
         for (std::size_t i = 0; i < delayedSends_.size();) {
+            if (delayedSends_[i].gen != delayedSends_[i].slot->fsm.generation() || !runnable(*delayedSends_[i].slot)) {
+                delayedSends_[i] = delayedSends_.back(); delayedSends_.pop_back(); continue;
+            }
             delayedSends_[i].time -= dt;
             if (delayedSends_[i].time > 0) { ++i; continue; }
             const DelayedSend d = delayedSends_[i];
@@ -2147,7 +2222,7 @@ public:
             o.waveTimer += dt * o.waveAccel;
             o.waveAccel = std::max(.5f, o.waveAccel * std::pow(.95f, dt / .02f));
             o.alpha = std::max(0.f, 1 - o.waveTimer);
-            if (o.waveTimer > 1) { o.active = false; o.waveTimer = -1; o.changed = true; ++revision_; }
+            if (o.waveTimer > 1) { setActive(o.owner, false); o.waveTimer = -1; }
         }
         auto& heard = heardScratch_; heard.clear(); heard.swap(listeners_);
         if (!contacts_.empty() && game_) {
@@ -2185,6 +2260,7 @@ public:
         enemyCallbacks();
         terrainEnter_.clear();
         for (auto& c : contacts_) c.prev.swap(c.now);
+        applyPendingDestroys();
     }
     // The conversation the FSM started has ended (DialogueManager CONVO_FINISH).
     void conversationFinished() { Slot* s = convo_; convo_ = nullptr; if (s) s->fsm.send("CONVO_FINISH"); }
@@ -2243,10 +2319,26 @@ public:
     }
     // scene with killedLink set: health_manager_enemy "Send KILLED to" (tools/psp/export_room_health.py KILLED_LINK).
     static constexpr std::uint32_t killedLink = 0x80000000u;
+    // Stand-in for a missing boss corpse (Mawlek, Hive Knight: BATTLE END; Hornet 1, whose room has no battle
+    // scene: BG OPEN to the gates).
+    void endBossBattle() {
+        bool taken = false, scene = false;
+        for (auto& s : slots_) {
+            const Object* o = find(s->fsm.owner());
+            if (!o || !s->started || !runnable(*s)) continue;
+            scene = scene || !std::strncmp(o->name, "Battle Scene", 12) || !std::strncmp(o->name, "Battle Control", 14);
+            taken = s->fsm.send("BATTLE END") || taken;
+        }
+        if (!taken && !scene) broadcast("BG OPEN");
+    }
     void enemyKilled(std::uint32_t enemy) {
         // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
         // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
-        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; o->active = false; o->destroyed = true; o->changed = true; ++revision_; }
+        // The corpses of these bosses end the battle; a room exported without the corpse still has to open its gates.
+        if (const auto* source = loadedObject(enemy); source && source->hp >= 200 &&
+            std::none_of(corpseLinks_.begin(), corpseLinks_.end(), [&](const CorpseLink& link) { return link.enemy == enemy; }))
+            bossGateAt_ = clock_ + 2;
+        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; o->changed = true; ++revision_; }
         for (auto& l : battleLinks_) {
             if (l.enemy != enemy || l.notified) continue;
             l.notified = true;
@@ -2265,6 +2357,7 @@ public:
         return freeze;
     }
     std::vector<BattleLink> battleLinks_, initialBattle_;
+    double bossGateAt_ = -1;
     // An event to one FSM by its owner object id and FSM name (HeroController -> ProxyFSM, Charm Effects / Thorn
     // Counter, Blocker Shield / Control on the Knight). Works without a room object table.
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {
@@ -2303,9 +2396,82 @@ public:
         hit->blocked = false; hit->variablesInitialized = false; begin(*hit); hit->blocked = true;
         return true;
     }
+    void collectSlotTree(std::uint32_t owner, std::vector<std::pair<Slot*, bool>>& affected) {
+        const auto it = slotsByOwner_.find(owner);
+        if (it != slotsByOwner_.end())
+            for (auto* slot : it->second) affected.push_back({slot, activeInHierarchy(slot->fsm.owner())});
+        for (const auto& child : objects_)
+            if (!child.destroyed && child.parent == owner) collectSlotTree(child.owner, affected);
+    }
+    void collectObjectTree(std::uint32_t owner, std::vector<std::uint32_t>& targets) const {
+        targets.push_back(owner);
+        for (const auto& child : objects_)
+            if (!child.destroyed && child.parent == owner) collectObjectTree(child.owner, targets);
+    }
+    void activateFromAction(Slot& slot, std::uint32_t owner, bool on, bool recursive, bool resetOnExit) {
+        if (!owner) return;
+        std::vector<std::uint32_t> targets;
+        if (recursive) collectObjectTree(owner, targets); else targets.push_back(owner);
+        for (const auto target : targets) {
+            if (resetOnExit) {
+                const auto* object = find(target);
+                const bool recorded = std::any_of(activationResets_.begin(), activationResets_.end(),
+                    [&](const ActivationReset& entry) { return entry.slot == &slot && entry.owner == target; });
+                if (object && !recorded) activationResets_.push_back({&slot, target, object->active});
+            }
+            setActive(target, on);
+        }
+    }
     // GameObject.SetActive from the game's own code (GameCameras.StartScene switches HudCamera on in gameplay scenes).
     void setActive(std::uint32_t owner, bool on) {
-        if (auto* o = find(owner); o && o->active != on) { o->active = on; o->changed = true; ++revision_; }
+        auto* o = find(owner);
+        if (!o) return;
+        if (o->active == on) return;
+        // Each affected FSM by (owner, index among that owner's FSMs): an owner with several FSMs (Battle Control
+        // and its siblings) must address each of them, and an index survives slot destruction during DISABLE.
+        struct Affected { std::uint32_t owner; std::size_t index; bool was; };
+        std::vector<Affected> affected;
+        std::vector<std::pair<Slot*, bool>> collected;
+        collectSlotTree(owner, collected);
+        affected.reserve(collected.size());
+        for (const auto& entry : collected) {
+            const std::uint32_t id = entry.first->fsm.owner();
+            std::size_t index = 0;
+            if (auto it = slotsByOwner_.find(id); it != slotsByOwner_.end())
+                for (std::size_t k = 0; k < it->second.size(); ++k) if (it->second[k] == entry.first) { index = k; break; }
+            affected.push_back({id, index, entry.second});
+        }
+        const auto slotOf = [this](const Affected& a) -> Slot* {
+            auto it = slotsByOwner_.find(a.owner);
+            if (it == slotsByOwner_.end() || a.index >= it->second.size()) return nullptr;
+            return it->second[a.index];
+        };
+        if (!on) {
+            for (const auto& entry : affected) {
+                Slot* slot = slotOf(entry);
+                if (!slot) continue;
+                Slot& s = *slot;
+                if (entry.was && s.started) s.fsm.send("DISABLE");
+            }
+        }
+        o = find(owner);
+        if (!o) return;
+        o->active = on; o->changed = true; ++revision_;
+        for (const auto& entry : affected) {
+            Slot* slot = slotOf(entry);
+            if (!slot) continue;
+            Slot& s = *slot;
+            const bool now = activeInHierarchy(entry.owner);
+            if (entry.was && !now) {
+                if (s.started) {
+                    const bool restart = s.fsm.restartOnEnable();
+                    s.fsm.suspend(restart, !restart);
+                    if (restart) s.started = false;
+                }
+            } else if (!entry.was && now && s.fsm.restartOnEnable() && !s.started) {
+                begin(s);
+            }
+        }
     }
     void setAnimatorEnabled(std::uint32_t owner, bool on) {
         for (auto& play : animPlays_) if (play.owner == owner) play.on = on;
@@ -2395,6 +2561,8 @@ public:
             }
         }
     }
+    // EventRegister.SendEvent from engine-owned systems such as BossSceneController.
+    void sendEventRegister(const char* event) { if (event && *event) sendKillEvent(event); }
     bool acceptsEvents(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
@@ -2444,9 +2612,15 @@ public:
         for (const auto& l : listeners_)
             if (l.kind == Listener::DreamNail && l.gen == l.slot->fsm.generation() && runnable(*l.slot) && heroInside(l.object))
                 hits.push_back(l);
+#ifndef __PSP__
+        dreamNailLanded += unsigned(hits.size());
+#endif
         for (const auto& l : hits)
             if (l.gen == l.slot->fsm.generation() && runnable(*l.slot)) l.slot->fsm.sendId(l.event);
     }
+#ifndef __PSP__
+    unsigned dreamNailLanded = 0;  // check runs: Dream Nail swings an FSM accepted
+#endif
     static bool additiveIntTest(int type, int actual, int expected) {
         switch (type) {
         case 0: return actual == expected;
@@ -2475,6 +2649,10 @@ public:
     bool dreamNailTarget(float& x, float& y) {
         for (const auto& listener : listeners_) {
             if (listener.kind != Listener::DreamNail || !listener.slot || !runnable(*listener.slot)) continue;
+            // The shared dream line of an NPC only shows text and never starts a fight (Cliffs_02 lists one before
+            // the warrior grave).
+            const char* name = listener.slot->fsm.name();
+            if (name && !std::strcmp(name, "npc_dream_dialogue")) continue;
             if (position(listener.object, x, y)) return true;
         }
         for (const auto& slot : slots_) {
@@ -2489,6 +2667,7 @@ public:
     // damages_enemy attackType (0 nail, 2 spell) and direction (0 right, 90 up, 180 left, 270 down) they read.
     // damage: the hero's nail damage, taken from a HealthManager's hp (its death switches the object off).
     void nailHit(std::uint32_t owner, int attackType, float direction, int damage = 0) {
+        if (!activeInHierarchy(owner)) return;
         attackType_ = attackType; attackDirection_ = direction;
         // An external body (an enemy on the shared FSM body) keeps its HealthManager hp in the game's combat object.
         // Route the hit through that responder instead of mutating the room-table copy or leaving the body at its
@@ -2515,7 +2694,7 @@ public:
             beginRecoil(owner, int(std::floor(direction / 90.f + .5f)) & 3, 1.f);
             o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : damage));  // HealthManager.SubtractHealth
             // HealthManager.Die (decompiled IL): ZERO HP first; hasSpecialDeath takes a NonFatalHit instead of dying.
-            if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o); return; } }
+            if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o, &direction); return; } }
         }
         for (auto& s : slots_)
             if (s->fsm.owner() == owner && s->started && runnable(*s)) { sender_ = nailDamager; s->fsm.send("TAKE DAMAGE"); }
@@ -2564,6 +2743,14 @@ public:
     bool reachedDeadEnd(std::uint32_t owner) const {
         for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
         return false;
+    }
+    // The owner's largest started FSM (its control FSM) sits in a dead end: a boss whose original fight ends by a
+    // scripted sequence with hp left (Radiance: Final Hit -> Final Black -> Ending Scene). Used by the autofight check.
+    bool mainReachedDeadEnd(std::uint32_t owner) const {
+        const Slot* main = nullptr;
+        for (const auto& s : slots_)
+            if (s->fsm.owner() == owner && s->started && (!main || s->fsm.stateCount() > main->fsm.stateCount())) main = s.get();
+        return main && main->fsm.atDeadEnd();
     }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
     bool takesDamage(std::uint32_t owner) {
@@ -2629,6 +2816,21 @@ public:
             if (!o || !(o->flags & 16) || !o->colliderOn || !activeInHierarchy(l.object)) continue;
             const auto b = worldBox(*o);
             visit(l.object, (b.left + b.right) * .5f, (b.bottom + b.top) * .5f);
+        }
+    }
+    // A harness or scene transition may move the hero without a frame at the old position. Unity still emits Exit for
+    // every trigger occupied before that move, so clear those contacts before the next room-FSM update.
+    void heroTeleported() {
+        std::vector<Listener> exits;
+        for (auto& l : listeners_) {
+            if (l.enemies || l.kind != Listener::Exit || !l.inside ||
+                l.gen != l.slot->fsm.generation() || !runnable(*l.slot)) continue;
+            l.inside = false;
+            exits.push_back(l);
+        }
+        for (const auto& l : exits) {
+            if (l.forward) sendTo(l.forward, l.forwardGo, l.forwardChildren, l.forwardFsm);
+            else if (l.gen == l.slot->fsm.generation()) l.slot->fsm.sendId(l.event);
         }
     }
     template <class F> void eachFsmState(F visit) const {
@@ -2872,7 +3074,7 @@ public:
                     "SetVelocity", "SetVelocity2d", "SetVelocityAsAngle", "SetAngularVelocity2d", "SetGravity2dScale",
                     "Tk2dPlayAnimation", "Tk2dPlayAnimationWithEvents", "Tk2dPlayAnimationV2", "SetSpriteRenderer",
                     "SetMeshRenderer", "SetCollider", "ActivateGameObject", "DestroyObject",
-                    "iTweenMoveTo", "iTweenMoveBy", "iTweenRotateTo", "iTweenScaleTo", "iTweenShakePosition"
+                    "iTweenMoveTo", "iTweenMoveBy", "iTweenRotateTo", "iTweenRotateBy", "iTweenScaleTo", "iTweenShakePosition"
                 };
                 const bool hp = !std::strcmp(type, "SetHP");
                 const char* name = variable(params, hp ? "target" : "gameObject");
@@ -2955,7 +3157,12 @@ private:
         // admit enemy colliders and send them Event (SendEventByName + SendEnemyMessage).
         bool enemyMessage = false;
         bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
+        bool canRun() const override { return room.runnable(*this); }
         void exitState() override {
+            if (enableFsmReset) {
+                enableFsmReset->disabledComponent = enableFsmExitDisabled;
+                enableFsmReset = nullptr;
+            }
             auto& resets = room.visibilityResets_;
             for (auto it = resets.begin(); it != resets.end();) {
                 if (it->slot != this) { ++it; continue; }
@@ -2965,6 +3172,13 @@ private:
                     ++room.revision_;
                 }
                 it = resets.erase(it);
+            }
+            auto& activations = room.activationResets_;
+            for (auto it = activations.begin(); it != activations.end();) {
+                if (it->slot != this) { ++it; continue; }
+                const auto entry = *it;
+                it = activations.erase(it);
+                room.setActive(entry.owner, entry.active);
             }
         }
         bool playerBool(const char* n) override { return room.game_ && room.game_->playerBool(n); }
@@ -2995,6 +3209,8 @@ private:
         int objectIndex = -1;  // the owner in objects_ (-1: not in the table)
         bool activatorBlocked = false;
         bool disabledComponent = false;
+        Slot* enableFsmReset = nullptr;
+        bool enableFsmExitDisabled = false;
         bool blocked = false;  // the owner or an ancestor is disabled (run natively)
         bool started = false, saved = false, variablesInitialized = false;
         unsigned traceState = ~0u;  // last state the test trace recorded
@@ -3014,6 +3230,9 @@ private:
     };
     struct VisibilityReset { Slot* slot; std::uint32_t owner; bool visible; };
     std::vector<VisibilityReset> visibilityResets_;
+    struct ActivationReset { Slot* slot; std::uint32_t owner; bool active; };
+    std::vector<ActivationReset> activationResets_;
+    std::unordered_map<std::uint32_t, std::vector<Slot*>> slotsByOwner_;
     struct EnemyTracker {
         std::uint32_t owner;
         std::vector<std::uint32_t> enemies, spawners;
@@ -3070,6 +3289,11 @@ private:
                                    [](const Object& o, std::uint32_t id) { return o.owner < id; });
         return it != objects_.end() && it->owner == owner ? &*it : nullptr;
     }
+    const Object* find(std::uint32_t owner) const {
+        auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
+                                   [](const Object& o, std::uint32_t id) { return o.owner < id; });
+        return it != objects_.end() && it->owner == owner ? &*it : nullptr;
+    }
     Object* findName(const char* name) {
         for (auto& o : objects_) if (!o.destroyed && !std::strcmp(o.name, name)) return &o;
         return nullptr;
@@ -3087,7 +3311,7 @@ private:
         }
         return true;
     }
-    bool activeInHierarchy(std::uint32_t owner) {
+    bool activeInHierarchy(std::uint32_t owner) const {
         for (int depth = 0; owner && depth < 64; ++depth) {
             const Object* o = find(owner);
             if (!o) return true;  // not in the table (prefab, global): treated as active
@@ -3096,7 +3320,7 @@ private:
         }
         return true;
     }
-    bool childOf(std::uint32_t owner, std::uint32_t parent) {
+    bool childOf(std::uint32_t owner, std::uint32_t parent) const {
         for (int depth = 0; owner && depth < 64; ++depth) {
             const Object* o = find(owner);
             if (!o) return false;
@@ -3106,7 +3330,7 @@ private:
         return false;
     }
 
-    bool runnable(Slot& s) {
+    bool runnable(const Slot& s) const {
         return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked && !s.disabledComponent &&
                (s.objectIndex >= 0 ? activeAt(s.objectIndex) : activeInHierarchy(s.fsm.owner()));
     }
@@ -3137,7 +3361,8 @@ private:
     }
     // CreateObject on a prefab with a scene twin: the twin and its children start over from their serialized state
     // at the given position and their FSMs run their start states, as a fresh instance would (AP59).
-    void respawn(std::uint32_t owner, bool place, float x, float y, bool activate, [[maybe_unused]] std::uint32_t spawner) {
+    void respawn(std::uint32_t owner, bool place, float x, float y, bool activate, [[maybe_unused]] std::uint32_t spawner,
+                 const Object* corpsePose = nullptr) {
         const int root = indexOf(initial_, owner);
         if (root < 0 || objects_.size() != initial_.size()) return;
         const float dx = place ? x - initial_[std::size_t(root)].x : 0.f, dy = place ? y - initial_[std::size_t(root)].y : 0.f;
@@ -3181,6 +3406,12 @@ private:
                 enableBody(v);
             }
         }
+        if (corpsePose) {
+            auto& corpse = objects_[std::size_t(root)];
+            corpse.scaleX *= corpsePose->scaleX; corpse.scaleY *= corpsePose->scaleY;
+            corpse.angle = corpsePose->angle;
+            corpse.vx = corpsePose->vx; corpse.vy = corpsePose->vy;
+        }
         if (activate) trackSpawn(spawner, owner);
         if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, owner, spawner, objects_[std::size_t(root)].parent, true);
         for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) {
@@ -3192,21 +3423,60 @@ private:
     }
     // HealthManager.Die: hp 0, dead, the object switched off (its FSMs stop running with it).
     // HealthManager.Die also sends KILLED to sendKilledTo (SetSendKilledToObject), which was stored but never sent.
-    void kill(Object& o) {
-        if (!o.dead && playEnemyDeath(o.owner, o.x, o.y) && game_) game_->enemyDeathFreeze();
-        o.hp = 0; o.dead = true; o.active = false; o.changed = true; ++revision_; enemyKilled(o.owner);
+    void kill(Object& o, const float* direction = nullptr) {
+        if (o.dead) return;
+        if (playEnemyDeath(o.owner, o.x, o.y) && game_) game_->enemyDeathFreeze();
+        o.hp = 0; o.dead = true;
+        for (const auto& link : corpseLinks_) if (link.enemy == o.owner && !activeInHierarchy(link.owner)) {
+            float x = o.x + link.x, y = o.y + link.y;
+            Object pose;
+            if (link.flags & 1) {
+                toWorld(o, link.x, link.y, x, y);
+                pose.scaleX = std::copysign(1.f, o.scaleX); pose.scaleY = std::copysign(1.f, o.scaleY);
+            }
+            pose.angle = link.flags & 2 ? o.angle : 0.f;
+            if (direction) {
+                const int cardinal = int(std::floor(*direction / 90.f + .5f)) & 3;
+                const bool low = link.flags & 8, facesRight = link.flags & 4;
+                float angle = 270.f, speed = link.speed;
+                if (cardinal == 0 || cardinal == 2) {
+                    angle = cardinal == 0 ? (low ? 10.f : 60.f) : (low ? 170.f : 120.f);
+                    pose.scaleX *= std::copysign(1.f, o.scaleX) * ((cardinal == 0) == facesRight ? -1.f : 1.f);
+                } else if (cardinal == 1) { angle = range(75.f, 105.f); speed *= 1.3f; }
+                pose.vx = std::cos(angle * .017453293f) * speed; pose.vy = std::sin(angle * .017453293f) * speed;
+            }
+            respawn(link.owner, true, x, y, true, 0, &pose);
+            break;
+        }
+        setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
         if (o.sendKilledTo) sendTo("KILLED", o.sendKilledTo, false, nullptr);
     }
-    // Destroying an object ends the FSMs on it and on its children in the same frame.
-    void destroy(std::uint32_t owner) {
+    // DestroySelf/DestroyObject finishes the current action/state chain, then Unity destroys at frame end.
+    void destroy(std::uint32_t owner, bool detachChildren = false) {
         Object* o = find(owner);
-        if (!o) return;
-        if (lifetimeObserver_ && !o->destroyed) lifetimeObserver_(lifetimeContext_, owner, 0, o->parent, false);
-        o->destroyed = true; o->changed = true; ++revision_;
-        // Unity destroys the children with it: their renderers and colliders go too (Fungus3_02 One Way Wall
-        // Exit's black_solid collider stayed solid after DestroySelf).
-        for (auto& c : objects_) if (!c.destroyed && childOf(c.owner, owner)) { c.destroyed = true; c.changed = true; ++revision_; }
-        for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) s->fsm.stop();
+        if (!o || o->destroyed || o->pendingDestroy) return;
+        o->pendingDestroy = true;
+        pendingDestroys_.push_back({owner, detachChildren});
+    }
+    void applyPendingDestroys() {
+        auto pendingDestroys = std::move(pendingDestroys_);
+        for (const auto& pending : pendingDestroys) {
+            Object* o = find(pending.owner);
+            if (!o || o->destroyed) continue;
+            setActive(pending.owner, false);
+            std::vector<std::uint32_t> children;
+            for (const auto& c : objects_) if (!c.destroyed && childOf(c.owner, pending.owner)) children.push_back(c.owner);
+            if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, pending.owner, 0, o->parent, false);
+            o->destroyed = true; o->pendingDestroy = false; o->changed = true; ++revision_;
+            for (const auto child : children) {
+                auto* c = find(child);
+                if (!c) continue;
+                if (pending.detachChildren) { c->parent = 0; c->parentIndex = -1; c->changed = true; ++revision_; continue; }
+                c->destroyed = true; c->pendingDestroy = false; c->changed = true; ++revision_;
+            }
+            for (auto& s : slots_) if (s->fsm.owner() == pending.owner ||
+                                        (!pending.detachChildren && childOf(s->fsm.owner(), pending.owner))) s->fsm.stop();
+        }
     }
     // The Knight's transform sits above its body collider's bottom: BoxCollider2D offset y -0.75, size y 1.28125
     // (_private/knight-fsms resources.assets-13753). GetPosition / SetPosition work on the transform; with the feet
@@ -3402,10 +3672,53 @@ private:
         return nullptr;
     }
 
+    Slot* findSlot(std::uint32_t go, const char* fsmName) {
+        for (auto& slot : slots_)
+            if (slot->fsm.owner() == go && (!fsmName || !*fsmName || !std::strcmp(slot->fsm.name(), fsmName))) return slot.get();
+        return nullptr;
+    }
+
     bool action(Slot& s, const char* type, FsmTable::Value p) {
         auto& f = s.fsm;
         auto& g = *game_;
         const auto obj = [&](const char* key) { return f.object(p.get(key)); };
+        if (!std::strcmp(type, "MakeEnemyDreamnailReactionReady")) return true;
+        if (!std::strcmp(type, "EnableFSM")) {
+            const auto target = obj("gameObject");
+            const char* name = f.text(p.get("fsmName"));
+            if (auto* targetSlot = findSlot(target ? target : s.fsm.owner(), name)) {
+                const bool on = f.flag(p.get("enable"));
+                if (f.flag(p.get("resetOnExit"))) {
+                    s.enableFsmReset = targetSlot;
+                    s.enableFsmExitDisabled = on;
+                }
+                targetSlot->disabledComponent = !on;
+            }
+            return true;
+        }
+        if (!std::strcmp(type, "GhostMovement")) {
+            if (auto* body = find(obj("gameObject"))) {
+                const float xMin = f.num(p.get("xPosMin")), xMax = f.num(p.get("xPosMax"));
+                const float yMin = f.num(p.get("yPosMin")), yMax = f.num(p.get("yPosMax"));
+                const float ax = f.num(p.get("accel_x")), sx = f.num(p.get("speedMax_x"));
+                const float ay = f.num(p.get("accel_y")), sy = f.num(p.get("speedMax_y"));
+                int dx = f.integer(p.get("direction_x")), dy = f.integer(p.get("direction_y"));
+                const auto move = [](float pos, float min, float max, float accel, float speed, float& velocity, int& direction) {
+                    if (!direction) {
+                        if (velocity > -speed) velocity = std::max(-speed, velocity - accel);
+                        if (pos < min) direction = 1;
+                    } else {
+                        if (velocity < speed) velocity = std::min(speed, velocity + accel);
+                        if (pos > max) direction = 0;
+                    }
+                };
+                move(body->x, xMin, xMax, ax, sx, body->vx, dx);
+                move(body->y, yMin, yMax, ay, sy, body->vy, dy);
+                f.storeInt(p.get("direction_x"), dx); f.storeInt(p.get("direction_y"), dy);
+                if (!(body->flags & 128)) body->driven = hasDriven_ = true;
+            }
+            return true;
+        }
         // Events to other objects (Self is handled by the runtime).
         // SendEvent / SendEventByName / SendEventByNameV2 (decompiled; V2 takes the event name as an FsmString): with
         // delay < 0.001 the event goes out at once and the action finishes unless everyFrame; otherwise Fsm.DelayedEvent
@@ -3953,13 +4266,21 @@ private:
             return true;
         }
         if (!std::strcmp(type, "ActivateGameObject")) {
-            if (obj("gameObject") == areaTitle) {
+            const auto target = p.get("gameObject");
+            const auto path = target.get("go");
+            const auto local = std::uint32_t(path.number());
+            const auto owner = path.valid() && !target.get("asset").valid() && !target.get("file").valid() && find(local)
+                ? local : obj("gameObject");
+            if (owner == areaTitle) {
                 if (!f.flag(p.get("activate"))) smallTitle_ = {};
                 else if (smallTitle_.activated < 0) smallTitle_.activated = clock_;
                 return true;
             }
-            if (game_->enemyActive(obj("gameObject"), f.flag(p.get("activate")))) return true;
-            if (auto* o = find(obj("gameObject"))) { o->active = f.flag(p.get("activate")); o->changed = true; ++revision_; }
+            const bool activate = !given(p.get("activate")) || f.flag(p.get("activate"));
+            if (activate) { if (const auto* targetObject = find(owner); targetObject && targetObject->dead) return true; }
+            game_->enemyActive(owner, activate);
+            activateFromAction(s, owner, activate, f.flag(p.get("recursive")),
+                               p.get("resetOnExit").boolean());
             return true;
         }
         // ActivateAllChildren: SetActive on each direct child of the object (Infected Parent, Slam Effect).
@@ -4460,16 +4781,9 @@ private:
         if (!std::strcmp(type, "PlayVibration")) return !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
         // PlayVibrationV2 (decompiled): loopAuto finishes at once; otherwise the same loopTime rule as PlayVibration.
         if (!std::strcmp(type, "PlayVibrationV2")) return f.flag(p.get("loopAuto")) || !(given(p.get("loopTime")) && f.num(p.get("loopTime")) >= 1.401298e-45f);
-        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() when a boss scene runs. The controller
-        // raises its dead callback and then completes the scene transition; the PSP has no controller object, so retire
-        // the already-defeated room bodies here. This is intentionally generic: the authored FSM remains responsible for
-        // reaching the action, and living bodies are not touched.
+        // EndGGBossScene (decompiled): BossSceneController.Instance.EndBossScene() raises its dead callback and
+        // completes the scene transition; the PSP has no controller object, so this action has no room-body side effects.
         if (!std::strcmp(type, "EndGGBossScene")) {
-            for (auto& boss : objects_) {
-                if (!boss.active || boss.destroyed || boss.hp > 0 || !boss.hasHealth()) continue;
-                boss.dead = true; boss.active = false; boss.visible = false; boss.colliderOn = false;
-                boss.changed = true; ++revision_;
-            }
             return true;
         }
         // RandomlyFlipFloat (decompiled): storeResult *= -1 when Random.value >= 0.5.
@@ -4865,8 +5179,8 @@ private:
             return true;
         }
         if (!std::strcmp(type, "ActivateAllChildren")) {
-            const auto go = obj("gameObject"); const bool on = f.flag(p.get("activate"));
-            if (go) for (auto& c : objects_) if (c.parent == go && !c.destroyed) { c.active = on; c.changed = true; ++revision_; }
+            const auto go = obj("gameObject"); const bool on = !given(p.get("activate")) || f.flag(p.get("activate"));
+            if (go) for (const auto& child : objects_) if (child.parent == go && !child.destroyed) setActive(child.owner, on);
             return true;
         }
         // HUD Blanker (Crossroads_ShamanTemple Check Fall: black the screen, move the hero, fade back over 3 s).
@@ -5127,7 +5441,7 @@ private:
             if (auto* o = find(obj("gameObject"))) { o->trigger = f.flag(p.get("trigger")); o->changed = true; ++revision_; }
             return true;
         }
-        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
+        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
         if (!std::strcmp(type, "SetBoxCollider2DSize")) {
             auto* o = find(obj("gameObject1"));
             if (o && given(p.get("width"))) {
@@ -5136,8 +5450,8 @@ private:
             }
             return true;
         }
-        if (!std::strcmp(type, "DestroySelf")) { destroy(f.owner()); return true; }
-        if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject")); return true; }
+        if (!std::strcmp(type, "DestroySelf")) { destroy(f.owner(), f.flag(p.get("detachChildren"))); return true; }
+        if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject"), f.flag(p.get("detachChildren"))); return true; }
         if (!std::strcmp(type, "GetPosition")) {
             const auto go = obj("gameObject"); float x = 0, y = 0;
             if (go == hero) { const auto b = g.heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; }
@@ -5523,7 +5837,7 @@ private:
         }
         // SetCircleCollider / SetPolygonCollider (decompiled): the owner's CircleCollider2D / PolygonCollider2D.enabled.
         if (!std::strcmp(type, "SetCircleCollider") || !std::strcmp(type, "SetPolygonCollider")) {
-            if (auto* o = find(obj("gameObject"))) { o->colliderOn = f.flag(p.get("active")); o->changed = true; ++revision_; }
+            if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; }
             return true;
         }
         if (!std::strcmp(type, "SetIsKinematic2d")) {
@@ -5592,12 +5906,14 @@ private:
         // short way round from the current angles, then each euler axis eases from start to target (easeType, loopType,
         // delay; speed gives time = euler distance / speed) and is applied as the local rotation for Space.Self. Only the
         // parent's z rotation enters Space.Self, taken when the tween starts. Finishes as iTweenScaleBy does.
-        if (!std::strcmp(type, "iTweenRotateTo")) {
+        if (!std::strcmp(type, "iTweenRotateTo") || !std::strcmp(type, "iTweenRotateBy")) {
             Object* o = find(obj("gameObject"));
             if (!o) return true;
             const bool self = f.integer(p.get("space")) == 1;
-            float rx = 0, ry = 0, rz = 0; f.vec(p.get("vectorRotation"), rx, ry, rz);
-            if (const Object* t = find(f.object(p.get("transformRotation")))) {
+            float rx = 0, ry = 0, rz = 0;
+            const bool by = !std::strcmp(type, "iTweenRotateBy");
+            f.vec(p.get(by ? "vector" : "vectorRotation"), rx, ry, rz);
+            if (!by) if (const Object* t = find(f.object(p.get("transformRotation")))) {
                 const Object* tp = self && t->parent ? find(t->parent) : nullptr;
                 rx += t->angleX; ry += t->angleY; rz += t->angle - (tp ? tp->angle : 0.f);
             }
@@ -5605,7 +5921,11 @@ private:
             const float pz = par ? par->angle : 0.f;
             ScaleTween w{&s, f.generation(), o->owner, wrap360(o->angleX), wrap360(o->angleY), 0, 0};
             w.fz = wrap360(o->angle - pz); w.base = pz; w.angle = true;
-            w.tx = clerpEnd(w.fx, rx); w.ty = clerpEnd(w.fy, ry); w.tz = clerpEnd(w.fz, rz);
+            if (by) {
+                w.tx = w.fx + rx; w.ty = w.fy + ry; w.tz = w.fz + rz;
+            } else {
+                w.tx = clerpEnd(w.fx, rx); w.ty = clerpEnd(w.fy, ry); w.tz = clerpEnd(w.fz, rz);
+            }
             const float dist = std::sqrt((w.tx - w.fx) * (w.tx - w.fx) + (w.ty - w.fy) * (w.ty - w.fy) + (w.tz - w.fz) * (w.tz - w.fz));
             w.time = given(p.get("speed")) ? (f.num(p.get("speed")) > 0 ? dist / f.num(p.get("speed")) : 0.f) : given(p.get("time")) ? f.num(p.get("time")) : 1.f;
             w.t = -std::max(0.f, f.num(p.get("delay")));
@@ -5683,7 +6003,7 @@ private:
             const auto go = obj("gameObject"); const bool off = f.flag(p.get("disable"));
             std::vector<std::uint32_t> kids;
             for (const auto& o : objects_) if (go && o.parent == go && !o.destroyed) kids.push_back(o.owner);
-            for (auto k : kids) { if (off) { if (auto* o = find(k)) { o->active = false; o->changed = true; ++revision_; } } else destroy(k); }
+            for (auto k : kids) { if (off) setActive(k, false); else destroy(k); }
             return true;
         }
         // The hero stands at the room entry from the first frame; the event follows on the next one.
@@ -6583,6 +6903,35 @@ private:
             !std::strcmp(type, "GetVelocity2d") ||
             false)
             return true;
+        if (!std::strcmp(type, "CheckCurrentMapZone")) {
+            const char* zone = f.text(p.get("mapZone"));
+            const char* scene = g.sceneName();
+            const bool dream = scene && (std::strstr(scene, "Dream") || std::strstr(scene, "dream"));
+            const bool equal = zone && !std::strcmp(zone, "DREAM_WORLD") ? dream : false;
+            const int e = f.eventId(p.get(equal ? "equalEvent" : "notEqualEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            return true;
+        }
+        if (!std::strcmp(type, "GetAudioVolume")) { f.store(p.get("storeResult"), 1.f); return true; }
+        if (!std::strcmp(type, "GameObjectHasChildren")) {
+            const auto target = obj("gameObject"); bool has = false;
+            for (const auto& child : objects_) if (!child.destroyed && child.parent == target) { has = true; break; }
+            const int e = f.eventId(p.get(has ? "trueEvent" : "falseEvent"));
+            if (e >= 0) { defer(s, e, 0, true); return false; }
+            return true;
+        }
+        if (!std::strcmp(type, "FindClosest")) {
+            const auto origin = obj("gameObject"); const Object* from = find(origin); const char* tag = f.text(p.get("tag"));
+            const Object* closest = nullptr; float best = std::numeric_limits<float>::max();
+            if (from) for (const auto& candidate : objects_) if (!candidate.destroyed && (!tag || !*tag || (tagOf(candidate.owner) && !std::strcmp(tagOf(candidate.owner), tag)))) {
+                const float dx = candidate.x - from->x, dy = candidate.y - from->y, d = dx * dx + dy * dy;
+                if (d < best) { best = d; closest = &candidate; }
+            }
+            f.storeObject(p.get("storeResult"), closest ? closest->owner : 0); return true;
+        }
+        if (!std::strcmp(type, "SetSpecialDeath")) { if (auto* target = find(obj("target"))) target->specialDeath = f.flag(p.get("hasSpecialDeath")); return true; }
+        if (!std::strcmp(type, "FinishFSM")) { s.fsm.stop(); return true; }
+        if (!std::strcmp(type, "SetSpawnJarContents")) { return true; }
         if (std::find(unsupported_.begin(), unsupported_.end(), type) == unsupported_.end()) unsupported_.push_back(type);
         return true;
     }
@@ -6653,6 +7002,8 @@ private:
     int attackType_ = 0; float attackDirection_ = 0;
     struct Spawn { char asset[48] = {}; std::uint32_t path = 0, owner = 0; };
     std::vector<Spawn> spawns_;
+    struct CorpseLink { std::uint32_t enemy = 0, owner = 0, flags = 0; float x = 0, y = 0, speed = 0; };
+    std::vector<CorpseLink> corpseLinks_;
     std::vector<PoolVisual> poolVisuals_;
     struct PoolBullet {
         std::uint32_t owner = 0, audioId = 0;
@@ -7935,7 +8286,7 @@ private:
         o->hp = std::max(-50, o->hp - (o->damageOverride ? 1 : int(std::nearbyint(d))));  // RoundToInt: to even; SubtractHealth
         // HealthManager.Die (decompiled IL): ZERO HP to the object's FSMs first; with hasSpecialDeath a NonFatalHit and no
         // death (isDead stays false: False Knight Head opens its stun), else the object dies.
-        if (o->hp <= 0) { sendTo(go, "ZERO HP"); if (!o->specialDeath) kill(*o); }
+        if (o->hp <= 0) { sendTo(go, "ZERO HP"); if (!o->specialDeath) kill(*o, &h.direction); }
     }
     // GameObject.m_Layer by owner (HRL1), sorted; a table object without an entry is on layer 0 (Default). Objects
     // outside the table (pool instances, the game's own) ask the game.
@@ -8065,6 +8416,8 @@ private:
     struct DelayedSend { Slot* slot; unsigned gen; std::string event; int target; std::uint32_t go; bool children;
                          std::string fsmName; bool named; float time; bool finish; };
     std::vector<DelayedSend> delayedSends_;  // SendEvent* with delay
+    struct PendingDestroy { std::uint32_t owner; bool detachChildren; };
+    std::vector<PendingDestroy> pendingDestroys_;
     std::vector<InState> footsteps_;  // ForceHeroFootstepSound with endOnStateExit
     std::vector<InState> audioInState_;  // AudioPlayInState
     struct AudioWait { Slot* slot; unsigned gen; std::uint32_t go; int event; bool checked = false; };

@@ -707,6 +707,10 @@ private:
 #ifndef __PSP__
 static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
     auto& hero=game.simulation.hero;
+    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
+    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
+    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
+    if(nailOverride>0)hero.nailDamage=nailOverride;
     // HKPSP_FSM_TRACE=<file>: every FSM state change, in the original trace's columns (frame, kind, object, fsm,
     // value) with the object's own name, for tools/psp/fsm_trace_diff.py against the original's trace.
     static std::FILE* fsmTrace=nullptr;static bool fsmTraceOpened=false;
@@ -734,11 +738,16 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(step==0){seen.clear();skipped.clear();skippedAt.clear();dreamNailed=false;current=0;}
     for(auto it=skippedAt.begin();it!=skippedAt.end();)
         if(step-it->second>900){skipped.erase(it->first);it=skippedAt.erase(it);}else ++it;
-    if(dream&&!dreamNailed){
+    // The first step can come before the room takes input (the swing was lost and Gorb never woke), so the swing
+    // repeats once a second until an FSM accepts it, ten times at most.
+    static unsigned dreamLanded=0;
+    if(step==0)dreamLanded=game.roomFsms.dreamNailLanded;
+    if(dream&&!dreamNailed&&(game.roomFsms.dreamNailLanded!=dreamLanded||step>=600))dreamNailed=true;
+    if(dream&&!dreamNailed&&step%60==0){
         float x=0,y=0;
         if(game.roomFsms.dreamNailTarget(x,y)){
             game.simulation.hero.position={x,y-.5f};
-            dreamNailed=true;
+            game.simulation.hero.velocity={};
             latch.sample(0,0,hk3ds::Dream);
             return;
         }
@@ -762,7 +771,9 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
 #ifndef __PSP__
         // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
-        const bool invincible=object.health.invincible&&!game.roomFsms.waitsForHit(id);
+        // invincibleFromDirection leaves the other sides open (Crystal Crawler's back): blocked only if both sides are.
+        const bool invincible=object.health.blocksDirection(hk3ds::Strike::Right)&&
+            object.health.blocksDirection(hk3ds::Strike::Left)&&!game.roomFsms.waitsForHit(id);
         // At hp <= 0 a body the HealthManager left alive (special death: the FSM counts more hits) stays a target
         // while its FSM waits for a hit; one that is dead or waits for nothing is done.
         const bool spent=object.health.hp<=0&&(object.health.dead||!game.roomFsms.waitsForHit(id,true));
@@ -772,6 +783,11 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #endif
         if(!active||
            !object.canReceiveNailHit()||invincible||spent||!position||skipped.count(id))return;
+#ifndef __PSP__
+        // A body whose room GameObject is inactive (a pooled wave enemy parked inside the floor until its cage
+        // spawns it, Room_Colosseum_Gold) is not in the scene: the game cannot hit it, so it is no target.
+        if(game.roomFsms.object(id)&&!game.roomFsms.surveyActive(id))return;
+#endif
         const float dx=position->x-hero.position.x,dy=position->y-hero.position.y,d=dx*dx+dy*dy;
         if(d<best){best=d;target=*position;owner=id;found=true;}
         auto& [hp,since]=seen[id];
@@ -803,7 +819,10 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // and press Up, as a player accepts the fight. Generic: any room with that authored prompt.
     if(!found){
         for(const auto& object:game.roomFsms.objects()){
-            if(!object.owner||!game.roomFsms.state(object.owner,"Challenge Start")||!game.roomFsms.surveyActive(object.owner))continue;
+            // Only a prompt still waiting for the player: one parked in "Send Challenge" after the fight started
+            // (Dream_Final_Boss) kept the hero at the prompt, away from Radiance's Phase2 Detector climb trigger.
+            const char* ps=object.owner?game.roomFsms.state(object.owner,"Challenge Start"):nullptr;
+            if(!ps||(std::strcmp(ps,"Idle 2")&&std::strcmp(ps,"In Range"))||!game.roomFsms.surveyActive(object.owner))continue;
             if(step%60==0){hero.position={object.x,object.y+.5f};hero.velocity={};}
             latch.sample(0,step%60>=30&&step%60<34?1.f:0.f,0);return;
         }
@@ -830,7 +849,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             if(!triggerOwner){triggerOwner=o;triggerSince=step;
                 const auto* t=game.roomFsms.object(o);
                 std::cout<<"autofight: walking into trigger "<<o<<' '<<(t?t->name:"?")<<" at "<<x<<','<<y<<" step "<<step<<"\n";}
-            if(step%60==0){hero.position={x,y};hero.velocity={};}
+            if(step%60==0){hero.position={x,y};hero.velocity={};game.roomFsms.heroTeleported();}
             walking=true;
         });
         if(walking){current=0;latch.sample(0,0,0);return;}
@@ -857,13 +876,35 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
 #else
     const bool reposition=step%60==0;
 #endif
+#ifndef __PSP__
+    // Ground under a point within `depth` (terrain ray): the bot never puts or walks the hero over a pit (Gorb's and
+    // Markoth's platform arenas: a hovering ghost over a gap sent the hero below the room's restart line).
+    const auto* bank=game.terrainBank();
+    const auto groundBelow=[&](float x,float y,float depth){
+        if(!bank)return true;
+        float d=0;return hk3ds::rayTerrain({x,y},{0.f,-1.f},depth,bank->world(),d);
+    };
+#else
+    const auto groundBelow=[](float,float,float){return true;};
+#endif
     if(reposition&&(std::fabs(dx)>6.f||std::fabs(dy)>3.f)){
         const float approachY=dy>1.f?target.y-1.f:dy<-1.5f?target.y+1.f:target.y+.5f;
-        hero.position={target.x-(dx>=0?1.5f:-1.5f),approachY};hero.velocity={};
+        // Beside the target on the hero's side first, then the other side, then outwards, wherever ground is below.
+        const float side=dx>=0?-1.5f:1.5f;bool placed=false;
+        for(float off=0;off<=12.f&&!placed;off+=.5f)for(float sign:{1.f,-1.f}){
+            const float x=target.x+side*sign+(off*sign*(side>0?1.f:-1.f));
+            if(groundBelow(x,approachY,40.f)){hero.position={x,approachY};hero.velocity={};placed=true;break;}
+        }
+        if(!placed){
+            skipped.insert(owner);skippedAt[owner]=step;current=0;
+            latch.sample(0,0,0);return;
+        }
         dx=target.x-hero.position.x;
     }
     const bool attack=step%12<2;
     float axis=std::fabs(dx)>1.4f?(dx>0?1.f:-1.f):0.f;
+    // Grounded at a platform edge over a pit (nothing within 40 below a step ahead): stop rather than walk into it.
+    if(axis!=0&&hero.contacts.ground&&!groundBelow(hero.position.x+axis*.8f,hero.position.y+.2f,40.f))axis=0;
     if(!attack&&axis==0&&hero.facingRight!=(dx>0))axis=dx>0?.4f:-.4f;
     // Targets above: jump and slash up; below: jump and slash down (pogo).
     const bool above=dy>.25f,below=dy<-1.5f;
@@ -1196,7 +1237,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         }
         platform.preloadRoomPages(textures,scene,startup);
     };
-    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false,[[maybe_unused]] bool fight=false){
+    const auto loadScene=[&](hk3ds::RoomGate gate,bool survey=false,[[maybe_unused]] bool fight=false,
+                             [[maybe_unused]] bool dream=false){
         if(!hk3ds::validSceneIdentifier(gate.scene)||(!survey&&!hk3ds::validGateIdentifier(gate.entry)))
             throw std::runtime_error("Invalid scene transition");
         const bool returning=std::strcmp(gate.scene,"Tutorial_01")==0;
@@ -1327,6 +1369,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
 #ifndef __PSP__
             if(fight){
+                if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
                 if(!game.setPlayerData("hornetOutskirtsDefeated",1)||!game.setPlayerData("encounteredHornet",0)||
                    !game.setPlayerData("crystalGuardianDefeated",0)||!game.setPlayerData("killedCrystalGuardian",0)||
                    !game.setPlayerData("enragedGuardianDefeated",0)||!game.setPlayerData("killedEnragedGuardian",0)||
@@ -2033,7 +2076,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         pendingEvent=false;
         const bool watchEvent=!capturedEvent&&captureEvent!=CaptureEvent::None;
         const unsigned beforeEvent=watchEvent?eventCounter():0;
-        if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight);
+#ifndef __PSP__
+        // Some warrior ghosts leave without the lantern (No Eyes: Ghost Warrior NPC / FSM / Check reads hasLantern).
+        if(surveying&&frame&&surveyWalks[frame].dream)game.setPlayerData("hasLantern",1);
+#endif
+        if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight,surveyWalks[frame].dream);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
         unsigned surveyEntryTicks=0;
         if(surveying){
@@ -2342,7 +2389,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                                                  const hk3ds::Vec2* position,const hk3ds::Vec2*){
                             surveyState<<comma<<'"'<<owner<<"\":["<<body.health.hp<<','<<body.health.dead<<','<<body.health.hits
                                 <<','<<active<<','<<(position?position->x:0.f)<<','<<(position?position->y:0.f)
-                                <<','<<(body.health.hp<=0&&game.roomFsms.reachedDeadEnd(owner))<<']';
+                                <<','<<(body.health.hp<=0&&game.roomFsms.reachedDeadEnd(owner))<<','<<game.roomFsms.mainReachedDeadEnd(owner)<<']';
                             comma=",";
                         });
                     }

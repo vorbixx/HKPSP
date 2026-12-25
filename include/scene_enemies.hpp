@@ -19,7 +19,7 @@ namespace hk3ds {
 class RoomFsms;
 enum class SceneEnemyKind { Unsupported, Crawler, Tiktik, Gruzzer, Vengefly, Hatchling,
     Wandering, Hornhead, Leaping, Goam, Bully, Baldur, Mother, Mawlek,
-    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, RoyalZombieGuard, WhitePalaceFly, WhitePalaceServant, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2, MossKnightFat, ParasiteBalloon, MantisLords, WatcherKnights, UumuuBody, NightmareGrimm, Radiance, Nailmasters, PaintmasterSheo, GreatNailsageSly, WingedNosk };
+    Brawler, Sentry, HeavySentry, FlyingSentry, ElderBaldur, ZombieGuard, Spitter, FungusFlyer, Jellyfish, JellyfishBaby, JellyfishInert, FungoonBaby, FungCrawler, CeilingDropper, MossFlyer, ZombieMiner, SpiderMini, CrystalFlyer, BabyCentipede, SlashSpider, BeeStinger, BeeHatchling, Flukeman, FlukeFly, Inflater, HeavyFlyer, LazyFlyer, MinesCrawler, LazerBug, MushroomTurret, MushroomBaby, MushroomRoller, MantisFlyer, Mage, MageBlob, PlantTrap, RoyalZombieCoward, GreatShieldZombie, GardenZombie, GraveZombie, BurstingZombie, FlipHopper, ZombieFungus, MossmanRunner, AcidFlyer, FatFly, PlantTurret, MantisHeavy, CrystalCrawler, BeamMiner, RoyalZombie, RoyalZombieFat, MageBalloon, MageKnight, SpittingZombie, BurstingBouncer, ZombieShield, AngryBuzzer, Hopper, GiantHopper, SuperSpitter, BlowFly, CentipedeHatcher, ZombieHive, BigBee, MegaFatBee, LesserMawlek, MawlekTurret, FalseKnightBody, GhostWarriorGorb, GhostWarriorGalien, GhostWarriorElderHu, GhostWarriorMarkoth, GhostWarriorMarmu, GhostWarriorNoEyes, GhostWarriorXero, MassiveMossCharger, FlukeMother, RoyalZombieGuard, WhitePalaceFly, WhitePalaceServant, FatFluke, GruzMother, FalseKnight, DungDefender, BrokenVessel, Nosk, HiveKnight, GodTamer, GreyPrinceZote, HollowKnight, SoulMaster, CrystalGuardian, EnragedGuardian, TraitorLord, Collector, VengeflyKing, Grimm, Hornet2, MossKnightFat, ParasiteBalloon, MantisLords, WatcherKnights, UumuuBody, NightmareGrimm, Radiance, Nailmasters, PaintmasterSheo, GreatNailsageSly, WingedNosk, ZoteBoss, ZoteCrew, Zoteling, PaleLurker };
 bool usesEnemyB(SceneEnemyKind kind);
 // Enemies with no native code: one shared body their original FSM drives (FsmBody); kinds in fsm_body_kinds.hpp.
 inline bool usesSharedEncounterBank(SceneEnemyKind kind){return kind==SceneEnemyKind::Bully||kind==SceneEnemyKind::Sentry;}
@@ -51,10 +51,14 @@ inline constexpr SceneEnemyKind fsmBodySceneKinds[]={
     SceneEnemyKind::NightmareGrimm, SceneEnemyKind::Radiance,
     SceneEnemyKind::RoyalZombieGuard, SceneEnemyKind::WhitePalaceFly, SceneEnemyKind::WhitePalaceServant,
     SceneEnemyKind::Nailmasters, SceneEnemyKind::PaintmasterSheo, SceneEnemyKind::GreatNailsageSly, SceneEnemyKind::WingedNosk,
+    SceneEnemyKind::ZoteBoss, SceneEnemyKind::ZoteCrew, SceneEnemyKind::Zoteling, SceneEnemyKind::PaleLurker, SceneEnemyKind::FatFluke,
 };
 inline bool isFsmBodyKind(SceneEnemyKind k){
     for(auto entry:fsmBodySceneKinds)if(entry==k)return true;
     return k==SceneEnemyKind::Wandering||k==SceneEnemyKind::Hornhead||usesSharedEncounterBank(k);
+}
+inline constexpr bool isDreamWarriorKind(SceneEnemyKind k){
+    return k>=SceneEnemyKind::GhostWarriorGorb&&k<=SceneEnemyKind::GhostWarriorXero;
 }
 inline bool usesEncounterActor(SceneEnemyKind kind){return kind>=SceneEnemyKind::Baldur&&kind<=SceneEnemyKind::FlyingSentry&&!isFsmBodyKind(kind);}
 static_assert(sizeof(fsmBodySceneKinds)/sizeof(fsmBodySceneKinds[0])==fsmBodyKindCount);
@@ -69,6 +73,7 @@ inline FsmBodyConfig fsmBodyConfig(SceneEnemyKind k){
     return isFsmBodyKind(k)?fsmBodyKinds[fsmBodyIndex(k)].config:FsmBodyConfig{};
 }
 SceneEnemyKind sceneEnemyKind(const char* prefab);
+FsmBodyConfig fsmBodyPlacementConfig(SceneEnemyKind kind,const char* prefabName);
 struct SceneEnemyMovementAudio {
     std::uint32_t serial=0;
     EnemyClip clip=EnemyClip::Count;
@@ -538,7 +543,7 @@ private:
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
         int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
-        bool dead=false,gone=false,show=true;
+        bool dead=false,gone=false,show=true,transformDriven=false;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilDx=0,recoilDy=0;
         FsmBodyConfig config{};
@@ -617,6 +622,10 @@ public:
         if(walk&&!f->walking&&f->bank)if(const auto* c=f->bank->find(f->config.walkClip))f->animation.play(c,0,true);
         f->walking=walk;if(!walk)f->velocity.x=0;}
     void fsmBodyEnd(std::uint32_t owner){if(auto* o=fsmBodyObject(owner);o&&!o->health.dead){o->health.hp=0;o->health.dead=true;}}
+    bool fsmBodyDeathManaged(std::uint32_t owner)const{
+        for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==owner)return isDreamWarriorKind(slots_[i].kind);
+        return false;
+    }
 private:
     static float bankTriggerSeconds(const AnimationBank* bank,const char* name,float after){
         const auto* clip=bank?bank->find(name):nullptr;
