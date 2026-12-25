@@ -278,7 +278,7 @@ def _battle_links(scene, fsms=()):
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
             component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
-            if component_owner and component_owner != ident(item['go']):
+            if component_owner and component_owner != go:
                 continue
             st = d.get('m_Structure', d)
             b = st.get('battleScene') or {}
