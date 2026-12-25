@@ -238,11 +238,11 @@ def battle_links(scene, fsms=()):
     'Battle Scene'), which HealthManager.Die sends KILLED to. Names resolve over the visuals map and the FSM owners."""
     joined = _joined(scene)
     if joined:
-        out = dict(_battle_links(scene, [r for r in fsms if not any(b <= r[0] < e for _f, b, e in joined)]))
+        out = set(_battle_links(scene, [r for r in fsms if not any(b <= r[0] < e for _f, b, e in joined)]))
         for f, b, e in joined:
             own = [(r[0] - b,) + tuple(r[1:]) for r in fsms if b <= r[0] < e]
-            out.update({g + b: _move(t, b) for g, t in _battle_links(f, own)})
-        return sorted(out.items())
+            out.update((g + b, _move(t, b)) for g, t in _battle_links(f, own))
+        return sorted(out)
     return _battle_links(scene, fsms)
 
 
@@ -259,7 +259,7 @@ def _battle_links(scene, fsms=()):
     for row in fsms:
         if row[1] and row[1] not in names:
             names[row[1]] = row[0]
-    out = {}
+    out = set()  # HealthManager.Die serves both fields; the Enraged Guardian (Mines_32 157) has both set
     for item in m['inventory'] + m.get('mesh_renderer_audit', []):
         go = ident(item['go'])
         components = item.get('components') or {}
@@ -285,12 +285,12 @@ def _battle_links(scene, fsms=()):
             k = st.get('sendKilledToObject') or {}
             kn = st.get('sendKilledToName')
             if b.get('m_FileID', 1) == 0 and b.get('m_PathID'):
-                out[go] = int(b['m_PathID'])
-            elif k.get('m_FileID', 1) == 0 and k.get('m_PathID'):
-                out[go] = int(k['m_PathID']) | KILLED_LINK
+                out.add((go, int(b['m_PathID'])))
+            if k.get('m_FileID', 1) == 0 and k.get('m_PathID'):
+                out.add((go, int(k['m_PathID']) | KILLED_LINK))
             elif isinstance(kn, str) and kn and names.get(kn):
-                out[go] = names[kn] | KILLED_LINK
-    return sorted(out.items())
+                out.add((go, names[kn] | KILLED_LINK))
+    return sorted(out)
 
 
 KILLED_LINK = 0x80000000  # HRB1 battle scene id flag: send KILLED to it instead of counting Battle Enemies

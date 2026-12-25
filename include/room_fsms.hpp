@@ -2367,20 +2367,23 @@ public:
         return !bossOwners_.empty() && std::all_of(bossOwners_.begin(), bossOwners_.end(), isDead);
     }
     void linkBattle(std::uint32_t enemy, std::uint32_t scene) {
-        for (auto& l : battleLinks_) if (l.enemy == enemy) { l.scene = scene; return; }
+        for (auto& l : battleLinks_) if (l.enemy == enemy && !(l.scene & killedLink)) { l.scene = scene; return; }
         battleLinks_.push_back({enemy, scene, false});
     }
     // scene with killedLink set: health_manager_enemy "Send KILLED to" (tools/psp/export_room_health.py KILLED_LINK).
     static constexpr std::uint32_t killedLink = 0x80000000u;
-    // Stand-in for a missing boss corpse (Mawlek, Hive Knight: BATTLE END; Hornet 1, whose room has no battle
+    // Stand-in for a missing boss corpse (Mawlek, Hive Knight: BATTLE END; Traitor Lord, Nosk: BOSS DEATH; Hornet 1, whose room has no battle
     // scene: BG OPEN to the gates).
     void endBossBattle() {
         bool taken = false, scene = false;
         for (auto& s : slots_) {
             const Object* o = find(s->fsm.owner());
             if (!o || !s->started || !runnable(*s)) continue;
-            scene = scene || !std::strncmp(o->name, "Battle Scene", 12) || !std::strncmp(o->name, "Battle Control", 14);
+            const bool battle = !std::strncmp(o->name, "Battle Scene", 12) || !std::strncmp(o->name, "Battle Control", 14);
+            scene = scene || battle;
             taken = s->fsm.send("BATTLE END") || taken;
+            // The corpses of the Traitor Lord, Nosk and Uumuu tell the battle scene BOSS DEATH instead.
+            if (battle) taken = s->fsm.send("BOSS DEATH") || taken;
         }
         if (!taken && !scene) broadcast("BG OPEN");
     }
@@ -2412,6 +2415,10 @@ public:
             l.notified = true;
             if (l.scene & killedLink) { l.notified = true; sendTo("KILLED", l.scene & ~killedLink, false, nullptr); continue; }
             if (auto* v = remote(l.scene, "Battle Control", "Battle Enemies")) --v->i;
+            // Older room data dropped the KILLED target of an enemy that also has a battle scene (Enraged Guardian).
+            else if (std::none_of(battleLinks_.begin(), battleLinks_.end(), [&](const BattleLink& k) {
+                         return k.enemy == enemy && (k.scene & killedLink); }))
+                sendTo("KILLED", l.scene, false, nullptr);
         }
     }
     bool playEnemyDeath(std::uint32_t owner, float x, float y) {

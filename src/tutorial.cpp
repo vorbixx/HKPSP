@@ -2583,6 +2583,10 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
     // Saves from before the spell wrote PlayerData carry Vengeful Spirit only as an ability flag. Shaman Meeting
     // reads fireballLevel: at 0 it falls into Check Summoned and resets shaman to 2 (temple session test).
     const int value=s->playerData_.get(name);
+    // PlayerData starts it at 2 (Hunter's Journal kills left) and each Crystal Guardian's death takes one. The rematch's
+    // Battle Scene reads 0 as "already won" and then never opens the gates.
+    if(!value&&!std::strcmp(name,"killsMegaBeamMiner"))
+        return 2-(s->playerData_.get("defeatedMegaBeamMiner")?1:0)-(s->playerData_.get("defeatedMegaBeamMiner2")?1:0);
     if((!std::strcmp(name,"fireballLevel")||!std::strcmp(name,"hasSpell"))&&s->hasAbility(AbilityReward::VengefulSpirit))
         return value>0?value:1;
     return value;
