@@ -506,11 +506,11 @@ bool SceneBank::load(const char* path) {
     if(!loadBossRoom(path,next.bossRoom))return false;
     if(!loadBattle(path,next.battle))return false;
     if(!loadGateFsms(path,next.gateFsms))return false;
-    // room-objects.bin: 1 MiB (Room_Colosseum_Gold with every FSM child filled in is 856,969 B, v0.3.2 player
+    // room-objects.bin: 2 MiB (Room_Colosseum_Gold with its cage enemies and corpses is 1,049,077 B, v0.4.0 player
     // build); PSP-1000 memory is checked per room. room-spawns.bin: 128 KiB (Crossroads_10 with the False Knight's pooled
     // effect copies and its 150 Floor rubble rocks, 318 HRPV rows of 88 B and 150 HRPD rows of 148 B, is 67,104 B).
     if(!loadSidecarBytes(path,"room-fsms.bin",next.roomFsms,1u<<20)||
-       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,1u<<20)||
+       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,2u<<20)||
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10)||
