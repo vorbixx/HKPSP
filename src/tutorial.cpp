@@ -1780,9 +1780,17 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
         if(on&&!e.spawned)e.spawned=s->greenpath.spawnOwned(GreenpathKind(e.kind),{e.x,e.y},handle);
         return true;}
     // Scene enemy bodies follow the object, but the authored action still activates the room object itself.
-    if(s->terrain_)s->sceneEnemies.setRoomEnemyActive(handle,on,s->terrain_->world());
+    if(s->terrain_){
+        auto* object=s->roomFsms.sharedObject(handle);
+        const auto owner=object?object->owner:handle;
+        const bool admitted=s->sceneEnemies.setRoomEnemyActive(owner,on,s->terrain_->world());
+        if(on&&object&&object->hasHealth()&&!admitted&&s->sceneEnemies.addRoomEnemy(owner,object->name,{object->x,object->y},{object->scaleX,object->scaleY},s->terrain_->world()))
+            if(std::none_of(s->fsmEnemies_.begin(),s->fsmEnemies_.end(),[owner](const FsmEnemy& e){return e.owner==owner;}))
+                s->fsmEnemies_.push_back({owner,0});
+    }
     return false;
 }
+bool TutorialSession::RoomFsmBridge::enemyPrefab(const char* name){return isFsmBodyKind(sceneEnemyKind(name));}
 bool TutorialSession::RoomFsmBridge::enemyDead(std::uint32_t handle)
 {
     if(s->terrain_){ bool found=false; return s->sceneEnemies.ownerDead(handle,found) && found; }

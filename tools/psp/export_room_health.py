@@ -214,7 +214,7 @@ def _health_rows(vis, items):
                 continue
             d = json.loads(p.read_text(encoding='utf-8'))
             component_owner = (d.get('m_GameObject') or {}).get('m_PathID')
-            if component_owner and component_owner != go:
+            if component_owner and component_owner != ident(item['go']):
                 continue
             s = d.get('m_Structure', d)
             # The hit-effect receiver's SpriteFlash (decompiled RecieveHitEffect): flags bits 1-2.

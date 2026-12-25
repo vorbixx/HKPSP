@@ -158,6 +158,8 @@ struct RoomFsmGame {
     virtual std::uint32_t createEnemy(const char* /*asset*/, std::uint32_t /*path*/, float /*x*/, float /*y*/) { return 0; }
     virtual bool enemyActive(std::uint32_t /*handle*/, bool /*on*/) { return false; }
     virtual bool enemyDead(std::uint32_t /*handle*/) { return false; }
+    // The game has a body for this enemy prefab (a pooled copy of it is an enemy, not only an object with FSMs).
+    virtual bool enemyPrefab(const char* /*name*/) { return false; }
     virtual bool placeEnemy(std::uint32_t /*handle*/, float /*x*/, float /*y*/) { return false; }
     // GameObject.FindGameObjectsWithTag(tag).Length for objects the game runs (Knight Hatchling); -1: not the game's tag.
     virtual int tagCount(const char* /*tag*/) { return -1; }
@@ -1491,6 +1493,7 @@ public:
         visibilityResets_.clear();
         activationResets_.clear();
         prepared_.clear();
+        poolClaims_.clear();
         enemyTrackers_.clear();
         shopBindings_.clear(); masterStock_.clear();
         lifecycle_.clear();
@@ -1519,7 +1522,7 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear();
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
@@ -1821,6 +1824,7 @@ public:
             if (!s->started) { begin(*s); continue; }
             s->fsm.update(dt);
         }
+        bindPoolClaims();
         for (auto& s : slots_) persist(*s);
         // Clips the FSMs (re)started this step start now (Tk2dWatchAnimationEvents reads the time into the clip).
         if (clipsChanged_ || exposed_) {
@@ -2360,6 +2364,17 @@ public:
     // HealthManager.battleScene (SetBattleScene): an enemy counted by an arena's Battle Control. HealthManager.Die
     // decrements that FSM's Battle Enemies once (notifiedBattleScene); the arena's IntCompare then sends END.
     struct BattleLink { std::uint32_t enemy = 0, scene = 0; bool notified = false; };
+    // An enemy created by CreateObject from the room's pooled copies. The FSM holds a handle; the enemy takes a copy only
+    // when it is active (a Colosseum cage creates its enemy at room entry and activates it waves later), and the copy is
+    // free again after its death. With every copy alive the enemy waits for the next free one.
+    struct PoolClaim {
+        std::uint32_t handle = 0, path = 0, owner = 0, battleScene = 0, spawner = 0;
+        const char* asset = nullptr;
+        int geoSmall = 0, geoMedium = 0, geoLarge = 0;
+        float x = 0, y = 0, angleX = 0, angleY = 0, angleZ = 0;
+        bool hasSmall = false, hasMedium = false, hasLarge = false, parked = false, done = false;
+    };
+    static constexpr std::uint32_t claimBase = 0x20000000u, claimMask = 0xf0000000u;
     const std::vector<BattleLink>& battleLinks() const { return battleLinks_; }
     bool hasBossScene() const { return bossSceneWait_ >= 0.f; }
     float bossSceneWait() const { return bossSceneWait_; }
@@ -2367,7 +2382,12 @@ public:
         return !bossOwners_.empty() && std::all_of(bossOwners_.begin(), bossOwners_.end(), isDead);
     }
     void linkBattle(std::uint32_t enemy, std::uint32_t scene) {
-        for (auto& l : battleLinks_) if (l.enemy == enemy && !(l.scene & killedLink)) { l.scene = scene; return; }
+        if (auto* claim = poolClaim(enemy)) {
+            claim->battleScene = scene;
+            if (!claim->owner) return;
+            enemy = claim->owner;
+        }
+        for (auto& l : battleLinks_) if (l.enemy == enemy && !(l.scene & killedLink)) { l.scene = scene; l.notified = false; return; }
         battleLinks_.push_back({enemy, scene, false});
     }
     // scene with killedLink set: health_manager_enemy "Send KILLED to" (tools/psp/export_room_health.py KILLED_LINK).
@@ -2402,6 +2422,7 @@ public:
         return true;
     }
     void enemyKilled(std::uint32_t enemy) {
+        enemy = resolvedOwner(enemy);
         // A native enemy's room object goes with it (HealthManager.Die destroys it): an arena that counts its
         // children (Waterways_09 Battle Control Check: GetChildCount) sees one fewer.
         // The corpses of these bosses end the battle; a room exported without the corpse still has to open its gates.
@@ -2432,6 +2453,7 @@ public:
         return freeze;
     }
     std::vector<BattleLink> battleLinks_, initialBattle_;
+    std::vector<PoolClaim> poolClaims_;
     double bossGateAt_ = -1;
     std::vector<std::uint32_t> bossOwners_;
     float bossSceneWait_ = -1.f;
@@ -3366,6 +3388,34 @@ private:
             if (std::find(entry.owners.begin(), entry.owners.end(), owner) != entry.owners.end()) return true;
         return false;
     }
+    bool freeCopy(std::uint32_t owner) const {
+        const Object* copy = find(owner);
+        return copy && (copy->flags & 128) && !reserved(owner) && (!copy->active || copy->destroyed);
+    }
+    bool bindPoolClaim(PoolClaim& claim) {
+        if (claim.owner || claim.done) return true;
+        for (const auto& sp : spawns_) {
+            if (sp.path != claim.path || std::strcmp(sp.asset, claim.asset) || !freeCopy(sp.owner)) continue;
+            for (auto& other : poolClaims_) if (other.owner == sp.owner) { other.owner = 0; other.done = true; }
+            claim.owner = sp.owner;
+            respawn(sp.owner, true, claim.x, claim.y, true, 0);
+            Object* copy = find(sp.owner);
+            copy->angleX = claim.angleX; copy->angleY = claim.angleY; copy->angle = claim.angleZ;
+            if (claim.hasSmall) copy->geoSmall = claim.geoSmall;
+            if (claim.hasMedium) copy->geoMedium = claim.geoMedium;
+            if (claim.hasLarge) copy->geoLarge = claim.geoLarge;
+            for (auto& l : battleLinks_) if (l.enemy == sp.owner) l.notified = !claim.battleScene;
+            if (claim.battleScene) linkBattle(sp.owner, claim.battleScene);
+            game_->enemyActive(sp.owner, true);
+            trackSpawn(claim.spawner, sp.owner);
+            return true;
+        }
+        return false;
+    }
+    // Instantiate returns an active object: a claim its FSM did not switch off in the same step appears now.
+    void bindPoolClaims() {
+        for (std::size_t i = 0; i < poolClaims_.size(); ++i) if (!poolClaims_[i].parked) bindPoolClaim(poolClaims_[i]);
+    }
     int* trackedHealth(std::uint32_t owner) {
         auto* actor = find(owner);
         if (actor && actor->destroyed) return nullptr;
@@ -3404,12 +3454,22 @@ private:
     static bool overlap(const RoomFsmGame::Box& a, const RoomFsmGame::Box& b) {
         return a.left < b.right && b.left < a.right && a.bottom < b.top && b.bottom < a.top;
     }
+    PoolClaim* poolClaim(std::uint32_t handle) {
+        const auto index = std::size_t(handle - claimBase);
+        return (handle & claimMask) == claimBase && index < poolClaims_.size() ? &poolClaims_[index] : nullptr;
+    }
+    std::uint32_t resolvedOwner(std::uint32_t handle) const {
+        const auto index = std::size_t(handle - claimBase);
+        return (handle & claimMask) == claimBase && index < poolClaims_.size() ? poolClaims_[index].owner : handle;
+    }
     Object* find(std::uint32_t owner) {
+        owner = resolvedOwner(owner);
         auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
                                    [](const Object& o, std::uint32_t id) { return o.owner < id; });
         return it != objects_.end() && it->owner == owner ? &*it : nullptr;
     }
     const Object* find(std::uint32_t owner) const {
+        owner = resolvedOwner(owner);
         auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
                                    [](const Object& o, std::uint32_t id) { return o.owner < id; });
         return it != objects_.end() && it->owner == owner ? &*it : nullptr;
@@ -3609,10 +3669,12 @@ private:
         if (go == hero) { const auto b = game_->heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; return true; }
         if (go == mainCamera) return game_ && game_->cameraCenter(x, y);
         if (const auto* o = find(go)) { x = o->x; y = o->y; return true; }
+        if (const auto* claim = poolClaim(go); claim && !claim->done) { x = claim->x; y = claim->y; return true; }
         return false;
     }
     void place(std::uint32_t go, float x, float y) {
         if (go == hero) game_->setHeroPosition(x, y - heroPivot); else if (auto* o = find(go)) { o->x = x; o->y = y; }
+        else if (auto* claim = poolClaim(go)) { claim->x = x; claim->y = y; }
     }
     // Transform.TransformPoint / InverseTransformPoint of a parent from the table: its world position, world z angle and
     // lossy scale (the product of the table scales up its chain; an FsmBody root carries its placement scale).
@@ -4390,7 +4452,7 @@ private:
             const auto target = p.get("gameObject");
             const auto path = target.get("go");
             const auto local = std::uint32_t(path.number());
-            const auto owner = path.valid() && !target.get("asset").valid() && !target.get("file").valid() && find(local)
+            auto owner = path.valid() && !target.get("asset").valid() && !target.get("file").valid() && find(local)
                 ? local : obj("gameObject");
             if (owner == areaTitle) {
                 if (!f.flag(p.get("activate"))) smallTitle_ = {};
@@ -4398,6 +4460,12 @@ private:
                 return true;
             }
             const bool activate = !given(p.get("activate")) || f.flag(p.get("activate"));
+            if (auto* claim = poolClaim(owner)) {
+                claim->parked = !activate;
+                if (activate) { bindPoolClaim(*claim); return true; }
+                if (!claim->owner) return true;
+                owner = claim->owner;
+            }
             if (activate) { if (const auto* targetObject = find(owner); targetObject && targetObject->dead) return true; }
             game_->enemyActive(owner, activate);
             activateFromAction(s, owner, activate, f.flag(p.get("recursive")),
@@ -4409,11 +4477,13 @@ private:
         // (tools/psp/room_prefab_pool.py, flag 128) takes its first free instance (inactive or recycled).
         if (!std::strcmp(type, "CreateObject") || !std::strcmp(type, "SpawnObjectFromGlobalPool")) {
             const auto g = p.get("gameObject");
-            const char* asset = g.valid() ? g.get("asset").string() : nullptr;
+            const auto prefab = f.assetRef(g);
+            const char* asset = prefab.valid() ? prefab.get("asset").string() : nullptr;
+            const auto prefabPath = prefab.valid() ? std::uint32_t(prefab.get("go").number()) : 0u;
             // A prefab named through a GameObject variable (SetGameObject of an asset reference: Blocker Control
             // Projectile = Spawn Roller v2): the variable holds 0x80000000 | path id; a pooled prefab with that path
             // spawns as if named directly.
-            std::uint32_t path = asset ? std::uint32_t(g.get("go").number()) : 0;
+            std::uint32_t path = asset ? prefabPath : 0;
             if (!asset && g.valid() && g.get("var").valid()) {
                 const std::uint32_t v = f.object(g);
                 if (v & 0x80000000u) for (const auto& sp : spawns_) if (sp.path == (v & 0x7fffffffu)) { asset = sp.asset; path = sp.path; break; }
@@ -4447,14 +4517,33 @@ private:
                     if (const auto h = game_->createEnemy(asset, path, sx, sy)) { trackSpawn(f.owner(), h); f.storeObject(p.get("storeObject"), h); return true; }
                 }
             }
+            if (!std::strcmp(type, "CreateObject"))
+                for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
+                    const Object* inst = find(sp.owner);
+                    if (!inst || !(inst->flags & 128) || !inst->hasHealth() || !game_->enemyPrefab(inst->name)) break;
+                    PoolClaim claim; claim.path = path; claim.asset = sp.asset; claim.spawner = f.owner();
+                    const auto at = f.object(p.get("spawnPoint"));
+                    float vx = 0, vy = 0, vz = 0;
+                    if (at) position(at, claim.x, claim.y);
+                    if (f.vec(p.get("position"), vx, vy, vz)) { claim.x += vx; claim.y += vy; }
+                    if (!f.vec(p.get("rotation"), claim.angleX, claim.angleY, claim.angleZ))
+                        if (const Object* q = at ? find(at) : nullptr) { claim.angleX = q->angleX; claim.angleY = q->angleY; claim.angleZ = q->angle; }
+                    claim.handle = claimBase + std::uint32_t(poolClaims_.size());
+                    poolClaims_.push_back(claim);
+                    f.storeObject(p.get("storeObject"), claim.handle);
+                    return true;
+                }
             for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
                 const Object* inst = find(sp.owner);
                 const bool pooled = inst && (inst->flags & 128);
                 if (pooled && (reserved(sp.owner) || (inst->active && !inst->destroyed))) continue;
                 float sx = 0, sy = 0, vx = 0, vy = 0, vz = 0;
                 const auto at = f.object(p.get("spawnPoint"));
-                const bool anchor = at && position(at, sx, sy), offset = f.vec(p.get("position"), vx, vy, vz);
+                const bool hasSpawnPoint = at && position(at, sx, sy);
+                const bool hasPosition = f.vec(p.get("position"), vx, vy, vz);
+                const bool anchor = hasSpawnPoint, offset = hasPosition;
                 respawn(sp.owner, anchor || offset || pooled, sx + vx, sy + vy, pooled, f.owner());
+                if (pooled && find(sp.owner)->hasHealth() && game_->enemyPrefab(find(sp.owner)->name)) game_->enemyActive(sp.owner, true);
                 // SpawnObjectFromGlobalPool.OnEnter (decompiled): Spawn(position, Quaternion.Euler(rotation)), rotation
                 // being the action's when set, else the spawn point's eulerAngles, else Vector3.up.
                 if (Object* o = pooled ? find(sp.owner) : nullptr) {
@@ -4642,7 +4731,12 @@ private:
         }
         // SetGeoDrop (decompiled): HealthManager.SetGeoSmall/Medium/Large from the values that are not None.
         if (!std::strcmp(type, "SetGeoDrop")) {
-            if (auto* o = find(obj("target")); o && o->hasHealth()) {
+            const auto target = obj("target");
+            if (auto* claim = poolClaim(target)) {
+                if (FsmInstance::given(p.get("smallGeo"))) { claim->geoSmall = f.integer(p.get("smallGeo")); claim->hasSmall = true; }
+                if (FsmInstance::given(p.get("mediumGeo"))) { claim->geoMedium = f.integer(p.get("mediumGeo")); claim->hasMedium = true; }
+                if (FsmInstance::given(p.get("largeGeo"))) { claim->geoLarge = f.integer(p.get("largeGeo")); claim->hasLarge = true; }
+            } else if (auto* o = find(target); o && o->hasHealth()) {
                 if (FsmInstance::given(p.get("smallGeo"))) o->geoSmall = f.integer(p.get("smallGeo"));
                 if (FsmInstance::given(p.get("mediumGeo"))) o->geoMedium = f.integer(p.get("mediumGeo"));
                 if (FsmInstance::given(p.get("largeGeo"))) o->geoLarge = f.integer(p.get("largeGeo"));

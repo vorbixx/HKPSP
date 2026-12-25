@@ -431,17 +431,6 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
         starting = {'level394-3372.json': 'sharedassets394.assets-236.json',
                     'level394-3228.json': 'sharedassets394.assets-320.json',
                     'level394-3279.json': 'sharedassets394.assets-350.json'}
-        parent_of = {}
-        for item in mapping['inventory']:
-            for transform in item.get('chain', ()):
-                try:
-                    record = read(transform)
-                    game_object = int(record['m_GameObject']['m_PathID'])
-                    father = int(record.get('m_Father', {}).get('m_PathID') or 0)
-                    if father:
-                        parent_of[game_object] = father
-                except (KeyError, TypeError, ValueError):
-                    continue
         for item in mapping['inventory']:
             if item['renderer'] in starting:
                 item['sprite'] = starting[item['renderer']]
@@ -476,11 +465,13 @@ def convert(source,output,romfs,tex3ds,max_pages=12,texture_format='rgba8',plant
             # Shiny Items behind Fungus2_05's battle reward would otherwise stay undrawn.
             native={k:v for k,v in item.get('components',{}).items() if k not in ('PlayMakerFSM','PersistentBoolItem')}
             if item['active'] or item.get('_include_inactive') or not item.get('sprite') or runtime_owned(native):continue
+            # 'owners' lists the GameObjects from the renderer's own up to the scene root.
+            chain=[int(go.rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0) for go in item.get('owners',())[:2]]
             owner_id=int(item['go'].rsplit('-',1)[1].split('.')[0])+item.get('_owner_base',0)
-            ancestor = owner_id
-            child_of_activation_parent = parent_of.get(ancestor, 0) in parents
+            parent_id=chain[1] if len(chain)>1 else None
+            child_of_activation_parent = parent_id in parents
             lookup_target = any(isinstance(target, tuple) and len(target) == 2 and
-                                item.get('name') == target[0] and (target[1] is None or parent_of.get(owner_id) == target[1])
+                                item.get('name') == target[0] and (target[1] is None or parent_id == target[1])
                                 for target in targets)
             if owner_id in targets or child_of_activation_parent or lookup_target:
                 item['_include_inactive']=True

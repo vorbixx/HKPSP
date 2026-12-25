@@ -29,6 +29,8 @@ _KIND_STEMS = (
     "royal-zombie-guard", "white-palace-fly", "white-palace-servant",
     "nailmasters", "paintmaster-sheo", "great-nailsage-sly", "winged-nosk",
     "zote-boss", "zote-crew", "zoteling", "pale-lurker", "fat-fluke",
+    "colosseum-shield", "colosseum-miner", "colosseum-roller", "colosseum-worm", "colosseum-sentry", "colosseum-mosquito",
+    "colosseum-buzzer", "colosseum-blobble", "colosseum-hopper", "colosseum-mawlek",
 )
 _KIND_MODULES = {path.stem: __import__("runpy").run_path(str(path))["KIND"]
                  for path in __import__("pathlib").Path(__file__).with_name("fsm_kinds").glob("*.py")}

@@ -284,7 +284,8 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
         const auto k=placementKind(e,scene_);
         const bool canEnable=std::find(activationSpawns_.begin(),activationSpawns_.end(),i)!=activationSpawns_.end();
         if(k!=SceneEnemyKind::Unsupported&&(k<SceneEnemyKind::GruzMother||isFsmBodyKind(k))&&
-           (enabled(e)||canEnable||battle.staged(e.owner)))used_[asset(k)]=true;
+           (enabled(e)||canEnable||battle.staged(e.owner)||
+            (room_&&(k==SceneEnemyKind::Spitter||k==SceneEnemyKind::FungusFlyer||isFsmBodyKind(k)))))used_[asset(k)]=true;
     }
     char path[256];
     for(unsigned i=1;i<=4;++i)if(used_[i]){
@@ -507,7 +508,10 @@ void SceneEnemies::bindSentryFsmOwner(std::uint32_t owner){
 }
 bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(spawn>=spawns_.size())return false;
-    const auto& e=spawns_[spawn];const auto k=placementKind(e,scene_);
+    auto e=spawns_[spawn];const auto k=placementKind(e,scene_);
+    // A pooled copy (export flag 128) spawned by an FSM (CreateObject + ActivateGameObject) stands where the FSM put
+    // its room object; the serialized spawn position is the parking place.
+    if(room_)if(const auto* placed=room_->sharedObject(e.owner);placed&&(placed->flags&128))e.position={placed->x,placed->y};
     if(k==SceneEnemyKind::Unsupported)return true;
     if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))return false;
     if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
@@ -579,7 +583,10 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
             object->scaleX=body.scale.x;object->scaleY=body.scale.y;
             const auto box=object->box;
             if(box.right>box.left&&box.top>box.bottom)
-                body.local={box.left-object->x,box.bottom-object->y,box.right-object->x,box.top-object->y};
+            {   // a pooled copy's box is stored around its origin, a scene object's in world space (RoomFsms::worldBox)
+                const float ox=(object->flags&128)?0.f:object->x,oy=(object->flags&128)?0.f:object->y;
+                body.local={box.left-ox,box.bottom-oy,box.right-ox,box.top-oy};
+            }
             objects_[slotIndex].bounds=body.bounds();
             object->applyBodyHealth(objects_[slotIndex].health);
             // Quirrel shares Uumuu's body and has no HealthManager. Other enemies without a health row do have one
@@ -712,13 +719,11 @@ bool SceneEnemies::setRoomEnemyActive(std::uint32_t owner,bool on,const World& t
     if(!owner||!prefab)return false;
     for(const auto& spawn:spawns_)if(spawn.owner==owner)return setRoomEnemyActive(owner,true,terrain);
     const auto kind=sceneEnemyKind(prefab);
-    if(!isDreamWarriorKind(kind))return false;
+    if(kind==SceneEnemyKind::Unsupported)return false;
     SceneSpawn spawn{};spawn.owner=owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab);
     spawn.position=position;spawn.scale=scale;spawn.active=spawn.saveActive=true;spawns_.push_back(spawn);
     activationSpawns_.push_back(unsigned(spawns_.size()-1));
-    RoomFsms* roomSaved=room_;room_=nullptr;
     const bool activated=activateSpawn(unsigned(spawns_.size()-1),terrain);
-    room_=roomSaved;
     if(!activated){spawns_.pop_back();activationSpawns_.pop_back();return false;}
     return bindCombat();
 }void SceneEnemies::ZombieGuard::enter(Phase next,const AnimationBank& bank,const char* clip,float duration){
