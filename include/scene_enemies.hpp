@@ -311,7 +311,14 @@ private:
     EnemyLifeState* life_=nullptr;
     RoomFsms* room_=nullptr;
     bool bindCombat();
+    bool ensureFsmBank(SceneEnemyKind);
+    void releaseUnusedFsmBanks();
+    bool lazyFsmBanks_=false;
+#ifdef HKPSP_SIM_TRACE
+    unsigned fsmBankOpens_=0;
+#endif
     char scene_[32]{};
+    char assetRoot_[256]{};
     void killed(const Slot&,Vec2,float,float rotation=0);
     std::vector<SceneSpawn> spawns_;
     std::vector<unsigned> activationSpawns_;

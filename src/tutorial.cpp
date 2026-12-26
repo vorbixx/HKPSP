@@ -1860,8 +1860,10 @@ int* TutorialSession::RoomFsmBridge::sharedEnemyHp(std::uint32_t owner)
 bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec2& position)
 {
     const auto* body=s->sceneEnemies.fsmBody(owner);
-    if(!body||body->gone)return false;
-    position=body->position;
+    if(body&&!body->gone){position=body->position;return true;}
+    const int slot=s->greenpath.slotOf(owner);
+    if(slot<0)return false;
+    position=s->greenpath.actors[unsigned(slot)].position;
     return true;
 }
 // PreventInvincibleEffect on an enemy the game runs: its HealthManager flag, read by the blocked-hit clink
@@ -3089,6 +3091,7 @@ void TutorialSession::bindFsmEnemies()
     // A table FSM without its native crawler (not bound, other kind) stays off, as every enemy FSM did before.
     for(std::size_t i=0;i<fsmEnemies_.size();){
         auto& e=fsmEnemies_[i];auto* c=e.kind==1?&crawlers[e.index]:fsmCrawler(e);auto* v=fsmBuzzer(e);
+        if(e.gpPhysicsOnly){roomFsms.disable(e.owner);roomFsms.setExternal(e.owner);++i;continue;}
         auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr;
         auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr;
         // The Greenpath bank loads after the room FSM starts; reserve ownership on its placed identity first.
@@ -3275,6 +3278,19 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
     // WalkLeftRight probes the terrain from the object's box: give it the body's position before the FSMs step.
     for(auto& e:fsmEnemies_){
         auto* o=roomFsms.sharedObject(e.owner);if(!o)continue;
+        if(e.gpPhysicsOnly){
+            const int slot=greenpath.slotOf(e.owner);if(slot<0)continue;
+            auto& actor=greenpath.actors[unsigned(slot)];if(!actor.alive())continue;
+            const Rect bounds=actor.bounds();
+            o->x=actor.position.x;o->y=actor.position.y;o->vx=actor.velocity.x;o->vy=actor.velocity.y;
+            o->box={bounds.left,bounds.bottom,bounds.right,bounds.top};
+            roomFsms.syncRecoilBounds(e.owner,o->x,o->y);
+            e.inX=o->x;e.inY=o->y;
+            RoomFsms::RigidbodyData body;
+            actor.authoredNativeGravity=roomFsms.rigidbodyData(e.owner,body);
+            actor.fsmGravity=body.bodyType==0?body.gravityScale:0.f;
+            continue;
+        }
         Vec2 p{},vel{};Rect b{};std::uint32_t injury=0;
         // A King's Pass actor rebinds (activation, retry) with its native walk: hand it back to the FSM.
         if(auto* c=fsmCrawler(e)){if(!c->alive())continue;if(!c->fsmDriven())c->fsmDrive(true);c->flash.hitFlash=o->hitFlash;
@@ -3435,6 +3451,13 @@ void TutorialSession::syncFsmEnemiesOut()
     for(auto& e:fsmEnemies_){
         e.physicsAtOut=physicsSteps_;
         auto* o=roomFsms.sharedObject(e.owner);if(!o)continue;
+        if(e.gpPhysicsOnly){
+            const int slot=greenpath.slotOf(e.owner);if(slot<0)continue;
+            auto& actor=greenpath.actors[unsigned(slot)];if(!actor.alive())continue;
+            actor.position={actor.position.x+o->x-e.inX,actor.position.y+o->y-e.inY};
+            if(o->vx!=actor.velocity.x||o->vy!=actor.velocity.y)actor.velocity={o->vx,o->vy};
+            continue;
+        }
         if(e.walkerIndex>=0)syncWalkerClip(e);
         const bool replay=o->clipPlays!=e.clipPlays;e.clipPlays=o->clipPlays;
         const char* clip=o->clip.empty()?nullptr:o->clip.c_str();
@@ -3882,6 +3905,11 @@ void TutorialSession::startRoomFsms()
             (roomFsms.fsm(e.owner,"Big Buzzer")||roomFsms.fsm(e.owner,"Encounter Control"));
         const bool dreamBody=isDreamWarriorKind(kind)||kind==SceneEnemyKind::Radiance||kind==SceneEnemyKind::NightmareGrimm||kind==SceneEnemyKind::BrokenVessel||
             (kind==SceneEnemyKind::HollowKnight&&health&&health->hasHealth()&&roomFsms.hasOwnerFsm(e.owner));
+        float recoilSpeed=0,recoilDuration=0;
+        std::uint8_t recoilFlags=0;
+        if(health&&!fsmEnemy&&findGreenpathEnemy(e.prefab)&&roomFsms.recoilData(e.owner,recoilSpeed,recoilDuration,recoilFlags)){
+            fsmEnemies_.push_back({e.owner,0});fsmEnemies_.back().gpPhysicsOnly=true;continue;
+        }
         if(!health||roomFsms.disabled(e.owner))continue;
         // Special-death FsmBodies still need the bridge even when their movement FSM is not in the legacy
         // admission list (God Tamer's Lancer receives ZERO HP in Death Detect and sets Control.Death).

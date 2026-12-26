@@ -278,7 +278,7 @@ void GreenpathEncounter::hit(unsigned i,const NailHit& hit,HitOutcome result)
         const float speed=hit.direction==Strike::Up?20.f:hit.direction==Strike::Down?10.f:18.f;
         a.velocity={speed*std::cos(angle*3.14159265f/180),speed*std::sin(angle*3.14159265f/180)};
         enter(i,GreenpathPhase::Stagger,.1f,"Stun");
-    }else if(!a.fsmDriven)a.velocity.x=(hit.direction==Strike::Right?6:hit.direction==Strike::Left?-6:0)*hit.recoilMultiplier;
+    }else if(!a.fsmDriven&&!objects[i].onAcceptedHit)a.velocity.x=(hit.direction==Strike::Right?6:hit.direction==Strike::Left?-6:0)*hit.recoilMultiplier;
     if(a.kind==GreenpathKind::Hornet&&!phaseTwo_&&objects[i].health.hp<=90){
         phaseTwo_=true;
     }
@@ -910,7 +910,8 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
             emitGas(a,dt,a.phase==GreenpathPhase::Antic?1:a.phase==GreenpathPhase::Attack?2:0);
             a.velocity.y+=tuning::gravity*dt;
         }else{a.velocity.x=a.facing*p.speed;if(std::fabs(a.position.x-a.home.x)>5)a.facing=sign(a.home.x-a.position.x);if(a.phase==GreenpathPhase::Idle)enter(i,GreenpathPhase::Move,0,"Move");}
-        if(p.gravity&&a.kind!=GreenpathKind::VolatileMosskin&&a.phase!=GreenpathPhase::Sphere&&a.phase!=GreenpathPhase::AirAntic)a.velocity.y-=p.gravity*dt;
+        if(p.gravity&&a.kind!=GreenpathKind::VolatileMosskin&&a.phase!=GreenpathPhase::Sphere&&a.phase!=GreenpathPhase::AirAntic)
+            a.velocity.y+=(a.authoredNativeGravity?tuning::gravity*a.fsmGravity:-p.gravity)*dt;
         // Physics keeps its authored mirror convention independently of sprite art.
         // Acid Walker: both root boxes (body and legs) collide with terrain.
         const Rect terrainBody=a.kind==GreenpathKind::Durandoo?

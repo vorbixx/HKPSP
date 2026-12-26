@@ -69,6 +69,7 @@ struct GreenpathActor {
     // Run on its original FSM (Moss Walker, Pigeon; TutorialSession::bindFsmEnemies): velocity, gravity scale,
     // facing, angle, size, hero damage and clip come from it; the body still moves and collides here.
     bool fsmDriven=false,fsmGone=false;float fsmGravity=0;int fsmDamage=-1;
+    bool authoredNativeGravity=false;
     // Terrain sides the FSM-driven body touched this step (bit k: 0 up, 1 right, 2 down, 3 left: RoomFsms::sideHit).
     unsigned fsmBonks=0;
     // Volatile Mosskin gas emitter clock (presentation only; < 0 after the Gas Attack burst).

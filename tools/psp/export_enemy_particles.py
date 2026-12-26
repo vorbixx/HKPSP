@@ -456,6 +456,7 @@ def section_sizes(level, owners, blood=False, joined=(), pooled=(), *, manual=No
     return b'HRE1' + struct.pack('<I', len(recs)) + b''.join(recs), mats, total, sizes
 
 
+
 BANK = 'enemy-particles'
 
 

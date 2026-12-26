@@ -88,7 +88,12 @@ ENEMY_C = {"Zombie Barger", "Roller", "Hatcher", "Mawlek Body", "Mushroom Brawle
            "Ruins Flying Sentry", "Ruins Flying SentryB"}
 INSTANCE_SUFFIX = re.compile(r" (?:[0-9]+|\([0-9]+\))$")
 ABYSS_ACID_PIPE_OWNERS = (1340, 1348, 1349, 1352)
+COLOSSEUM_BANKS = tuple(f"colosseum-{stem}-anim.bin" for stem in ("blobble", "buzzer", "hopper", "mawlek", "miner", "mosquito", "roller", "sentry", "shield", "worm"))
+
 SCENE_BANKS = {
+    "Room_Colosseum_Bronze": COLOSSEUM_BANKS,
+    "Room_Colosseum_Silver": COLOSSEUM_BANKS,
+    "Room_Colosseum_Gold": COLOSSEUM_BANKS,
     "Ruins2_03": ("watcher-art.bin",),
     "Fungus2_15": ("mantis-art.bin",),
     "Abyss_19": ("broken-vessel-art.bin",),

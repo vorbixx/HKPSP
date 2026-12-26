@@ -38,9 +38,28 @@ public:
     bool empty()const{return data_.gates.empty();}
     void restart(){bind(data_,save_);}
     bool closed()const{return closed_;}
+    bool bankReleaseNeeded()const {
+        if(states_.empty())return false;
+        bool allDone=true;
+        for(const auto& state:states_){
+            if(state.advancing)return true;
+            allDone&=state.done;
+        }
+        return allDone;
+    }
     bool staged(unsigned owner)const {
         for(const auto& e:data_.encounters)for(const auto& w:e.waves)
             for(const auto& spawn:w.spawns)if(spawn.owner==owner)return true;
+        return false;
+    }
+    bool claimed(unsigned owner)const {
+        for(unsigned i=0;i<states_.size();++i){
+            const auto& s=states_[i];
+            if(!s.running||s.done||i>=data_.encounters.size())continue;
+            const auto& waves=data_.encounters[i].waves;
+            if(s.wave>=waves.size())continue;
+            for(const auto& spawn:waves[s.wave].spawns)if(spawn.owner==owner)return true;
+        }
         return false;
     }
     bool owns(unsigned collider)const {

@@ -13,13 +13,15 @@ import functools
 import heapq
 import json
 import math
+import os
 from pathlib import Path
 
 import export_room_fsms as erf
 import fsm_body_kinds
 from compile_fsm_table import Table
 
-TEMPLATES = Path(__file__).resolve().parents[2] / '_private/fsm-templates'
+TEMPLATES = Path(os.environ.get('HKPSP_FSM_TEMPLATES') or
+                 Path(__file__).resolve().parents[2] / '_private/fsm-templates')
 
 BASE = 60000      # object ids of pooled instances; scene path ids of shipped rooms stay far below
 COUNT = 6         # live copies per prefab (Fungus2_04: 3 turrets, a spore lives up to 4.8 s, one shot per ~4 s)

@@ -3738,6 +3738,7 @@
         add(v.slashAfterEvade);
         add(v.shot);
         add(v.size);
+        add(v.authoredNativeGravity);
     }
     void add(const hk3ds::GreenpathNeedle& v) {
         node(&v);

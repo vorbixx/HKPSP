@@ -2502,7 +2502,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                                 std::cout<<"autofight: stop at hit "<<hits<<" step "<<tick<<"\n";}
                         }
                     }
-                    if(walk.fight&&tick%60&&tick+1<ticks)continue;
+                    static const bool denseFight=std::getenv("HKPSP_AUTOFIGHT_DENSE")!=nullptr;  // every tick: recoil and fall measurements
+                    if(walk.fight&&!denseFight&&tick%60&&tick+1<ticks)continue;
 #endif
                     if(surveyStorageLimit)continue;
                     surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";

@@ -197,7 +197,7 @@ try {
             if ($leftover) {
                 "stopping leftover PPSSPP pid $($leftover.Id) on this memstick"
                 Stop-Process -InputObject $leftover -Force
-                if (-not $leftover.WaitForExit(10000)) { throw 'Leftover PPSSPP did not exit; memstick remains in use' }
+                if (-not $leftover.WaitForExit(60000)) { throw 'Leftover PPSSPP did not exit; memstick remains in use' }
                 $leftover.Dispose()
             }
         }
@@ -362,7 +362,7 @@ try {
                 if (Test-Path -LiteralPath $capture) { Copy-Item (Join-Path $capture '*') $run -Recurse -Force }
                 if (-not $proc.HasExited) {
                     $proc.Kill()
-                    if (-not $proc.WaitForExit(10000)) { throw 'PPSSPP did not exit; memstick remains in use' }
+                    if (-not $proc.WaitForExit(60000)) { throw 'PPSSPP did not exit; memstick remains in use' }
                 }
             }
             return
@@ -381,7 +381,7 @@ try {
         if (-not $proc.HasExited) {
             Start-Sleep -Milliseconds 500  # let the game close its files
             $proc.Kill()
-            if (-not $proc.WaitForExit(10000)) { throw 'PPSSPP did not exit; memstick remains in use' }
+            if (-not $proc.WaitForExit(60000)) { throw 'PPSSPP did not exit; memstick remains in use' }
             if ($bootFailed) { 'memory map failed at boot (killed)' }
             elseif (Test-Path (Join-Path $capture 'done.txt')) { 'done marker seen' }
             elseif (Test-Path (Join-Path $capture 'error.txt')) { 'error.txt seen (killed)' }

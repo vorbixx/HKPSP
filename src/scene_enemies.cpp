@@ -4,11 +4,24 @@
 #include "hero_tuning.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cassert>
 #include <cstdio>
 #include <cstring>
 
 namespace hk3ds {
 namespace {
+constexpr std::size_t fsmPageBytes=512u*512u+1040u;
+constexpr std::size_t fsmPreloadBudget=31u*(512u*512u+3072u);
+std::size_t fsmBankBytes(const char* path){
+    auto* file=std::fopen(path,"rb");
+    if(!file)return 0;
+    char magic[4];std::uint32_t header[4]{};
+    const bool valid=std::fread(magic,1,4,file)==4&&!std::memcmp(magic,"HKA1",4)&&
+        std::fread(header,4,4,file)==4&&header[0]>0&&header[0]<=32&&header[1]<=8192;
+    const long length=valid&&std::fseek(file,0,SEEK_END)==0?std::ftell(file):-1;
+    std::fclose(file);
+    return length>=20?std::size_t(header[0])*fsmPageBytes:0;
+}
 // Flying Sentry Nail "Start Idle" per placement (crossroads-scenes dumps, build 22529139):
 // false (wall rest until woken) for these owners, true for every other Ruins Flying Sentry.
 bool flyingSentryStartIdle(const char* scene,std::uint32_t owner){
@@ -223,6 +236,10 @@ SceneEnemyKind sceneEnemyKind(const char* name){
     return SceneEnemyKind::Unsupported;
 }
 void SceneEnemies::clear(){
+    lazyFsmBanks_=false;
+#ifdef HKPSP_SIM_TRACE
+    fsmBankOpens_=0;
+#endif
     audioSerials_={};audioSeconds_=0;
     battle.bind({});
     gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
@@ -235,7 +252,7 @@ void SceneEnemies::clear(){
 bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& nails,const AnimationBank& art,
                         const CrawlerConfig& crawler,EnemyRandom random,const World& terrain,std::uint32_t flags,CrossroadsBoss& boss,
                         WatcherProgress progress,unsigned upgrades,const char* sceneName,EnemyLifeState* life,const SceneActivationState* activation,SceneBoolSave* sceneBools,bool mantisDefeated,BrokenVesselProgress brokenProgress,bool cityCrestSpent,bool roomFsmTableBound,RoomFsms* room){
-    clear();cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;gruzRoom_=std::any_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& e){return sceneEnemyKind(e.prefab)==SceneEnemyKind::GruzMother;});nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
+    clear();std::snprintf(assetRoot_,sizeof(assetRoot_),"%s",root?root:"");cityCrestSpent_=cityCrestSpent;spawns_=scene.enemies;bossRoom_=scene.bossRoom;gruzRoom_=std::any_of(spawns_.begin(),spawns_.end(),[](const SceneSpawn& e){return sceneEnemyKind(e.prefab)==SceneEnemyKind::GruzMother;});nails_=&nails;crawlerArt_=&art;crawlerConfig_=crawler;random_=random;
     life_=life;std::snprintf(scene_,sizeof(scene_),"%s",sceneName?sceneName:"");
     sceneBools_=sceneBools;room_=room;
     {const auto placements=elderPlacements(scene_);
@@ -292,14 +309,31 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     brokenRoom_=!std::strcmp(scene_,"Abyss_19");brokenProgress_=brokenProgress;
     // Gruz Mother's art is the room's own boss bank (CrossroadsBossArt); the player data has no root boss-art.bin.
     if(watcherRoom_||mantisRoom_)used_[7]=true;
+    std::array<bool,bankCount> roomFsmBanks{};
     for(unsigned i=0;i<spawns_.size();++i){const auto& e=spawns_[i];
         const auto k=placementKind(e,scene_);
+        if(isFsmBodyKind(k))roomFsmBanks[fsmBodyBankSlot(fsmBodyKinds[fsmBodyIndex(k)].stem)]=true;
         const bool canEnable=std::find(activationSpawns_.begin(),activationSpawns_.end(),i)!=activationSpawns_.end();
         if(k!=SceneEnemyKind::Unsupported&&(k<SceneEnemyKind::GruzMother||isFsmBodyKind(k))&&
-           (enabled(e)||canEnable||battle.staged(e.owner)||
-            (room_&&(k==SceneEnemyKind::Spitter||k==SceneEnemyKind::FungusFlyer||usesEncounterActor(k)||isFsmBodyKind(k)))))used_[asset(k)]=true;
+           (enabled(e)||canEnable||(!isFsmBodyKind(k)&&battle.staged(e.owner))||
+            (room_&&(k==SceneEnemyKind::Spitter||k==SceneEnemyKind::FungusFlyer))||usesEncounterActor(k)))used_[asset(k)]=true;
     }
     char path[256];
+    std::size_t totalFsmBytes=0;
+    for(const auto& kind:fsmBodyKinds){
+        if(!roomFsmBanks[fsmBodyBankSlot(kind.stem)])continue;
+        std::snprintf(path,sizeof(path),"%s/%s-anim.bin",root,kind.stem);
+        const auto bytes=fsmBankBytes(path);
+        totalFsmBytes+=bytes;
+        if(!bytes)roomFsmBanks[fsmBodyBankSlot(kind.stem)]=false;
+    }
+    lazyFsmBanks_=totalFsmBytes>fsmPreloadBudget;
+    if(!lazyFsmBanks_)for(unsigned index=1;index<bankCount;++index)
+        used_[index]=used_[index]||roomFsmBanks[index];
+#ifdef HKPSP_SIM_TRACE
+    std::printf("FSM bank plan scene=%s bytes=%zu budget=%zu lazy=%u opens=%u\n",
+                scene_,totalFsmBytes,fsmPreloadBudget,unsigned(lazyFsmBanks_),fsmBankOpens_);
+#endif
     for(unsigned i=1;i<=4;++i)if(used_[i]){
         const auto* stem=crossroadsEnemyRegistry[i-1].assetStem;
         std::snprintf(path,sizeof(path),"%s/%s.bin",root,stem);if(!aConfig_[i-1].load(path))return (failLine=__LINE__,false);
@@ -526,6 +560,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
     if(room_)if(const auto* placed=room_->sharedObject(e.owner);placed&&(placed->flags&128))e.position={placed->x,placed->y};
     if(k==SceneEnemyKind::Unsupported)return true;
     if(k>=SceneEnemyKind::GruzMother&&!isFsmBodyKind(k))return false;
+    if(isFsmBodyKind(k)&&!ensureFsmBank(k))return false;
     if(k==SceneEnemyKind::ElderBaldur&&elderDefeated(unsigned(elderIndex(e.owner))))return true;
     if(k==SceneEnemyKind::Mawlek&&(flags_&TutorialSave::mawlekFlag))return true;
     const auto& reward=rewardFor(e,k);
@@ -727,11 +762,54 @@ bool SceneEnemies::setRoomEnemyActive(std::uint32_t owner,bool on,const World& t
     }
     e.saveActive=e.active=false;
     return bindCombat();
-}bool SceneEnemies::addRoomEnemy(std::uint32_t owner,const char* prefab,Vec2 position,Vec2 scale,const World& terrain){
+}bool SceneEnemies::ensureFsmBank(SceneEnemyKind kind){
+    if(!isFsmBodyKind(kind))return true;
+    const unsigned slot=asset(kind);
+    if(!slot||used_[slot])return true;
+    releaseUnusedFsmBanks();
+    const char* stem=slot==5?"enemy-b":slot==6?"enemy-c":fsmBodyKinds[fsmBodyIndex(kind)].stem;
+    char path[512];std::snprintf(path,sizeof(path),"%s/%s-anim.bin",assetRoot_,stem);
+#ifdef HKPSP_SIM_TRACE
+    std::printf("FSM bank open scene=%s stem=%s opens=%u bytes=%zu\n",scene_,stem,++fsmBankOpens_,fsmBankBytes(path));
+#endif
+    // A kind without a bank file still runs, as after bind() (which reports the file once): the enemy must not disappear.
+    if(!banks_[slot-1].load(path))return true;
+    used_[slot]=true;
+    return true;
+}void SceneEnemies::releaseUnusedFsmBanks(){
+    if(!lazyFsmBanks_)return;
+    for(unsigned i=0;i<fsmBodyKindCount;++i){
+        const unsigned slot=fsmBodyBankSlot(fsmBodyKinds[i].stem);
+        if(!slot||!used_[slot])continue;
+        bool retained=false;
+        for(unsigned j=0;j<count_;++j)
+            if(slots_[j].bank==slot){retained=true;break;}
+        if(!retained)for(const auto& spawn:spawns_){
+            const auto kind=sceneEnemyKind(spawn.prefab);
+            if(isFsmBodyKind(kind)&&fsmBodyBankSlot(fsmBodyKinds[fsmBodyIndex(kind)].stem)==slot&&battle.claimed(spawn.owner)){
+                retained=true;break;
+            }
+        }
+        if(!retained)for(const auto& effect:poolEffects_)
+            if(effect.bank==slot){retained=true;break;}
+        if(!retained&&room_)for(const auto& object:room_->loadedObjects()){
+            const auto kind=sceneEnemyKind(object.name);
+            if(isFsmBodyKind(kind)&&asset(kind)==slot){retained=true;break;}
+        }
+        if(!retained){
+            assert(std::none_of(slots_.begin(),slots_.begin()+count_,[slot](const Slot& entry){return entry.bank==slot;}));
+            assert(std::none_of(poolEffects_.begin(),poolEffects_.end(),[slot](const PoolEffect& effect){return effect.bank==slot;}));
+            banks_[slot-1]={};used_[slot]=false;
+        }
+    }
+}
+
+bool SceneEnemies::addRoomEnemy(std::uint32_t owner,const char* prefab,Vec2 position,Vec2 scale,const World& terrain){
     if(!owner||!prefab)return false;
     for(const auto& spawn:spawns_)if(spawn.owner==owner)return setRoomEnemyActive(owner,true,terrain);
     const auto kind=sceneEnemyKind(prefab);
     if(kind==SceneEnemyKind::Unsupported)return false;
+    if(isFsmBodyKind(kind)&&!ensureFsmBank(kind))return false;
     SceneSpawn spawn{};spawn.owner=owner;std::snprintf(spawn.prefab,sizeof(spawn.prefab),"%s",prefab);
     spawn.position=position;spawn.scale=scale;spawn.active=spawn.saveActive=true;spawns_.push_back(spawn);
     activationSpawns_.push_back(unsigned(spawns_.size()-1));
@@ -1699,12 +1777,14 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
         for(unsigned i=0;i<count_;++i)if(slots_[i].active&&slots_[i].owner==spawn.owner)return true;
         for(unsigned i=0;i<spawns_.size();++i)if(spawns_[i].owner==spawn.owner){
             if(spawn.reposition)spawns_[i].position=spawn.position;
+            if(isFsmBodyKind(placementKind(spawns_[i],scene_))&&!ensureFsmBank(placementKind(spawns_[i],scene_)))return false;
             if(!activateSpawn(i,terrain))return false;
             return bindCombat();
         }
         return false;
     });
     combat_.update(hero,dt);
+    if(battle.bankReleaseNeeded())releaseUnusedFsmBanks();
     if(mantis.active()){
         if(!frozen)mantis.update(dt);
         mantisDefeated_=mantis.victoryEarned();
