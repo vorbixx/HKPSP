@@ -567,6 +567,7 @@ private:
         void bridgeRumble(bool enabled) override;
         void componentNailStrike(float x, float y, float z) override;
         void enemyDeathFreeze() override;
+        void journalKill(std::uint32_t killed, std::uint32_t kills, std::uint32_t newData, std::uint32_t defaultKills, std::uint32_t owner) override;
         void cameraToHero() override;
         void hudBlankerEvent(const char* event) override;
         void hudBlankerFloat(const char* variable,float value) override;

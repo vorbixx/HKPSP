@@ -941,6 +941,9 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         if(longIdle&&!longPause)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
             if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
             if(!triggerOwner&&enemyTrigger&&!ofEnemy(o))return;
+            // Only around the picture: a missed projectile keeps falling with its trigger on (Room_Colosseum_Gold: a
+            // sickle at y -5930), and following it takes the hero out of the arena.
+            if(std::fabs(x-hero.position.x)>80.f||std::fabs(y-hero.position.y)>60.f)return;
             // A trigger at a room gate (an enemy detector spanning the doorway) would walk the hero out of the room.
             if(const auto* rules=game.roomRules())for(const auto& gate:rules->gates)
                 if(x>gate.trigger.left-2.f&&x<gate.trigger.right+2.f&&y>gate.trigger.bottom-2.f&&y<gate.trigger.top+2.f){tried.insert(o);return;}
@@ -2230,7 +2233,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #endif
         if(surveying&&frame)loadScene(roomSurvey[frame],true,surveyWalks[frame].fight,surveyWalks[frame].dream);
         const auto* surveyPose=surveying&&surveyWalks[frame].pinned?&surveyWalks[frame]:nullptr;
-        unsigned surveyEntryTicks=0;
+        unsigned surveyEntryTicks=0;bool surveyFollowed=false;  // HKPSP_AUTOFIGHT_FOLLOW ends in another room
         if(surveying){
             namespace mask=hk3ds::monomon_mask_data;
             constexpr unsigned maxEntryTicks=600;
@@ -2480,6 +2483,31 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     if(game.flow.transition){
                         if(!walk.stimulus&&!walk.fight)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
                         if(walk.fight)std::cout<<"autofight: left the room at step "<<tick<<" hero "<<game.simulation.hero.position.x<<","<<game.simulation.hero.position.y<<" gate "<<game.flow.transition->name<<" -> "<<game.flow.transition->scene<<"\n";
+#ifndef __PSP__
+                        // HKPSP_AUTOFIGHT_FOLLOW=<ticks>: commit the room change (dream boss returns, reward scenes) and let the
+                        // destination run that long without input; prints the Essence whenever it changes.
+                        static const char* follow=std::getenv("HKPSP_AUTOFIGHT_FOLLOW");
+                        if(walk.fight&&follow){
+                            hk3ds::InputLatch neutral;
+                            const auto runTicks=unsigned(std::strtoul(follow,nullptr,10));
+                            int essence=game.playerData().get("dreamOrbs");
+                            std::cout<<"follow: essence "<<essence<<" in "<<game.sceneName()<<"\n";
+                            for(unsigned n=0;n<1200&&game.flow.transition&&!game.flow.transitionReady();++n)game.advance(step,neutral);
+                            if(!game.flow.transitionReady())std::cout<<"follow: the room change was not ready after 1200 steps\n";
+                            else{
+                                const auto gate=*game.flow.transition;loadScene(gate);surveyFollowed=true;
+                                std::cout<<"follow: entered "<<game.sceneName()<<" at "<<gate.entry<<"\n";
+                                unsigned n=0;
+                                for(;n<runTicks&&!game.flow.transition;++n){
+                                    game.advance(step,neutral);
+                                    if(const int now=game.playerData().get("dreamOrbs");now!=essence)
+                                        std::cout<<"follow: essence "<<essence<<" -> "<<now<<" at step "<<n<<"\n",essence=now;
+                                }
+                                std::cout<<"follow: end after "<<n<<" steps, essence "<<essence<<", hero "<<game.simulation.hero.position.x<<","
+                                         <<game.simulation.hero.position.y<<(game.flow.transition?" leaving again":"")<<"\n";
+                            }
+                        }
+#endif
                         surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
                                    <<",\"objects\":{},\"coverage\":{\"stimulus_stopped_at_gate\":true}}\n";
                         if(!surveyState)throw std::runtime_error("Survey state report write failed");
@@ -2993,7 +3021,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(filmEnded)game.monomon.cinematicEnded();
         if(surveying){
             const unsigned missing=hk3ds::animationMissingPlayCount();
-            if(std::strcmp(game.sceneName(),roomSurvey[frame].scene)||
+            if((!surveyFollowed&&std::strcmp(game.sceneName(),roomSurvey[frame].scene))||
                std::fprintf(surveyLog.get(),"%u,%s,%u,%u,%.9g,%.9g,%.9g,%.9g,%u,%.9g,%.9g,%u\n",frame,game.sceneName(),
                    missing-surveyMissing,surveyEntryTicks,double(pose.x),double(pose.y),
                    double(camera.x),double(camera.y),unsigned(game.crossroadsBoss.phase),

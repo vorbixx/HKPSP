@@ -323,7 +323,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
 
     def row(go, chain, owners):
         r = rows.setdefault(ident(go), dict(owner=ident(go), chain=None, owners=None, renderer=0, collider=0,
-                                            flags=0))
+                                            flags=0, colliders=[]))
         # Audit rows carry no transform chain; a later inventory row of the same object fills it in.
         r['chain'] = r['chain'] or chain
         r['owners'] = r['owners'] or owners
@@ -387,11 +387,13 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             c = read_json(scene, item['collider']) or {}
             r['flags'] |= 16 | (32 if c.get('m_IsTrigger') else 0)
             r['shape'] = (c, item.get('type') or 'BoxCollider2D', item.get('chain'))
+            r['colliders'].append((c, item.get('type') or 'BoxCollider2D', item.get('chain')))
         elif ident(item['collider']) != r['collider']:
             # More solid colliders on the same GameObject (Break Floor: a box and the 55-unit floor strip). Deactivating
             # the GameObject switches all of them off, so they follow the object (HRX1); the row keeps the first one,
             # the collider SetCollider and the trigger checks act on.
             c = read_json(scene, item['collider']) or {}
+            r['colliders'].append((c, item.get('type') or 'BoxCollider2D', item.get('chain')))
             if c.get('m_Enabled', 1) and not c.get('m_IsTrigger'):
                 r.setdefault('extra', []).append(ident(item['collider']))
     for go in owners_with_fsm:
@@ -746,11 +748,15 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if r['owner'] in centipede_marker_positions:
             x, y = centipede_marker_positions[r['owner']]
         bounds = collider_bounds(scene, r.get('shape'), chain)
+        colliders = []
+        for component, kind, component_chain in r.get('colliders', ()):
+            cbounds = collider_bounds(scene, (component, kind, component_chain), chain)
+            colliders.append(dict(kind=kind, bounds=cbounds, trigger=bool(component.get('m_IsTrigger')), enabled=bool(component.get('m_Enabled', 1))))
         collider_disabled = bool(r.get('shape') and not r['shape'][0].get('m_Enabled', 1))
         out.append(dict(owner=r['owner'], parent=parent, renderer=r['renderer'], collider=r['collider'],
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
-                        collider_disabled=collider_disabled, renderer_disabled=False,
+                        collider_disabled=collider_disabled, renderer_disabled=False, colliders=colliders,
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
     if owners_with_fsm or gameplay_only or anchors:
         from export_room_health import HIT_PREFABS
@@ -1195,6 +1201,14 @@ def pack(objs, emitters=b'', *, gameplay=b''):
         data += b'HRK1' + struct.pack('<I', len(circled))
         for o in circled:
             data += struct.pack('<If', o['owner'], o['circle'])
+    collider_rows = [(o['owner'], c) for o in objs if len(o.get('colliders') or ()) >= 2
+                     for c in o['colliders']]
+    if collider_rows:
+        data += b'HRC2' + struct.pack('<I', len(collider_rows))
+        for owner, c in collider_rows:
+            kind = 2 if c['kind'] == 'CircleCollider2D' else 3 if c['kind'] == 'PolygonCollider2D' else 1
+            flags = (1 if c['enabled'] else 0) | (2 if c['trigger'] else 0)
+            data += struct.pack('<IBB2xfff f', owner, kind, flags, *c['bounds'])
     # HRE1 (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle, already packed.
     dream_links = [(row['owner'], row['dream_detector']) for row in objs if row.get('dream_detector')]
     if dream_links:
@@ -1421,8 +1435,10 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     pooled = pooled_candidates(objs)
     level_owners = [o['owner'] for o in objs if o['owner'] < rpp.BASE]
     infected = erh.infected_effects(level, [(owner, owner) for owner in level_owners])
+    journals = erh.journal_effects(level, [(owner, owner) for owner in level_owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
+        journals += erh.journal_effects(asset, pairs)
     blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
     if candidates or blood or pooled or deaths or hits:
         section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood, pooled=pooled,
@@ -1442,7 +1458,8 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     # patch_room_components.py --sources appends them (AudioPlayInState, CheckTrackTriggerCount, export_fsm_audio).
     import export_room_sources as ers
     sources = b''.join(ers.sections(level, level_owners))
-    return activator_section(rf) + emitters + comps + sources + erh.pack_infected_effects(infected) + shop_stock_section(level, objs, rf), bank
+    journal = (b'HRJ1' + struct.pack('<I', len(journals)) + b''.join(struct.pack('<IIIII', *row) for row in sorted(journals))) if journals else b''
+    return activator_section(rf) + emitters + comps + sources + erh.pack_infected_effects(infected) + journal + shop_stock_section(level, objs, rf), bank
 
 
 def touch_bursts(objs):
@@ -1467,10 +1484,13 @@ def _joined_tail(level, objs, rf, work, joined, burst_blood):
     pooled = pooled_candidates(objs)
     own, more = split([o['owner'] for o in objs])
     infected = erh.infected_effects(level, [(owner, owner) for owner in own])
+    journals = erh.journal_effects(level, [(owner, owner) for owner in own])
     for lvl, owners, base in more:
         infected += erh.infected_effects(lvl, [(owner, owner + base) for owner in owners])
+        journals += erh.journal_effects(lvl, [(owner + base, owner) for owner in owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
+        journals += erh.journal_effects(asset, pairs)
     blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
     if cand or blood or pooled or any(o for _l, o, _b in cmore):
         section, mats, _live, sizes = eep.section_sizes(level, cand, blood=blood, joined=cmore, pooled=pooled)
@@ -1502,7 +1522,9 @@ def _joined_tail(level, objs, rf, work, joined, burst_blood):
         tracks += [(x[0] + b,) + tuple(x[1:]) for x in t]
         sources += [(x[0] + b,) + tuple(x[1:]) for x in s]
     srcs = b''.join(ers.pack_sections(tracks, sources))
-    return emitters + comps + srcs + erh.pack_infected_effects(infected), bank
+    journal = (b'HRJ1' + struct.pack('<I', len(journals)) +
+               b''.join(struct.pack('<IIIII', *row) for row in sorted(journals))) if journals else b''
+    return emitters + comps + srcs + erh.pack_infected_effects(infected) + journal, bank
 
 
 def particle_candidates(objs):

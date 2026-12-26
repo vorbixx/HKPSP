@@ -93,6 +93,7 @@ struct RoomFsmGame {
     virtual void bridgeRumble(bool /*enabled*/) {}
     virtual void componentNailStrike(float, float, float) {}
     virtual void enemyDeathFreeze() {}
+    virtual void journalKill(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
     // CameraController.PositionToHero: the camera jumps to its target on the hero (CameraRepositionToHero).
     virtual void cameraToHero() {}
     // An event or SetFsmFloat sent to the GameCameras HUD Blanker: the game hands it to the global Blanker Control.
@@ -272,6 +273,7 @@ public:
         }
         std::uint8_t hitFlash = 0;  // the hit-effect receiver's SpriteFlash (HRH1 flags bits 1-2; SceneEnemies::FsmBody)
     };
+    struct ColliderPart { std::uint32_t owner = 0; std::uint8_t kind = 0; bool enabled = false, trigger = false, authored = false; RoomFsmGame::Box box{}; };
     // The live object: the authored part and what the scripts and the game change on top of it.
     struct Object : Authored {
         Object() = default;
@@ -424,7 +426,8 @@ public:
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
             bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); circlesInit_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
+            colliderParts_.clear();
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveColliderParts = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
             bool haveDreamDetectors = false, haveActivators = false;
             bool haveDreamPlatforms = false, haveMovingDamage = false;
@@ -435,13 +438,20 @@ public:
             bool haveCentipedes = false;
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
-            bool haveDisabledColliders = false, haveDisabledRenderers = false;
+            bool haveDisabledColliders = false, haveDisabledRenderers = false, haveJournal = false;
             std::vector<std::uint32_t> disabledColliders;
             std::vector<std::uint32_t> disabledRenderers;
             for (std::size_t at = end; at < objects.size();) {
                 if (objects.size() < at + 8) { clear(); return fail("section header"); }
                 const std::uint8_t* tag = objects.data() + at;
-                if ((!std::memcmp(tag, "HRB1", 4) || !std::memcmp(tag, "HRB2", 4)) && !haveBodies) {
+                if (!std::memcmp(tag, "HRJ1", 4) && !haveJournal) {
+                    haveJournal = true; const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 20 * std::size_t(k)) { clear(); return fail("journal size"); }
+                    journalRows_.reserve(k);
+                    for (unsigned i = 0; i < k; ++i) { const std::size_t o = at + 8 + 20 * std::size_t(i);
+                        journalRows_.push_back({u32(objects, o), u32(objects, o + 4), u32(objects, o + 8), u32(objects, o + 12), u32(objects, o + 16)}); }
+                    at += 8 + 20 * std::size_t(k);
+                } else if ((!std::memcmp(tag, "HRB1", 4) || !std::memcmp(tag, "HRB2", 4)) && !haveBodies) {
                     // 'HRB2' adds Rigidbody2D.mass after angularDamping; 'HRB1' tables (before it) read as mass 1.
                     haveBodies = true;
                     const bool withMass = tag[3] == '2';
@@ -953,6 +963,19 @@ public:
                     }
                     std::sort(circlesInit_.begin(), circlesInit_.end(), [](const Circle& a, const Circle& b) { return a.owner < b.owner; });
                     at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HRC2", 4) && !haveColliderParts) {
+                    haveColliderParts = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 24 * std::size_t(k)) { clear(); return fail("collider parts size"); }
+                    colliderParts_.resize(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 24 * std::size_t(i); auto& c = colliderParts_[i];
+                        c.owner = u32(objects, r); c.kind = objects[r + 4]; c.enabled = (objects[r + 5] & 1) != 0; c.trigger = (objects[r + 5] & 2) != 0;
+                        c.authored = c.enabled;
+                        std::memcpy(&c.box, objects.data() + r + 8, 16);
+                    }
+                    std::stable_sort(colliderParts_.begin(), colliderParts_.end(), [](const ColliderPart& a, const ColliderPart& b) { return a.owner < b.owner; });
+                    at += 8 + 24 * std::size_t(k);
                 } else if (!std::memcmp(tag, "HRCD", 4) && !haveDisabledColliders) {
                     haveDisabledColliders = true;
                     const unsigned count = u32(objects, at + 4);
@@ -1526,12 +1549,12 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); journalRows_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
-        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
+        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); colliderParts_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -1633,6 +1656,7 @@ public:
             trigger.heroInside = false;
         }
         game_ = &game; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        for (auto& part : colliderParts_) part.enabled = part.authored;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
@@ -2507,6 +2531,7 @@ public:
         const int k = indexOf(initial_, owner);
         if (!hit || k < 0 || objects_.size() != initial_.size()) return false;
         objects_[std::size_t(k)] = Object(initial_[std::size_t(k)]);
+        restoreColliderParts(objects_[std::size_t(k)]);
         hit->blocked = false; hit->variablesInitialized = false; begin(*hit); hit->blocked = true;
         return true;
     }
@@ -3565,6 +3590,7 @@ private:
             if (id != owner && !childOf(id, owner)) continue;
             const bool external = objects_[k].external;
             objects_[k] = Object(initial_[k]); objects_[k].external = external;
+            restoreColliderParts(objects_[k]);
             objects_[k].x += dx; objects_[k].y += dy; objects_[k].changed = true; ++revision_;
             if (id != owner) animTranslate(objects_[k], dx, dy);  // a level child's box is in world space
             // A pooled prefab instance (export flag 128) is stored inactive; spawning it switches its root on.
@@ -3644,6 +3670,7 @@ private:
             break;
         }
         setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
+        for (const auto& row : journalRows_) if (row.owner == o.owner && game_) game_->journalKill(row.killed, row.kills, row.newData, row.defaultKills, row.owner);
         if (o.sendKilledTo) sendTo("KILLED", o.sendKilledTo, false, nullptr);
     }
     // DestroySelf/DestroyObject finishes the current action/state chain, then Unity destroys at frame end.
@@ -4534,7 +4561,7 @@ private:
             if (!std::strcmp(type, "CreateObject"))
                 for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
                     const Object* inst = find(sp.owner);
-                    if (!inst || !(inst->flags & 128) || !inst->hasHealth() || !game_->enemyPrefab(inst->name)) break;
+                    if (!inst || !(inst->flags & 128) || !game_->enemyPrefab(inst->name)) break;
                     PoolClaim claim; claim.path = path; claim.asset = sp.asset; claim.spawner = f.owner();
                     const auto at = f.object(p.get("spawnPoint"));
                     float vx = 0, vy = 0, vz = 0;
@@ -5684,7 +5711,7 @@ private:
             if (auto* o = find(obj("gameObject"))) { o->trigger = f.flag(p.get("trigger")); o->changed = true; ++revision_; }
             return true;
         }
-        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
+        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { const bool on = !given(p.get("active")) || f.flag(p.get("active")); if (!setColliderPart(*o, 1, on)) { o->colliderOn = on; o->changed = true; ++revision_; } } return true; }
         if (!std::strcmp(type, "SetBoxCollider2DSize")) {
             auto* o = find(obj("gameObject1"));
             if (o && given(p.get("width"))) {
@@ -6084,7 +6111,7 @@ private:
         }
         // SetCircleCollider / SetPolygonCollider (decompiled): the owner's CircleCollider2D / PolygonCollider2D.enabled.
         if (!std::strcmp(type, "SetCircleCollider") || !std::strcmp(type, "SetPolygonCollider")) {
-            if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; }
+            if (auto* o = find(obj("gameObject"))) { const bool on = !given(p.get("active")) || f.flag(p.get("active")); const std::uint8_t kind = !std::strcmp(type, "SetCircleCollider") ? 2 : 3; if (!setColliderPart(*o, kind, on)) { o->colliderOn = on; o->changed = true; ++revision_; } }
             return true;
         }
         if (!std::strcmp(type, "SetIsKinematic2d")) {
@@ -7212,6 +7239,7 @@ private:
     struct VirtualChildren { std::uint32_t id; std::string prefix; };
     std::vector<VirtualChildren> virtualChildren_;
     ChunkedArray<Object> objects_;
+    std::vector<ColliderPart> colliderParts_;
     ChunkedArray<Authored> initial_;
     std::vector<unsigned> pooledIds_, waveIds_;
     bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;
@@ -7273,6 +7301,8 @@ private:
     std::vector<Spawn> spawns_;
     struct CorpseLink { std::uint32_t enemy = 0, owner = 0, flags = 0; float x = 0, y = 0, speed = 0; };
     std::vector<CorpseLink> corpseLinks_;
+    struct JournalRow { std::uint32_t owner=0, killed=0, kills=0, newData=0, defaultKills=0; };
+    std::vector<JournalRow> journalRows_;
     std::vector<PoolVisual> poolVisuals_;
     struct PoolBullet {
         std::uint32_t owner = 0, audioId = 0;
@@ -7641,6 +7671,27 @@ private:
     Circle* circleOf(std::uint32_t owner) {
         auto it = std::lower_bound(circles_.begin(), circles_.end(), owner, [](const Circle& c, std::uint32_t o) { return c.owner < o; });
         return it != circles_.end() && it->owner == owner ? &*it : nullptr;
+    }
+    friend struct ColliderLifecycleTest;
+    void restoreColliderParts(Object& object) { setColliderPart(object, 0, false); }
+    bool setColliderPart(Object& object, std::uint8_t kind, bool enabled) {
+        auto part = std::lower_bound(colliderParts_.begin(), colliderParts_.end(), object.owner,
+            [](const ColliderPart& row, std::uint32_t owner) { return row.owner < owner; });
+        if (part == colliderParts_.end() || part->owner != object.owner) return false;
+        const ColliderPart* selected = nullptr;
+        for (; part != colliderParts_.end() && part->owner == object.owner; ++part) {
+            if (!kind) part->enabled = part->authored;
+            else if (part->kind == kind) part->enabled = enabled;
+            if (!selected && part->enabled) selected = &*part;
+        }
+        object.colliderOn = selected != nullptr;
+        if (selected) {
+            object.box = selected->box;
+            object.trigger = selected->trigger;
+            animTranslate(object, object.x - object.initialX, object.y - object.initialY);
+        }
+        if (kind) { object.changed = true; ++revision_; }
+        return true;
     }
     // A circle (centred on its object's world box, the circle's AABB) against a box: the nearest box point within r +
     // skin. Box2D gives the box's polygon a 0.01 skin; the circle has none.

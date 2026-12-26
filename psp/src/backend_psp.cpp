@@ -1034,7 +1034,7 @@ public:
     void releaseRoomAssets(unsigned)override{
         // The previous endFrame synchronized the GE. No Page may retain a
         // palette/texel pointer or VRAM address belonging to the replaced room.
-        residency.closeFiles();pages.clear();residency.reset(true);
+        residency.closeFiles();pages.clear();residency.reset(false);
         roomBanksReleased();
         linearKeys={};nextLinear=usedLinear=0;
 #ifdef HKPSP_GPU_ATTRIB

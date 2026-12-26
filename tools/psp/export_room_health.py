@@ -40,6 +40,13 @@ def _move(link, base):
     return (link & KILLED_LINK) | ((link & ~KILLED_LINK) + base)
 
 
+def journal_key(value):
+    result = 2166136261
+    for char in value.encode('utf-8'):
+        result = ((result ^ char) * 16777619) & 0xffffffff
+    return result
+
+
 HIT_PREFABS = {
     'InfectedEnemyEffects': ('hitFlashOrangePrefab', 'hitPuffPrefab'),
     'EnemyHitEffectsArmoured': ('dustHit',),
@@ -80,6 +87,36 @@ def component_prefab_refs(assets, level, fields_by_script, owners=None, details=
                 asset = source.externals[file_id - 1].path.split('/')[-1] if file_id else level
                 yield (asset, ref['m_PathID'], data) if details else (asset, ref['m_PathID'])
 
+
+_JOURNAL_DEFAULTS = None
+
+
+def journal_effects(level, owners):
+    from export_room_prefabs import Assets, CORPSE_SCRIPTS
+    global _JOURNAL_DEFAULTS
+    assets = Assets()
+    if _JOURNAL_DEFAULTS is None:
+        # The game's own PlayerData defaults (resources.assets, component 24542): kills<Name> counts down from here.
+        _JOURNAL_DEFAULTS = assets.file('resources.assets').objects[24542].read_typetree()['pd']
+    source = assets.file(level)
+    rows = {}
+    for global_owner, local_owner in owners:
+        obj = source.objects.get(local_owner)
+        if not obj:
+            continue
+        for entry in obj.read_typetree().get('m_Component', []):
+            reader = source.objects.get(entry.get('component', {}).get('m_PathID'))
+            if reader is None or reader.type.name != 'MonoBehaviour':
+                continue
+            data = reader.read_typetree()
+            if assets.script_class(source, data) not in CORPSE_SCRIPTS:
+                continue
+            name = str(data.get('playerDataName') or '').strip()
+            if not name or global_owner in rows:
+                continue
+            rows[global_owner] = (journal_key('killed' + name), journal_key('kills' + name),
+                                  journal_key('newData' + name), int(_JOURNAL_DEFAULTS.get('kills' + name, 0)))
+    return sorted((owner, *keys) for owner, keys in rows.items())
 
 def infected_effects(level, owners):
     if not owners:

@@ -150,6 +150,7 @@ class ReportedPlatform final:public Platform {
             // Native I/O avoids a second libc FILE buffer changing the arena.
             char row[512];int length=std::snprintf(row,sizeof row,"%u,%s,%u,%u,%u,%u,%u",visit,scene,frame,
                 unsigned(arena),unsigned(info.uordblks),unsigned(info.fordblks),unsigned(info.ordblks));
+            length+=std::snprintf(row+length,sizeof row-unsigned(length),",%u",unsigned(sceKernelMaxFreeMemSize()));
             for(const auto bytes:live)length+=std::snprintf(row+length,sizeof row-unsigned(length),",%u",unsigned(bytes));
             row[length++]='\n';writeArena(row,unsigned(length));
         }
@@ -178,7 +179,7 @@ public:
             char path[320];std::snprintf(path,sizeof path,"%s/memory-arena.csv",out);
             arenas=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
             if(arenas<0){std::fclose(visits);throw std::runtime_error("Cannot create arena memory report");}
-            constexpr char header[]="visit,scene,frame,arena_bytes,used_bytes,free_bytes,free_blocks,textures_bytes,audio_bytes,room_banks_bytes,draw_list_scratch_bytes,room_quad_cache_bytes,other_bytes\n";
+            constexpr char header[]="visit,scene,frame,arena_bytes,used_bytes,free_bytes,free_blocks,kernel_max_free_bytes,textures_bytes,audio_bytes,room_banks_bytes,draw_list_scratch_bytes,room_quad_cache_bytes,other_bytes\n";
             try{writeArena(header,sizeof header-1);}catch(...){sceIoClose(arenas);std::fclose(visits);throw;}
         }
     }

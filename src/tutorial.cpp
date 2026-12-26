@@ -2707,6 +2707,20 @@ void TutorialSession::RoomFsmBridge::setPlayerInt(const char* name,int value)
 {
     if(s->playerData_.get(name)!=value)s->setPlayerData(name,value);
 }
+void TutorialSession::RoomFsmBridge::journalKill(std::uint32_t killed,std::uint32_t kills,std::uint32_t newData,std::uint32_t defaultKills,std::uint32_t)
+{
+    auto next = s->playerData_;
+    const bool first = next.get(killed) == 0;
+    const int remaining = first ? static_cast<int>(defaultKills) : next.get(kills);
+    const bool finalKill = remaining > 0 && remaining <= 1;
+    if (!next.set(killed, 1) || (first && !next.set(newData, 1)) || (finalKill && !next.set(newData, 1))) return;
+    if (remaining > 0 && !next.set(kills, remaining - 1)) return;
+    if (next.get("hasJournal")) {
+        const char* field = finalKill ? "journalEntriesCompleted" : (first ? "journalNotesCompleted" : nullptr);
+        if (field && !next.set(field, next.get(field) + 1)) return;
+    }
+    s->playerData_ = next;
+}
 void TutorialSession::RoomFsmBridge::setPlayerString(const char* name,const char* value)
 {
     if(!name||!*name)return;
