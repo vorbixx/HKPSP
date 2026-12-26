@@ -76,6 +76,24 @@ def _child_pose(folder, components, parent):
 OVER_LAYER = 13
 
 
+
+
+def _event_registers(folder, components):
+    out = []
+    for key in components.get('EventRegister') or []:
+        path = folder / key
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not data.get('m_Enabled', True):
+            continue
+        data = data.get('m_Structure', data)
+        event = str(data.get('subscribedEvent') or '').strip()
+        if not event:
+            continue
+        target = (data.get('targetFsm') or {}).get('m_PathID', 0)
+        out.append((int(target or 0), event))
+    return out
 def _component(folder, components, kind):
     """m_Structure of the node's first component of this kind, or None."""
     for key in components.get(kind) or []:

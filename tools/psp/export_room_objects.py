@@ -410,6 +410,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     centipede_sections = set()
     bridge_levers = {}
     component_strikes = {}
+    event_registers = {}
 
     def strike_origin(prefab, *, owner=0, origin_ref=None):
         if not prefab or not prefab.get('m_PathID'):
@@ -487,7 +488,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             groups.extend(item.get('components') for item in mapping.get('mesh_renderer_audit', ()))
             for group in groups:
                 for components in group if isinstance(group, list) else (group,):
-                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever'):
+                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever'):
                         for ref in (components or {}).get(kind, ()):
                             component = read_json(scene, ref) or {}
                             owner = int((component.get('m_GameObject') or {}).get('m_PathID') or 0)
@@ -576,6 +577,12 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                         target = (detector.get('m_GameObject') or {}).get('m_PathID')
                                         if target and detector.get('m_Enabled', 1):
                                             dream_detectors[owner] = target
+                                elif kind == 'EventRegister':
+                                    data = component.get('m_Structure', component)
+                                    event = str(data.get('subscribedEvent') or '').strip()
+                                    target = data.get('targetFsm') or {}
+                                    if event and not target.get('m_FileID'):
+                                        event_registers.setdefault(owner, {})[ref] = (target.get('m_PathID', 0), event)
                                 elif kind == 'EnemyKillEventListener':
                                     pointer = component.get('m_Structure', component).get('killEvent') or {}
                                     pid = pointer.get('m_PathID')
@@ -613,7 +620,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             gameplay_targets.update(link for link in links if link)
         for animator, collider, strike, *_ in drop_platforms.values():
             gameplay_targets.update(link for link in (animator, collider, strike) if link)
-        for owner in gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners:
+        for owner in gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | event_registers.keys() | rubble_owners:
             rows.setdefault(owner, dict(owner=owner, chain=None, owners=None, renderer=0, collider=0, flags=0))
     # Every GameObject below an FSM owner gets a row, renderer or collider or not: FSMs find them by name (FindChild)
     # and use them as points. Fungus1_01's Moss Walker casts its turn rays from its bare Edge / Wall / Ground Range
@@ -648,7 +655,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     for clip in moving_hazard_clips('level' + lvl, [record[0] for record in damage_owners.values()]):
         hazard_motion.setdefault(clip[0], []).append(clip)
     movers = {curve[0] for clips in hazard_motion.values() for clip in clips for curve in clip[3]}
-    gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots | hazard_motion.keys()
+    gameplay_roots = gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | event_registers.keys() | rubble_owners | touch_roots | touch_emitters.keys() | infected_roots | hazard_motion.keys()
     anchors = set()
     for owner in referenced:
         key = f'level{lvl}-{owner}.json'
@@ -820,6 +827,8 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             o['flip_platform'] = flip_platforms[o['owner']]
         if o['owner'] in kill_events:
             o['kill_events'] = list(kill_events[o['owner']].values())
+        if o['owner'] in event_registers:
+            o['event_registers'] = list(event_registers[o['owner']].values())
         if o['owner'] in off:
             o['renderer_disabled'] = True
     if scan_respawns:
@@ -1411,6 +1420,23 @@ def activator_section(fsms):
     return bytes(data)
 
 
+def event_register_section(objs, fsms):
+    slots = {fsm.get('component_id'): slot for slot, (_, _, fsm, _) in enumerate(fsms)
+             if fsm.get('component_id') is not None}
+    records = []
+    for row in sorted(objs, key=lambda item: item['owner']):
+        for target, event in row.get('event_registers', ()):
+            slot = 0xffffffff if not target else slots.get(target)
+            if slot is None:
+                continue
+            name = event.encode('utf-8') + b'\0'
+            records.append((row['owner'], slot, name))
+    if not records:
+        return b''
+    data = bytearray(struct.pack('<4sI', b'HVR1', len(records)))
+    for owner, slot, name in records:
+        data += struct.pack('<III', owner, slot, len(name)) + name
+    return bytes(data)
 def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     """(bytes after the object records, particle bank {file: bytes}) of a room-FSM room's room-objects.bin, read from
     the original level: HRE1 particle emitters below FSM objects (plus the blood splatter when its FSMs run SpawnBlood,
@@ -1459,7 +1485,7 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     import export_room_sources as ers
     sources = b''.join(ers.sections(level, level_owners))
     journal = (b'HRJ1' + struct.pack('<I', len(journals)) + b''.join(struct.pack('<IIIII', *row) for row in sorted(journals))) if journals else b''
-    return activator_section(rf) + emitters + comps + sources + erh.pack_infected_effects(infected) + journal + shop_stock_section(level, objs, rf), bank
+    return activator_section(rf) + emitters + comps + sources + event_register_section(objs, rf) + erh.pack_infected_effects(infected) + journal + shop_stock_section(level, objs, rf), bank
 
 
 def touch_bursts(objs):
@@ -1524,7 +1550,7 @@ def _joined_tail(level, objs, rf, work, joined, burst_blood):
     srcs = b''.join(ers.pack_sections(tracks, sources))
     journal = (b'HRJ1' + struct.pack('<I', len(journals)) +
                b''.join(struct.pack('<IIIII', *row) for row in sorted(journals))) if journals else b''
-    return emitters + comps + srcs + erh.pack_infected_effects(infected) + journal, bank
+    return emitters + comps + srcs + event_register_section(objs, rf) + erh.pack_infected_effects(infected) + journal, bank
 
 
 def particle_candidates(objs):

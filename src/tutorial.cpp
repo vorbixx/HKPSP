@@ -2791,16 +2791,17 @@ void TutorialSession::RoomFsmBridge::dialogueBox(bool up)
 // GameManager.ChangeToScene, entering at door1 (LoadScene names no gate). Additive loads and rooms the port lacks
 // (Cinematic_Stag_travel) cannot be loaded. A transition already running keeps going; the load is accepted.
 bool TutorialSession::RoomFsmBridge::loadLevel(const char* scene,bool additive){
-    if(additive){
-        if(!scene||!*scene)return false;
-        s->roomFsms.setAdditiveOverlayActive(true);
-        s->bossLoadResult_=1;
-        return true;
-    }
+    if(additive)return loadAdditiveRange(scene,0,UINT32_MAX);
     if(!scene||!*scene||!s->mapZoneName(scene))return false;
     if(s->flow.phase==RoomPhase::Transition)return true;
     s->requestRestTransition(scene,"door1");
     s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
+    return true;
+}
+bool TutorialSession::RoomFsmBridge::loadAdditiveRange(const char* scene,std::uint32_t first,std::uint32_t end){
+    if(!scene||!*scene||first>=end)return false;
+    s->roomFsms.setAdditiveOverlayActive(true,first,end);
+    s->bossLoadResult_=1;
     return true;
 }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }

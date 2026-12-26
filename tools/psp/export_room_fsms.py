@@ -110,7 +110,7 @@ class MissingFsmTemplate(ValueError):
         self.file_id, self.path_id = file_id, path_id
 
 
-def boss_loaders(level, scene):
+def boss_loaders(level, scene, variants=None):
     from export_enemy_particles import room_level, tree
     environment, _source = room_level(level)
     objects = next(asset.objects for asset in environment.files.values() if getattr(asset, 'name', '') == level)
@@ -120,6 +120,9 @@ def boss_loaders(level, scene):
         data = tree(component)
         if not data or data.get('sceneNameToLoad') != scene or not data.get('m_Enabled') or 'extraBoolTests' not in data:
             continue
+        alternate = data.get('altSceneNameToLoad')
+        if variants and scene in variants and alternate in variants:
+            data = dict(data, overlayRange=variants[scene], alternateOverlayRange=variants[alternate])
         owner = data['m_GameObject']['m_PathID']
         action = {'type': 'SceneAdditiveLoadConditional', 'params': data}
         yield owner, tree(objects[owner])['m_Name'], {'fsm': action['type'], 'start': 'Load',
@@ -393,10 +396,15 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     # variables (this component's, scene references) move.
     if scene_dir.name == 'visuals':
         import additive_levels
-        for lvl, folder, base in additive_levels.levels(scene_dir):
+        joined = additive_levels.levels(scene_dir)
+        variants = additive_levels.variant_ranges(scene_dir, joined)
+        primary_names = {span[0]: name for name, span in variants.items() if name.endswith('_boss')}
+        for lvl, folder, base in joined:
             if folder.resolve() == scene_dir.resolve() and level == lvl:
                 continue
-            if folder.name == 'visuals' and level:
+            if level and base in primary_names:
+                found.extend(boss_loaders(level, primary_names[base], variants))
+            elif folder.name == 'visuals' and level and additive_levels.variant_name(folder) not in variants:
                 found.extend(boss_loaders(level, additive_levels.scene_of(folder)))
             nested_disabled = [] if disabled_out is not None else None
             more, gone = room_fsms(folder, lvl, templates_dir, input_skips=input_skips, disabled_out=nested_disabled,

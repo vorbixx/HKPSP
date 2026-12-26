@@ -127,6 +127,7 @@ namespace {
 class ReportedPlatform final:public Platform {
     Platform& platform;const char* output;bool report;
     FILE* visits=nullptr;
+    FILE* frames=nullptr;
     int arenas=-1;
     unsigned frame=0;
     char scene[64]="Tutorial_01";
@@ -161,6 +162,14 @@ class ReportedPlatform final:public Platform {
             for(unsigned i=0;i<unsigned(Category::Other);++i)named+=visitAtPeak[i];
             visitAtPeak[unsigned(Category::Other)]=visitExit>=named?visitExit-named:0;
         }
+        if(frames){
+            auto snapshot=live;std::size_t named=0;
+            for(unsigned i=0;i<unsigned(Category::Other);++i)named+=snapshot[i];
+            snapshot[unsigned(Category::Other)]=visitExit>=named?visitExit-named:0;
+            std::fprintf(frames,"%u,%u,%u",frame,visit,unsigned(visitExit));
+            for(const auto bytes:snapshot)std::fprintf(frames,",%u",unsigned(bytes));
+            std::fprintf(frames,"\n");std::fflush(frames);
+        }
     }
     void writeVisit(){
         if(!visits)return;
@@ -176,6 +185,9 @@ public:
             visits=std::fopen(joinPath(out,"memory-scenes.csv").c_str(),"w");
             if(!visits)throw std::runtime_error("Cannot create scene memory report");
             std::fprintf(visits,"visit,scene,peak_sampled_heap_bytes,peak_sampled_heap_arena_bytes,entry_heap_bytes,exit_heap_bytes,textures_at_heap_peak_bytes,audio_at_heap_peak_bytes,room_banks_at_heap_peak_bytes,draw_list_scratch_at_heap_peak_bytes,room_quad_cache_at_heap_peak_bytes,other_at_heap_peak_bytes\n");
+            frames=std::fopen(joinPath(out,"memory-frames.csv").c_str(),"w");
+            if(!frames){std::fclose(visits);throw std::runtime_error("Cannot create frame memory report");}
+            std::fprintf(frames,"frame,visit,heap_bytes,textures_bytes,audio_bytes,room_banks_bytes,draw_list_scratch_bytes,room_quad_cache_bytes,other_bytes\n");
             char path[320];std::snprintf(path,sizeof path,"%s/memory-arena.csv",out);
             arenas=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC,0777);
             if(arenas<0){std::fclose(visits);throw std::runtime_error("Cannot create arena memory report");}
@@ -185,7 +197,7 @@ public:
     }
     ~ReportedPlatform()override{
         phase=Category::Other;
-        if(report){writeVisit();if(visits)std::fclose(visits);if(arenas>=0)sceIoClose(arenas);writeReport(output);}
+        if(report){writeVisit();if(visits)std::fclose(visits);if(frames)std::fclose(frames);if(arenas>=0)sceIoClose(arenas);writeReport(output);}
     }
     Platform& raw(){return platform;}
     hk3ds::Input poll()override{return platform.poll();}

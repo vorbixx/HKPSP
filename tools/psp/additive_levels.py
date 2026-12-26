@@ -56,10 +56,15 @@ def boss_folder(scene, root=_RESEARCH):
 
 
 def exported_boss(visuals, scene):
+    return exported_variant(visuals, scene, '_boss')
+
+
+def exported_variant(visuals, scene, suffix):
     visuals = Path(visuals)
-    folders = [boss_folder(scene, visuals.parent.parent), boss_folder(scene)]
+    name = scene + suffix
+    folders = [visuals.parent.parent / name / 'visuals', _RESEARCH / name / 'visuals']
     manifest = visuals / 'room-visuals-map.json'
-    if manifest.is_file() and json.loads(manifest.read_text(encoding='utf-8')).get('scene') == scene + '_boss':
+    if manifest.is_file() and json.loads(manifest.read_text(encoding='utf-8')).get('scene') == name:
         folders.append(visuals)
     for folder in dict.fromkeys(folders):
         manifest = folder / 'room-visuals-map.json'
@@ -70,8 +75,10 @@ def exported_boss(visuals, scene):
             record = json.loads(terrain.read_text(encoding='utf-8'))
             level = record.get('additive_level')
             if level is None:
-                levels = ADDITIVE.get(scene, ())
-                level = levels[0] if len(levels) == 1 else None
+                names = {path.name.split('-', 1)[0] for path in terrain.parent.glob('level*-*.json')}
+                level = next(iter(names)) if len(names) == 1 else None
+                if level is None and suffix == '_boss' and len(ADDITIVE.get(scene, ())) == 1:
+                    level = ADDITIVE[scene][0]
             if level is not None:
                 return level, terrain.parent
             continue
@@ -80,13 +87,32 @@ def exported_boss(visuals, scene):
         if level is None:
             names = {path.split('-', 1)[0] for path in record.get('source_sha256', {})
                      if re.fullmatch(r'level\d+-\d+\.json', path)}
-            if len(names) != 1 or record.get('scene') != scene + '_boss':
+            if len(names) != 1 or record.get('scene') != name:
                 continue
             level = names.pop()
-        if record.get('scene') != scene + '_boss' or not isinstance(level, str) or not _LEVEL.fullmatch(level):
+        if record.get('scene') != name or not isinstance(level, str) or not _LEVEL.fullmatch(level):
             raise ValueError(f'Invalid additive scene receipt: {manifest}')
         return level, folder
     return None
+
+
+def variant_name(folder):
+    for filename in ('room-visuals-map.json', 'terrain-map.json'):
+        receipt = folder / filename
+        if receipt.is_file():
+            return json.loads(receipt.read_text(encoding='utf-8')).get('scene', '')
+    return ''
+
+
+def variant_ranges(visuals, joined):
+    names = {level: variant_name(folder) for level, folder, _ in joined}
+    if any(name.endswith('_boss_defeated') for name in names.values()):
+        scene = scene_of(visuals)
+        boss = exported_boss(visuals, scene)
+        if boss:
+            names[boss[0]] = scene + '_boss'
+    return {names[level]: [base, end(folder, base)] for level, folder, base in joined
+            if names[level].endswith(('_boss', '_boss_defeated'))}
 
 
 def has_fsms(folder, level):
@@ -118,6 +144,9 @@ def levels(visuals):
         elif boss[0] in entry_names and entry_names[boss[0]].is_dir() \
                 and not has_fsms(entry_names[boss[0]], boss[0]):
             entries = [(name, boss[1] if name == boss[0] else folder) for name, folder in entries]
+        defeated = exported_variant(visuals, scene, '_boss_defeated')
+        if defeated and defeated[0] not in dict(entries):
+            entries.append(defeated)
     if not entries:
         return []
     base = primary_base(visuals)

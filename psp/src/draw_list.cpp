@@ -6,11 +6,11 @@
 #include "room_ge.hpp"
 #ifdef __PSP__
 #include <pspkernel.h>
+#include <pspiofilemgr.h>
 #endif
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <fstream>
 #include <limits>
 #include <stdexcept>
 
@@ -23,14 +23,23 @@ namespace {
 class Reader {
     ChunkedScratch<unsigned char,16384> bytes;
     std::size_t offset=0;
+    std::size_t fileSize=0;
+    bool prefixOnly=false;
     std::string name;
 public:
-    // Read to EOF in chunks: the size never comes from a seek, so a file system whose
-    // seek/tell differs (real PSP vs PPSSPP, user bug 2026-11-15) cannot shorten the data.
-    explicit Reader(const std::string& path):name(path) {
+    // Prefix mode validates only bytes actually read. The page loader owns complete-file truncation checks.
+    explicit Reader(const std::string& path,std::size_t prefix=~std::size_t(0)):prefixOnly(prefix!=~std::size_t(0)),name(path) {
         std::unique_ptr<std::FILE,decltype(&std::fclose)> handle(std::fopen(path.c_str(),"rb"),&std::fclose);
         auto* file=handle.get();
         if(!file)throw std::runtime_error("Missing asset: "+path);
+        if(prefixOnly){
+            std::vector<unsigned char> chunk(prefix);
+            const auto got=std::fread(chunk.data(),1,prefix,file);
+            fileSize=got;
+            bytes.append(chunk.data(),got);
+            if(std::ferror(file))fail();
+            return;
+        }
         unsigned char chunk[16384];
         for(;;){
             const std::size_t got=std::fread(chunk,1,sizeof chunk,file);
@@ -38,6 +47,7 @@ public:
             if(got<sizeof chunk)break;
             if(bytes.size()>64u*1024u*1024u)fail();
         }
+        fileSize=bytes.size();
         const bool error=std::ferror(file)!=0;
         if(error)fail();
     }
@@ -45,22 +55,24 @@ public:
     // so a hardware-only rejection can be diagnosed from one screen photo.
     [[noreturn]] void fail(unsigned line=__builtin_LINE())const {
         throw std::runtime_error("Invalid asset: "+name+" (draw_list.cpp:"+std::to_string(line)+
-                                 ", offset "+std::to_string(offset)+" of "+std::to_string(bytes.size())+" bytes)");
+                                 ", offset "+std::to_string(offset)+" of "+std::to_string(fileSize)+" bytes)");
     }
     unsigned u8(){if(offset>=bytes.size())fail();return bytes[offset++];}
     unsigned u16(){const unsigned a=u8();return a|(u8()<<8);}
     std::uint32_t u32(){const auto a=u16();return a|(std::uint32_t(u16())<<16);}
     float f32(){const auto bits=u32();float value;std::memcpy(&value,&bits,4);if(!std::isfinite(value))fail();return value;}
     void magic(const char* value){for(unsigned i=0;i<4;++i)if(u8()!=static_cast<unsigned char>(value[i]))fail();}
-    void exact(std::uint64_t expected){if(expected!=bytes.size())fail();}
-    void atLeast(std::uint64_t expected){if(expected>bytes.size())fail();}
-    std::size_t remaining()const{return bytes.size()-offset;}
+    void exact(std::uint64_t expected){if(!prefixOnly&&expected!=fileSize)fail();}
+    void atLeast(std::uint64_t expected){if(expected>fileSize)fail();}
+    void skip(std::size_t count){if(count>fileSize-offset)fail();offset+=count;}
+    std::size_t remaining()const{return fileSize-offset;}
+    std::size_t size()const{return fileSize;}
     bool starts(const char* value)const{
         if(remaining()<4)return false;
         for(unsigned i=0;i<4;++i)if(bytes[offset+i]!=static_cast<unsigned char>(value[i]))return false;
         return true;
     }
-    void end(){if(offset!=bytes.size())fail();}
+    void end(){if(!prefixOnly&&offset!=fileSize)fail();}
 };
 struct Header {unsigned size,pages,sprites,a,b;};
 Header header(Reader& r,const char* magic,unsigned* version=nullptr) {
@@ -285,7 +297,7 @@ AnimationAtlas AnimationPages::load(Platform& platform,std::vector<Texture>& tex
     return result;
 }
 Texture readTexture(const std::string& path,bool unpack) {
-    Reader r(path);const bool mixed=r.starts("HPT2");r.magic(mixed?"HPT2":"HPT1");
+    Reader r(path,unpack?~std::size_t(0):1040);const bool mixed=r.starts("HPT2");r.magic(mixed?"HPT2":"HPT1");
     Texture t;t.width=r.u16();t.height=r.u16();
     const unsigned psm=r.u8();t.bits=psm==4?4:8;
     const unsigned entries=t.bits==4?16:256,row=t.width*t.bits/8;
@@ -295,23 +307,25 @@ Texture readTexture(const std::string& path,bool unpack) {
     const unsigned count=r.u32();
     if(mixed){
         if(psm!=5||!count||count>128)r.fail();
-        r.exact(16ull+std::uint64_t(row)*t.height);t.cluts=readCluts(path,count);
+        r.exact(16ull+std::uint64_t(row)*t.height);
+        t.cluts=readCluts(path,count);
     }else{
         if(count!=entries)r.fail();
         r.exact(16ull+entries*4ull+std::uint64_t(row)*t.height);
         for(unsigned i=0;i<entries;++i)for(auto& c:t.palette[i])c=static_cast<unsigned char>(r.u8());
     }
-    if(unpack)t.indices.resize(t.width*t.height);
-    for(unsigned by=0;by<t.height;by+=8)for(unsigned bx=0;bx<row;bx+=16)
-        for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x){
-            const auto value=static_cast<unsigned char>(r.u8());
-            const unsigned offset=(by+y)*t.width+(bx+x)*(8/t.bits);
-            if(unpack){
+    if(unpack){
+        t.indices.resize(t.width*t.height);
+        for(unsigned by=0;by<t.height;by+=8)for(unsigned bx=0;bx<row;bx+=16)
+            for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x){
+                const auto value=static_cast<unsigned char>(r.u8());
+                const unsigned offset=(by+y)*t.width+(bx+x)*(8/t.bits);
                 t.indices[offset]=t.bits==4?value&15:value;
                 if(t.bits==4)t.indices[offset+1]=value>>4;
             }
-        }
-    r.end();return t;
+        r.end();
+    }
+    return t;
 }
 const Glyph& FontBank::glyph(unsigned font,unsigned code)const {
     const auto& f=fonts.at(font);

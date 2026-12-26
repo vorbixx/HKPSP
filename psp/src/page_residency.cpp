@@ -18,6 +18,18 @@
 
 namespace hkpsp {
 PageCounters pageFrame,pageTotals;
+#ifdef HKPSP_PERF
+FILE* pageLoads=nullptr;
+void recordPageLoad(const char* path,unsigned us,unsigned bytes,unsigned openUs,unsigned readUs){
+    if(!pageLoads){
+        const std::string output=std::string(perf::directory)+"page-loads.csv";
+        pageLoads=std::fopen(output.c_str(),"wb");
+        if(!pageLoads)throw std::runtime_error("Cannot write "+output);
+        std::fputs("file,us,bytes,open_us,read_us\n",pageLoads);
+    }
+    std::fprintf(pageLoads,"%s,%u,%u,%u,%u\n",path,us,bytes,openUs,readUs);
+}
+#endif
 void PageCounters::writeCsv(FILE* file,unsigned frame)const{
     std::fprintf(file,"%u,%u,%u,%u,%u,%u,%u,%u,",frame,loads,openUs,readUs,verifyUs,
                  evictions,residentBytes,blockingMiss);
@@ -38,6 +50,9 @@ void writePageDone(FILE* file){
     std::fprintf(file,"page_vram_bytes=%u\npage_vram_free_bytes=%u\npage_pool_slots=%u\n"
         "page_fixed_pages=%u\npage_pass_evictions=%u\n",pageTotals.vramBytes,pageTotals.vramFreeBytes,
         pageTotals.poolSlots,pageTotals.fixedPages,pageTotals.passEvictions);
+#ifdef HKPSP_PERF
+    if(pageLoads){std::fflush(pageLoads);std::fclose(pageLoads);pageLoads=nullptr;}
+#endif
 }
 constexpr unsigned char lightDelta(unsigned p){return p>128?2*p-256:0;}
 // 2026-11-16 run 6 [M]: one sceIoOpen per page load cost 13.5 ms on the PSP-3000
@@ -88,6 +103,9 @@ TexturePack texturePack;
 class PageFile {
     const char* path;
     int fd;bool owned;unsigned base=0,size=~0u,position=0;
+#ifdef HKPSP_PERF
+    unsigned loadOpenUs=0,loadReadUs=0,loadBytes=0;
+#endif
     static int errorNumber(int result){
         const auto code=unsigned(result);
         // PSPSDK pspkerror.h: kernel/user or device handle limit.
@@ -101,11 +119,20 @@ class PageFile {
     }
 public:
     bool matches(const char* name)const{return !std::strcmp(path,name);}
+#ifdef HKPSP_PERF
+    void beginLoad(bool opened){if(!opened)loadOpenUs=0;loadReadUs=loadBytes=0;}
+    unsigned openUs()const{return loadOpenUs;}
+    unsigned readUs()const{return loadReadUs;}
+    unsigned bytes()const{return loadBytes;}
+#endif
     explicit PageFile(const char* name):path(name),fd(-1),owned(false){
         const unsigned start=sceKernelGetSystemTimeLow();
         if(const auto* entry=texturePack.find(name)){fd=texturePack.fd;base=entry->offset;size=entry->size;}
         else{fd=sceIoOpen(name,PSP_O_RDONLY,0);owned=true;}
-        pageFrame.openUs+=sceKernelGetSystemTimeLow()-start;
+        const auto elapsed=sceKernelGetSystemTimeLow()-start;pageFrame.openUs+=elapsed;
+#ifdef HKPSP_PERF
+        loadOpenUs=elapsed;
+#endif
         if(fd<0)throw memory_report::IoFailure("Texture open",path,errorNumber(fd),fd);
         if(!owned)seek();
     }
@@ -119,7 +146,10 @@ public:
             const int result=sceIoLseek32(fd,0,PSP_SEEK_SET);
             if(result<0)throw memory_report::IoFailure("Texture seek",path,errorNumber(result),result);
         }else seek();
-        pageFrame.readUs+=sceKernelGetSystemTimeLow()-start;
+        const auto elapsed=sceKernelGetSystemTimeLow()-start;pageFrame.readUs+=elapsed;
+#ifdef HKPSP_PERF
+        loadReadUs+=elapsed;
+#endif
     }
     bool read(void* buffer,unsigned bytes){
         const unsigned start=sceKernelGetSystemTimeLow();
@@ -150,14 +180,25 @@ public:
                               vram?std::min(bytes,unsigned(sizeof staging)):bytes,base+position,int(vram));
                 throw memory_report::IoFailure("Texture read",detail,errorNumber(n),n);
             }
-            if(!n){pageFrame.readUs+=sceKernelGetSystemTimeLow()-start;return false;}
+            if(!n){const auto elapsed=sceKernelGetSystemTimeLow()-start;pageFrame.readUs+=elapsed;
+#ifdef HKPSP_PERF
+                loadReadUs+=elapsed;
+#endif
+                return false;}
 #ifdef HKPSP_PERF
             perf::current[perf::TextureBytes]+=unsigned(n);
 #endif
             if(vram)std::memcpy(next,staging,unsigned(n));
+#ifdef HKPSP_PERF
+            loadBytes+=unsigned(n);
+#endif
             next+=n;bytes-=unsigned(n);position+=unsigned(n);
         }
-        pageFrame.readUs+=sceKernelGetSystemTimeLow()-start;return !truncated;
+        const auto elapsed=sceKernelGetSystemTimeLow()-start;pageFrame.readUs+=elapsed;
+#ifdef HKPSP_PERF
+        loadReadUs+=elapsed;
+#endif
+        return !truncated;
     }
 };
 Page::Page(const Texture& t,const char* path):Page(t){
@@ -306,9 +347,18 @@ void PageResidency::load(Page& page,const Texture& texture,unsigned id,const std
         throw std::runtime_error("Texture exceeds initialized page slot");
     struct Loading{bool& flag;explicit Loading(bool& f):flag(f){flag=true;}~Loading(){flag=false;}} loading(state->loading);
     const char* path=memory_report::texturePath(id);
+#ifdef HKPSP_PERF
+    const unsigned started=sceKernelGetSystemTimeLow();
+#endif
+    bool opened=false;
     if(!state->file||!state->file->matches(path)){
         state->file.reset();state->file.emplace(path);
-    }else state->file->rewind();
+        opened=true;
+    }
+#ifdef HKPSP_PERF
+    state->file->beginLoad(opened);
+#endif
+    if(!opened)state->file->rewind();
     for(unsigned slot=0;slot<state->count+unsigned(fixed(page));++slot){
         unsigned char* data;
         if(fixed(page)){
@@ -321,7 +371,11 @@ void PageResidency::load(Page& page,const Texture& texture,unsigned id,const std
         page.indices=Buffer(data,Free{true});
         page.palettes=Buffer(data+page.width*page.height*page.bits/8,Free{true});
         page.directVram=fixed(page)||(state->vram&&data==state->vram+state->fontBytes);
-        page.load(texture,*state->file,path);HKPSP_DIAG_ONLY(diag::page(id,false,data);)return;
+        page.load(texture,*state->file,path);
+#ifdef HKPSP_PERF
+        recordPageLoad(path,sceKernelGetSystemTimeLow()-started,state->file->bytes(),state->file->openUs(),state->file->readUs());
+#endif
+        HKPSP_DIAG_ONLY(diag::page(id,false,data);)return;
     }
     throw std::runtime_error("No free texture page slot");
 }

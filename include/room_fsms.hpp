@@ -108,6 +108,9 @@ struct RoomFsmGame {
     // LoadLevel: SceneManager.LoadScene(scene) after Application.CanStreamedLevelBeLoaded. false: the level cannot be
     // loaded (not in the data, or additive, which the port has no second scene for); the FSM then sends failedEvent.
     virtual bool loadLevel(const char* /*scene*/, bool /*additive*/) { return false; }
+    virtual bool loadAdditiveRange(const char* scene, std::uint32_t /*first*/, std::uint32_t /*end*/) {
+        return loadLevel(scene, true);
+    }
     // SceneAdditiveLoadConditional admission: -1 rejected, 0 waiting, 1 loaded.
     virtual int bossLoadResult() const { return -1; }
     virtual bool bossScene() const { return false; }
@@ -430,7 +433,7 @@ public:
             colliderParts_.clear();
             bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveColliderParts = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
-            bool haveDreamDetectors = false, haveActivators = false;
+            bool haveDreamDetectors = false, haveActivators = false, haveEventRegisters = false;
             bool haveDreamPlatforms = false, haveMovingDamage = false;
             bool haveDreamAudio = false, haveFlipAudio = false;
             bool haveDropPlatforms = false;
@@ -582,6 +585,21 @@ public:
                     const std::size_t used = particles_.load(objects.data() + at + 4, objects.size() - at - 4);
                     if (!used) { clear(); return fail("emitters"); }
                     at += 4 + used;
+                } else if (!std::memcmp(tag, "HVR1", 4) && !haveEventRegisters) {
+                    haveEventRegisters = true;
+                    const auto count = u32(objects, at + 4);
+                    at += 8;
+                    for (unsigned index = 0; index < count; ++index) {
+                        if (objects.size() - at < 12) { clear(); return fail("event registers size"); }
+                        const auto owner = u32(objects, at), slot = u32(objects, at + 4), length = u32(objects, at + 8);
+                        at += 12;
+                        if (!owner || (slot != 0xffffffffu && slot >= n) || length < 2 || length > objects.size() - at ||
+                            std::memchr(objects.data() + at, 0, length) != objects.data() + at + length - 1) {
+                            clear(); return fail("event register target");
+                        }
+                        eventRegisters_.push_back({owner, slot, std::string(reinterpret_cast<const char*>(objects.data() + at), length - 1)});
+                        at += length;
+                    }
                 } else if ((!std::memcmp(tag, "HGL1", 4) || (at == end && (!std::memcmp(tag, "HGL2", 4) ||
                            !std::memcmp(tag, "HGL3", 4) || !std::memcmp(tag, "HGL4", 4)))) && !haveGameplay) {
                     haveGameplay = true;
@@ -2710,13 +2728,23 @@ public:
         if (!owner || !event || !*event) return;
         for (const auto& registration : eventRegisters_)
             if (registration.owner == owner && registration.event == event) return;
-        eventRegisters_.push_back({owner, event});
+        eventRegisters_.push_back({owner, 0xffffffffu, event});
     }
     void sendEventRegister(const char* event) {
         if (!event || !*event) return;
         sendKillEvent(event);
-        for (const auto& registration : eventRegisters_)
-            if (registration.event == event) sendTo(registration.owner, event);
+        for (const auto& registration : eventRegisters_) {
+            if (registration.event != event || !activeInHierarchy(registration.owner)) continue;
+            if (registration.slot == 0xffffffffu) {
+                sendTo(registration.owner, event);
+            } else if (registration.slot < slots_.size()) {
+                auto& slot = *slots_[registration.slot];
+                if (slot.fsm.owner() == registration.owner && runnable(slot)) {
+                    if (!slot.started) begin(slot);
+                    slot.fsm.send(event);
+                }
+            }
+        }
     }
     bool acceptsEvents(std::uint32_t owner) {
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
@@ -2727,12 +2755,15 @@ public:
     bool hasAdditiveOverlay() const {
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
     }
-    void setAdditiveOverlayActive(bool active) {
+    void setAdditiveOverlayActive(bool active, std::uint32_t first = 0, std::uint32_t end = UINT32_MAX) {
         // Loading the boss scene switches on what is serialized active there; the rest waits for its own FSM. Ruins1_24
         // played "Knight Get Quake Fake" on entry (hero control off for the whole Soul Master fight, 2026-12-25).
         const bool known = initial_.size() == objects_.size();
-        for (std::size_t k = 0; k < objects_.size(); ++k)
-            if (objects_[k].additiveOverlay()) setActive(objects_[k].owner, active && (!known || initial_[k].active));
+        for (std::size_t k = 0; k < objects_.size(); ++k) {
+            const auto owner = objects_[k].owner;
+            if (objects_[k].additiveOverlay())
+                setActive(owner, active && first <= owner && owner < end && (!known || initial_[k].active));
+        }
     }
     template<class FindBody> void bindHitReceivers(FindBody findBody) {
         for (auto& receiver : infectedHits_) {
@@ -5602,8 +5633,13 @@ private:
                 if (name && *name) admit = additiveIntTest(f.integer(test.get("testType")), g.playerInt(name), expected);
             }
             if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
-            if (admit && scene && *scene) g.loadLevel(scene, true);
-            else if (!admit && alternate && *alternate) g.loadLevel(alternate, true);
+            const char* selected = admit ? scene : alternate;
+            if (selected && *selected) {
+                const auto range = p.get(admit ? "overlayRange" : "alternateOverlayRange");
+                if (range.size() == 2)
+                    g.loadAdditiveRange(selected, f.integer(range.at(0)), f.integer(range.at(1)));
+                else g.loadLevel(selected, true);
+            }
 
             return true;
         }
@@ -7633,7 +7669,7 @@ private:
     std::vector<EntryEvent> entryEvents_;
     std::vector<EntryTrigger> entryTriggers_;
     struct KillEvent { std::uint32_t owner, receiver, slot; std::string name; bool dispatching; };
-    struct EventRegistration { std::uint32_t owner; std::string event; };
+    struct EventRegistration { std::uint32_t owner, slot = 0xffffffffu; std::string event; };
     std::vector<EventRegistration> eventRegisters_;
     std::vector<KillEvent> killEvents_;
     void sendKillEvent(const char* name) {

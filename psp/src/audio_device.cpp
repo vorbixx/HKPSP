@@ -586,6 +586,7 @@ public:
             auto* h=owner.load(std::memory_order_acquire);
             for(const auto& stream:streams_)if(stream&&h==stream.get()){owner.store(nullptr,std::memory_order_release);break;}
         }
+        resizeStreamRings(0);
         if(wav_)std::fclose(wav_);
 #ifdef __PSP__
         if(dump_)std::fclose(dump_);

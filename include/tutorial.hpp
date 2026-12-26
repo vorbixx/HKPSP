@@ -514,6 +514,7 @@ private:
         void ignoreOwnColliders(std::uint32_t owner,bool on) override;
         bool freezeMoment(int type) override;
         bool loadLevel(const char* scene,bool additive) override;
+        bool loadAdditiveRange(const char* scene,std::uint32_t first,std::uint32_t end) override;
         int bossLoadResult() const override;
         bool bossScene() const override;
         bool bossFirstScene() const override;
