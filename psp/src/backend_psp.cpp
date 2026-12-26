@@ -194,7 +194,7 @@ public:
         return storage_[used_++];
     }
 };
-EmissionRun emissionRun(const std::vector<Quad>& quads,const GeometryScratch& prepared,unsigned first,unsigned limit){
+EmissionRun emissionRun(const QuadList& quads,const GeometryScratch& prepared,unsigned first,unsigned limit){
     EmissionRun run{first+1,prepared[first].count};
     // GE PRIM carries a 16-bit vertex count. Keep a whole quad on one side
     // of that boundary, and preserve the authored sequence of state changes.
@@ -1415,7 +1415,7 @@ public:
             }
 #endif
 #ifdef HKPSP_GPU_ATTRIB
-            const auto group=list.gpuPasses.at(&q-list.quads.data());
+            const auto group=list.gpuPasses.at(list.quads.indexOf(q));
             if(!gpu::enabled(group))continue;
             if(gpu::config().passSync&&group!=activePass){
                 if(group==gpu::Pass::Grade&&gpu::config().grade==gpu::Grade::Stale){

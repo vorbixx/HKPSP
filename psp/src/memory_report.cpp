@@ -242,7 +242,7 @@ public:
     void submit(const DrawList& list)override{
         frame=list.info.frame;
         if(report){
-            retag(list.quads.data(),Category::DrawScratch);
+            for(std::size_t i=0;i<list.quads.size();i+=QuadList::Block)retag(&list.quads[i],Category::DrawScratch);
             if(list.textures){
                 retag(list.textures->data(),Category::Textures);
                 for(const auto& texture:*list.textures)retag(texture.indices.data(),Category::Textures);

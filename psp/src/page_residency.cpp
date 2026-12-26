@@ -329,7 +329,7 @@ void PageResidency::load(Page& page,const Texture& texture,unsigned id,const std
 // mark only their new quads, retaining the earlier passes' required pages
 // until the next GE sync. Never replace a submitted page in flight.
 unsigned preparePages(PageResidency& residency,std::vector<Page>& pages,const std::vector<Texture>& textures,
-                  const std::vector<Quad>& quads,unsigned frame,unsigned target,unsigned firstQuad){
+                  const QuadList& quads,unsigned frame,unsigned target,unsigned firstQuad){
     const PageSequence sequence{&quads,static_cast<unsigned>(quads.size()),[](const void* context,unsigned i){
         const auto& q=static_cast<const std::vector<Quad>*>(context)->at(i);
         if(!samplesTexture(q.blend))return ~0u;

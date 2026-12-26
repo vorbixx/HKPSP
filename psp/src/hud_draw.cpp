@@ -194,7 +194,7 @@ static void buildHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentati
         auto* entry=textCache?&textCache->entries[slot]:nullptr;
         if(entry&&entry->text==value&&entry->center.x==center.x&&entry->center.y==center.y&&
            entry->alpha==alpha&&entry->fontPage==art.fontPage){
-            list.quads.insert(list.quads.end(),entry->quads.begin(),entry->quads.end());return;
+            list.quads.append(entry->quads);return;
         }
         const auto first=list.quads.size();
         // Original MiddleLeft line anchor; final-size Trajan stays at 1:1.
@@ -211,7 +211,7 @@ static void buildHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentati
         }
         if(entry){
             entry->text=value;entry->center=center;entry->alpha=alpha;entry->fontPage=art.fontPage;
-            entry->quads.assign(list.quads.begin()+first,list.quads.end());
+            list.quads.copyFrom(first,entry->quads);
         }
     };
     if(hud.geoVisible()){
@@ -261,13 +261,13 @@ void appendHud(DrawList& list,const HudArt& art,const hk3ds::HudPresentation& hu
     const bool eligible=hudKey(key,list,art,hud,seconds,large);
     const bool hit=eligible&&cache->valid&&!std::memcmp(&cache->last,&key,sizeof key);
     if(hit){
-        list.quads.insert(list.quads.end(),cache->output.begin(),cache->output.end());
+        list.quads.append(cache->output);
         if(cache->marker!=~0u){list.hudMarker=start+cache->marker;list.hudSpans=&cache->liquid.spans;}
     }else{
         cache->valid=false;
         buildHud(list,art,hud,seconds,cache,large);
         if(eligible){
-            cache->output.assign(list.quads.begin()+start,list.quads.end());
+            list.quads.copyFrom(start,cache->output);
             cache->marker=list.hudSpans?list.hudMarker-start:~0u;
             cache->last=key;cache->valid=true;
         }

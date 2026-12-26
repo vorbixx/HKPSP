@@ -4,10 +4,14 @@
 #include "lighting_math.hpp"
 #include "gpu_attrib.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace hkpsp {
 inline constexpr unsigned screenWidth=480,screenHeight=272;
@@ -88,6 +92,75 @@ struct FrameInfo {
 };
 struct RoomGeScene;
 struct HudSpan {std::uint16_t x0,x1,y;std::uint8_t alpha;};
+// The quads of one frame in blocks of 256 (26 KiB). A std::vector doubled itself inside a busy room and then needed
+// one free 416 KiB piece, which a PSP-1000 does not have (Fungus2_23, 2026-12-26). Blocks stay for the next frame.
+class QuadList {
+public:
+    static constexpr std::size_t Shift=8,Block=std::size_t(1)<<Shift,Mask=Block-1;
+private:
+    std::vector<std::unique_ptr<Quad[]>> blocks_;
+    std::size_t size_=0;
+    template<class List,class Item> struct Walker {
+        List* list;std::size_t index;
+        Item& operator*()const{return (*list)[index];}
+        Walker& operator++(){++index;return *this;}
+        bool operator!=(const Walker& other)const{return index!=other.index;}
+    };
+public:
+    QuadList()=default;
+    QuadList(const std::vector<Quad>& quads){for(const auto& q:quads)push_back(q);}
+    QuadList(std::initializer_list<Quad> quads){for(const auto& q:quads)push_back(q);}
+    QuadList(QuadList&&)=default;
+    QuadList& operator=(QuadList&&)=default;
+    QuadList(const QuadList& other){*this=other;}
+    QuadList& operator=(const QuadList& other){
+        if(this!=&other){clear();for(const auto& q:other)push_back(q);}
+        return *this;
+    }
+    std::size_t size()const{return size_;}
+    bool empty()const{return !size_;}
+    Quad& operator[](std::size_t i){return blocks_[i>>Shift][i&Mask];}
+    const Quad& operator[](std::size_t i)const{return blocks_[i>>Shift][i&Mask];}
+    Quad& back(){return (*this)[size_-1];}
+    const Quad& back()const{return (*this)[size_-1];}
+    Walker<QuadList,Quad> begin(){return {this,0};}
+    Walker<QuadList,Quad> end(){return {this,size_};}
+    Walker<const QuadList,const Quad> begin()const{return {this,0};}
+    Walker<const QuadList,const Quad> end()const{return {this,size_};}
+    void reserve(std::size_t count){while(blocks_.size()<<Shift<count)blocks_.push_back(std::make_unique<Quad[]>(Block));}
+    void clear(){size_=0;}
+    // Takes a copy: the argument may be a quad of this list.
+    void push_back(Quad q){emplace_back()=q;}
+    Quad& emplace_back(){reserve(size_+1);auto& q=(*this)[size_++];q=Quad{};return q;}
+    void pop_back(){--size_;}
+    // Quads kept outside (HUD cache, GE scene) to the end, and the quads from an index on into such a store.
+    template<class Source> void append(const Source& source){for(const auto& q:source)push_back(q);}
+    void copyFrom(std::size_t first,std::vector<Quad>& out)const{
+        out.clear();out.reserve(size_-first);
+        for(std::size_t i=first;i<size_;++i)out.push_back((*this)[i]);
+    }
+    const Quad& at(std::size_t i)const{if(i>=size_)throw std::out_of_range("Invalid quad index");return (*this)[i];}
+    std::size_t capacity()const{return blocks_.size()<<Shift;}
+    // The last quad moves to this place, the ones after it move up by one.
+    void moveLastTo(std::size_t index){
+        const Quad q=back();
+        for(std::size_t i=size_-1;i>index;--i)(*this)[i]=(*this)[i-1];
+        (*this)[index]=q;
+    }
+    // Checks only: byte equality, and the index of a quad that is in the list.
+    bool same(const QuadList& other)const{
+        if(size_!=other.size_)return false;
+        for(std::size_t i=0;i<size_;++i)if(std::memcmp(&(*this)[i],&other[i],sizeof(Quad)))return false;
+        return true;
+    }
+    std::size_t indexOf(const Quad& q)const{
+        for(std::size_t b=0;b<<Shift<size_;++b){
+            const auto at=reinterpret_cast<std::uintptr_t>(&q),first=reinterpret_cast<std::uintptr_t>(blocks_[b].get());
+            if(at>=first&&at<first+Block*sizeof(Quad))return (b<<Shift)+(at-first)/sizeof(Quad);
+        }
+        return size_;
+    }
+};
 struct DrawList {
     const std::vector<HudSpan>* hudSpans=nullptr;
     unsigned hudMarker=~0u;
@@ -101,7 +174,7 @@ struct DrawList {
     const std::vector<std::uint32_t>* roomLitOwners=nullptr;
     std::array<float,3> roomAmbient{{1,1,1}};
     hk3ds::cameraColor::Config cameraColor;
-    std::vector<Quad> quads;
+    QuadList quads;
     // One game-thread scene binds its cumulative list for a frame. Static
     // sidecar storage keeps the exact DrawList ABI used by baseline oracles.
     inline static const DrawList* geTarget=nullptr;
