@@ -3624,7 +3624,7 @@ void TutorialSession::syncFsmEnemiesOut()
             if(gs>=0){auto& a=greenpath.actors[unsigned(gs)];
                 if(!a.alive())continue;
                 if(o->destroyed)a.fsmGone=true;
-                a.velocity={o->vx,o->vy};a.fsmGravity=o->gravity;a.fsmDamage=o->damageHero;
+                a.velocity={o->vx,o->vy};a.fsmGravity=roomFsms.bodyGravity(*o);a.fsmDamage=o->damageHero;
                 // Translate / SetPosition moved the object this step: the body follows.
                 if(o->x!=e.inX||o->y!=e.inY){a.position={o->x,o->y};}
                 // The body's mirror is -facing (GreenpathActor::bounds).
@@ -3691,7 +3691,7 @@ void TutorialSession::syncFsmEnemiesOut()
                             if(child&&child->damageHero>=0&&child->colliderOn&&roomFsms.objectActive(*child)){contactDamage=child->damageHero;break;}
                         }
                     }
-                    fb->contactDamage=contactDamage;fb->fsmGravity=o->gravity;
+                    fb->contactDamage=contactDamage;fb->fsmGravity=roomFsms.bodyGravity(*o);
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp!=e.hpSeen){co->health.hp=o->hp;e.hpSeen=o->hp;}
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.

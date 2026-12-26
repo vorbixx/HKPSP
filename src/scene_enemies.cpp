@@ -627,7 +627,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
-            body.fsmGravity=object->gravity;
+            body.fsmGravity=room_->bodyGravity(*object);
             object->scaleX=body.scale.x;object->scaleY=body.scale.y;
             const auto box=object->box;
             if(box.right>box.left&&box.top>box.bottom)

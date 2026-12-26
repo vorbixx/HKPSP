@@ -277,13 +277,15 @@ def visual_rows(rows):
     return [dict(r['visual'], owner=r['owner']) for r in rows if r.get('visual')]
 
 
-def _remap(v, ids):
+def _remap(v, ids, asset=None):
+    """asset: the prefab's file. Path ids are unique only inside one file: a clip or prefab of another file can have
+    the number of an object of this prefab and must keep it (28 sounds of seven rooms were lost that way)."""
     if isinstance(v, dict):
-        if isinstance(v.get('go'), int) and v['go'] in ids and len(v) <= 2:
+        if isinstance(v.get('go'), int) and v['go'] in ids and len(v) <= 2 and not v.get('file') and v.get('asset') in (None, '', asset):
             return dict(v, go=ids[v['go']])
-        return {k: _remap(x, ids) for k, x in v.items()}
+        return {k: _remap(x, ids, asset) for k, x in v.items()}
     if isinstance(v, list):
-        return [_remap(x, ids) for x in v]
+        return [_remap(x, ids, asset) for x in v]
     return v
 
 
@@ -596,7 +598,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                 if look['enabled']:
                     rows[-1]['flags'] |= 4
         for g, name, fsm, src in own:
-            fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids), src))
+            fsms.append((ids[g], name, _remap(copy.deepcopy(fsm), ids, asset), src))
         if corpse is None:
             spawns.append((asset, pid, ids[gos[0]]))
         else:
