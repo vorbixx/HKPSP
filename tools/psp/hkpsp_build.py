@@ -289,8 +289,10 @@ def check_work_dir(work, required_gb=REQUIRED_FREE_GB):
     except OSError as error:
         raise BuildError(f'Cannot write to {work} ({error}). Unpack HKPSP in a folder you can write to.')
     free = shutil.disk_usage(work).free / 2**30
-    # A resumed build already holds part of its data; only the rest must still fit.
-    required_gb = max(4.0, required_gb - work_data_gb(work))
+    if free < required_gb:
+        # A resumed build already holds part of its data; only the rest must still fit. Sizing that data reads
+        # every work file (18 minutes on a busy disk), so it is done only when the space looks too small.
+        required_gb = max(4.0, required_gb - work_data_gb(work))
     if free < required_gb:
         raise BuildError(f'The build needs about {required_gb} GB free in {work}; {free:.1f} GB is free. '
                          'Free some space, or unpack HKPSP on another drive and run it from there.')
