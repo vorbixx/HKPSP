@@ -6,6 +6,8 @@
 // Objects, triggers, prompts, FSM-to-FSM events and FSM variables are handled here for every room; the game supplies
 // the hero, input, PlayerData, dialogue and the item message through RoomFsmGame. Action types this host does not
 // know are listed by unsupported() at run time and by the build audit (tools/psp/export_room_fsms.py).
+#include "chunked_array.hpp"
+#include "split_bytes.hpp"
 #include "enemy_particles.hpp"
 #include "area_title_data.hpp"
 #include "combat.hpp"
@@ -325,7 +327,7 @@ public:
     // Shown as Unity would draw it: renderer on, the object and every ancestor active, not destroyed.
     bool shownInHierarchy(const Object& o) const {
         if (!o.visible || o.destroyed) return false;
-        int index = int(&o - objects_.data());
+        int index = objects_.indexOf(o);
         for (int depth = 0; index >= 0 && depth < 64; ++depth) {
             const Object& p = objects_[std::size_t(index)];
             if (!p.active || p.destroyed) return false;
@@ -353,13 +355,15 @@ public:
     // shortage is told apart from bad data (Fungus1_32 "room fsms" on a console, 2026-12-07).
     const char* loadError() const { return loadError_; }
     // Takes the room-fsms.bin bytes over instead of copying them (the caller's vector is left empty).
-    bool loadBytes(std::vector<std::uint8_t>&& fsms, const std::vector<std::uint8_t>& objects) {
+    // sections: the rest of the objects file when the scene loader keeps it apart from the records (split_bytes.hpp).
+    bool loadBytes(std::vector<std::uint8_t>&& fsms, const std::vector<std::uint8_t>& records, const std::vector<std::uint8_t>& sections = {}) {
         donor_ = &fsms;
-        const bool ok = loadBytes(static_cast<const std::vector<std::uint8_t>&>(fsms), objects);
+        const bool ok = loadBytes(static_cast<const std::vector<std::uint8_t>&>(fsms), records, sections);
         donor_ = nullptr;
         return ok;
     }
-    bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& objects) {
+    bool loadBytes(const std::vector<std::uint8_t>& fsms, const std::vector<std::uint8_t>& records, const std::vector<std::uint8_t>& sections = {}) {
+        const SplitBytes objects{records, sections};
         loadError_ = "";
         clear();
         if (fsms.size() < 8 || (std::memcmp(fsms.data(), "HRF1", 4) && std::memcmp(fsms.data(), "HRF2", 4) &&
@@ -982,7 +986,7 @@ public:
                 x.mark = std::uint8_t(objects[o + record - 1]);
                 x.active = (x.flags & 1) != 0; x.visible = (x.flags & 4) != 0; x.colliderOn = (x.flags & 16) != 0; x.trigger = (x.flags & 32) != 0;
             }
-            std::sort(initial_.begin(), initial_.end(), [](const Authored& a, const Authored& b) { return a.owner < b.owner; });
+            initial_.sort([](const Authored& a, const Authored& b) { return a.owner < b.owner; });
             for (const auto owner : disabledColliders) {
                 const int index = indexOf(initial_, owner);
                 if (index < 0 || !initial_[index].colliderOn) { clear(); return fail("disabled collider owner"); }
@@ -1595,10 +1599,10 @@ public:
         return !hasRegion && objectActive(body);
     }
     bool solidInHierarchy(const Object& object) const {
-        return object.solid() && activeAt(int(&object - objects_.data()));
+        return object.solid() && activeAt(objects_.indexOf(object));
     }
     bool changedInHierarchy(const Object& object) const {
-        int index = int(&object - objects_.data());
+        int index = objects_.indexOf(object);
         for (int depth = 0; index >= 0 && depth < 64; ++depth) {
             const Object& current = objects_[std::size_t(index)];
             if (current.changed) return true;
@@ -1607,7 +1611,7 @@ public:
         return false;
     }
     bool canDamageHero(const Object& object) const {
-        return object.damageHero > 0 && object.colliderOn && activeAt(int(&object - objects_.data()));
+        return object.damageHero > 0 && object.colliderOn && activeAt(objects_.indexOf(object));
     }
     std::size_t bytes() const { return table_ ? table_->bytes() + initial_.size() * (sizeof(Object) + sizeof(Authored)) : 0; }
 
@@ -2345,10 +2349,9 @@ public:
     bool disabled(std::uint32_t owner) const { return std::find(disabled_.begin(), disabled_.end(), owner) != disabled_.end(); }
     bool disabledInHierarchy(std::uint32_t owner) const {
         if (disabled(owner)) return true;
-        const auto it = std::lower_bound(initial_.begin(), initial_.end(), owner,
-            [](const Authored& object, std::uint32_t id) { return object.owner < id; });
-        if (it == initial_.end() || it->owner != owner) return false;
-        for (int index = it->parentIndex, depth = 0; index >= 0 && depth < 64; ++depth) {
+        const int found = initial_.findOwner(owner);
+        if (found < 0) return false;
+        for (int index = initial_[std::size_t(found)].parentIndex, depth = 0; index >= 0 && depth < 64; ++depth) {
             const auto& parent = initial_[std::size_t(index)];
             if (disabled(parent.owner)) return true;
             index = parent.parentIndex;
@@ -2897,7 +2900,7 @@ public:
         return false;
     }
 
-    const std::vector<Object>& objects() const { return objects_; }
+    const ChunkedArray<Object>& objects() const { return objects_; }
     // Opacity of the HUD Blanker a room FSM drives (0 when its renderer is off).
     float blankerAlpha() const { return blankerOn_ ? std::clamp(blanker_, 0.f, 1.f) : 0.f; }
     float falseKnightTitleAlpha() const {
@@ -2907,7 +2910,7 @@ public:
             1.f - (age - areatitledata::appear) / areatitledata::fadeOut), 0.f, 1.f);
     }
     // The loaded table before start() copies it into objects(): for setup the game does before the room starts.
-    const std::vector<Authored>& loadedObjects() const { return initial_; }
+    const ChunkedArray<Authored>& loadedObjects() const { return initial_; }
     const Authored* loadedObject(std::uint32_t owner) const {
         const int index = indexOf(initial_, owner);
         return index < 0 ? nullptr : &initial_[std::size_t(index)];
@@ -3452,7 +3455,7 @@ private:
     // action of the same state still runs: Mosquito Summon Enter has Tk2dSpriteSetColor everyframe).
     struct Tween { Slot* slot; unsigned gen; std::uint32_t go; float fx, fy, tx, ty, t, time; bool stopOnExit, fade = false, detached = false; const char* finish = nullptr; };
 
-    static std::uint32_t u32(const std::vector<std::uint8_t>& b, std::size_t o) {
+    template<class Bytes> static std::uint32_t u32(const Bytes& b, std::size_t o) {
         return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24);
     }
     static bool read(const char* path, std::vector<std::uint8_t>& bytes) {
@@ -3478,23 +3481,20 @@ private:
     }
     Object* find(std::uint32_t owner) {
         owner = resolvedOwner(owner);
-        auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
-                                   [](const Object& o, std::uint32_t id) { return o.owner < id; });
-        return it != objects_.end() && it->owner == owner ? &*it : nullptr;
+        const int index = objects_.findOwner(owner);
+        return index < 0 ? nullptr : &objects_[std::size_t(index)];
     }
     const Object* find(std::uint32_t owner) const {
         owner = resolvedOwner(owner);
-        auto it = std::lower_bound(objects_.begin(), objects_.end(), owner,
-                                   [](const Object& o, std::uint32_t id) { return o.owner < id; });
-        return it != objects_.end() && it->owner == owner ? &*it : nullptr;
+        const int index = objects_.findOwner(owner);
+        return index < 0 ? nullptr : &objects_[std::size_t(index)];
     }
     Object* findName(const char* name) {
         for (auto& o : objects_) if (!o.destroyed && !std::strcmp(o.name, name)) return &o;
         return nullptr;
     }
-    template<class T> static int indexOf(const std::vector<T>& v, std::uint32_t owner) {
-        auto it = std::lower_bound(v.begin(), v.end(), owner, [](const Authored& o, std::uint32_t id) { return o.owner < id; });
-        return it != v.end() && it->owner == owner ? int(it - v.begin()) : -1;
+    template<class V> static int indexOf(const V& v, std::uint32_t owner) {
+        return v.findOwner(owner);
     }
     // Walks precomputed parent indices: the binary search per ancestor was a third of the temple FSM update.
     bool activeAt(int index) const {
@@ -7211,8 +7211,8 @@ private:
     std::vector<std::pair<std::uint32_t, std::size_t>> shopBindings_;
     struct VirtualChildren { std::uint32_t id; std::string prefix; };
     std::vector<VirtualChildren> virtualChildren_;
-    std::vector<Object> objects_;
-    std::vector<Authored> initial_;
+    ChunkedArray<Object> objects_;
+    ChunkedArray<Authored> initial_;
     std::vector<unsigned> pooledIds_, waveIds_;
     bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;
     double clock_ = 0;  // runtime seconds (update), for clip times

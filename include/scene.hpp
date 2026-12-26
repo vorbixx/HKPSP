@@ -37,7 +37,7 @@ public:
     std::vector<std::uint8_t> gateFsms;
     // room-fsms.bin (HRF1 + HFT1) and room-objects.bin (HRO2/HRO3): every FSM of the room on the shared runtime
     // (room_fsms.hpp). A room without them keeps no bytes.
-    std::vector<std::uint8_t> roomFsms, roomObjects, roomFsmAnims, roomSpawns, roomHealth, sceneFsmOwners;
+    std::vector<std::uint8_t> roomFsms, roomObjects, roomObjectSections, roomFsmAnims, roomSpawns, roomHealth, sceneFsmOwners;
     bool defaultAmbient=false;
     unsigned ambientZone=0;
 };

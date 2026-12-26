@@ -278,7 +278,10 @@ def _hash_pool():
     global _HASH_POOL
     if _HASH_POOL is None:
         from concurrent.futures import ProcessPoolExecutor
-        _HASH_POOL = ProcessPoolExecutor(max_workers=max(2, min(8, usable_cpus() // 2)))
+        import multiprocessing
+        # Never fork here: a forked hasher inherits the write ends of the scene workers' stdin pipes, a closed worker
+        # then never reads the end of its input, and SceneWorkers.close() waits forever (Linux, 2026-12-26).
+        _HASH_POOL = ProcessPoolExecutor(mp_context=multiprocessing.get_context('spawn'), max_workers=max(2, min(8, usable_cpus() // 2)))
     return _HASH_POOL
 
 
@@ -882,9 +885,12 @@ class SceneWorkers:
 
     @staticmethod
     def close(child):
+        # An empty line tells the worker to leave; the end of its input alone is not enough while any other process
+        # holds a copy of the pipe.
         try:
+            child.stdin.write('\n')
             child.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError):
             pass
         child.stdout.close()
         child.wait()
