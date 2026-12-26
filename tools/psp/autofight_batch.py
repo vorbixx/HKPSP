@@ -14,6 +14,7 @@ import concurrent.futures as cf
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -80,6 +81,17 @@ def run_room(host, data, out, room, steps, limit=300):
         (room, owner, kinds.get(owner, '?'), v[0], v[1], v[2], v[3], v[4], v[5]) for owner, v in owners.items()]
 
 
+def newer_source(host):
+    """The newest source file of the host's own checkout when it is newer than the executable, else None."""
+    host = host.resolve()
+    root = host.parents[3] if len(host.parents) > 3 and host.parent.name == 'host' else None
+    if not root or not (root / 'src').is_dir() or not host.is_file():
+        return None
+    files = [f for d in ('src', 'include', 'psp/src', 'psp/include') for f in (root / d).glob('*.[ch]pp')]
+    newest = max(files, key=lambda f: f.stat().st_mtime, default=None)
+    return newest if newest and newest.stat().st_mtime > host.stat().st_mtime else None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', required=True)
@@ -91,6 +103,9 @@ def main():
     parser.add_argument('--keep-state', action='store_true', help='Keep each room survey-state.jsonl')
     parser.add_argument('--host', default=str(ROOT / 'build/psp/host/hkpsp-host.exe'))
     args = parser.parse_args()
+    newer = newer_source(Path(args.host))
+    if newer and not os.environ.get('HKPSP_ALLOW_STALE_HOST'):
+        sys.exit(f'{args.host} is older than {newer}: rebuild the host first (tools/psp/host-build.ps1)')
     global KEEP_STATE
     KEEP_STATE = args.keep_state
     data, out = Path(args.data), Path(args.out)
