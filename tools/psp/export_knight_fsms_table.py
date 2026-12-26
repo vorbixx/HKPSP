@@ -19,10 +19,17 @@ ROOT = Path(__file__).resolve().parents[2]
 # (object, FSM name): Baldur Shell, Thorns of Agony, Fury of the Fallen (its Multiplier goes into the five nail
 # slashes' damages_enemy FSMs, which the game reads the nail damage from).
 SLASHES = ('Slash', 'AltSlash', 'UpSlash', 'DownSlash', 'WallSlash')
-RUN = [('Blocker Shield', 'Control'), ('Charm Effects', 'Thorn Counter'), ('Charm Effects', 'Fury'), ('Dung', 'Control'),
+RUN = [('Blocker Shield', 'Control'), ('Charm Effects', 'Thorn Counter'), ('Charm Effects', 'Fury'),
+       ('Charm Effects', 'Spawn Grimmchild'), ('Grimmchild', 'Control'), ('Grimmchild', 'Charm Unequip'),
+       ('Dung', 'Control'),
        ('Charm Effects', 'Hatchling Spawn'), ('Fireball', 'Fireball Control'), ('Fireball', 'damages_enemy'),
        ('Fireball2 Spiral', 'Fireball Control'), ('Fireball2 Spiral', 'damages_enemy'),
        ('Knight', 'Spell Control')] +       [(name, 'damages_enemy') for name in SLASHES]
+
+
+# Prefabs a Knight FSM takes from the global pool: stored parked (flag 128, root inactive), as the room exporter does;
+# RoomFsms::spawnPooledPrefab refuses a row without the flag.
+POOLED = {7821}  # Grimmchild (Charm Effects / Spawn Grimmchild)
 
 
 def table(source):
@@ -65,6 +72,15 @@ def objects(source, fsm_owners):
         rows.append(dict(owner=pid, parent=parent, renderer=0, collider=0, x=0.0, y=0.0, angle=0.0,
                          flags=(1 if g.get('m_IsActive', True) else 0) | (2 if pid in fsm_owners else 0),
                          name=g['m_Name'], wave=0))
+    parents = {r['owner']: r['parent'] for r in rows}
+    for r in rows:
+        root = r['owner']
+        while root not in POOLED and parents.get(root):
+            root = parents[root]
+        if root in POOLED:
+            r['flags'] |= 128
+            if r['owner'] == root:
+                r['flags'] &= ~1
     return ero.pack(rows)
 
 

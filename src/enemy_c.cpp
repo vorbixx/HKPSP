@@ -1,3 +1,4 @@
+#include "contact_sides.hpp"
 #include "enemy_c.hpp"
 #include "hero_tuning.hpp"
 #include <algorithm>
@@ -1022,7 +1023,7 @@ void EnemyCEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
         if(p.gravity&&a.kind!=EnemyCKind::BroodingMawlek)a.velocity.y-=p.gravity*dt;
         const Rect body=a.kind==EnemyCKind::FlyingSentry?flyingTerrainBox(a):a.body();
         const auto contacts=moveBox(a.position,a.velocity,body,dt,world);
-        if(a.fsmDriven)a.fsmBonks|=std::uint8_t((contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u));
+        if(a.fsmDriven)a.fsmBonks|=std::uint8_t(contactSides(contacts,a.velocity,dt));
         if(a.kind==EnemyCKind::BroodingMawlek){
             // CheckCollisionSide bottom -> LANDED (Wake In Air, In Air, In Air 2).
             auto& m=mawlek;

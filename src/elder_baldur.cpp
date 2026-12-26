@@ -1,3 +1,4 @@
+#include "contact_sides.hpp"
 #include "elder_baldur.hpp"
 #include <algorithm>
 #include <cmath>
@@ -174,7 +175,7 @@ void ElderBaldur::attacks(float dt,Hero& hero,const World& world){
     const Rect body{-.5625f,-.65625f,.53125f,.4375f};
     const auto contact=moveBox(roller.position,roller.velocity,boxBounds({},body,roller.scaleX),dt,world);
     if(dead){if((roller.timer-=dt)<=0)roller.phase=RollerPhase::Gone;return;}
-    if(rollerFsm)rollerBonks|=std::uint8_t((contact.roof?1u:0u)|(contact.right?2u:0u)|(contact.ground?4u:0u)|(contact.left?8u:0u));
+    if(rollerFsm)rollerBonks|=std::uint8_t(contactSides(contact,roller.velocity,dt));
     else{
         if(contact.ground&&roller.phase==RollerPhase::Air){roller.timer=random_.range(2,3);rollerEnter(RollerPhase::Roll,"Roller/Roll");}
         if(contact.left||contact.right){roller.scaleX=-roller.scaleX;roller.velocity={};rollerEnter(RollerPhase::Air,"Roller/Roll");}

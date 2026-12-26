@@ -82,6 +82,10 @@ EFFECT_BANKS = (
     dict(stem='hollow-knight-plume', asset=None, object=0, clips=(), sprites=(),
          libraries=(('sharedassets409.assets', 106, ('Plume Antic', 'Plume Burst')),)),
     dict(stem='soul-orb', asset=None, object=0, clips=(), sprites=(('resources.assets', 2760),)),
+    dict(stem='grimmchild-1', knight=True, asset=None, object=0, clips=(), sprites=(), libraries=(('resources.assets', 25178, ('Idle 1', 'Fly 1', 'Tele Out 1', 'Tele In 1', 'TurnToIdle 1', 'Sleep 1', 'Wake 1')),)),
+    dict(stem='grimmchild-2', knight=True, asset=None, object=0, clips=(), sprites=(), libraries=(('resources.assets', 25178, ('Idle 2', 'Fly 2', 'Antic 2', 'Shoot 2', 'Tele Out 2', 'Tele In 2', 'TurnToIdle 2', 'Sleep 2', 'Wake 2', 'Flameball', 'Flameball Impact', 'Burst')),)),
+    dict(stem='grimmchild-3', knight=True, asset=None, object=0, clips=(), sprites=(), libraries=(('resources.assets', 25178, ('Idle 3', 'Fly 3', 'Antic 3', 'Shoot 3', 'Tele Out 3', 'Tele In 3', 'TurnToIdle 3', 'Sleep 3', 'Wake 3', 'Flameball', 'Flameball Impact', 'Burst')),)),
+    dict(stem='grimmchild-4', knight=True, asset=None, object=0, clips=(), sprites=(), libraries=(('resources.assets', 25178, ('Idle 4', 'Fly 4', 'Antic 4', 'Shoot 4', 'Tele Out 4', 'Tele In 4', 'TurnToIdle 4', 'Sleep 4', 'Wake 4', 'Flameball', 'Flameball Impact', 'Burst')),)),
 )
 
 

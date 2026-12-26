@@ -367,6 +367,7 @@ public:
     char missingHeroClip[48]{};
     unsigned knightThornCounters=0,knightBlockerHits=0,knightThornFrames=0,knightShellSpent=0,knightBlocksWhileShelled=0;
     bool loadKnightFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects={});
+    bool knightHasObject(std::uint32_t owner) const;
     // map-zones.bin (tools/psp/export_map_zones.py): SceneManager.mapZone of every room.
     bool loadMapZones(std::vector<std::uint8_t> bytes);
     // GlobalEnums.MapZone name of a room's zone ("CROSSROADS"); nullptr when the room is not in the table.
@@ -483,6 +484,7 @@ private:
     void updateWorldQuest(float seconds);
     // RoomFsmGame over this session: hero, input, PlayerData, scene bools and the dialogue box.
     struct RoomFsmBridge final : RoomFsmGame {
+        void broadcastToPeer(const char* event) override;
         TutorialSession* s=nullptr;
         float vx=0;
         bool control=true,held=false,upHeld=false,leftHeld=false,rightHeld=false,battleDone=false,item=false;
@@ -614,7 +616,9 @@ private:
     RoomFsmBridge roomFsmBridge_;
     int bossLoadResult_=-1;
     struct KnightFsmBridge final : RoomFsmGame {
+        void broadcastToPeer(const char* event) override;
         TutorialSession* s=nullptr;
+        bool grimmChildEquipped=false;
         int playerInt(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void cameraParentEvent(const char* event) override;
@@ -625,6 +629,7 @@ private:
         bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
         int tagCount(const char* tag) override;
         bool heroMessage(const char* function,float value) override;
+        void eventRegister(const char* event) override;
         float clipSeconds(std::uint32_t object,const char* clip) override;
     };
     KnightFsmBridge knightFsmBridge_;
@@ -740,6 +745,9 @@ private:
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();
     bool enemyOnlyFsms_=false;
+    int grimmChildBankLevel_=0;
+    struct GrimmChildFlameHit { std::uint32_t owner=0, serial=0, target=0; };
+    std::vector<GrimmChildFlameHit> grimmChildFlameHits_;
     CombatObject* fsmEnemyCombatObject(std::uint32_t owner);
     Crawler* fsmCrawler(const FsmEnemy& e);
     Buzzer* fsmBuzzer(const FsmEnemy& e);
@@ -754,6 +762,7 @@ private:
     void bindFsmEnemies();
     void syncFsmEnemiesIn(float seconds=0);
     void syncFsmEnemiesOut();
+    void syncGrimmchild();
     void updateRoomFsms(float seconds,bool nativeInteraction=false);
     void applyRoomFsmObjects();
     bool roomBattleDone() const;

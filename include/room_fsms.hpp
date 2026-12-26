@@ -116,6 +116,7 @@ struct RoomFsmGame {
     virtual void bossTransitionInComplete() {}
     // EventRegister events (SendEventToRegister), e.g. HIDE INTERACT REMINDER.
     virtual void eventRegister(const char* /*event*/) {}
+    virtual void broadcastToPeer(const char* /*event*/) {}
     virtual void heroControl(bool /*enabled*/) {}
     // HeroController.GetState(name): onGround, attacking, dashing... (the bench sits the hero only on the ground and
     // not mid-attack or dash). Default: standing still on the ground.
@@ -2721,10 +2722,7 @@ public:
         for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
     }
-    void broadcast(const char* event) { for (auto& s : slots_) if (runnable(*s)) {
-        if (!s->started) begin(*s);
-        s->fsm.send(event);
-    } }
+    void broadcast(const char* event) { broadcastLocal(event, nullptr); }
 
     bool hasAdditiveOverlay() const {
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
@@ -3040,6 +3038,20 @@ public:
     bool hasOwnerFsm(std::uint32_t owner) const {
         for (const auto& s : slots_) if (!s->blocked && s->fsm.owner() == owner) return true;
         return false;
+    }
+    bool spawnPooledPrefab(std::uint32_t owner) {
+        const auto* object = find(owner);
+        if (!object || !(object->flags & 128)) {
+#ifndef __PSP__
+            if (std::find(poolSpawnWarnings_.begin(), poolSpawnWarnings_.end(), owner) == poolSpawnWarnings_.end()) {
+                poolSpawnWarnings_.push_back(owner);
+                std::fprintf(stderr, "Room FSM pooled spawn refused: owner %u %s\n", unsigned(owner), object ? "missing pooled flag" : "missing row");
+            }
+#endif
+            return false;
+        }
+        respawn(owner, false, 0, 0, true, 0);
+        return true;
     }
     int stateWalkFacingConvention(std::uint32_t owner) const {
         for (const auto& s : slots_)
@@ -3840,9 +3852,22 @@ private:
         if (v.tag() == 7 && v.get("event").valid()) { const int id = v.get("event").stringId(); return id >= 0 ? table_->string(unsigned(id)) : nullptr; }
         return f.text(v);
     }
+    void broadcastLocal(const char* event, const FsmInstance* sender) {
+        for (auto& slot : slots_) if (&slot->fsm != sender && runnable(*slot)) {
+            if (!slot->started) begin(*slot);
+            slot->fsm.send(event);
+        }
+    }
+    void broadcastAll(FsmInstance& sender, const char* event) {
+        const auto generation = sender.generation();
+        broadcastLocal(event, &sender);
+        game_->broadcastToPeer(event);
+        if (sender.generation() == generation) sender.send(event);
+    }
     // An event to a target other than this FSM: the objects the game stands in for, broadcast (4), or a GameObject's
     // FSMs (1-3). SendEvent* immediate and delayed sends both come here.
     void deliver(FsmInstance& f, const char* e, int target, std::uint32_t go, bool children, const char* fsmName) {
+        if (target == 4) { broadcastAll(f, e); return; }
         auto& g = *game_;
         if (go == dialogueManager) { g.dialogueBox(!std::strcmp(e, "BOX UP")); return; }
         // The tutorial frame: CLOSE takes Charm Tute Msg from Stop to Down (Stop off, DOWN to every fader, 1 s, then
@@ -3855,7 +3880,6 @@ private:
         if (go == hudBlanker) { g.hudBlankerEvent(e); return; }
         if (go == hudBlankerWhite) { g.hudBlankerWhiteEvent(e); return; }
         if (go == mainCamera) { if (!std::strcmp(e, "FADE OUT") || !std::strcmp(e, "FADE IN")) g.cameraFade(f.owner(), e[5] == 'O'); return; }
-        if (target == 4) { broadcast(e); return; }
         if (target >= 1 && target <= 3) sendTo(e, go, children, fsmName);
     }
     void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName) {
@@ -3994,7 +4018,7 @@ private:
             const int target = int(t.get("target").number(0));
             if (target <= 0) { const int id = f.eventId(ev); if (id < 0) return true; defer(s, id, 0, true); return false; }
             const char* e = eventName(f, ev); if (!e) return true;
-            if (target == 4) broadcast(e);
+            if (target == 4) broadcastAll(f, e);
             else if (target <= 3) sendTo(e, f.object(t.get("go")), t.get("children").boolean(), f.text(t.get("fsmName")));
             return true;
         }
@@ -8880,6 +8904,7 @@ private:
     std::vector<PoolRoot> poolRootScratch_;
     unsigned poolFull_ = 0;
     std::vector<std::pair<std::uint32_t, unsigned>> poolFullBy_;
+    std::vector<std::uint32_t> poolSpawnWarnings_;
     std::vector<ColorEase> colorEases_, colorEaseScratch_;
     // LerpTk2dSpriteColor while its state runs: time is State.StateTime (from the state's entry).
     struct SpriteLerp { Slot* slot; unsigned gen; std::uint32_t go; Rgba from, to; float time, t; };

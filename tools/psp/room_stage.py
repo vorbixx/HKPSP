@@ -765,7 +765,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
         for i in range(int.from_bytes(title.read_bytes()[12:16], 'little')):
             name = f'region-title-page-{i}.hpt'
             add(name, title.parent / name)
-    enemy_banks = set()
+    enemy_banks = {bank['stem'] + '-anim.bin' for bank in EFFECT_BANKS if bank.get('knight')}
     greenpath_present = False
     for scene, prefix in (('Town', 'town-lift'), ('Crossroads_06', 'shaman-pillar'), ('Fungus2_04', 'mantis-gate'), ('Crossroads_03', 'world-switch'), ('Ruins1_05b', 'waterways-art'),
                           ('Crossroads_49b', 'city-lift-art'), ('Crossroads_49', 'city-lift-art'), ('Fungus2_21', 'city-crest-fx')):

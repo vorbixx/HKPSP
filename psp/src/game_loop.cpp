@@ -941,9 +941,16 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         if(longIdle&&!longPause)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
             if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
             if(!triggerOwner&&enemyTrigger&&!ofEnemy(o))return;
-            // Only around the picture: a missed projectile keeps falling with its trigger on (Room_Colosseum_Gold: a
-            // sickle at y -5930), and following it takes the hero out of the arena.
-            if(std::fabs(x-hero.position.x)>80.f||std::fabs(y-hero.position.y)>60.f)return;
+            // A pooled object only around the picture: a missed projectile keeps falling with its trigger on
+            // (Room_Colosseum_Gold: a sickle at y -5930), and following it takes the hero out of the arena. The room's
+            // own triggers count at any distance (Crossroads_22: the arena is a whole room away from the entrance).
+            const auto pooled=[&](std::uint32_t owner){
+                for(unsigned depth=0;owner&&depth<8;++depth){
+                    const auto* object=game.roomFsms.object(owner);if(!object)return false;
+                    if(object->flags&128)return true;
+                    owner=object->parent;}
+                return false;};
+            if((std::fabs(x-hero.position.x)>80.f||std::fabs(y-hero.position.y)>60.f)&&pooled(o))return;
             // A trigger at a room gate (an enemy detector spanning the doorway) would walk the hero out of the room.
             if(const auto* rules=game.roomRules())for(const auto& gate:rules->gates)
                 if(x>gate.trigger.left-2.f&&x<gate.trigger.right+2.f&&y>gate.trigger.bottom-2.f&&y<gate.trigger.top+2.f){tried.insert(o);return;}
@@ -1510,12 +1517,6 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 throw std::runtime_error("Town Tiso table missing or invalid");
             if(hk3ds::Cartographer::hasPlacement(gate.scene))corniferArt.load(platform,textures,game.cartographer);
 #ifndef __PSP__
-            // HKPSP_GRIMMCHILD=1..4: the check save wears the Grimmchild charm at this level (host surveys only).
-            if(const char* level=std::getenv("HKPSP_GRIMMCHILD");survey&&level&&*level>='1'&&*level<='4'){
-                auto save=game.conditionalEvents.saved();
-                save.flags|=hk3ds::ConditionalSave::Grimmchild;save.grimmChildLevel=unsigned(*level-'0');save.flamesRequired=3;
-                game.conditionalEvents.reset(save);
-            }
             if(fight){
                 if(survey&&dream)game.conditionalEvents.setDreamNailOwned(true);
                 if(!game.setPlayerData("hornetOutskirtsDefeated",0)||!game.setPlayerData("encounteredHornet",0)||
@@ -1574,6 +1575,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                        !game.setPlayerData("killedGrimm",0)||!game.setPlayerData("grimmChildLevel",2)||
                        !game.setPlayerData("flamesRequired",3)||!game.setPlayerData("flamesCollected",3))
                         throw std::runtime_error("Cannot prepare survey flame quest save");
+                    // The Knight wears the charm from the conditional save, not from PlayerData: the same save in both places.
+                    auto quest=game.conditionalEvents.saved();
+                    quest.flags|=hk3ds::ConditionalSave::Grimmchild;quest.grimmChildLevel=2;quest.flamesRequired=quest.flamesCollected=3;
+                    game.conditionalEvents.reset(quest);
                 }
                 if(references("flukeMotherDefeated")&&!game.setPlayerData("flukeMotherDefeated",0))
                     throw std::runtime_error("Cannot prepare survey undefeated save");
@@ -1729,8 +1734,19 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         auto saved=std::make_unique<hk3ds::TutorialSave>();
         if(saved->load(initialSave.c_str())){
             restoredSave=true;
+#ifndef __PSP__
+            // HKPSP_GRIMMCHILD=1..4: make the host fixture a real loaded save before restore/enterScene.
+            if(const char* level=std::getenv("HKPSP_GRIMMCHILD");level&&*level>='1'&&*level<='4'){
+                saved->conditional.flags|=hk3ds::ConditionalSave::Grimmchild;
+                saved->conditional.grimmChildLevel=unsigned(*level-'0');saved->conditional.flamesRequired=3;
+            }
+#endif
             playTicks=snapshotPlayTicks=saved->playTicks;
             if(!game.restore(*saved))throw std::runtime_error("Tutorial save restore failed");
+#ifndef __PSP__
+            if((saved->conditional.flags&hk3ds::ConditionalSave::Grimmchild)&&!game.knightHasObject(7821))
+                std::fprintf(stderr,"HKPSP Grimmchild diagnostic: charm 40 is worn but Knight table lacks owner 7821\n");
+#endif
             // Match the shared startup policy: the last bench takes precedence
             // over the scene/gate recorded while travelling.
             if(saved->resting.benchScene[0]){

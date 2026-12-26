@@ -1,3 +1,4 @@
+#include "contact_sides.hpp"
 #include "text_pack.hpp"
 #include "greenpath_enemy.hpp"
 #include "hero_tuning.hpp"
@@ -360,7 +361,7 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
                 const Rect terrainBody=a.kind==GreenpathKind::Durandoo?
                     Rect{-1.42745352f*a.size.x,-2.9843445f*a.size.y,.90066509f*a.size.x,1.60990822f*a.size.y}:a.body();
                 const Contacts c=moveBox(a.position,a.velocity,boxBounds({},terrainBody,-a.facing),dt,world);
-                a.fsmBonks|=(c.roof?1u:0u)|(c.right?2u:0u)|(c.ground?4u:0u)|(c.left?8u:0u);
+                a.fsmBonks|=contactSides(c,a.velocity,dt);
             }
             objects[i].bounds=a.bounds();
             const int damage=a.fsmDamage>=0?a.fsmDamage:p.damage;

@@ -25,6 +25,7 @@ struct Charms
     bool longnail = false, markOfPride = false;
     bool gatheringSwarm=false,compass=false,grubsong=false,baldurShell=false,fury=false;
     bool thorns=false,lifebloodHeart=false,shamanStone=false,glowingWomb=false,defendersCrest=false;
+    bool grimmChild=false;
 };
 // PlayerData.UpdateBlueHealth for the charms the port has: Lifeblood Heart gives 2 blue masks.
 inline int charmBlueHealth(const Charms& c){return c.lifebloodHeart?2:0;}
@@ -90,6 +91,7 @@ struct Hero
     // a blocked hit only counts blockerHitSerial (Blocker Control spends blockerHits), and the Thorn Counter FSM
     // sets thornsHitActive and ends the counter. Without the table the native rules below run.
     bool charmFsms=false;
+    unsigned grimmChildLevel=0;
     unsigned blockerHitSerial=0;
     // Spell Control / Focus Start (sends FOCUS START at once): counted so a focus that starts and is cut by a hit
     // within one frame still reaches the Knight FSMs before that hit.

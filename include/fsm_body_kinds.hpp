@@ -32,7 +32,7 @@ static_assert(fsmBodyLegacyKindCount<=fsmBodyKindCount);
 
 // Banks of pooled prefab tk2d libraries that are not an enemy kind's (tools/psp/fsm_body_kinds.py EFFECT_BANKS, same
 // order): <stem>-anim.bin. SceneEnemies assigns slots through the stem-based helpers below.
-inline constexpr const char* fsmEffectBanks[]={"enemy-hit-effects","false-knight-effects","hollow-knight-plume"};
+inline constexpr const char* fsmEffectBanks[]={"enemy-hit-effects","false-knight-effects","hollow-knight-plume","grimmchild-1","grimmchild-2","grimmchild-3","grimmchild-4"};
 inline constexpr unsigned fsmEffectBankCount=sizeof(fsmEffectBanks)/sizeof(fsmEffectBanks[0]);
 inline unsigned fsmBodyBankSlot(const char* stem){
     for(unsigned i=0;i<fsmBodyKindCount;++i)if(!std::strcmp(fsmBodyKinds[i].stem,stem)){

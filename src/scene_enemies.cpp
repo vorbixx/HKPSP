@@ -1,3 +1,4 @@
+#include "contact_sides.hpp"
 #include "scene_enemies.hpp"
 #include "broken_vessel_data.hpp"
 #include "room_fsms.hpp"
@@ -1479,7 +1480,7 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
             scale.x=-scale.x;
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
         if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
-        bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
+        bonks|=contactSides(contacts,velocity,dt);
     }
     object.bounds=childHitOn?Rect{position.x+childHit.left,position.y+childHit.bottom,position.x+childHit.right,position.y+childHit.top}:bounds();
     if(!childHitOn&&frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){
@@ -1643,8 +1644,7 @@ void SceneEnemies::FungoonBaby::step(CombatObject& object,const AnimationBank& b
         if(fsmAwake){
             velocity=fsmVelocity;
             const Contacts contacts=moveBox(position,velocity,boxBounds({},{-.93625f,-.96267f,.73795f,.93623f},scaleX),dt,terrain);
-            if(contacts.right)fsmBonks|=2u;
-            if(contacts.left)fsmBonks|=8u;
+            fsmBonks|=contactSides(contacts,velocity,dt)&10u;
             animation.advance(dt);
         }else velocity={};
         object.bounds=boxBounds(position,body(),scaleX);
@@ -1732,6 +1732,14 @@ bool SceneEnemies::bindPoolEffect(const char* root,std::uint32_t owner,const cha
     if(!e.clip)return false;
     poolEffects_.push_back(e);
     return true;
+}
+void SceneEnemies::unbindPoolEffect(std::uint32_t owner){
+    unsigned bank=0;
+    for(const auto& e:poolEffects_)if(e.owner==owner){bank=e.bank;break;}
+    poolEffects_.erase(std::remove_if(poolEffects_.begin(),poolEffects_.end(),[owner](const PoolEffect& e){return e.owner==owner;}),poolEffects_.end());
+    if(!bank)return;
+    for(const auto& e:poolEffects_)if(e.bank==bank)return;
+    banks_[bank-1]=AnimationBank{};used_[bank]=false;
 }
 const AnimationBank* SceneEnemies::poolEffectBank(std::uint32_t owner)const{
     for(const auto& effect:poolEffects_)if(effect.owner==owner&&effect.bank)return &banks_[effect.bank-1];

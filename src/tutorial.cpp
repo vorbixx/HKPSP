@@ -2234,6 +2234,8 @@ int TutorialSession::KnightFsmBridge::playerInt(const char* name)
     if(!std::strcmp(name,"equippedCharm_6"))return h.charms.fury;
     if(!std::strcmp(name,"equippedCharm_10"))return h.charms.defendersCrest;
     if(!std::strcmp(name,"equippedCharm_22"))return h.charms.glowingWomb;
+    if(!std::strcmp(name,"equippedCharm_40"))return h.charms.grimmChild;
+    if(!std::strcmp(name,"grimmChildLevel"))return int(std::min(4u,h.grimmChildLevel));
     if(!std::strcmp(name,"equippedCharm_19"))return h.charms.shamanStone;
     if(!std::strcmp(name,"MPCharge"))return h.vitals.soul;
     // Spell Control reads these (user 2026-12-10: Vengeful Spirit never cast, focus healed one mask per press).
@@ -2270,6 +2272,10 @@ bool TutorialSession::loadKnightFsms(std::vector<std::uint8_t> bytes,std::vector
         if(!o.parent&&!std::strcmp(o.name,"Knight")&&knightFsms.fsm(o.owner,"Spell Control")){knightSpellFsm_=true;knightOwner_=o.owner;}
     knightStarted_=false;  // started on the first frame, once the save's charms are on the hero
     return true;
+}
+bool TutorialSession::knightHasObject(std::uint32_t owner) const
+{
+    return knightFsms.loadedObject(owner)!=nullptr&&knightFsms.stateOf(owner,"Control")!=nullptr;
 }
 bool TutorialSession::loadGlobalFsms(std::vector<std::uint8_t> bytes,std::vector<std::uint8_t> objects)
 {
@@ -2424,6 +2430,14 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
 }
 // Spell Control waits on Knight clips (Fireball Antic, Fireball1 Cast, Focus End ...): their real length from the hero
 // bank. The RoomFsmGame default of .5 s held every cast five times the .1 s antic (user 2026-12-10: "spell has a big delay").
+void TutorialSession::KnightFsmBridge::eventRegister(const char* event)
+{
+    if(event&&!std::strcmp(event,"ABSORB END"))s->roomFsms.sendEventRegister(event);
+}
+void TutorialSession::KnightFsmBridge::broadcastToPeer(const char* event)
+{
+    s->roomFsms.broadcast(event);
+}
 float TutorialSession::KnightFsmBridge::clipSeconds(std::uint32_t,const char* clip)
 {
     if(!std::strcmp(clip,"Fireball Antic"))return tuning::spiritAntic;  // 3 frames at 30 fps; not in the hero bank
@@ -2439,6 +2453,14 @@ bool TutorialSession::KnightFsmBridge::spawnPrefab(int prefab,std::uint32_t)
     if(prefab==5568){const auto& h=s->simulation.hero;s->combat.spawnDungTrail({h.position.x,h.position.y-.55f});return true;}
     // Knight Hatchling (Hatchling Spawn Hatch: SpawnObjectFromGlobalPool at Hero Pos).
     if(prefab==4832){s->combat.spawnHatchling(s->simulation.hero.position);return true;}
+    // Charm Effects / Spawn Grimmchild creates the original pooled Grimmchild prefab.
+    // Its Control FSM is already in the Knight table; activation starts the original
+    // Init -> grimmChildLevel switch rather than replacing it with native timing.
+    if(prefab==7821){
+        s->knightFsms.spawnPooledPrefab(7821);
+        s->knightFsms.sendToFsm(7821,"Control","Scene Appear");
+        return true;
+    }
     return false;
 }
 int TutorialSession::KnightFsmBridge::tagCount(const char* tag)
@@ -2508,6 +2530,8 @@ void TutorialSession::updateKnightFsms(float seconds)
 {
     if(!globalFsms.empty())globalFsms.update(seconds);
     auto& h=simulation.hero;
+    h.charms.grimmChild=(conditionalEvents.saved().flags&ConditionalSave::Grimmchild)!=0;
+    h.grimmChildLevel=std::min(4u,unsigned(conditionalEvents.saved().grimmChildLevel));
     h.charmFsms=!knightFsms.empty();
     h.spellFsm=h.charmFsms&&knightSpellFsm_;
     if(!h.charmFsms)return;
@@ -2517,8 +2541,10 @@ void TutorialSession::updateKnightFsms(float seconds)
         // The Knight's FSMs have run since boot in the original (the Knight persists from the title screen): start
         // them with the loaded charms and settle their start-up waits (Blocker Control: Pause .25 s, Icon Pause
         // .25 s), so the first focus of the session is seen.
-        knightStarted_=true;knightFsms.start(knightFsmBridge_);
+        knightStarted_=true;
+        knightFsms.start(knightFsmBridge_);
         for(int i=0;i<60;++i)knightFsms.update(1.f/60);
+        knightFsms.broadcast("CHARM EQUIP CHECK");
         knightCharm5_=h.charms.baldurShell;knightCharm12_=h.charms.thorns;knightCharm10_=h.charms.defendersCrest;knightCharm19_=h.charms.shamanStone;knightFocusSerial_=h.focusStartSerial;
         knightSpellDamage();
         knightHealth_=h.vitals.health;knightBlue_=h.vitals.blueHealth;
@@ -2540,10 +2566,12 @@ void TutorialSession::updateKnightFsms(float seconds)
     // HeroController.CharmUpdate -> CHARM EQUIP CHECK (Blocker Control's global transition to Init).
     // The game broadcasts it to every FSM (Blocker Control, Dung / Control and Hatchling Spawn take it globally).
     if(knightCharm5_!=h.charms.baldurShell||knightCharm12_!=h.charms.thorns||knightCharm10_!=h.charms.defendersCrest||
-       knightCharm19_!=h.charms.shamanStone){
+       knightCharm19_!=h.charms.shamanStone||knightFsmBridge_.grimmChildEquipped!=h.charms.grimmChild){
         knightCharm5_=h.charms.baldurShell;knightCharm12_=h.charms.thorns;knightCharm10_=h.charms.defendersCrest;
         knightCharm19_=h.charms.shamanStone;
+        knightFsmBridge_.grimmChildEquipped=h.charms.grimmChild;
         knightFsms.broadcast("CHARM EQUIP CHECK");
+        knightFsms.sendToFsm(charmEffects,"Spawn Grimmchild",h.charms.grimmChild?"EQUIPPED":"UNEQUIPPED");
         knightSpellDamage();
     }
     // Spell Control sends FOCUS START / FOCUS END to the Blocker Shield; HeroController -> ProxyFSM -> BLOCKER HIT.
@@ -2955,7 +2983,13 @@ void TutorialSession::RoomFsmBridge::sceneTransition(std::uint32_t owner,const c
 }
 void TutorialSession::RoomFsmBridge::eventRegister(const char* event)
 {
-    if (event && !std::strcmp(event,"GG TRANSITION END")) s->bossSceneTransitionOut_=true;
+    if (!event) return;
+    if (!std::strcmp(event,"GG TRANSITION END")) s->bossSceneTransitionOut_=true;
+    else if (!std::strcmp(event,"ABSORB")) s->knightFsms.broadcast("ABSORB");
+}
+void TutorialSession::RoomFsmBridge::broadcastToPeer(const char* event)
+{
+    s->knightFsms.broadcast(event);
 }
 int TutorialSession::RoomFsmBridge::sceneInt(const char* object,int fallback)
 {
@@ -3250,6 +3284,7 @@ void TutorialSession::bindFsmEnemies()
 // the hero instead. The room flow owns the shared HeroController hazard contract.
 void TutorialSession::syncPoolEffects()
 {
+    syncGrimmchild();
     for(const auto& v:roomFsms.poolVisuals()){
         const auto* o=roomFsms.object(v.owner);if(!o)continue;
         // Live while active; drawn while its renderer is on too (SetSpriteRenderer / SetMeshRenderer; Falling Barrel Break).
@@ -3276,6 +3311,103 @@ void TutorialSession::syncPoolEffects()
         if(hurts&&v.hazard!=1&&overlaps(box,bodyBounds(simulation.hero.position)))
             flow.damageHero(simulation.hero,simulation, o->damageHero>=0?o->damageHero:v.damage,v.hazard,
                             o->x<simulation.hero.position.x?1:-1, v.hazard==3&&simulation.hero.abilities.acidArmour);
+    }
+}
+void TutorialSession::syncGrimmchild()
+{
+    const bool equipped=simulation.hero.charms.grimmChild;
+    if(!equipped){
+        sceneEnemies.unbindPoolEffect(7821);
+        grimmChildBankLevel_=0;
+        return;
+    }
+    const auto* child=knightFsms.object(7821);
+    if(!child||!knightFsms.objectActive(*child)){
+        sceneEnemies.unbindPoolEffect(7821);
+        grimmChildBankLevel_=0;
+        return;
+    }
+    const unsigned level=std::clamp(simulation.hero.grimmChildLevel,1u,4u);
+    if(grimmChildBankLevel_!=int(level)){
+        sceneEnemies.unbindPoolEffect(7821);
+        grimmChildBankLevel_=int(level);
+    }
+    char stem[24];std::snprintf(stem,sizeof(stem),"grimmchild-%u",level);
+    const auto clipName=[&](const char* raw){
+        static char suffixed[40];
+        if(!raw||!*raw){std::snprintf(suffixed,sizeof(suffixed),"Idle %u",level);return suffixed;}
+        static constexpr const char* levelClips[]={"Idle","Fly","Antic","Shoot","Tele Out","Tele In","TurnToIdle","Sleep","Wake"};
+        for(const auto* name:levelClips)if(!std::strcmp(raw,name)){
+            std::snprintf(suffixed,sizeof(suffixed),"%s %u",raw,level);return suffixed;
+        }
+        std::snprintf(suffixed,sizeof(suffixed),"%s",raw);
+        return suffixed;
+    };
+    const char* clip=clipName(child->clip.c_str());
+    if(!sceneEnemies.poolEffectBank(7821)&&!sceneEnemies.bindPoolEffect(sceneAssetRoot_,7821,stem,clip)){
+        std::printf("Grimmchild hidden: bank=%s resident load failed\n",stem);
+        return;
+    }
+    const auto* bank=sceneEnemies.poolEffectBank(7821);
+    if(!bank->find(clip)){
+        std::snprintf(stem,sizeof(stem),"grimmchild-%u",level);
+        const char* fallback=clipName(nullptr);
+        if(!bank->find(fallback)){std::printf("Grimmchild hidden: bank=%s clip=%s missing\n",stem,clip);return;}
+        clip=fallback;
+    }
+    const Rect box{child->x-.35f,child->y-.35f,child->x+.35f,child->y+.35f};
+    sceneEnemies.poolEffect(7821,true,knightFsms.rendererShownInHierarchy(7821),child->clipPlays,
+                            {child->x,child->y},child->scaleX,child->scaleY,0,box,0,child->alpha,clip,child->red,true,
+                            child->clipPlays,child->clipFrame);
+    for(const auto& object:knightFsms.objects()){
+        if(!std::strstr(object.name,"Flameball"))continue;
+        if(!knightFsms.objectActive(object)||!object.visible){
+            sceneEnemies.unbindPoolEffect(object.owner);
+            grimmChildFlameHits_.erase(std::remove_if(grimmChildFlameHits_.begin(),grimmChildFlameHits_.end(),
+                [&](const GrimmChildFlameHit& hit){return hit.owner==object.owner;}),grimmChildFlameHits_.end());
+            continue;
+        }
+        const char* flameClip=object.clip.empty()?"Flameball":object.clip.c_str();
+        if(!sceneEnemies.poolEffectBank(object.owner)&&
+           !sceneEnemies.bindPoolEffect(sceneAssetRoot_,object.owner,stem,flameClip))continue;
+        const auto* flameBank=sceneEnemies.poolEffectBank(object.owner);
+        if(!flameBank||!flameBank->find(flameClip))continue;
+        const Rect flameBox{object.x-.2f,object.y-.2f,object.x+.2f,object.y+.2f};
+        auto world=terrain_?terrain_->world():World{};
+        world.queriesStartInside=true;
+        float wallDistance=0;
+        const bool wall=world.count&&rayTerrain({object.x,object.y},{1,0},0,world,wallDistance);
+        if(wall){
+            knightFsms.sendToFsm(object.owner,"Fireball Control","WALL");
+            continue;
+        }
+        float authoredDamage=0;
+        if(!knightFsms.fsmNumber(object.owner,"damages_enemy","damageDealt",authoredDamage))
+            knightFsms.fsmNumber(object.owner,"damages_enemy","DamageDealt",authoredDamage);
+        const int damage=std::max(0,int(std::lround(authoredDamage)));
+        if(damage>0){
+            const auto hitOnce=[&](std::uint32_t target){
+                const bool seen=std::any_of(grimmChildFlameHits_.begin(),grimmChildFlameHits_.end(),
+                    [&](const GrimmChildFlameHit& hit){return hit.owner==object.owner&&hit.serial==object.clipPlays&&hit.target==target;});
+                if(seen)return;
+                grimmChildFlameHits_.push_back({object.owner,object.clipPlays,target});
+                roomFsms.nailHit(target,int(AttackType::Spell),object.angle,damage);
+            };
+            for(const auto& target:roomFsmTargets_){
+                const auto* targetObject=roomFsms.object(target.owner);
+                if(targetObject&&targetObject->colliderOn&&roomFsms.objectActive(*targetObject)){
+                    const auto bounds=RoomFsms::colliderBounds(*targetObject);
+                    if(overlaps(flameBox,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))hitOnce(target.owner);
+                }
+            }
+            for(const auto& enemy:fsmEnemies_){
+                const auto* combat=fsmEnemyCombatObject(enemy.owner);
+                if(combat&&combat->canReceiveNailHit()&&overlaps(flameBox,combat->bounds))hitOnce(enemy.owner);
+            }
+        }
+        sceneEnemies.poolEffect(object.owner,true,knightFsms.rendererShownInHierarchy(object.owner),object.clipPlays,
+                                {object.x,object.y},object.scaleX,object.scaleY,object.angle*.017453293f,flameBox,0,
+                                object.alpha,flameClip,object.red,false,object.clipPlays,object.clipFrame);
     }
 }
 CombatObject* TutorialSession::fsmEnemyCombatObject(std::uint32_t owner)

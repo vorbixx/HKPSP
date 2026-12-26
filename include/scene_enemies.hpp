@@ -602,6 +602,7 @@ public:
     // clip: tk2dSpriteAnimator playAutomatically / RecycleAfter2dtkAnimation.OnEnable PlayFromFrame(0)) and returns
     // true once a Once clip has ended (tk2dSpriteAnimator.Playing false).
     bool bindPoolEffect(const char* root,std::uint32_t owner,const char* bankStem,const char* clip);
+    void unbindPoolEffect(std::uint32_t owner);
     const AnimationBank* poolEffectBank(std::uint32_t owner)const;
     bool poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,float rotation,
                     Rect box,int damage,float alpha=1,const char* clip=nullptr,float tint=1,bool over=false,
