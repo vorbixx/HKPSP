@@ -763,6 +763,9 @@ private:
     void syncWalkerClip(FsmEnemy& enemy);
     // Fixed physics steps run so far: an FSM frame with no step since the last one keeps the velocity the FSM set.
     std::uint32_t physicsSteps_=0;
+    void bindSpawnedEnemy(std::uint32_t owner);
+    void bindFsmEnemyBody(FsmEnemy& e);
+    void bindFsmEnemyChildren(std::uint32_t enemy);
     void bindFsmEnemies();
     void syncFsmEnemiesIn(float seconds=0);
     void syncFsmEnemiesOut();
