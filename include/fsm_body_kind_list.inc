@@ -65,7 +65,7 @@ FSM_BODY_KIND("marmu", FSM_PREFABS("Ghost Warrior Marmu",nullptr), FSM_FSMS("Con
 FSM_BODY_KIND("no-eyes", FSM_PREFABS("Ghost Warrior No Eyes",nullptr), FSM_FSMS("Control",nullptr), FSM_CONFIG())
 FSM_BODY_KIND("xero", FSM_PREFABS("Ghost Warrior Xero",nullptr), FSM_FSMS("Control",nullptr), FSM_CONFIG())
 FSM_BODY_KIND("massive-moss-charger", FSM_PREFABS("Mega Moss Charger",nullptr), FSM_FSMS("Mossy Control",nullptr), FSM_CONFIG())
-FSM_BODY_KIND("flukemarm", FSM_PREFABS("Fluke Mother",nullptr), FSM_FSMS("Fluke Mother",nullptr), FSM_CONFIG())
+FSM_BODY_KIND("flukemarm", FSM_PREFABS("Fluke Mother",nullptr), FSM_FSMS("Fluke Mother",nullptr), FSM_CONFIG(0,0,0,nullptr,nullptr,false,"Rest Idle"))
 FSM_BODY_KIND("gruz-mother", FSM_PREFABS("Giant Fly","Giant Fly Col",nullptr), FSM_FSMS("Big Fly Control","bouncer_control"), FSM_CONFIG())
 FSM_BODY_KIND("brooding-mawlek", FSM_PREFABS("Mawlek Body",nullptr), FSM_FSMS("Mawlek Control",nullptr), FSM_CONFIG(0,0,0,nullptr,nullptr,true))
 FSM_BODY_KIND("leaping", FSM_PREFABS("Zombie Leaper",nullptr), FSM_FSMS("Zombie Leap",nullptr), FSM_CONFIG(.8f))
