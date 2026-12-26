@@ -764,6 +764,15 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(step%60==0)std::fflush(fsmTrace);
     }
+    // HKPSP_AUTOFIGHT_START=x,y: stand there for the first 180 steps, where a player enters the fight. A bot that
+    // hits the boss before its battle trigger starts leaves the battle scene (and its gates) behind.
+    static const hk3ds::Vec2 startAt=[]{hk3ds::Vec2 p{};const char* v=std::getenv("HKPSP_AUTOFIGHT_START");
+        if(!v||std::sscanf(v,"%f,%f",&p.x,&p.y)!=2)p={};
+        return p;}();
+    if(step<180&&startAt.x!=0){
+        if(step==0){hero.position=startAt;hero.velocity={};}
+        latch.sample(0,0,0);return;
+    }
     // HKPSP_AUTOFIGHT_TALK=1: walk to anyone whose own npc_control waits for the Knight, press up, then page the text
     // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
     static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
@@ -1336,7 +1345,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     // "act=<name part>,<a|u|d|s> wait=N" (mechanics check, host only): stand next to the first active object
                     // whose name contains <name part> and press attack / up / dream nail / attack-up, then N idle steps.
                     else if(char act[24]{},sequence[96]{};std::sscanf(space+1,"act=%23[^,],%95s wait=%u",act,sequence,&wait)==3&&wait&&sequence[0]){
-                        for(const char* p=sequence;*p;p++)if(!std::strchr("audsij,weit0123456789",*p))throw std::runtime_error("Invalid mechanics action sequence");
+                        for(const char* p=sequence;*p;p++)if(!std::strchr("audsijlr,weit0123456789",*p))throw std::runtime_error("Invalid mechanics action sequence");
                         walk.wait=wait;walk.button=sequence[0];std::memcpy(walk.act,act,sizeof act);std::memcpy(walk.sequence,sequence,sizeof sequence);
                     }
 #endif
@@ -2404,7 +2413,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         const std::size_t end=script.find(',',begin);
                         const std::string token=script.substr(begin,end==std::string::npos?std::string::npos:end-begin);
                         if(token.rfind("wait",0)==0)at+=static_cast<unsigned>(std::strtoul(token.c_str()+4,nullptr,10));
-                        else if(token.size()==1&&std::strchr("audsij",token[0])){actionEvents.emplace_back(at,token[0]);at+=30;}
+                        else if(token.size()==1&&std::strchr("audsijlr",token[0])){actionEvents.emplace_back(at,token[0]);at+=30;}
                         if(end==std::string::npos)break;
                         begin=end+1;
                     }
@@ -2430,6 +2439,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     if(walk.sequence[0]&&action=='a'&&actionTick<2)held=hk3ds::Attack|hk3ds::Jump;
                     if(walk.sequence[0]&&action=='j'&&actionTick<2)held=hk3ds::Jump;
                     if(walk.sequence[0]&&action=='i'&&actionTick<2)held=hk3ds::Down;
+                    if(walk.sequence[0]&&(action=='l'||action=='r'))ax=action=='l'?-1.f:1.f;  // walk until the next token
                     if(walk.sequence[0]&&(action=='u'||action=='i')){
                         h.position.x=tx-offset;
                         h.velocity={};

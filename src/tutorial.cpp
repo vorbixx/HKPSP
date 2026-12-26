@@ -3267,7 +3267,8 @@ void TutorialSession::bindFsmEnemies()
         auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr;
         auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr;
         // The Greenpath bank loads after the room FSM starts; reserve ownership on its placed identity first.
-        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&
+        // Massive Moss Charger shares the script name but has a shared body: without one here it froze in its first leap.
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&!sceneEnemies.pendingFsmBody(e.owner)&&
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
             roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
             roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);++i;continue;}
@@ -3649,7 +3650,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
                 if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
                 // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
                 // native HealthManager to perform the matching RoomFsms::kill transition.
-                if(co->health.dead&&!o->dead&&!sceneEnemies.fsmBodyDeathManaged(e.owner))roomFsms.killExternal(e.owner);
+                if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
             }
         }
     }
@@ -3943,7 +3944,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
             if(definition.owners[index]!=definition.owner&&!checkNativeRoomOwner(definition.owners[index]))exclusive=false;
     }
     if(!exclusive){roomFsmLoadError_="dual room ownership";return false;}
-    const bool nativeBasinGate=!std::strcmp(sceneName(),"Abyss_19");
+    // Broken Vessel, its gate and the way on run their own room FSMs; the native owners stay for data without them.
+    const bool nativeBasinGate=sceneEnemies.nativeBrokenVessel();
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::gateOwners)roomFsms.disable(owner);
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::bossOwners)roomFsms.disable(owner);
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::doorOwners)roomFsms.disable(owner);
