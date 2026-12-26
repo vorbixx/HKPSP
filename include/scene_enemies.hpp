@@ -188,21 +188,24 @@ public:
     template<class F> void eachAuthoredHealth(F visit)const{
         for(unsigned index=0;index<count_;++index){
             const auto& slot=slots_[index];
-            if(!slot.owner||!objects_[index].hasHealth)continue;
+            // A native encounter actor (Heavy Sentry, Baldur...) keeps its health in the encounter's own object.
+            const auto& object=usesEncounterActor(slot.kind)?c_.objects[slot.actor]:objects_[index];
+            if(!slot.owner||!object.hasHealth)continue;
             const Vec2* position=nullptr;
             const Vec2* velocity=nullptr;
             const auto motion=[&](const auto& actor){position=&actor.position;velocity=&actor.velocity;};
-            if(slot.kind==SceneEnemyKind::Crawler)motion(crawlers_[slot.actor]);
+            if(usesEncounterActor(slot.kind))motion(c_.actors[slot.actor]);
+            else if(slot.kind==SceneEnemyKind::Crawler)motion(crawlers_[slot.actor]);
             else if(isFsmBodyKind(slot.kind))motion(fsmBodies_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Tiktik&&slot.kind<=SceneEnemyKind::Hatchling)motion(a_[slot.actor]);
             else if(slot.kind>=SceneEnemyKind::Wandering&&slot.kind<=SceneEnemyKind::Goam)motion(b_[slot.actor]);
             // Other kinds (native bosses and controllers): the centre of the hurt bounds.
             Vec2 centre{};
             if(!position){
-                const auto& b=objects_[index].bounds;
+                const auto& b=object.bounds;
                 if(b.right>b.left){centre={(b.left+b.right)*.5f,(b.bottom+b.top)*.5f};position=&centre;}
             }
-            visit(slot.owner,slot.active,objects_[index],position,velocity);
+            visit(slot.owner,slot.active,object,position,velocity);
         }
     }
 #endif

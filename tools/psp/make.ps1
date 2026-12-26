@@ -43,7 +43,7 @@ function Get-InputStamp {
 }
 
 # One build per output at a time in this tree (parallel tests share build/psp).
-$key = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($repo + '|' + $variant).ToLower()))).Replace('-', '').Substring(0, 16)
+$key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($repo + '|' + $variant).ToLower()))).Replace('-', '').Substring(0, 16)
 $mutex = [Threading.Mutex]::new($false, "hkpsp-make-$key")
 [void]$mutex.WaitOne()
 try {

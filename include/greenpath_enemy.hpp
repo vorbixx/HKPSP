@@ -215,7 +215,7 @@ private:
     std::uint32_t gasSeed_=0x9e3779b9u;
     float gasRandom(float low,float high){gasSeed_=gasSeed_*1664525u+1013904223u;return low+(high-low)*float(gasSeed_>>8)*(1.f/16777216.f);}
     void emitGas(GreenpathActor&,float dt,int mode);
-    void spawnGas(const GreenpathActor&,int mode);
+    unsigned spawnGas(const GreenpathActor&,int mode,unsigned slot=0);
     void stepGas(float dt);
     unsigned chooseAttack(bool canThrow);
     void spawnBall(Vec2 position,Vec2 velocity);

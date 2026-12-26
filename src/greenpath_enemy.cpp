@@ -289,7 +289,8 @@ void GreenpathEncounter::hit(unsigned i,const NailHit& hit,HitOutcome result)
             if(!life_||life_->killed(scene_,owners_[i],reward))
                 rewards_.push(reward,a.position,a.facing);
         }
-        enter(i,GreenpathPhase::Dead,a.kind==GreenpathKind::Hornet?.6f:a.kind==GreenpathKind::VolatileMosskin?.6f:1.f,"Death");
+        if(a.kind==GreenpathKind::VolatileMosskin)a.gasClock=-1;
+        enter(i,GreenpathPhase::Dead,a.kind==GreenpathKind::Hornet?.6f:1.f,"Death");
     }else if(a.kind==GreenpathKind::Hornet&&a.phase==GreenpathPhase::Stagger){
         // The source Stun Land exits on TOOK DAMAGE; staggering never makes
         // the HealthManager invulnerable to the next nail/spell.
@@ -314,8 +315,25 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
         const auto& p=greenpathProfile(a.kind);a.age+=dt;a.timer-=dt;a.flash=std::max(0.f,a.flash-dt);
         const Vec2 lunge=a.velocity;
         if(a.phase==GreenpathPhase::Dead){
-            if(a.kind==GreenpathKind::VolatileMosskin&&a.timer<=0){
-                const Vec2 d{hero.position.x-a.position.x,hero.position.y-a.position.y};if(d.x*d.x+d.y*d.y<9)hero.takeDamage(2,sign(-d.x));
+            if(a.kind==GreenpathKind::VolatileMosskin){
+                static constexpr float windup=1.f+.9f,delay=.02f,duration=.1f,rate=5000.f;
+                if(a.gasClock<0){
+                    a.velocity.y+=tuning::gravity*dt;
+                    if(moveBox(a.position,a.velocity,boxBounds({},a.body(),-a.facing),dt,world).ground){
+                        a.velocity={};a.gasClock=0;a.timer=windup;
+                    }
+                    continue;
+                }
+                if(a.timer<=0&&a.timer+dt>0){
+                    const Vec2 d{hero.position.x-a.position.x,hero.position.y-a.position.y};if(d.x*d.x+d.y*d.y<9)hero.takeDamage(2,sign(-d.x));
+                }
+                const float emitted=std::clamp(-a.timer-delay,0.f,duration)*rate;
+                const unsigned count=unsigned(emitted)-unsigned(a.gasClock);
+                a.gasClock=emitted;
+                unsigned slot=0;
+                for(unsigned particle=0;particle<count&&slot<gas.size();++particle)slot=spawnGas(a,2,slot);
+                if(a.timer<=-(delay+duration))a.phase=GreenpathPhase::Gone;
+                continue;
             }
             if(a.timer<=0){
                 if(a.kind==GreenpathKind::Hornet){
@@ -994,11 +1012,13 @@ void GreenpathEncounter::update(float dt,const Hero& hero)
 // 0-2, size 0.6-1.7 growing from 0.54 by 0.135 of its life, alpha 0.58-0.89; Gas Antic at (0.08,-0.19): radius
 // 1.37, 20 per second, life 0.7-1, speed 0-2, Y velocity 0-1, size 1-1.7 shrinking to 0.73; Gas Attack at (0,-1.4):
 // one 0.1 s burst, radius 0.9, life 1.2-1.5, size 0.2-1.7 shrinking to 0, alpha 0.78. Every colour gradient fades in
-// and out. Simplified: the burst is capped at 48 particles (5000 per second in the original) and its start speed
-// (0-65) is damped so the cloud fills the Gas Hit Box reach (about 4.5 units) instead of leaving the screen.
-void GreenpathEncounter::spawnGas(const GreenpathActor& a,int mode)
+// and out. The original Gas Attack emits at 5000 particles per second for 0.1 seconds; the PSP pool is bounded
+// to 160 active particles and the start speed (0-65 in the original, 0-27 here) is damped so the cloud fills the Gas Hit Box
+// reach (about 4.5 units) instead of leaving the screen.
+unsigned GreenpathEncounter::spawnGas(const GreenpathActor& a,int mode,unsigned slot)
 {
-    for(auto& g:gas)if(!g.active){
+    for(;slot<gas.size();++slot){
+        auto& g=gas[slot];if(g.active)continue;
         static constexpr float ox[]={.12f,.08f,0},oy[]={-.33f,-.19f,-1.4f},radius[]={1.71f*.6696248f,1.3735733f,.9f};
         const float s=a.size.x,angle=gasRandom(0,6.2831853f),r=radius[mode]*s*std::sqrt(gasRandom(0,1));
         const Vec2 dir{std::cos(angle),std::sin(angle)};
@@ -1011,13 +1031,19 @@ void GreenpathEncounter::spawnGas(const GreenpathActor& a,int mode)
                     g.size=gasRandom(1,1.7f)*s;}
         else{g.life=gasRandom(1.2f,1.5f);const float v=gasRandom(0,27);g.velocity={dir.x*v,dir.y*v};g.rise=gasRandom(0,1);g.drag=6;
              g.size=gasRandom(.2f,1.7f)*s;g.alpha=.78431374f;}
-        return;
+        return slot+1;
     }
+    return slot;
 }
 void GreenpathEncounter::emitGas(GreenpathActor& a,float dt,int mode)
 {
     if(mode==2){
-        if(a.gasClock>=0){a.gasClock=-1;for(int k=0;k<48;++k)spawnGas(a,2);}
+        if(a.gasClock>=0){
+            a.gasClock=-1;
+            static constexpr unsigned gasAttackParticles=5000u/10u;
+            unsigned slot=0;
+            for(unsigned particle=0;particle<gasAttackParticles&&slot<gas.size();++particle)slot=spawnGas(a,2,slot);
+        }
         return;
     }
     if(a.gasClock<0)a.gasClock=0;

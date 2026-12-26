@@ -297,7 +297,7 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
         const bool canEnable=std::find(activationSpawns_.begin(),activationSpawns_.end(),i)!=activationSpawns_.end();
         if(k!=SceneEnemyKind::Unsupported&&(k<SceneEnemyKind::GruzMother||isFsmBodyKind(k))&&
            (enabled(e)||canEnable||battle.staged(e.owner)||
-            (room_&&(k==SceneEnemyKind::Spitter||k==SceneEnemyKind::FungusFlyer||isFsmBodyKind(k)))))used_[asset(k)]=true;
+            (room_&&(k==SceneEnemyKind::Spitter||k==SceneEnemyKind::FungusFlyer||usesEncounterActor(k)||isFsmBodyKind(k)))))used_[asset(k)]=true;
     }
     char path[256];
     for(unsigned i=1;i<=4;++i)if(used_[i]){

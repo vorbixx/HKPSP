@@ -178,7 +178,9 @@ public:
         SceneBank enemyScene=scene;
         const auto fsmBodyVariantKind=[&](std::uint32_t owner,const char* prefab){
             const auto kind=sceneEnemyKind(prefab);
-            if(findGreenpathEnemy(prefab)||isFsmBodyKind(kind))return kind;
+            // An enemy with its own native actor keeps it: the Heavy Sentry has the same FSM as the Colosseum's "Colosseum_Worm"
+            // and took that kind's bank, which a player package does not hold (invisible in seven rooms).
+            if(findGreenpathEnemy(prefab)||isFsmBodyKind(kind)||usesEncounterActor(kind))return kind;
             const auto* object=roomFsms.loadedObject(owner);
             if(!object||!object->hasHealth())return kind;
             const auto fsmSetMatches=[&](const FsmBodyKind& row){
