@@ -767,6 +767,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     // HKPSP_AUTOFIGHT_TALK=1: walk to anyone whose own npc_control waits for the Knight, press up, then page the text
     // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
     static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
+    static bool itemTaken=false;if(step==0)itemTaken=false;  // a new item may open triggers that refused the hero before
     if(talk){
         // A script that opens the box itself (Grimm's battle lines) has no npc_control: any open box is paged.
         if(game.worldQuestDialogue.visible()&&!game.worldQuestDialogue.choiceVisible){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
@@ -794,6 +795,22 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             return;
         }
         if(talking==2){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
+        // A shown item (Shiny Control) that waits for the Knight: placed over it once, then up on the ground. The room
+        // may open only after it is taken (Hornet's cloak).
+        static unsigned itemPlaced=~0u;if(step==0)itemPlaced=~0u;
+        bool fighting=false;
+        game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
+                                                 const hk3ds::Vec2* position,const hk3ds::Vec2*){
+            if(active&&position&&object.canReceiveNailHit()&&!object.health.dead&&object.health.hp>0&&
+               (!game.roomFsms.object(id)||game.roomFsms.surveyActive(id)))fighting=true;});
+        if(!fighting)for(const auto& object:game.roomFsms.objects()){
+            if(!object.owner||!game.roomFsms.surveyActive(object.owner))continue;
+            const char* st=game.roomFsms.state(object.owner,"Shiny Control");
+            if(!st||(std::strcmp(st,"Idle")&&std::strcmp(st,"In Range")))continue;
+            if(itemPlaced==~0u||step<itemPlaced||step-itemPlaced>600){itemPlaced=step;hero.position={object.x,object.y+.5f};hero.velocity={};game.roomFsms.heroTeleported();itemTaken=true;
+                std::cout<<"autofight: to item "<<object.owner<<" at "<<object.x<<","<<object.y<<" step "<<step<<"\n";}
+            latch.sample(0,hero.contacts.ground&&step%30<4?1.f:0.f,0);return;
+        }
     }
     // HKPSP_AUTOFIGHT_DELAY=<ticks>: keep the host bot idle through a scripted intro before it can
     // damage a target. This is a check-only control; ordinary play and the PSP never enable it.
@@ -931,6 +948,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(!found||stalled){
         static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
         if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
+        if(itemTaken){itemTaken=false;tried.clear();triggerOwner=0;}
         bool longPause=false;
         if(triggerOwner&&step-triggerSince>120){tried.insert(triggerOwner);triggerOwner=0;if(found){resumeAt=step+400;longPause=true;}}
         bool walking=false;
