@@ -62,6 +62,20 @@ try {
     $previousFlags = if (Test-Path -LiteralPath $flagsFile) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $flagsFile).Path).Trim() } else { $null }
     if ($previousFlags -ne $flagText) { $makeArgs = @('-B') + $makeArgs }
     Remove-Item -LiteralPath $flagsFile -ErrorAction SilentlyContinue
+    # HKPSP_REMOTE_MAKE=<bash script>: builds the plain game variant on another machine (called with the checkout's folder
+    # name, brings psp/EBOOT.PBP and psp/hkpsp.elf back). 2026-12-26: builds here took an hour next to a package build,
+    # three minutes there. A compile error is final; any other failure (machine off, no network) falls back to WSL.
+    $remote = $env:HKPSP_REMOTE_MAKE; $built = $false
+    if ($remote -and $variant -eq 'game' -and -not $flagText -and (Test-Path -LiteralPath $remote)) {
+        $one = [Threading.Mutex]::new($false, 'Global\hkpsp-remote-build')
+        try { [void]$one.WaitOne() } catch [Threading.AbandonedMutexException] { }
+        try { & 'C:/Program Files/Git/bin/bash.exe' ($remote -replace '\\', '/') (Split-Path -Leaf $repo) *> $log; $code = $LASTEXITCODE }
+        finally { $one.ReleaseMutex(); $one.Dispose() }
+        if ($code -eq 0) { $built = $true }
+        elseif (Select-String -LiteralPath $log -Pattern 'error:' -Quiet) { Get-Content -LiteralPath $log -Tail 30; throw "PSP make $variant failed: $code (log $log)" }
+        else { "remote build not available ($((Get-Content -LiteralPath $log -Tail 1))); building in WSL" }
+    }
+    if (-not $built) {
     # 2026-12-19: the WSL VM sat at its 14 GB cap (vmmemWSL 14,084 MB) and stopped answering three times while
     # 9 sessions built at once, each make -j12. At most two WSL builds on the machine; named mutexes so a killed
     # build frees its slot (abandoned mutex).
@@ -80,6 +94,7 @@ try {
     & wsl -d $(if ($env:HKPSP_WSL_DISTRO) { $env:HKPSP_WSL_DISTRO } else { 'Ubuntu-24.04-N' }) -- bash $wslWrapper psp @makeArgs *> $log
     $code = $LASTEXITCODE
     } finally { $wslSlot.ReleaseMutex(); $wslSlot.Dispose() }
+    }
     if ($code -ne 0) { Get-Content -LiteralPath $log -Tail 30; throw "PSP make $variant failed: $code (log $log)" }
     if (-not (Test-Path -LiteralPath $outPath)) { throw "PSP make ${variant}: missing output $output" }
     # Inputs changed during the build -> do not record a stamp that does not match the output.

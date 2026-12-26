@@ -778,6 +778,14 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             else if(npc&&!talking&&(!std::strcmp(state,"Idle")||!std::strncmp(state,"In Range",8))){float y=0;talking=1;game.roomFsms.objectNamed(npc->name,owner,npcX,y);}
         });
         static const bool debugTalk=std::getenv("HKPSP_AUTOFIGHT_DEBUG")!=nullptr;
+        // While the game has a body the nail can hurt, the fight comes first: a bystander whose npc_control also waits
+        // (Brumm in Grimm's tent, a warrior's own ghost) kept the hero away from the boss for the whole run.
+        if(talking==1)game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
+                                                               const hk3ds::Vec2* position,const hk3ds::Vec2*){
+            if(active&&position&&object.canReceiveNailHit()&&!object.health.dead&&object.health.hp>0&&
+               !(object.health.blocksDirection(hk3ds::Strike::Right)&&object.health.blocksDirection(hk3ds::Strike::Left))&&
+               (!game.roomFsms.object(id)||game.roomFsms.surveyActive(id)))talking=0;
+        });
         if(talking==1){
             if(debugTalk&&step%120==0)std::cout<<"autofight: talk npc x "<<npcX<<" hero "<<hero.position.x<<","<<hero.position.y<<"\n";
             const float away=npcX-hero.position.x;
