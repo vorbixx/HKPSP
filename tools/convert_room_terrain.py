@@ -74,7 +74,7 @@ def actor_contact_flags(physics, layer):
 
 def write_hkt1(report, path):
     shapes, n = report['shapes'], sum(len(s['points']) for s in report['shapes'])
-    if not shapes or len(shapes) > MAX_SHAPES or n > 8192:
+    if len(shapes) > MAX_SHAPES or n > 8192:
         raise ValueError('Static room geometry exceeds HKT1 capacity')
     data = bytearray(struct.pack('<4s4I10f', b'HKT1', len(shapes), n, 1, 0,
                                  *report['crawler_spawn'], *report['region'],

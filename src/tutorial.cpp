@@ -336,6 +336,50 @@ bool TutorialSession::setPlayerData(const char* field,std::int32_t value)
     if(!field||!field[0])return false;
     return setPlayerData(SavedPlayerData::key(field),value);
 }
+float TutorialSession::countGameCompletion() const
+{
+    const auto flag=[&](const char* name){return playerData_.get(name)!=0;};
+    float completion=0;
+    const auto add=[&](const char* name,float amount=1){if(flag(name))completion+=amount;};
+    const auto ability=[&](const char* name){
+        if(!std::strcmp(name,"hasDash"))return hasAbility(AbilityReward::MothwingCloak);
+        if(!std::strcmp(name,"hasWalljump"))return hasAbility(AbilityReward::MantisClaw);
+        if(!std::strcmp(name,"hasDoubleJump"))return hasAbility(AbilityReward::MonarchWings);
+        if(!std::strcmp(name,"hasAcidArmour"))return hasAbility(AbilityReward::IsmasTear);
+        if(!std::strcmp(name,"hasSuperDash"))return hasAbility(AbilityReward::CrystalHeart);
+        if(!std::strcmp(name,"hasShadowDash"))return hasAbility(AbilityReward::ShadeCloak);
+        if(!std::strcmp(name,"hasDreamNail"))return hasAbility(AbilityReward::DreamNail);
+        return flag(name);
+    };
+    const auto abilityOwned=[&](const char* name){return ability(name)||flag(name);};
+    const auto abilityLevel=[&](){return std::max({hasAbility(AbilityReward::ShadeSoul)?2:0,
+        hasAbility(AbilityReward::VengefulSpirit)?1:0,static_cast<int>(playerData_.get("fireballLevel"))});};
+    const auto addAbility=[&](const char* name,float amount=1){if(abilityOwned(name))completion+=amount;};
+
+    add("hornet1Defeated");
+    add("hornetOutskirtsDefeated");
+    add("killedInfectedKnight");
+    add("killedTraitorLord");
+    add("killedJarCollector");
+    add("killedGhostXero");
+    completion+=abilityLevel();
+    add("hasDashSlash");
+    addAbility("hasDash",2);
+    addAbility("hasWalljump",2);
+    addAbility("hasDoubleJump",2);
+    addAbility("hasAcidArmour",2);
+    addAbility("hasSuperDash",2);
+    addAbility("hasShadowDash",2);
+    add("lurienDefeated");
+    add("hegemolDefeated");
+    add("monomonDefeated");
+    addAbility("hasDreamNail");
+    completion+=std::max<std::uint32_t>(conditionalEvents.saved().nailSmithUpgrades,
+        static_cast<std::uint32_t>(std::max<std::int32_t>(0,playerData_.get("nailSmithUpgrades"))));
+    add("killedGrimm");
+    add("hasGodfinder");
+    return completion;
+}
 bool TutorialSession::slyStockVisible(unsigned index) const
 {
     if(index>=slyItems.size()||std::strcmp(sceneName(),"Room_shop")||!playerData_.get("slyRescued"))return false;
@@ -2002,10 +2046,18 @@ void TutorialSession::RoomFsmBridge::stepTouchShakes(float seconds)
 }
 bool TutorialSession::RoomFsmBridge::heroTouchesTerrain(std::uint32_t collider)
 {
+    float nx=0,ny=0;
+    return heroSurfaceNormal(collider,nx,ny);
+}
+bool TutorialSession::RoomFsmBridge::heroSurfaceNormal(std::uint32_t collider,float& nx,float& ny)
+{
     if(!collider)return false;
     const auto& contacts=s->simulation.hero.contacts;
     for(std::size_t contact=0;contact<contacts.count;++contact)
-        if(contacts.surfaces[contact].id==collider)return true;
+        if(contacts.surfaces[contact].id==collider){
+            nx=contacts.surfaces[contact].normal.x;ny=contacts.surfaces[contact].normal.y;
+            return true;
+        }
     return false;
 }
 bool TutorialSession::RoomFsmBridge::heroOnTerrain(std::uint32_t collider)
@@ -2884,6 +2936,10 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
         s->simulation.hero.controlEnabled=false;s->simulation.hero.velocity={};
         return true;
     }
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"CountGameCompletion")){
+        setPlayerFloat("completionPercentage",s->countGameCompletion());
+        return true;
+    }
     if((!std::strcmp(behaviour,"GameManager")||!std::strcmp(behaviour,"HeroController"))&&!std::strcmp(method,"GetEntryGateName")){
         const auto* gate=s->flow.entryGate();fsm.storeString(params.get("storeResult"),gate?gate->name:s->sceneSave_.gate);return true;
     }
@@ -3034,10 +3090,13 @@ void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t owner)
 {
     const auto* msg=s->roomFsms.fsm(owner,"Msg Control");
-    const auto* item=msg?msg->variable("Item"):nullptr;
-    const char* name=msg&&item&&item->type=='s'?msg->stringOf(item->i):nullptr;
+    const auto* msgItem=msg?msg->variable("Item"):nullptr;
+    const char* name=msg&&msgItem&&msgItem->type=='s'?msg->stringOf(msgItem->i):nullptr;
     auto& p=s->abilityPickup;
-    if(!name||!*name){s->roomFsms.itemMessageFinished();return;}
+    if(!name||!*name){
+        if(s->roomFsms.itemMsg().charm){this->item=true;return;}
+        s->roomFsms.itemMessageFinished();return;
+    }
     if(!std::strcmp(name,"Quake")){p.kind=AbilityPickup::Kind::Quake;}
     else if(!std::strcmp(name,"Quake 2")){p.kind=AbilityPickup::Kind::DescendingDark;}
     else if(!std::strcmp(name,"Scream")){p.kind=AbilityPickup::Kind::Scream;}
@@ -3161,7 +3220,7 @@ void TutorialSession::bindFsmEnemies()
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
             // No collider box exported (Jellyfish, Plant Trap); later steps write the body's own box into the object.
-            if(const auto* o=roomFsms.object(e.owner))e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);
+            if(const auto* o=roomFsms.object(e.owner)){e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);e.colliderAuthored=o->colliderOn;}
 
             if(!fb){++i;continue;}
             for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
@@ -3702,7 +3761,7 @@ void TutorialSession::syncFsmEnemiesOut()
                         // off, the active child collider on the enemy layer takes nail hits and touches the hero.
                         // HitTaker looks at the hit object and two parents; a child with its own health is another target.
                         fb->childHitOn=false;
-                        if(!co->colliderEnabled&&roomFsms.objectActive(*o))for(const auto& c:fsmEnemyChildren_){
+                        if(!co->colliderEnabled&&!e.colliderAuthored&&roomFsms.objectActive(*o))for(const auto& c:fsmEnemyChildren_){
                             if(c.enemy!=e.owner)continue;
                             const auto* child=roomFsms.object(c.owner);
                             if(!child||!child->colliderOn||child->destroyed||child->hasHealth()||
@@ -4177,10 +4236,15 @@ void TutorialSession::moveRoomFsmShapes()
         std::sort(ownerShapes_.begin(),ownerShapes_.end());
     }
     if(objs.size()!=init.size())return;
-    bool moved=false;
+    bool moved=false,carried=false;
     for(auto& m:movingShapes_){
         const auto& o=objs[m.object];
         if(o.x==m.x&&o.y==m.y&&o.angle==m.a)continue;
+        if(!carried&&o.platformStick&&roomFsms.solidInHierarchy(o)&&roomFsmBridge_.heroOnTerrain(t.shapes[m.shape].id)){
+            simulation.hero.position.x+=o.x-m.x;
+            simulation.hero.platformDisplacement+=o.y-m.y;
+            carried=true;
+        }
         m.x=o.x;m.y=o.y;m.a=o.angle;moved=true;
         // world = pose * local, local = the rest vertex relative to the loaded pose.
         const float r=(o.angle-m.a0)*0.017453292519943295f,c=std::cos(r),sn=std::sin(r);

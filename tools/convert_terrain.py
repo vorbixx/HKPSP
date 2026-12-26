@@ -329,7 +329,7 @@ def observe(source, region, *, audit_cache=None):
                 lift_shapes.append(int(row['collider'].split('-')[-1].split('.')[0]))
     actor_row=next((r for r in m['inventory'] if m.get('actor_transform') in r['chain']),None)
     spawn=transform_point([0,0],[read(k) for k in actor_row['chain']]) if actor_row else [0,0]
-    require(shapes and len(shapes)<=256, 'Invalid shape count')
+    require(len(shapes)<=256, 'Invalid shape count')
     require(set(lift_shapes)=={s for lift in motion for s in lift['shape_ids']},
             'Selected terrain omits lift solids')
     return m,dict(build=m['build'],scene=m['scene'],region=region,crawler_spawn=spawn,

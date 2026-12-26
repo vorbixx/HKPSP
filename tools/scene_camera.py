@@ -64,6 +64,8 @@ def authored_camera_limits(source, scene):
     manifest = json.loads(path.read_text())
     if manifest.get('build') != 22529139 or manifest.get('scene') != scene:
         raise ValueError('Camera source build/scene mismatch')
+    if not manifest.get('tilemaps'):
+        return None
     cache = {}
     for name, expected in manifest['source_sha256'].items():
         if Path(name).name != name or not name.endswith('.json'):

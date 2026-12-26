@@ -170,7 +170,7 @@ def switch_sprites(data, binary, max_depth):
 
 def repack(data, images, max_bytes, *, max_depth=None, switches=b''):
     pages, count, draw_count, reserved = room_header(data)
-    if not count or not draw_count or pages != len(images):
+    if pages != len(images):
         raise ValueError('Invalid room header')
     if any(image.size != (PAGE, PAGE) or image.mode != 'RGBA' for image in images):
         raise ValueError('Expected complete RGBA source atlas pages')

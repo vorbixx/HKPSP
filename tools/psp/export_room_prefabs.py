@@ -185,7 +185,10 @@ def export_template(assets, asset, file_id, path_id, *, output=None):
 
 
 CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight',
-                  'EnemyDeathEffectsBubble'}
+                  'EnemyDeathEffectsBubble',
+                  # Both override only EmitEffects (Assembly-CSharp): the base RecieveDeathEvent still leaves the corpse
+                  # and writes the journal. The dream warriors' corpse FSM sends GHOST DEFEAT.
+                  'EnemyDeathEffectsNoEffect', 'EnemyDeathEffectsDung'}
 
 
 def corpse_refs(assets, level, owners=None):

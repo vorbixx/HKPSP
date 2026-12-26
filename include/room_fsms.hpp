@@ -49,6 +49,7 @@ struct RoomFsmGame {
     virtual void setHeroConveyorBelt(bool) {}
     virtual void setHeroVerticalConveyor(float) {}
     virtual bool heroTouchesTerrain(std::uint32_t) { return false; }
+    virtual bool heroSurfaceNormal(std::uint32_t, float&, float&) { return false; }
     virtual bool heroOnTerrain(std::uint32_t) { return false; }
     virtual bool heroHitsLift(std::uint32_t) { return false; }
     virtual std::uint32_t nailOverlapSerial(const Box&) { return 0; }
@@ -296,6 +297,7 @@ public:
         // A body the game moves and collides itself (an enemy run on its FSM): CheckCollisionSide registers its events
         // but adds no gravity and casts no rays; the game reports the sides it touched (sideHit).
         bool external = false;
+        bool platformStick = false;
         // Rigidbody2D.gravityScale while a CheckCollisionSide(Enter) watches the body fall (Physics2D gravity -60).
         float gravity = 0;
         // Material alpha an FSM faded (iTweenFadeTo: Secret Mask, Remasker); the game may draw the object with it.
@@ -2361,6 +2363,23 @@ public:
             else if (l.kind == Listener::DreamNail) fire = false;  // fired by dreamNailHit (a Dream Nail swing), not by leaving the box
             // OnTriggerEnter2D with the terrain: the body's fall reached it this step (stepFalls).
             else if (l.kind == Listener::Terrain) fire = std::find(terrainEnter_.begin(), terrainEnter_.end(), l.object) != terrainEnter_.end();
+            else if (l.kind == Listener::CollisionEnter || l.kind == Listener::CollisionStay || l.kind == Listener::CollisionExit) {
+                const auto* fixture = find(l.object);
+                float nx = 0, ny = 0;
+                const bool touching = fixture && solidInHierarchy(*fixture) && game_->heroSurfaceNormal(fixture->collider, nx, ny);
+                fire = l.kind == Listener::CollisionEnter ? touching && !l.inside :
+                       l.kind == Listener::CollisionStay ? touching : !touching && l.inside;
+                l.inside = touching;
+                if (fire) {
+                    l.slot->fsm.storeObject(l.store, hero);
+                    if (touching) {
+                        const auto bounds = worldBox(*fixture), player = game_->heroBox();
+                        const float px = (std::max(bounds.left, player.left) + std::min(bounds.right, player.right)) * .5f;
+                        const float py = (std::max(bounds.bottom, player.bottom) + std::min(bounds.top, player.top)) * .5f;
+                        contact2d(l.object, -nx, -ny, px, py, hero);
+                    }
+                }
+            }
             else {
                 if (l.awaitingPlacement && (dt <= 0 || !game_->heroInPosition())) {
                     listeners_.push_back(l);
@@ -3465,7 +3484,7 @@ private:
     struct TraceRow { unsigned frame, slot, state; int event; float heroY; };
     std::array<TraceRow, 96> trace_{}; unsigned traced_ = 0, frame_ = 0;
     struct Listener {
-        enum Kind { Enter, Stay, Exit, Button, Nail, DreamNail, Terrain } kind;
+        enum Kind { Enter, Stay, Exit, Button, Nail, DreamNail, Terrain, CollisionEnter, CollisionStay, CollisionExit } kind;
         Slot* slot; unsigned gen; int event; std::uint32_t object; unsigned button; bool inside;
         // SendTrigger2DEventByName: the trigger's event goes to another object's FSMs (Wake Region -> its parent).
         const char* forward = nullptr; const char* forwardFsm = nullptr; std::uint32_t forwardGo = 0; bool forwardChildren = false;
@@ -4626,8 +4645,14 @@ private:
             // The item message (Charm Get Msg, or the charm tutorial frame holding one; Relic Get Msg, resources.assets
             // 4251, for trinkets, keys and the Tram Pass): drawn by the game.
             if ((!std::strcmp(asset, "sharedassets6.assets") && (path == 446 || path == 491)) ||
-                (!std::strcmp(asset, "resources.assets") && path == 4251)) {
+                (!std::strcmp(asset, "resources.assets") && path == 4251) ||
+                (!std::strcmp(asset, "sharedassets137.assets") && path == 39)) {
                 itemMsg_ = ItemMsg{}; itemMsg_.serial = ++itemMsgSerial_; itemMsg_.started = clock_;
+                if (!std::strcmp(asset, "sharedassets137.assets") && path == 39) {
+                    itemMsg_.charm = 36;
+                    std::snprintf(itemMsg_.text, sizeof itemMsg_.text, "@UI/CHARM_NAME_36");
+                    game_->itemMessage(f.owner());
+                }
                 f.storeObject(p.get("storeObject"), path == 491 ? kItemTute : kItemMsg);
                 // Charm Tute Msg Init broadcasts CHARM MSG and SHOP REGION INACTIVE (Destroy: SHOP REGION ACTIVE).
                 if (path == 491) { itemMsg_.tute = true; broadcast("CHARM MSG"); broadcast("SHOP REGION INACTIVE"); }
@@ -5322,6 +5347,11 @@ private:
         if (!std::strcmp(type, "SetPlayerDataInt")) {
             const char* name = f.text(p.get("intName"));
             if (name && *name) game_->setPlayerInt(name, f.integer(p.get("value")));
+            return true;
+        }
+        if (!std::strcmp(type, "PlayerDataIntAdd")) {
+            const char* name = f.text(p.get("intName"));
+            if (name && *name) game_->setPlayerInt(name, game_->playerInt(name) + f.integer(p.get("amount")));
             return true;
         }
         if (!std::strcmp(type, "GetPlayerDataBool")) {
@@ -7013,6 +7043,11 @@ private:
             const char* behaviour = f.text(p.get("behaviour")); const char* method = f.text(p.get("methodName"));
             if (!behaviour || !method) return true;
             const auto args = p.get("parameters");
+            if (!std::strcmp(behaviour, "HeroPlatformStick") &&
+                (!std::strcmp(method, "Activate") || !std::strcmp(method, "Deactivate"))) {
+                if (auto* platform = find(obj("gameObject"))) platform->platformStick = !std::strcmp(method, "Activate");
+                return true;
+            }
             if (!std::strcmp(behaviour, "RestBenchTilt") && !std::strcmp(method, "GetTilt")) {
                 const auto owner = obj("gameObject");
                 const auto it = std::lower_bound(benchTilts_.begin(), benchTilts_.end(), owner,
@@ -7070,6 +7105,7 @@ private:
             for (const auto& c : contacts2d_) if (c.go == s.fsm.owner()) {
                 f.storeVec(p.get("contactPoint"), c.px, c.py, 0);
                 f.storeVec(p.get("contactNormal"), c.nx, c.ny, 0);
+                if (c.other) f.storeObject(p.get("gameObjectHit"), c.other);
                 break;
             }
             return true;
@@ -7092,6 +7128,16 @@ private:
                 const Object* o = find(go);
                 contact2d(go, 0, 1, x, o && o->box.right > o->box.left ? y - (o->initialY - o->box.bottom) : y);
                 defer(s, f.eventId(p.get("sendEvent")), 0, false);
+            } else if ((!tag || !*tag || !std::strcmp(tag, "Player")) &&
+                       (!given(p.get("collideLayer")) || f.integer(p.get("collideLayer")) == 9)) {
+                const auto* fixture = find(f.owner());
+                const int event = f.eventId(p.get("sendEvent"));
+                if (!fixture || !fixture->collider || fixture->trigger || event < 0) return true;
+                const int kind = f.integer(p.get("collision"));
+                const auto mode = kind == 0 ? Listener::CollisionEnter : kind == 1 ? Listener::CollisionStay : Listener::CollisionExit;
+                const bool touching = solidInHierarchy(*fixture) && g.heroTouchesTerrain(fixture->collider);
+                listeners_.push_back({mode, &s, f.generation(), event, f.owner(), 0, touching});
+                listeners_.back().store = p.get("storeCollider");
             }
             return true;
         }
@@ -9327,7 +9373,7 @@ private:
     std::vector<SideCheck> sides_, sideScratch_;
     // The last 2D collision contact of an object (Fsm.Collision2DInfo for GetCollision2dInfo): the surface normal and
     // contact point of the terrain contact that sent its collision event (side checks, landings, external bodies).
-    struct Contact2d { std::uint32_t go; float nx, ny, px, py; };
+    struct Contact2d { std::uint32_t go; float nx, ny, px, py; std::uint32_t other; };
     std::vector<Contact2d> contacts2d_;
     // Recoil components (HRR1) and their state (Recoil.cs, decompiled in build/psp/enemy-bridge-decomp.txt):
     // state 0 Ready, 1 Frozen, 2 Recoiling.
@@ -9553,9 +9599,9 @@ private:
         r.remaining -= dt;
         if (r.remaining <= 0) r.state = 0;  // CancelRecoil
     }
-    void contact2d(std::uint32_t go, float nx, float ny, float px, float py) {
-        for (auto& c : contacts2d_) if (c.go == go) { c = {go, nx, ny, px, py}; return; }
-        contacts2d_.push_back({go, nx, ny, px, py});
+    void contact2d(std::uint32_t go, float nx, float ny, float px, float py, std::uint32_t other = 0) {
+        for (auto& c : contacts2d_) if (c.go == go) { c = {go, nx, ny, px, py, other}; return; }
+        contacts2d_.push_back({go, nx, ny, px, py, other});
     }
     std::uint32_t rng_ = 0x9e3779b9u;  // RandomlyFlipFloat, IdleBuzz (Random.value / Random.Range)
     float random01() { rng_ = rng_ * 1664525u + 1013904223u; return float(rng_ >> 8) / 16777216.f; }

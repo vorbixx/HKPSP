@@ -198,6 +198,9 @@ def scene_uses_borders(value):
 def valid_scene_camera(base):
     """A resumed export must retain the dimensions required by room borders."""
     try:
+        camera_map = read_json_object(base/'camera/camera-map.json')
+        if camera_map is not None and not camera_map.get('tilemaps'):
+            return True
         return authored_camera_limits(base, base.name) is not None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False

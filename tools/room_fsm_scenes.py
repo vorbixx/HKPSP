@@ -4,6 +4,7 @@ Shared by the scene converter (room-fsms.bin / room-objects.bin) and the room ar
 serialized-inactive renderers these FSMs switch on (the runtime hides them until the FSM activates them).
 """
 ROOM_FSM_SCENES = {'Crossroads_ShamanTemple': 'level76', 'Fungus3_02': 'level198', 'Fungus3_archive': 'level227', 'Fungus2_17': 'level182', 'Room_ruinhouse': 'level20', 'Crossroads_14': 'level53', 'Fungus2_05': 'level169', 'Crossroads_39': 'level69', 'Crossroads_06': 'level42', 'Crossroads_02': 'level38', 'Crossroads_42': 'level71', 'Crossroads_49': 'level79',
+                   'Cinematic_Ending_A': 'level410', 'End_Credits': 'level415', 'End_Game_Completion': 'level418',
                    # Batch 2026-12-03: every action type supported (tools/psp/audit_all_room_fsms.py ready list). Cutscene_Boss_Door
                    # waits: its scene conversion needs the private Monomon mask sprites (_private/minimum-bosses).
                    'Crossroads_33': 'level64', 'RestingGrounds_02': 'level237',

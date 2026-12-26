@@ -69,6 +69,9 @@ def authored_scene_borders(source, scene):
         raise ValueError('Unsupported SceneBorder prefab')
     limits = authored_camera_limits(source, scene)
     if limits is None:
+        camera_map = Path(source) / 'camera' / 'camera-map.json'
+        if camera_map.is_file() and not json.loads(camera_map.read_text()).get('tilemaps'):
+            return []
         raise ValueError('SceneBorder requires source TileMap dimensions')
     return border_geometry(limits[2]+14.6, limits[3]+8.3,
                            transform['m_LocalScale']['m_X'], mapping['mask'],

@@ -37,7 +37,18 @@ def extract(client, output, collection='level6', scene='Tutorial_01'):
     e = Export(client, output)
     rows = [r for r in client.search('Collider2D') if r['collection'] == scene_collection]
     if not rows:
-        raise ValueError('Load the private Tutorial_01 analysis input first')
+        if scene == 'Tutorial_01':
+            raise ValueError('Load the private Tutorial_01 analysis input first')
+        settings = next(r for r in client.search('Physics2DSettings')
+                        if r['collection'] == 'globalgamemanagers')
+        physics, physics_key = e.fetch(settings['path']['C'], settings['path']['D'])
+        _, default_material, _ = e.resolve(settings['path']['C'], physics['m_DefaultMaterial'])
+        manifest = dict(build=22529139, scene=scene, inventory=[],
+                        physics=physics_key, default_material=default_material,
+                        actor_material=default_material, corpse_material=default_material,
+                        source_sha256=e.hashes)
+        (output / 'terrain-map.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+        return
     inventory = []
     for row in rows:
         collection = row['path']['C']

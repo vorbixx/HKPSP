@@ -709,7 +709,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
     return fsms, rows, spawns
 
 
-def corpse_rows(rows, health):
-    owners = {row[0] for row in health}
+def corpse_rows(rows, objects):
+    owners = {row['owner'] for row in objects}
     return [row['corpse'] for row in rows if 'corpse' in row and row['corpse'][0] in owners]
 

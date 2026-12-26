@@ -321,6 +321,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         from dung_defender_room import compile_room
         boss_spawn,boss_room=compile_room(source,target,m['inventory'],read,report)
     points=[p for shape in report['shapes'] for p in shape['points']]
+    if not points:
+        points=[[0,0],[0,0]]
     bounds=[min(p[0] for p in points),min(p[1] for p in points),max(p[0] for p in points),max(p[1] for p in points)]
     limits=authored_camera_limits(source,scene)
     camera_limits_source='tk2dTileMap' if limits is not None else 'collider-fit'
@@ -529,7 +531,7 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
         # Enemies an arena counts: HealthManager.battleScene, and SetBattleScene on a named object at the arena's Init.
         _bl=sorted(dict(_erh.battle_links(source,_rf)+_erh.fsm_battle_links(source,_rf)).items())
         _controller=_erh.boss_scene(source)
-        if _hp or _bl or _controller is not None:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl,_rpp.corpse_rows(_prows,_hp),_controller))
+        if _hp or _bl or _controller is not None:(target/'room-health.bin').write_bytes(_erh.pack(_hp,_bl,_rpp.corpse_rows(_prows,_objs),_controller))
         else:(target/'room-health.bin').unlink(missing_ok=True)
         # Prefabs the FSMs create that the scene holds as a twin object (tools/psp/room_spawns.py), then pool instances.
         _sp=_twins+[_x for _x in _pspawns if (_x[0],_x[1]) not in _tw]

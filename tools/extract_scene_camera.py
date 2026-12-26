@@ -96,7 +96,7 @@ def extract(client, output, collection, scene):
             _append_tilemap(export, asset_collection, tilemap, component_key,
                             tilemaps, seen)
 
-    if not tilemaps:
+    if not tilemaps and scene == 'Tutorial_01':
         raise ValueError(f'{scene}: no actual tk2dTileMap components found in {collection}')
     manifest = dict(build=BUILD, scene=scene,
                     tilemaps=sorted(tilemaps, key=lambda row: row['component']),
