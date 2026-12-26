@@ -15,7 +15,7 @@ void RoomGeScene::append(DrawList& list,const RoomGePlan& plan){
     if(list.roomGe()!=this||!room)throw std::logic_error("Unbound GE scene");
     RoomGeSpan span{&plan,static_cast<unsigned>(list.quads.size()),0,
                     static_cast<unsigned>(commands.size()),0};
-    list.quads.insert(list.quads.end(),scratch.cpu.quads.begin(),scratch.cpu.quads.end());
+    list.quads.append(scratch.cpu.quads);
     for(auto command:scratch.commands){
         if(command.source&roomGeCpuBit){
             const auto id=command.source&~roomGeCpuBit;

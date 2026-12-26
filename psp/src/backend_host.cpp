@@ -474,13 +474,12 @@ public:
         if(!rectangleTrace)throw std::runtime_error("Sprite trace write failed");
 #endif
 #ifdef HKPSP_CPU_ATTRIB
-        static std::vector<std::vector<Quad>> tape;
+        static std::vector<QuadList> tape;
         const auto f=list.info.frame;
         if(cpu::configIndex==0){
             if(f!=tape.size())throw std::runtime_error("Quad tape frame order");
             tape.push_back(list.quads);
-        }else if(f>=tape.size()||tape[f].size()!=list.quads.size()||
-            std::memcmp(tape[f].data(),list.quads.data(),list.quads.size()*sizeof(Quad)))
+        }else if(f>=tape.size()||!tape[f].same(list.quads))
             throw std::runtime_error("CPU switch quad mismatch at frame "+std::to_string(f));
         if(f+1==options.frames){
             std::ofstream report(std::filesystem::path(options.output)/"quad-parity.txt",std::ios::app);
@@ -493,7 +492,7 @@ public:
         const bool capture=list.info.frame%options.every==0||list.info.frame+1==options.frames;
         if(options.raster&&(!options.capturesOnly||capture))for(const auto& q:list.quads){
 #ifdef HKPSP_GPU_ATTRIB
-            activePass=unsigned(list.gpuPasses.at(&q-list.quads.data()));
+            activePass=unsigned(list.gpuPasses.at(list.quads.indexOf(q)));
 #endif
             static const Texture untextured;
             raster(q,samplesTexture(q.blend)?list.textures->at(q.page):untextured,list.cameraColor);

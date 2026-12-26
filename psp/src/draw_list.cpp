@@ -460,7 +460,7 @@ void reorderRoomTail(DrawList& list,std::size_t first){
         if(other.blend!=q.blend||!simple(other))break;
         if(sameBatchState(q,other)){
             // At most 31 Quad moves; no allocation and no whole-list search.
-            std::rotate(list.quads.begin()+j+1,list.quads.end()-1,list.quads.end());
+            list.quads.moveLastTo(j+1);
             return;
         }
         const auto b=bounds(other);
@@ -750,8 +750,7 @@ void checkDrawList() {
                                boundary?&split:nullptr,boundary==2,&particle);
                     appendRoom(actual,fixture,eye,2.3f,pass%2==0,pass<2,alpha,nullptr,
                                boundary?&split:nullptr,boundary==2,&particle,0,&selected);
-                    if(expected.quads.size()!=actual.quads.size()||
-                       std::memcmp(expected.quads.data(),actual.quads.data(),actual.quads.size()*sizeof(Quad)))
+                    if(!expected.quads.same(actual.quads))
                         throw std::runtime_error("Static cache parity: material="+std::to_string(kind)+
                             " variant="+std::to_string(variant)+" pass="+std::to_string(pass)+
                             " boundary="+std::to_string(boundary)+" camera="+std::to_string(eye.x)+","+std::to_string(eye.y));

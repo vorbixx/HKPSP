@@ -110,7 +110,7 @@ unsigned preparePages(PageResidency&,std::vector<Page>&,const std::vector<Textur
 // Returns the exclusive end of the fitting quad range. A short range requires
 // a GE finish/sync before clearing required flags and preparing the remainder.
 unsigned preparePages(PageResidency& residency,std::vector<Page>& pages,const std::vector<Texture>& textures,
-                  const std::vector<Quad>& quads,unsigned frame,unsigned target=pagePoolBudget,
+                  const QuadList& quads,unsigned frame,unsigned target=pagePoolBudget,
                   unsigned firstQuad=0);
 }
 #endif

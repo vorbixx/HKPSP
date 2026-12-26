@@ -690,8 +690,7 @@ public:
             geScene.append(list,passes[p].ge);
 #ifndef __PSP__
             DrawList actual;expandRoomGe(list,actual);
-            if(actual.quads.size()!=expected.quads.size()||(!actual.quads.empty()&&
-               std::memcmp(actual.quads.data(),expected.quads.data(),actual.quads.size()*sizeof(Quad)))){
+            if(!actual.quads.same(expected.quads)){
                 // Name the first difference; HKPSP_QUAD_CHECK=warn goes on (fight captures).
                 std::size_t i=0;const auto n=std::min(actual.quads.size(),expected.quads.size());
                 while(i<n&&!std::memcmp(&actual.quads[i],&expected.quads[i],sizeof(Quad)))++i;
@@ -719,8 +718,7 @@ public:
             particleRange(list.info,p,split,afterSplit,particleCut)?&particleCut:nullptr,keepList(list.info,room,p<2));
 #ifndef __PSP__
         static_assert(sizeof(Quad)==sizeof(unsigned)*5+sizeof(float)*21,"Quad equality requires no padding");
-        if(list.quads.size()!=expected.quads.size()||
-           (!list.quads.empty()&&std::memcmp(list.quads.data(),expected.quads.data(),list.quads.size()*sizeof(Quad))))
+        if(!list.quads.same(expected.quads))
             throw std::runtime_error("Indexed/full-scan quad mismatch at frame "+std::to_string(list.info.frame)+" pass "+std::to_string(p));
 #endif
     }
@@ -2086,8 +2084,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(hk3ds::performanceObservation.row)hk3ds::performanceObservation.simulationAccounted+=elapsed;)
     });
     DrawList list;list.textures=&textures;list.roomTiles=&roomTiles;
-    // A busy room passes 512 quads. Growing the list there needs one free 104 KiB block, which a
-    // PSP-1000 no longer has after a dozen rooms; take it while the heap is still whole.
+    // A PSP-1000 has no free piece left for more after a dozen rooms; take the usual need while the heap is still whole.
     list.quads.reserve(1024);
     TextCanvas textCanvas(list,hudArt);
     textCanvas.setRegionTitleArt(regionTitleArt);
@@ -2889,8 +2886,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         if(hudVisible)HKPSP_GPU_PASS(list,Hud,appendHud(list,hudArt,hud,hudClock,&hudText,largeHud));
 #ifndef __PSP__
         DrawList actualHud;expandRoomGe(list,actualHud);
-        if(actualHud.quads.size()!=expectedHud.quads.size()||
-           (!actualHud.quads.empty()&&std::memcmp(actualHud.quads.data(),expectedHud.quads.data(),actualHud.quads.size()*sizeof(Quad))))
+        if(!actualHud.quads.same(expectedHud.quads))
             throw std::runtime_error("Cached/uncached HUD mismatch at frame "+std::to_string(frame));
 #endif
         if(map.view()==MapView::Closed)
