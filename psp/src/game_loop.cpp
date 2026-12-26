@@ -2086,6 +2086,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(hk3ds::performanceObservation.row)hk3ds::performanceObservation.simulationAccounted+=elapsed;)
     });
     DrawList list;list.textures=&textures;list.roomTiles=&roomTiles;
+    // A busy room passes 512 quads. Growing the list there needs one free 104 KiB block, which a
+    // PSP-1000 no longer has after a dozen rooms; take it while the heap is still whole.
+    list.quads.reserve(1024);
     TextCanvas textCanvas(list,hudArt);
     textCanvas.setRegionTitleArt(regionTitleArt);
     textCanvas.setMenuArrowPage(menuPage);
