@@ -148,7 +148,7 @@ void appendAbility(DrawList& list,const hk3ds::AbilityPickup& p,
         line(list,fonts,0,name,std::strlen(name),origin.x+width(fonts,0,name,std::strlen(name))*.5f,origin.y+5,alpha);
         return;
     }
-    if(p.kind==K::Spirit){
+    if(p.kind==K::Spirit||p.kind==K::Quake||p.kind==K::Scream||p.kind==K::DescendingDark){
         // Shaman Meeting: the 3DS shows this conversation on its top-screen reading board. The PSP drew nothing,
         // so Listen looked like it vanished while the hero stood locked (user 2026-11-29). Draw it on the veil.
         if(p.phase==P::Dialogue){

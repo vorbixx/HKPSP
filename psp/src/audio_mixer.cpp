@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 
 namespace hkpsp {
@@ -13,7 +14,8 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     const auto slash=filename.find_last_of("/\\");
     const auto name=filename.substr(slash==std::string::npos?0:slash+1);
     const auto pack=filename.substr(0,slash==std::string::npos?0:slash+1)+"audio.pak";
-    FILE* f=std::fopen(pack.c_str(),"rb");
+    std::unique_ptr<FILE,decltype(&std::fclose)> file(std::fopen(pack.c_str(),"rb"),&std::fclose);
+    FILE* f=file.get();
     unsigned base=0,size=0;bool ok=true,shortCopy=false;
     if(f){
         // HPK1 v1: bounded stack directory scan at admission only. Every HPA1
@@ -42,12 +44,12 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         }
         ok=ok&&end==total;
         // A pack older than the clip (data built before audio-HeroWalk existed, error E-1781): use the file beside it.
-        if(ok&&!size){std::fclose(f);f=nullptr;base=0;}
+        if(ok&&!size){file.reset();f=nullptr;base=0;}
         else ok=ok&&std::fseek(f,long(base),SEEK_SET)==0;
     }
     if(!f){
         // Loose HPA1 remains supported for standalone tools and synthetic banks.
-        path=filename;f=std::fopen(filename.c_str(),"rb");
+        path=filename;file.reset(std::fopen(filename.c_str(),"rb"));f=file.get();
         if(!f)throw std::runtime_error("Audio open: "+filename);
         ok=std::fseek(f,0,SEEK_END)==0;
         const long length=std::ftell(f);
@@ -74,9 +76,9 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         const unsigned resident=frames>audioLongFrames?this->head+1:frames;
         pcm.resize(resident*channels);ok=std::fread(pcm.data(),2,pcm.size(),f)==pcm.size();
     }
-    std::fclose(f);
     if(!ok){
         pcm.clear();
+        if(std::ferror(f))throw std::runtime_error("Audio read error: "+path);
         if(shortCopy)throw std::runtime_error("Incomplete audio file: "+path+". Recopy the game data.");
         throw std::runtime_error("Invalid HPA1: "+filename);
     }

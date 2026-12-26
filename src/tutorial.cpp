@@ -2633,10 +2633,6 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
         return value>0?value:1;
     return value;
 }
-void TutorialSession::RoomFsmBridge::setPlayerBool(const char* name,bool value)
-{
-    if(s->playerData_.get(name)!=int(value))s->setPlayerData(name,int(value));
-}
 bool TutorialSession::loadMapZones(std::vector<std::uint8_t> bytes)
 {
     if(bytes.size()<8||std::memcmp(bytes.data(),"HMZ1",4))return false;
@@ -4713,8 +4709,7 @@ void TutorialSession::updateAbilityPickup(float dt,const Input& input)
     if(abilityPickup.kind==AbilityPickup::Kind::Memorial||abilityPickup.kind==AbilityPickup::Kind::DreamNail){
         updateDreamNail(dt,input);return;
     }
-    if(!roomFsms.empty()&&(abilityPickup.kind==AbilityPickup::Kind::Spirit||
-                           (roomFsmBridge_.item&&spellOrbScene(sceneName())))){
+    if(!roomFsms.empty()&&(abilityPickup.kind==AbilityPickup::Kind::Spirit||roomFsmBridge_.item)){
         // Item board opened by the room FSM: Msg Control listens to Jump, Attack and Cast after 5.75 s.
         auto& p=abilityPickup;
         if(roomFsmBridge_.item){

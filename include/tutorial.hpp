@@ -546,7 +546,6 @@ private:
         bool heldButtons(unsigned& buttons) override;
         float axis(const char* name) override;
         int playerInt(const char* name) override;
-         void setPlayerBool(const char* name,bool value) override;
         int sceneDarkness() const override { return s->lightingConfig_ ? s->lightingConfig_->sceneDarkness : 0; }
         const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;

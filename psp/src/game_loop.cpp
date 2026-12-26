@@ -795,6 +795,11 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         }
         if(talking==2){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
     }
+    // HKPSP_AUTOFIGHT_DELAY=<ticks>: keep the host bot idle through a scripted intro before it can
+    // damage a target. This is a check-only control; ordinary play and the PSP never enable it.
+    static const unsigned startDelay=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_DELAY");
+        return v?unsigned(std::strtoul(v,nullptr,10)):0u;}();
+    if(step<startDelay){latch.sample(0,0,0);return;}
     // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
@@ -2227,6 +2232,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     HudTextCache hudText;
     unsigned hudEpoch=game.audioEpoch;float hudSeconds=game.levelSeconds(),hudClock=0;
     std::unique_ptr<AudioScene> audio;
+#ifndef __PSP__
+    const bool entryAudio=surveying&&std::getenv("HKPSP_SURVEY_AUDIO");
+    if(entryAudio)audio=std::make_unique<AudioScene>(platform,true);
+#endif
     // Fixed-pose captures are a silent visual fixture with no gameplay input.
     if(!fixedPose&&!surveying&&!platform.audioOutput().empty())audio=std::make_unique<AudioScene>(platform,frames!=0&&platform.audioDiagnostics());
     const auto applyMenuVolumes=[&]{
@@ -2262,6 +2271,17 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             namespace mask=hk3ds::monomon_mask_data;
             constexpr unsigned maxEntryTicks=600;
             constexpr float step=float(hk3ds::tuning::controlStep);
+#ifndef __PSP__
+            if(entryAudio){
+                hk3ds::InputLatch idle;
+                std::fprintf(stderr,"entry-audio %s firstFrame=%u\n",game.sceneName(),frame*30);
+                for(unsigned tick=0;tick<60;++tick){
+                    if(!(tick%2))audio->update(game,frame*30+tick/2);
+                    game.advance(step,idle);
+                }
+                audio->leaveScene();
+            }
+#endif
             constexpr auto maskDisappear=mask::bodySprite[std::size(mask::bodySprite)-1].time;
             constexpr auto maskCaptureTick=unsigned((maskDisappear-step*.5f)/step);
             const bool maskCinematic=!std::strcmp(game.sceneName(),"Cutscene_Boss_Door");
@@ -3010,7 +3030,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         HKPSP_PROFILE(perf::current[perf::DrawList]=cpu::change(-1)-drawStart;)
 #endif
         HKPSP_PROFILE(const auto audioSubmitStart=perf::now();)
-        if(audio)audio->update(game,frame);
+        if(audio&&!surveying)audio->update(game,frame);
         HKPSP_PROFILE(perf::current[perf::AudioSubmit]=perf::now()-audioSubmitStart;)
 #ifndef __PSP__
         platform.beginFrame();platform.submit(list);

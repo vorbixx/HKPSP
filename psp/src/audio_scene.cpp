@@ -415,6 +415,11 @@ void AudioScene::enemies(const TutorialSession& t,unsigned frame){
                 }
             generations_[i]=logical.generation;
             const auto owner=logical.owner;
+#ifndef __PSP__
+            if(states_&&std::getenv("HKPSP_SURVEY_AUDIO"))
+                std::fprintf(states_.get(),"# start frame=%u voice=%u owner=%u clip=%u source=%u gain=%.6f\n",
+                    frame,voice,unsigned(owner),unsigned(logical.clip),unsigned(logical.sourceId),double(logical.gain));
+#endif
             if(states_&&owner>=uumuuOwner&&owner<uumuuOwner+UumuuAudioEvents::capacity&&
                 std::fprintf(states_.get(),"# uumuu-audio frame=%u epoch=%u clip=%u owner=%u gain=%.9g pitch=%.9g pan=%.9g\n",
                     frame,epoch_,unsigned(logical.clip),unsigned(owner),logical.gain,logical.pitch,logical.pan)<0)
@@ -542,6 +547,12 @@ void AudioScene::mixPlaced(unsigned frame,const RoomFsms& room){
         const float dx=x-cameraX_,dy=y-cameraY_,depth=source.z+38.1f;
         const float distance=std::sqrt(dx*dx+dy*dy+depth*depth);
         const float gain=volume*source.rolloff.gainAtDistance(distance);
+#ifndef __PSP__
+        if(states_&&frame==placedStart_&&std::getenv("HKPSP_SURVEY_AUDIO"))
+            std::fprintf(states_.get(),"# awake frame=%u owner=%u path=%u volume=%.6f blend=%.6f min=%.3f max=%.3f distance=%.3f gain=%.6f\n",
+                frame,source.owner,unsigned(roomClips_[source.slot].pathId),volume,source.rolloff.spatialBlend,
+                source.rolloff.minDistance,source.rolloff.maxDistance,distance,gain);
+#endif
         const float direction=distance>0?std::clamp(dx/distance,-1.f,1.f)*source.rolloff.spatialBlend:0;
         const float left=std::sqrt(1-direction),right=std::sqrt(1+direction);
         const float pan=(right-left)/(right+left);
@@ -591,6 +602,11 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         auto& pool=events_.voices();
         const bool placed=positional&&std::isfinite(x)&&std::isfinite(y);
         const float distanceGain=placed&&rolloff?rolloff->gain(x-cameraX_,y-cameraY_):1.f;
+#ifndef __PSP__
+        if(states_&&std::getenv("HKPSP_SURVEY_AUDIO"))
+            std::fprintf(states_.get(),"# action room=%s owner=%u path=%u volume=%.6f placed=%u blend=%.6f gain=%.6f\n",
+                roomScene_.c_str(),unsigned(owner),unsigned(clip.pathId),volume,unsigned(placed),rolloff?rolloff->spatialBlend:0.f,distanceGain);
+#endif
         if(distanceGain<=0){
             ++fsmSilent_;
             if(states_&&std::fprintf(states_.get(),"# fsm-audio-silent epoch=%u owner=%u path=%u x=%.2f y=%.2f camera=%.2f,%.2f\n",

@@ -246,6 +246,8 @@ struct AbilityPickup {
     const char* title() const{
         switch(kind){
         case Kind::Spirit:return "VENGEFUL SPIRIT";
+        case Kind::Quake:return "DESOLATE DIVE";
+        case Kind::Scream:return "HOWLING WRAITHS";
         case Kind::Claw:return "MANTIS CLAW";
         case Kind::Wings:return "MONARCH WINGS";
         case Kind::CrystalHeart:return "CRYSTAL HEART";
@@ -323,7 +325,8 @@ struct AbilityPickup {
         if(kind==Kind::Quake||kind==Kind::DescendingDark||kind==Kind::Scream){
             if(row==1)return kind==Kind::Quake?"Press Down + Circle to cast.":kind==Kind::DescendingDark?"Press Down + Circle to cast.":"Press Up + Circle to cast.";
             if(row==2)return "Spells consume SOUL.";
-            if(row==3)return kind==Kind::Scream?"@UI/INV_DESC_SPELL_SCREAM1":"@UI/INV_DESC_SPELL_QUAKE1";
+            if(row==3)return kind==Kind::Scream?"@UI/INV_DESC_SPELL_SCREAM1":
+                kind==Kind::DescendingDark?"@UI/INV_DESC_SPELL_QUAKE2":"@UI/INV_DESC_SPELL_QUAKE1";
         }
         if(row==1)return kind==Kind::Spirit?"Tap Y or press ZR to cast.":"Press R to dash forwards.";
         if(row==2)return kind==Kind::Spirit?"Spells consume SOUL.":"@Prompts/GET_DASH_2";
