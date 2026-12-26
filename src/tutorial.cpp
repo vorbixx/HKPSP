@@ -4055,7 +4055,7 @@ void TutorialSession::startRoomFsms()
             (kind==SceneEnemyKind::HollowKnight&&health&&health->hasHealth()&&roomFsms.hasOwnerFsm(e.owner));
         float recoilSpeed=0,recoilDuration=0;
         std::uint8_t recoilFlags=0;
-        if(health&&!fsmEnemy&&findGreenpathEnemy(e.prefab)&&roomFsms.recoilData(e.owner,recoilSpeed,recoilDuration,recoilFlags)){
+        if(health&&!fsmEnemy&&!hornetBoss&&findGreenpathEnemy(e.prefab)&&roomFsms.recoilData(e.owner,recoilSpeed,recoilDuration,recoilFlags)){
             fsmEnemies_.push_back({e.owner,0});fsmEnemies_.back().gpPhysicsOnly=true;continue;
         }
         if(!health||roomFsms.disabled(e.owner))continue;
