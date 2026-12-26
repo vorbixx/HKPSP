@@ -1,3 +1,4 @@
+#include "split_bytes.hpp"
 #include "scene.hpp"
 #include "world_obstacles.hpp"
 #include "graphics_profile.hpp"
@@ -177,6 +178,30 @@ bool loadSidecarBytes(const char* scenePath,const char* leaf,std::vector<std::ui
         std::vector<std::uint8_t> exact;exact.reserve(std::size_t(size));exact.resize(std::size_t(size));
         ok=std::fread(exact.data(),1,exact.size(),f)==exact.size()&&std::fgetc(f)==EOF&&!std::ferror(f);
         if(ok)bytes=std::move(exact);
+    }
+    std::fclose(f);
+    return ok;
+}
+// room-objects.bin in two blocks: header and records, then the sections (split_bytes.hpp).
+bool loadRoomObjects(const char* scenePath,std::vector<std::uint8_t>& records,std::vector<std::uint8_t>& sections,std::size_t limit){
+    char path[512];if(!sidecarPath(path,sizeof(path),scenePath,"room-objects.bin"))return false;
+    auto* f=std::fopen(path,"rb");if(!f)return true;
+    bool ok=std::fseek(f,0,SEEK_END)==0;const long end=ok?std::ftell(f):-1;
+    ok=ok&&end>=0&&std::size_t(end)<=limit&&std::fseek(f,0,SEEK_SET)==0;
+    if(ok){
+        const auto size=std::size_t(end);std::size_t first=size;unsigned char header[8];
+        if(size>=8&&std::fread(header,sizeof header,1,f)==1&&(!std::memcmp(header,"HRO2",4)||!std::memcmp(header,"HRO3",4))){
+            std::uint32_t count=0;std::memcpy(&count,header+4,4);
+            const std::size_t record=header[3]=='3'?84:76;
+            if(count<=(size-8)/record)first=8+record*std::size_t(count);
+        }
+        ok=std::fseek(f,0,SEEK_SET)==0;
+        // The larger block first, while the heap has its largest holes.
+        std::vector<std::uint8_t> a,b;
+        if(ok){auto& large=first*2>=size?a:b;large.resize(&large==&a?first:size-first);(&large==&a?b:a).resize(&large==&a?size-first:first);}
+        ok=ok&&std::fread(a.data(),1,a.size(),f)==a.size()&&std::fread(b.data(),1,b.size(),f)==b.size()&&
+            std::fgetc(f)==EOF&&!std::ferror(f);
+        if(ok){records=std::move(a);sections=std::move(b);}
     }
     std::fclose(f);
     return ok;
@@ -510,12 +535,12 @@ bool SceneBank::load(const char* path) {
     // build); PSP-1000 memory is checked per room. room-spawns.bin: 128 KiB (Crossroads_10 with the False Knight's pooled
     // effect copies and its 150 Floor rubble rocks, 318 HRPV rows of 88 B and 150 HRPD rows of 148 B, is 67,104 B).
     if(!loadSidecarBytes(path,"room-fsms.bin",next.roomFsms,1u<<20)||
-       !loadSidecarBytes(path,"room-objects.bin",next.roomObjects,2u<<20)||
+       !loadRoomObjects(path,next.roomObjects,next.roomObjectSections,2u<<20)||
        !loadSidecarBytes(path,"room-fsm-anims.bin",next.roomFsmAnims,64u<<10)||
        !loadSidecarBytes(path,"room-spawns.bin",next.roomSpawns,128u<<10)||
        !loadSidecarBytes(path,"room-health.bin",next.roomHealth,8u<<10)||
        !loadSidecarBytes(path,"scene-fsm-owners.bin",next.sceneFsmOwners,64u<<10))return false;
-    auto& objects=next.roomObjects;
+    const SplitBytes objects{next.roomObjects,next.roomObjectSections};
     if(objects.size()>=8&&(!std::memcmp(objects.data(),"HRO2",4)||!std::memcmp(objects.data(),"HRO3",4))){
         const std::size_t record=!std::memcmp(objects.data(),"HRO3",4)?84:76;
         std::uint32_t count=0;

@@ -112,6 +112,8 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
     for request in sys.stdin:
+        if not request.strip():
+            break
         try:
             convert(*json.loads(request))
         except BaseException:

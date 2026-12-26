@@ -3667,7 +3667,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         std::memcpy(emptyFsms.data(),"HRF1",4);
         std::memcpy(emptyFsms.data()+8,"HFT1",4);
         emptyFsms[12]=1;
-        if(!roomFsms.loadBytes(std::move(emptyFsms),scene.roomObjects)||!roomFsms.loadHealth(scene.roomHealth)){
+        if(!roomFsms.loadBytes(std::move(emptyFsms),scene.roomObjects,scene.roomObjectSections)||!roomFsms.loadHealth(scene.roomHealth)){
             roomFsmLoadError_=roomFsms.loadError();return false;
         }
         roomFsmStartActivation_=activation_;
@@ -3677,7 +3677,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         return true;
     }
     // The scene's room-fsms.bin bytes move into the table (the platform frees them after binding anyway; bug 28).
-    if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects)||!roomFsms.loadSpawns(scene.roomSpawns)||
+    if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects,scene.roomObjectSections)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
     roomFsms.setAdditiveOverlayActive(false);
     bossLoadResult_=roomFsms.hasAdditiveOverlay()?0:-1;
@@ -3851,7 +3851,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         const auto& objs=roomFsms.loadedObjects();
         for(const auto& o:objs){
             if(activation_.enabled(SceneActivationTarget::Visual,o.owner)){continue;}
-            for(int k=int(&o-objs.data());k>=0;k=objs[std::size_t(k)].parentIndex)
+            for(int k=objs.indexOf(o);k>=0;k=objs[std::size_t(k)].parentIndex)
                 if(roomFsms.disabled(objs[std::size_t(k)].owner)){roomFsms.deactivateAtStart(o.owner);break;}
         }
     }
@@ -3976,8 +3976,9 @@ void TutorialSession::moveRoomFsmShapes()
 {
     auto& t=*terrain_;
     const auto& init=roomFsms.loadedObjects();const auto& objs=roomFsms.objects();
-    if(movingKey_!=init.data()||movingTerrain_!=t.shapes.data()||movingCount_!=init.size()){
-        movingKey_=init.data();movingTerrain_=t.shapes.data();movingCount_=init.size();
+    const auto* key=init.empty()?nullptr:&init[0];
+    if(movingKey_!=key||movingTerrain_!=t.shapes.data()||movingCount_!=init.size()){
+        movingKey_=key;movingTerrain_=t.shapes.data();movingCount_=init.size();
         movingShapes_.clear();movingBase_.clear();ownerShapes_.clear();
         const auto& extra=roomFsms.extraColliders();
         for(std::size_t i=0;i<init.size();++i){
