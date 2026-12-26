@@ -80,12 +80,19 @@ def scene_indices(game_data):
 
 
 def boss_sources(indices):
-    return {scene.removesuffix('_boss'): scene for scene in indices
-            if scene.endswith('_boss') and scene.removesuffix('_boss') in indices}
+    return {scene: tuple(scene + suffix for suffix in ('_boss', '_boss_defeated')
+                         if scene + suffix in indices)
+            for scene in indices
+            if any(scene + suffix in indices for suffix in ('_boss', '_boss_defeated'))}
 
 
 def with_boss_sources(scenes, sources):
-    return tuple(dict.fromkeys(name for scene in scenes for name in (scene, sources.get(scene)) if name))
+    names = []
+    for scene in scenes:
+        names.append(scene)
+        variants = sources.get(scene, ())
+        names.extend((variants,) if isinstance(variants, str) else variants)
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 def record_additive_level(path, level):
@@ -159,7 +166,7 @@ def prepare(executable, game_data, scenes, jobs=1, batch=BATCH, session_group=No
     if output.resolve() != output:
         raise ValueError(f'Route exports require a checkout-local research directory: {output}')
     indices = scene_indices(game_data)
-    source_only = set(boss_sources(indices).values())
+    source_only = {source for variants in boss_sources(indices).values() for source in variants}
     missing = set(scenes) - indices.keys()
     if missing:
         raise ValueError(f'Rooms absent from original build settings: {", ".join(sorted(missing))}')

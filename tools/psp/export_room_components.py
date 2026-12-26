@@ -1,4 +1,4 @@
-"""Room object components and tags the room FSMs ask about: the 'HRC1' section of room-objects.bin.
+"""Room object components and tags the room FSMs ask about: the 'HRC1' and optional 'HBT1' sections of room-objects.bin.
 
 HasComponent (BoxCollider2D on breakables, RestBenchTilt on benches, DontClinkGates), BoxColliderOffset (the
 breakables' hit effects) and GetTag (Shiny Control: 'Extra Tag' grub, 'Boss' bubble) read these per object, so each
@@ -6,7 +6,8 @@ table object is read here straight from the original level (UnityPy, as tools/ps
 
   'HRC1', u32 k, then k records of u32 owner, u16 tag (GameObject.m_Tag: 0 Untagged, 1..7 built-in, 20000 + i the
   TagManager's i-th tag), u8 flags (1 BoxCollider2D, 2 RestBenchTilt, 4 DontClinkGates), u8 pad,
-  f32 offset x, f32 offset y (the first BoxCollider2D's m_Offset, as GetComponent<BoxCollider2D>() returns it)
+  f32 offset x, f32 offset y (the first BoxCollider2D's m_Offset, as GetComponent<BoxCollider2D>() returns it).
+  Optional 'HBT1', u32 k, then k records of u32 owner and f32 RestBenchTilt.tilt for benches only.
 
 Only objects with a tag other than Untagged or a flag get a record. Usage (prints what it would export):
     python -I tools/psp/export_room_components.py <levelN> <owner> ...
@@ -227,12 +228,51 @@ def records(level, owners, lifecycle=None):
     return out
 
 
+def bench_tilts(level, owners):
+    """Return the original RestBenchTilt.tilt values keyed by table owner."""
+    import export_enemy_particles as eep
+    env, src = eep.room_level(level)
+    files = {getattr(x, 'name', ''): x for x in env.files.values()}
+    f = files[level]
+
+    def script_name(mono):
+        ref = eep.script_ref(mono)
+        fid, pid = int(ref.get('m_FileID', 0)), int(ref.get('m_PathID', 0))
+        if not pid:
+            return ''
+        host = f if fid == 0 else None
+        if host is None:
+            ext = f.externals[fid - 1].path.split('/')[-1]
+            if ext not in files:
+                env.load_file(str(src / ext))
+                files.update({getattr(x, 'name', ''): x for x in env.files.values()})
+            host = files.get(ext)
+        return eep.tree(host.objects.get(pid)).get('m_ClassName', '') if host else ''
+
+    out = []
+    for owner in owners:
+        local, owner = owner if isinstance(owner, tuple) else (owner, owner)
+        go = f.objects.get(local)
+        if not go or go.type.name != 'GameObject':
+            continue
+        t = eep.tree(go)
+        for c in t['m_Component']:
+            o = f.objects.get(c['component']['m_PathID'])
+            if o and o.type.name == 'MonoBehaviour' and script_name(o) == 'RestBenchTilt':
+                tilt = float(eep.tree(o).get('tilt', 0.0))
+                if tilt != 0.0:
+                    out.append((owner, tilt))
+                break
+    return sorted(out)
+
 def section(level, owners, *, tags=True, gameplay=True):
     """Pack optional HRC1 and HGL1 sections without changing legacy records."""
     lifecycle = {} if gameplay else None
     recs = records(level, owners, lifecycle)
     comps = b'HRC1' + struct.pack('<I', len(recs)) + b''.join(RECORD.pack(*r) for r in recs) if tags and recs else b''
-    return comps + lifecycle_section(lifecycle)
+    tilts = bench_tilts(level, owners) if tags else []
+    tilt_section = b'HBT1' + struct.pack('<I', len(tilts)) + b''.join(struct.pack('<If', *r) for r in tilts) if tilts else b''
+    return comps + tilt_section + lifecycle_section(lifecycle)
 
 
 def gameplay_objects(source, gate_records=b'', *, scan_respawns=False, emitters=b'', rows=None):

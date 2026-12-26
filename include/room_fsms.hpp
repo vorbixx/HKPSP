@@ -111,6 +111,7 @@ struct RoomFsmGame {
     virtual bool loadAdditiveRange(const char* scene, std::uint32_t /*first*/, std::uint32_t /*end*/) {
         return loadLevel(scene, true);
     }
+    virtual void rejectAdditiveLoad() {}
     // SceneAdditiveLoadConditional admission: -1 rejected, 0 waiting, 1 loaded.
     virtual int bossLoadResult() const { return -1; }
     virtual bool bossScene() const { return false; }
@@ -429,9 +430,9 @@ public:
             // SetAngularVelocity2d act on; older tables carry 'HRB1' (no mass). Both are the one body section, so a table
             // with both, or either twice, is a repeat. 'HRL1': GameObject.m_Layer of every table object not on layer 0 (Default). 'HRP1': the world outline of a trigger
             // whose AABB is not exact (polygon, rotated box). 'HRE1' (tools/psp/export_enemy_particles.py): particle emitters the enemy FSMs toggle.
-            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); circlesInit_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
+            bodiesInit_.clear(); particles_.clear(); layers_.clear(); outlines_.clear(); circlesInit_.clear(); outlinePoints_.clear(); comps_.clear(); benchTilts_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear();
             colliderParts_.clear();
-            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveColliderParts = false, haveComps = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
+            bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveColliderParts = false, haveComps = false, haveBenchTilts = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
             bool haveDreamDetectors = false, haveActivators = false, haveEventRegisters = false;
             bool haveDreamPlatforms = false, haveMovingDamage = false;
@@ -747,6 +748,19 @@ public:
                     }
                     std::sort(comps_.begin(), comps_.end(), [](const Comp& a, const Comp& b) { return a.owner < b.owner; });
                     at += 8 + 16 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HBT1", 4) && !haveBenchTilts) {
+                    // HBT1 (tools/psp/export_room_components.py): u32 owner, f32 RestBenchTilt.tilt; benches only.
+                    haveBenchTilts = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 8 * std::size_t(k)) { clear(); return fail("bench tilts size"); }
+                    benchTilts_.reserve(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t r = at + 8 + 8 * std::size_t(i); float tilt = 0;
+                        std::memcpy(&tilt, objects.data() + r + 4, 4);
+                        benchTilts_.push_back({u32(objects, r), tilt});
+                    }
+                    std::sort(benchTilts_.begin(), benchTilts_.end());
+                    at += 8 + 8 * std::size_t(k);
                 } else if (!std::memcmp(tag, "HRG1", 4) && !haveFalls) {
                     // HRG1 (tools/psp/export_room_components.py): u32 owner, f32 gravityScale, u8 bodyType, u8 flags
                     // (1 ObjectBounce, 2 its sendFSMEvent), u16 pad, f32 bounceFactor, f32 speedThreshold.
@@ -3884,6 +3898,8 @@ private:
         return f.text(v);
     }
     void broadcastLocal(const char* event, const FsmInstance* sender) {
+        // Loaded but not started: start() builds the objects. A room that starts first may already send to the Knight table.
+        if (!game_ || (objects_.empty() && !initial_.empty())) return;
         for (auto& slot : slots_) if (&slot->fsm != sender && runnable(*slot)) {
             if (!slot->started) begin(*slot);
             slot->fsm.send(event);
@@ -5638,7 +5654,10 @@ private:
                 const auto range = p.get(admit ? "overlayRange" : "alternateOverlayRange");
                 if (range.size() == 2)
                     g.loadAdditiveRange(selected, f.integer(range.at(0)), f.integer(range.at(1)));
-                else g.loadLevel(selected, true);
+                else if (admit)
+                    g.loadLevel(selected, true);
+                else
+                    g.rejectAdditiveLoad();
             }
 
             return true;
@@ -6964,6 +6983,13 @@ private:
             const char* behaviour = f.text(p.get("behaviour")); const char* method = f.text(p.get("methodName"));
             if (!behaviour || !method) return true;
             const auto args = p.get("parameters");
+            if (!std::strcmp(behaviour, "RestBenchTilt") && !std::strcmp(method, "GetTilt")) {
+                const auto owner = obj("gameObject");
+                const auto it = std::lower_bound(benchTilts_.begin(), benchTilts_.end(), owner,
+                    [](const auto& row, std::uint32_t id) { return row.first < id; });
+                f.store(p.get("storeResult"), it != benchTilts_.end() && it->first == owner ? it->second : 0.f);
+                return true;
+            }
             if (!std::strcmp(behaviour, "SceneManager") && !std::strcmp(method, "GetDarknessLevel")) {
                 f.storeInt(p.get("storeResult"), g.sceneDarkness());
                 return true;
@@ -7766,6 +7792,7 @@ private:
     // Components and tags FSMs ask about (HRC1): flags 1 BoxCollider2D, 2 RestBenchTilt, 4 DontClinkGates; tag is m_Tag.
     struct Comp { std::uint32_t owner = 0; std::uint16_t tag = 0; std::uint8_t flags = 0; float ox = 0, oy = 0; };
     std::vector<Comp> comps_;
+    std::vector<std::pair<std::uint32_t, float>> benchTilts_;  // HBT1, RestBenchTilt.tilt for benches only.
     struct Lifecycle { std::uint32_t owner, animator; unsigned firstTarget, targets; std::uint16_t flags; };
     struct FsmActivator {
         std::uint32_t owner = 0;

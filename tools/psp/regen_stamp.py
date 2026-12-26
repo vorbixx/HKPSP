@@ -34,6 +34,8 @@ def local_modules(script: Path) -> list[Path]:
         if path in seen or not path.is_file():
             continue
         seen[path] = None
+        if path.name == 'fsm_body_kinds.py':  # loads fsm_kinds/*.py by path, not with an import
+            seen.update(dict.fromkeys(p.resolve() for p in (path.parent / 'fsm_kinds').glob('*.py')))
         for frm, imp in IMPORT.findall(path.read_text(encoding='utf-8', errors='replace')):
             for name in ([frm] if frm else [n.strip() for n in imp.split(',')]):
                 head = name.split('.')[0]

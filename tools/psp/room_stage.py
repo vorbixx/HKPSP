@@ -91,6 +91,11 @@ ABYSS_ACID_PIPE_OWNERS = (1340, 1348, 1349, 1352)
 COLOSSEUM_BANKS = tuple(f"colosseum-{stem}-anim.bin" for stem in ("blobble", "buzzer", "hopper", "mawlek", "miner", "mosquito", "roller", "sentry", "shield", "worm"))
 
 SCENE_BANKS = {
+    # Bosses placed by a room object, not by the room's enemy table: without the row they are fought invisible.
+    "Cliffs_02": ("gorb-anim.bin",),
+    "RestingGrounds_02": ("xero-anim.bin",),
+    "Ruins2_11": ("collector-anim.bin",),
+    "Grimm_Main_Tent": ("grimm-anim.bin",),
     "Room_Colosseum_Bronze": COLOSSEUM_BANKS,
     "Room_Colosseum_Silver": COLOSSEUM_BANKS,
     "Room_Colosseum_Gold": COLOSSEUM_BANKS,

@@ -2633,6 +2633,10 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
         return value>0?value:1;
     return value;
 }
+void TutorialSession::RoomFsmBridge::setPlayerBool(const char* name,bool value)
+{
+    if(s->playerData_.get(name)!=int(value))s->setPlayerData(name,int(value));
+}
 bool TutorialSession::loadMapZones(std::vector<std::uint8_t> bytes)
 {
     if(bytes.size()<8||std::memcmp(bytes.data(),"HMZ1",4))return false;
@@ -2804,6 +2808,7 @@ bool TutorialSession::RoomFsmBridge::loadAdditiveRange(const char* scene,std::ui
     s->bossLoadResult_=1;
     return true;
 }
+void TutorialSession::RoomFsmBridge::rejectAdditiveLoad() { if (s) s->bossLoadResult_=-1; }
 int TutorialSession::RoomFsmBridge::bossLoadResult() const { return s ? s->bossLoadResult_ : -1; }
 bool TutorialSession::RoomFsmBridge::bossFirstScene() const { return s && s->bossSceneFirst_; }
 bool TutorialSession::RoomFsmBridge::bossTransitionIn() const { return s && s->bossSceneTransitionWait_<0 && s->flow.phase == RoomPhase::Transition && (s->roomFsms.hasBossScene() || s->dreamReturnScene_[0] || (s->sceneName()[0] && (!std::strncmp(s->sceneName(),"Dream_",6) || !std::strncmp(s->sceneName(),"GG_",3)))); }
