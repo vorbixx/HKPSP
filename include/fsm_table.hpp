@@ -647,7 +647,18 @@ private:
         }
         if (!std::strcmp(type, "GetOwner")) { storeObject(p.get("storeGameObject"), owner_); return -1; }
         if (!std::strcmp(type, "GetLastEvent")) { storeInt(p.get("storeEvent"), lastEvent_); return -1; }
-        if (!std::strcmp(type, "SetGameObject")) { storeObject(p.get("variable"), object(p.get("gameObject"))); return -1; }
+        if (!std::strcmp(type, "SetGameObject")) {
+            const auto target = p.get("variable"), source = p.get("gameObject");
+            if (auto* variable = ref(target)) {
+                const auto asset = assetRef(source);
+                const bool external = asset.get("go").valid() && (asset.get("asset").valid() || asset.get("file").valid());
+                variable->i = external ? 0 : std::int32_t(object(source));
+                variable->asset = external ? asset.offset() + 1 : 0;
+            } else {
+                storeObject(target, object(source));
+            }
+            return -1;
+        }
         if (!std::strcmp(type, "SetObjectValue")) {
             if (auto* target = ref(p.get("objectVariable"))) {
                 const auto source = p.get("objectValue");

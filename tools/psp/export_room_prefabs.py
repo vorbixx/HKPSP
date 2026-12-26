@@ -184,7 +184,8 @@ def export_template(assets, asset, file_id, path_id, *, output=None):
     return False
 
 
-CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight'}
+CORPSE_SCRIPTS = {'EnemyDeathEffects', 'EnemyDeathEffectsUninfected', 'EnemyDeathEffectsBlackKnight',
+                  'EnemyDeathEffectsBubble'}
 
 
 def corpse_refs(assets, level, owners=None):

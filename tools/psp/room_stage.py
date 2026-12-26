@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from room_packages import DEFAULT_STAGE, explicit_rooms, scene_directory, selected_rooms
 import transcode_room as room
-from fsm_body_kinds import KINDS as FSM_BODY_KINDS, EFFECT_BANKS
+from fsm_body_kinds import KINDS as FSM_BODY_KINDS, EFFECT_BANKS, kinds_for_prefab
 
 
 def scene_sidecar_path(source: Path, scene: str, assets: Path, leaf: str, *, local=None,
@@ -91,11 +91,6 @@ ABYSS_ACID_PIPE_OWNERS = (1340, 1348, 1349, 1352)
 COLOSSEUM_BANKS = tuple(f"colosseum-{stem}-anim.bin" for stem in ("blobble", "buzzer", "hopper", "mawlek", "miner", "mosquito", "roller", "sentry", "shield", "worm"))
 
 SCENE_BANKS = {
-    # Bosses placed by a room object, not by the room's enemy table: without the row they are fought invisible.
-    "Cliffs_02": ("gorb-anim.bin",),
-    "RestingGrounds_02": ("xero-anim.bin",),
-    "Ruins2_11": ("collector-anim.bin",),
-    "Grimm_Main_Tent": ("grimm-anim.bin",),
     "Room_Colosseum_Bronze": COLOSSEUM_BANKS,
     "Room_Colosseum_Silver": COLOSSEUM_BANKS,
     "Room_Colosseum_Gold": COLOSSEUM_BANKS,
@@ -107,6 +102,56 @@ SCENE_BANKS = {
     "Dream_Guardian_Monomon": ("monomon-guardian-art.bin",),
 }
 
+
+def room_object_prefabs(objects: Path):
+    """Return (owner, prefab name) rows from an HRO2/HRO3 room object table."""
+    if not objects.is_file():
+        return ()
+    data = objects.read_bytes()
+    stride = {b'HRO2': 76, b'HRO3': 84}.get(data[:4])
+    if len(data) < 8 or stride is None:
+        raise ValueError(f'Invalid room object table: {objects}')
+    count, = struct.unpack_from('<I', data, 4)
+    end = 8 + count * stride
+    if end > len(data):
+        raise ValueError(f'Truncated room object table: {objects}')
+    return tuple((struct.unpack_from('<I', data, 8 + stride * i)[0],
+                  data[8 + stride * i + (44 if stride == 76 else 52):8 + stride * i + (76 if stride == 76 else 84)]
+                  .split(b'\0', 1)[0].decode('utf-8', errors='replace'))
+                 for i in range(count))
+
+
+def scene_fsm_kind_placements(table: Path):
+    """FSM-body kinds placed by room objects, including inactive and pooled copies."""
+    rows = []
+    for owner, name in room_object_prefabs(table.with_name('room-objects.bin')):
+        for kind in kinds_for_prefab(name):
+            rows.append((owner, name, kind))
+    return tuple(rows)
+
+def pool_visual_kind_placements(spawns: Path):
+    """Return pooled FSM-body visual rows from room-spawns.bin."""
+    if not spawns.is_file():
+        return ()
+    data = spawns.read_bytes()
+    end = 8 + 56 * struct.unpack_from('<I', data, 4)[0]
+    sizes = {b'HRPV': 88, b'HRPD': 148, b'HRPE': 80, b'HRPO': 32, b'HRPS': 12}
+    rows = []
+    while end < len(data):
+        tag, count = struct.unpack_from('<4sI', data, end)
+        end += 8
+        size = sizes.get(tag)
+        if size is None or count * size > len(data) - end:
+            raise ValueError(f'Invalid room spawn section {tag!r}: {spawns}')
+        if tag == b'HRPV':
+            for pos in range(end, end + count * size, size):
+                owner = struct.unpack_from('<I', data, pos)[0]
+                stem = data[pos + 4:pos + 28].split(b'\0', 1)[0].decode('utf-8', errors='replace')
+                kind = next((k for k in FSM_BODY_KINDS if k['stem'] == stem), None)
+                if kind:
+                    rows.append((owner, stem, kind))
+        end += count * size
+    return tuple(rows)
 
 def pool_visual_banks(spawns: Path) -> set[str]:
     """<stem>-anim.bin of the banks a room-spawns.bin HRPV section names (tools/psp/room_spawns.py)."""
@@ -147,6 +192,7 @@ def scene_enemy_banks(table: Path) -> set[str]:
     if gates > 32 or offset > len(data) or (data[:4] != b"HKS1" and offset + 4 > len(data)):
         raise ValueError(f"Invalid scene gates: {table}")
     banks = set(SCENE_BANKS.get(table.parent.name, ()))
+    banks.update(kind["stem"] + "-anim.bin" for _, _, kind in scene_fsm_kind_placements(table))
     if data[:4] == b"HKS1":
         return banks
     count, = struct.unpack_from("<I", data, offset)
@@ -186,9 +232,8 @@ def scene_enemy_banks(table: Path) -> set[str]:
             if base == "Fung Crawler":
                 banks.add("fung-crawler-anim.bin")
             # Enemies with no native code run on the shared FsmBody (src/scene_enemies.cpp); one bank per kind.
-            for kind in FSM_BODY_KINDS:
-                if base in kind["prefabs"]:
-                    banks.add(kind["stem"] + "-anim.bin")
+            for kind in kinds_for_prefab(name):
+                banks.add(kind["stem"] + "-anim.bin")
     return banks
 
 
@@ -771,6 +816,7 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             name = f'region-title-page-{i}.hpt'
             add(name, title.parent / name)
     enemy_banks = {bank['stem'] + '-anim.bin' for bank in EFFECT_BANKS if bank.get('knight')}
+    needed_fsm = {}
     greenpath_present = False
     for scene, prefix in (('Town', 'town-lift'), ('Crossroads_06', 'shaman-pillar'), ('Fungus2_04', 'mantis-gate'), ('Crossroads_03', 'world-switch'), ('Ruins1_05b', 'waterways-art'),
                           ('Crossroads_49b', 'city-lift-art'), ('Crossroads_49', 'city-lift-art'), ('Fungus2_21', 'city-crest-fx')):
@@ -1004,8 +1050,13 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             add('rooms/Room_shop/sly-icons-visual.bin', icons / 'sly-shop-icons.psp.bin')
             add('rooms/Room_shop/sly-icons-page-0.hpt', icons / 'page-0.hpt')
         enemy_banks.update(scene_enemy_banks(directory / "scene.bin"))
-        enemy_banks.update(pool_visual_banks(Path(__file__).resolve().parents[2] / '_private/converted/hero/romfs/scenes'
-                                             / scene / 'room-spawns.bin'))
+        needed_fsm[scene] = scene_fsm_kind_placements(directory / "scene.bin")
+        pool_spawns = directory / 'room-spawns.bin'
+        if not pool_spawns.is_file():
+            pool_spawns = Path(__file__).resolve().parents[2] / '_private/converted/hero/romfs/scenes' / scene / 'room-spawns.bin'
+        enemy_banks.update(pool_visual_banks(pool_spawns))
+        needed_fsm[scene] = (scene_fsm_kind_placements(directory / 'scene.bin')
+                             + tuple((owner, stem, kind) for owner, stem, kind in pool_visual_kind_placements(pool_spawns)))
         greenpath = directory / "greenpath-enemies.bin"
         if greenpath.is_file():
             with greenpath.open('rb') as stream:
@@ -1087,6 +1138,21 @@ def complete_trace(trace: Path, source: Path, assets: Path, stage: Path, output:
             continue
         for page in range(pages):
             add(f'rooms/scene-enemy/{stem}-page-{page}.hpt', library / f'page-{page}.hpt')
+    for scene, placements in needed_fsm.items():
+        for owner, prefab_name, kind in placements:
+            bank = kind['stem'] + '-anim.bin'
+            logical = f'rooms/scene-enemy/{bank}'
+            if logical not in files:
+                raise ValueError(f'{scene}: owner {owner} ({prefab_name}) needs FSM kind {kind["stem"]}: missing {bank}')
+            table = files[logical]
+            header = table.read_bytes()[:16]
+            if len(header) != 16 or header[:4] != b'PSA1':
+                raise ValueError(f'{scene}: owner {owner} ({prefab_name}) needs FSM kind {kind["stem"]}: invalid {bank}')
+            pages = struct.unpack_from('<I', header, 12)[0]
+            for page in range(pages):
+                page_name = f'rooms/scene-enemy/{kind["stem"]}-page-{page}.hpt'
+                if page_name not in files:
+                    raise ValueError(f'{scene}: owner {owner} ({prefab_name}) needs FSM kind {kind["stem"]}: missing page {page}')
     filled = complete_scene_sidecars(files, add, scenes, reference)
     if 'events-text.bin' in files:
         owners = stage_event_owners(source, output.parent / 'events-owners.bin')

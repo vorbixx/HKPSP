@@ -33,7 +33,10 @@ def run_room(host, data, out, room, steps, limit=300):
                                '--room-ge', '--autofight', '--fast', '--frames', '2', '--every', '1', '--output', str(folder)],
                               env=env, capture_output=True, text=True, errors='replace', timeout=limit)
         log = proc.stdout + proc.stderr
-        status = 'ok' if proc.returncode == 0 else 'stop: ' + (log.strip().splitlines() or ['exit %d' % proc.returncode])[-1][:200]
+        if 'FSM bank unavailable' in log:
+            status = 'stop: FSM bank unavailable'
+        else:
+            status = 'ok' if proc.returncode == 0 else 'stop: ' + (log.strip().splitlines() or ['exit %d' % proc.returncode])[-1][:200]
     except subprocess.TimeoutExpired:
         log, status = '', 'stop: timeout %d s' % limit
     (folder / 'log.txt').write_text(log, encoding='utf-8')
@@ -129,6 +132,9 @@ def main():
             f.write(f"{kind}\t{len(k['rooms'])}\t{k['owners']}\t{k['killed']}\t{k['hit']}\t{k['never']}\t{verdict}\n")
     stops = sum(1 for r in results if r[1] != 'ok')
     print(f'{len(results)} rooms, {stops} stopped; {len(per_kind)} kinds -> {out}')
+    unavailable = [room for room, status, _, _ in results if status.startswith('stop: FSM bank unavailable')]
+    if unavailable:
+        raise SystemExit('FSM bank unavailable in room logs: ' + ', '.join(unavailable))
 
 
 if __name__ == '__main__':

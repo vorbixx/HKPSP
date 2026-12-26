@@ -38,6 +38,28 @@ if set(_KIND_MODULES) != set(_KIND_STEMS):
     raise RuntimeError("FSM kind module stems do not match the stable registry order")
 KINDS = tuple(_KIND_MODULES[stem] for stem in _KIND_STEMS)
 
+def prefab_matches(name, base):
+    """Match a prefab name as scene_enemies.cpp::prefab does."""
+    if not name.startswith(base):
+        return False
+    suffix = name[len(base):]
+    if not suffix:
+        return True
+    if not suffix.startswith(' '):
+        return False
+    suffix = suffix[1:]
+    if suffix.startswith('('):
+        suffix = suffix[1:]
+        if not suffix.endswith(')'):
+            return False
+        suffix = suffix[:-1]
+    return suffix.isdigit()
+
+
+def kinds_for_prefab(name):
+    """Every FSM-body kind a runtime prefab name can select: some prefabs belong to more than one kind (Mega Fat Bee)."""
+    return tuple(kind for kind in KINDS if any(base and prefab_matches(name, base) for base in kind['prefabs']))
+
 BOSS_KIND_STEMS = frozenset((
     'false-knight', 'gorb', 'galien', 'elder-hu', 'markoth', 'marmu', 'no-eyes', 'xero',
     'massive-moss-charger', 'flukemarm', 'gruz-mother', 'brooding-mawlek', 'nosk', 'hive-knight', 'mega-fat-bee',

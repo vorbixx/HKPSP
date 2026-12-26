@@ -142,8 +142,10 @@ def tk2d(only=()):
 
 def prefabs():
     import export_room_prefabs
+    from room_fsm_scenes import ROOM_FSM_SCENES
     audit = ROOT / 'build/psp/logs/room-prefab-skips.json'
-    return ['prefabs'] if export_room_prefabs.main(['--audit', str(audit), *LIST['prefabs']]) else []
+    rooms = [f'{scene}:{level}' for scene, level in sorted(ROOM_FSM_SCENES.items())]
+    return ['prefabs'] if export_room_prefabs.main(['--audit', str(audit), *rooms]) else []
 
 
 if __name__ == '__main__':

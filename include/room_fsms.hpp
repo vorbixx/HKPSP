@@ -3973,6 +3973,13 @@ private:
         return nullptr;
     }
 
+ #ifndef __PSP__
+    void recordSpawnRefusal(const Slot& s, const char* action, const char* asset, std::uint32_t path, const char* reason) {
+        std::fprintf(stderr, "fsm-refusal,%u,%s,%s,%s,%u,%s\n", unsigned(s.fsm.owner()), s.fsm.name(), action,
+                     asset ? asset : "", unsigned(path), reason);
+    }
+ #endif
+
     bool action(Slot& s, const char* type, FsmTable::Value p) {
         auto& f = s.fsm;
         auto& g = *game_;
@@ -4601,7 +4608,13 @@ private:
                 if (v & 0x80000000u) for (const auto& sp : spawns_) if (sp.path == (v & 0x7fffffffu)) { asset = sp.asset; path = sp.path; break; }
             }
             if (!asset) {  // no room prefab data: a game prefab (Knight pools), else presentation only (effects, messages)
-                if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")));
+                if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) {
+                    if (!game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")))) {
+#ifndef __PSP__
+                        recordSpawnRefusal(s, type, nullptr, std::uint32_t(prefab), "unknown prefab");
+#endif
+                    }
+                }
                 return true;
             }
             // The item message (Charm Get Msg, or the charm tutorial frame holding one; Relic Get Msg, resources.assets
@@ -4672,6 +4685,17 @@ private:
             // must not point at a live copy (the turret's SetVelocityAsAngle would turn that spore around). Unity's
             // pool would make another copy: counted per prefab (path id; high bit set when the room has no copy at
             // all), so a check can tell what was not spawned.
+#ifndef __PSP__
+            bool any = false, noFlag = false, noArt = false;
+            for (const auto& sp : spawns_) if (sp.path == path && !std::strcmp(sp.asset, asset)) {
+                any = true;
+                const Object* inst = find(sp.owner);
+                if (!inst || !(inst->flags & 128)) noFlag = true;
+                else if (inst->hasHealth() && !game_->enemyPrefab(inst->name)) noArt = true;
+            }
+            const char* reason = !any ? "no table row" : noArt ? "no art" : noFlag ? "no flag 128" : "pool full";
+            recordSpawnRefusal(s, type, asset, path, reason);
+#endif
             ++poolFull_;
             {
                 bool any = false;
@@ -5038,7 +5062,7 @@ private:
         if (!std::strcmp(type, "CheckCollisionSide") || !std::strcmp(type, "CheckCollisionSideEnter")) {
             Object* o = find(s.fsm.owner());
             if (!o) return true;
-            if (!o->external) { o->driven = hasDriven_ = true; o->gravity = 1; }
+            if (!o->external) { o->driven = hasDriven_ = true; if (!hasFall(o->owner)) o->gravity = 1; }
             SideCheck c{&s, s.fsm.generation(), o->owner, {f.eventId(p.get("topHitEvent")), f.eventId(p.get("rightHitEvent")),
                         f.eventId(p.get("bottomHitEvent")), f.eventId(p.get("leftHitEvent"))}, type[18] == 'E', {false, false, false, false}};
             for (const auto& other : sides_) if (other.go == c.go && other.gen == c.gen && other.event[2] == c.event[2]) return false;

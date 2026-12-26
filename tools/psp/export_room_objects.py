@@ -138,14 +138,16 @@ def scan(folder):
     {'teleplane': names of GameObjects tagged Teleplane, 'remnants': sorted paths that list remnantParts}."""
     key = str(folder)
     if key not in _SCANS:
-        tele, rem = [], []
+        tele, rem, registers = [], [], []
         for q in sorted(Path(folder).glob('*-*.json')):
             text = source_bytes(q).decode('utf-8', errors='replace')
             if '"m_Tag": 20045' in text and '"m_Name"' in text:
                 tele.append(q.name)
             if '"remnantParts"' in text:
                 rem.append(q)
-        _SCANS[key] = dict(teleplane=tele, remnants=rem)
+            if '"subscribedEvent"' in text and '"targetFsm"' in text:
+                registers.append(q.name)
+        _SCANS[key] = dict(teleplane=tele, remnants=rem, registers=registers)
     return _SCANS[key]
 
 
@@ -486,6 +488,10 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             groups = list(mapping.get('owner_components', {}).values())
             groups.extend(item.get('components') for item in mapping['inventory'])
             groups.extend(item.get('components') for item in mapping.get('mesh_renderer_audit', ()))
+            if mapping is vis:
+                indexed = vis.get('source_sha256', {}).keys() | ter.get('source_sha256', {}).keys()
+                groups.append({'EventRegister': [ref for part in export_parts(scene)
+                                                 for ref in scan(part)['registers'] if ref in indexed]})
             for group in groups:
                 for components in group if isinstance(group, list) else (group,):
                     for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever'):
