@@ -323,6 +323,8 @@ def shared_references(path):
         try:
             pending.write_text(json.dumps(references), encoding='utf-8')
             pending.replace(cached)
+        except PermissionError:
+            pass  # Windows: a parallel session is reading or writing the same entry; the cache is optional
         finally:
             pending.unlink(missing_ok=True)
     return references
