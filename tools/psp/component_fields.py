@@ -71,9 +71,11 @@ def prefab_folder(visuals):
         from room_fsm_scenes import ROOM_FSM_SCENES
         first = next(visuals.glob('level*-*.json'), None)
         level = first.name.split('-', 1)[0] if first else ''
+        roots = (Path(root), Path(root) / 'prefabs')
         for scene in (name for name, value in ROOM_FSM_SCENES.items() if value == level):
-            if (Path(root) / scene / 'manifest.json').is_file():
-                return Path(root) / scene
+            for candidate in roots:
+                if (candidate / scene / 'manifest.json').is_file():
+                    return candidate / scene
     return visuals / 'prefabs'
 
 

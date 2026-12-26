@@ -77,8 +77,14 @@ class SurveyStateBuffer : public std::streambuf {
     }
 public:
     SurveyStateBuffer(){setp(buffer_,buffer_+sizeof(buffer_));}
-    bool open(const std::string& path){file_=gzopen(path.c_str(),"wb6");return file_!=nullptr;}
-    bool atLimit(){return sync()<0||gzoffset(file_)>=32*1024*1024;}
+    bool open(const std::string& path){
+        file_=gzopen(path.c_str(),"wb6");
+        return file_&&gzbuffer(file_,1024)==0&&gzflush(file_,Z_SYNC_FLUSH)==Z_OK;
+    }
+    bool atLimit(){
+        if(sync()<0)throw std::runtime_error("Survey state report write failed");
+        return gzoffset(file_)>=32*1024*1024;
+    }
     bool close(){
         if(!file_)return true;
         const bool ok=sync()==0;
@@ -1251,12 +1257,17 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
     struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;bool dream=false;char act[24]{};char button=0;char sequence[96]{};};
     std::vector<SurveyWalk> surveyWalks;
-    if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
+#ifdef __PSP__
+    const bool allowSurvey=savePath.empty();
+#else
+    const char* surveyOverride=std::getenv("HKPSP_ROOM_SURVEY");
+    const bool allowSurvey=savePath.empty()||(platform.autofight()&&surveyOverride&&*surveyOverride);
+#endif
+    if(frames&&allowSurvey&&!platform.audioOutput().empty()&&!platform.renderPose()){
 #ifdef __PSP__
         const auto path=platform.sceneRoot()+"/room-survey.txt";
 #else
         // Host batch runs share one data folder: HKPSP_ROOM_SURVEY names each run's own survey file.
-        const char* surveyOverride=std::getenv("HKPSP_ROOM_SURVEY");
         const auto path=surveyOverride&&*surveyOverride?std::string(surveyOverride):platform.sceneRoot()+"/room-survey.txt";
 #endif
         std::unique_ptr<FILE,decltype(&std::fclose)> input(std::fopen(path.c_str(),"rb"),&std::fclose);
@@ -2094,6 +2105,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(hk3ds::performanceObservation.row)hk3ds::performanceObservation.simulationAccounted+=elapsed;)
     });
     DrawList list;list.textures=&textures;list.roomTiles=&roomTiles;
+    // A busy room passes 512 quads. Growing the list there needs one free 104 KiB block, which a
+    // PSP-1000 no longer has after a dozen rooms; take it while the heap is still whole.
+    list.quads.reserve(1024);
     TextCanvas textCanvas(list,hudArt);
     textCanvas.setRegionTitleArt(regionTitleArt);
     textCanvas.setMenuArrowPage(menuPage);
@@ -2413,12 +2427,6 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 unsigned entrySteps=0;
 #endif
                 for(unsigned tick=0;tick<ticks;++tick){
-                    if(surveyStorageLimit){
-                        surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
-                                   <<",\"objects\":{},\"coverage\":{\"storage_limit\":true}}\n";
-                        if(!surveyState)throw std::runtime_error("Survey state report write failed");
-                        break;
-                    }
                     if(walk.stimulus){
                         auto safeBounds=hk3ds::bodyBounds(game.simulation.hero.position);
                         // Stop the room stimulus before a gate can consume the next control tick.
@@ -2496,6 +2504,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     }
                     if(walk.fight&&tick%60&&tick+1<ticks)continue;
 #endif
+                    if(surveyStorageLimit)continue;
                     surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())<<",\"objects\":{";
                     std::string separator;
                     for(const auto& object:game.roomFsms.objects()){
@@ -2598,7 +2607,12 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     }
                     surveyState<<"}\n";
                     if(!surveyState)throw std::runtime_error("Survey state report write failed");
-                    if(surveyBuffer.atLimit())surveyStorageLimit=true;
+                    if(surveyBuffer.atLimit()){
+                        surveyStorageLimit=true;
+                        surveyState<<"{\"frame\":"<<tick<<",\"scene\":"<<std::quoted(game.sceneName())
+                                   <<",\"objects\":{},\"coverage\":{\"storage_limit\":true}}\n";
+                        if(!surveyState)throw std::runtime_error("Survey state report write failed");
+                    }
                 }
             }
         }
@@ -3200,7 +3214,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     recordSaveState("tutorial-end.json");
     recordFsmEnemies("tutorial-end");
     if(audio)audio->finish();
-    if(menus)platform.releaseRoomAssets(0);
+    if(menus)platform.releaseSessionAssets();
 #ifndef __PSP__
     std::cout<<"Indexed/full-scan bit-identical quad lists: "<<frames<<" frames, "<<frames*4<<" passes\n";
 #endif

@@ -1049,6 +1049,11 @@ public:
         }
         for(auto& key:linearKeys)if(key.page==id)key={};
     }
+    void releaseSessionAssets()override{
+        releaseRoomAssets(0);
+        residency.reset(false);
+        std::vector<Page>().swap(pages);
+    }
     // Between the previous room's release and the next room's first frame the retained page pool
     // holds no page. 2026-12-10 PSP-1000 console: Crossroads_06 -> Crossroads_ShamanTemple ran out of
     // heap loading the temple with the 28-slot pool kept; a fixed trim at every room change cost

@@ -14,15 +14,20 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     const auto name=filename.substr(slash==std::string::npos?0:slash+1);
     const auto pack=filename.substr(0,slash==std::string::npos?0:slash+1)+"audio.pak";
     FILE* f=std::fopen(pack.c_str(),"rb");
-    unsigned base=0,size=0;bool ok=true;
+    unsigned base=0,size=0;bool ok=true,shortCopy=false;
     if(f){
         // HPK1 v1: bounded stack directory scan at admission only. Every HPA1
         // blob starts on a 2 KiB boundary; streaming retains no directory heap.
         path=pack;unsigned char header[16]{};
-        ok=std::fread(header,1,16,f)==16&&std::memcmp(header,"HPK1",4)==0&&u32(header+4)==1;
+        const auto headerBytes=std::fread(header,1,16,f);
+        shortCopy=headerBytes!=16&&std::feof(f);
+        ok=headerBytes==16&&std::memcmp(header,"HPK1",4)==0&&u32(header+4)==1;
         const unsigned count=u32(header+8),total=u32(header+12);
         ok=ok&&count>0&&count<=audioClipCount&&total<0x80000000u&&
-            std::fseek(f,0,SEEK_END)==0&&std::ftell(f)==long(total)&&std::fseek(f,16,SEEK_SET)==0;
+            std::fseek(f,0,SEEK_END)==0;
+        const long length=ok?std::ftell(f):-1;
+        shortCopy=shortCopy||(length>=0&&length<long(total));
+        ok=ok&&length==long(total)&&std::fseek(f,16,SEEK_SET)==0;
         unsigned end=(16+count*64+2047)/2048*2048;
         for(unsigned i=0;ok&&i<count;++i){
             unsigned char record[64]{};ok=std::fread(record,1,64,f)==64;
@@ -51,7 +56,7 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     }
     pcmOffset=base+audioPcmOffset;
     unsigned char h[32]{};
-    ok=ok&&std::fread(h,1,32,f)==32;
+    if(ok&&std::fread(h,1,32,f)!=32){shortCopy=std::feof(f);ok=false;}
     channels=u32(h+12);frames=u32(h+16);stream=streaming;
     std::memcpy(&gain,h+24,4);std::memcpy(&pitch,h+28,4);
     ok=ok&&std::memcmp(h,"HPA1",4)==0&&u32(h+4)==2&&u32(h+8)==audioRate&&
@@ -60,8 +65,9 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         (!streaming||channels==2)&&std::isfinite(gain)&&gain>=0&&gain<=4&&std::isfinite(pitch)&&pitch>0&&pitch<=4;
     if(ok){
         const long end=long(audioPcmOffset)+long(frames)*long(channels)*2;
-        ok=size==unsigned((end+audioSectorBytes-1)/audioSectorBytes*audioSectorBytes)&&
-            std::fseek(f,long(pcmOffset),SEEK_SET)==0;
+        const unsigned expected=unsigned((end+audioSectorBytes-1)/audioSectorBytes*audioSectorBytes);
+        shortCopy=size<expected;
+        ok=size==expected&&std::fseek(f,long(pcmOffset),SEEK_SET)==0;
     }
     this->head=std::min(head,audioWideHeadFrames);
     if(ok&&!streaming){
@@ -69,7 +75,11 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         pcm.resize(resident*channels);ok=std::fread(pcm.data(),2,pcm.size(),f)==pcm.size();
     }
     std::fclose(f);
-    if(!ok){pcm.clear();throw std::runtime_error("Invalid HPA1: "+filename);}
+    if(!ok){
+        pcm.clear();
+        if(shortCopy)throw std::runtime_error("Incomplete audio file: "+path+". Recopy the game data.");
+        throw std::runtime_error("Invalid HPA1: "+filename);
+    }
 }
 void AudioMixer::stopSceneVoices(AudioState& state){
     for(unsigned voice=0;voice<hk3ds::ndspChannelCount;++voice){
