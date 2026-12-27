@@ -762,13 +762,16 @@ static void traceFsmStates(hk3ds::TutorialSession& game,unsigned step){
     if(!fsmTraceOpened){fsmTraceOpened=true;if(const char* path=std::getenv("HKPSP_FSM_TRACE"))fsmTrace=std::fopen(path,"w");}
     if(fsmTrace){
         if(step==0)fsmTraceLast.clear();
-        game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
-            auto& last=fsmTraceLast[{owner,fsm?fsm:""}];
-            if(state&&last!=state){
-                last=state;const auto* object=game.roomFsms.object(owner);
-                std::fprintf(fsmTrace,"%u\tstate\t%u:%s\t%s\t%s\n",step,owner,object?object->name:"?",fsm?fsm:"",state);
-            }
-        });
+        // The Knight's own table (Grimmchild, charms, spells) has its own owner ids: marked "knight/".
+        for(const auto* table:{&game.roomFsms,&game.knightFsms})
+            table->eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+                const bool knight=table==&game.knightFsms;const std::string name=(knight?"knight/":"")+std::string(fsm?fsm:"");
+                auto& last=fsmTraceLast[{owner,name}];
+                if(state&&last!=state){
+                    last=state;const auto* object=table->object(owner);
+                    std::fprintf(fsmTrace,"%u\tstate\t%u:%s\t%s\t%s\n",step,owner,object?object->name:"?",name.c_str(),state);
+                }
+            });
         if(step%60==0)std::fflush(fsmTrace);
     }
 }

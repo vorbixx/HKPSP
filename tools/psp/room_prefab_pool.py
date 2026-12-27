@@ -715,7 +715,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         instances = [None] * (copies + extra if normal else 0) + list(corpse_copies)
         for corpse in instances:
             place(asset, pid, tree, gos, own, look, corpse)
-    # A pooled enemy's corpse matters when an FSM runs on it (Corpse Grub Mimic ends the Colosseum's wave).
+    # Pooled enemies use the same authored corpse references as scene enemies, even without a corpse FSM.
     for (asset, pid), corpse in enemy_copies:
         entry = manifest.get(f'{asset}:{pid}')
         if not entry:
@@ -726,8 +726,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             decoded[asset] = [(g, n, dict(f, states=erf.name_template_clips(f.get('states'), asset)), s)
                               for g, n, f, s in erf.room_fsms(folder, asset, templates, prefab_asset=asset)[0]]
         own = [x for x in decoded[asset] if x[0] in gos]
-        if own:
-            place(asset, pid, tree, gos, own, visual(folder, asset, tree[0]['components']), corpse)
+        place(asset, pid, tree, gos, own, visual(folder, asset, tree[0]['components']), corpse)
     return fsms, rows, spawns
 
 

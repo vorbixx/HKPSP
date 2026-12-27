@@ -181,6 +181,11 @@ struct RoomFsmGame {
     // after its OPEN). The game keeps these in its scene save.
     virtual bool sceneBool(const char* /*object*/) { return false; }
     virtual void setSceneBool(const char* /*object*/, bool /*value*/) {}
+    // The same store for a named scene (SceneAdditiveLoadConditional names the room of its PersistentBoolData).
+    virtual bool sceneBoolIn(const char* /*scene*/, const char* /*object*/) { return false; }
+    virtual void setSceneBoolIn(const char* /*scene*/, const char* /*object*/) {}
+    // SceneAdditiveLoadConditional.doorTrigger: the hero came through this gate of the last room, or by a dream gate.
+    virtual bool enteredBy(const char* /*gate*/) { return true; }
     // tk2d clip length for *WithEvents and WatchAnimationEvents.
     virtual float clipSeconds(std::uint32_t /*object*/, const char* /*clip*/) { return .5f; }
     virtual float clipCompletionSeconds(std::uint32_t, const char*, std::uint32_t) { return -1.f; }
@@ -5753,21 +5758,34 @@ private:
             const char* intName = f.text(p.get("needsPlayerDataInt"));
             if (admit && intName && *intName)
                 admit = (g.playerInt(intName) == f.integer(p.get("playerDataIntValue"))) == flag(p.get("isIntValue"), true);
+            // saveStateData: once this scene was admitted, the extra tests are not asked again.
+            const auto saved = p.get("saveStateData");
+            const char* savedId = f.text(saved.get("id")); const char* savedScene = f.text(saved.get("sceneName"));
+            const bool keepsState = savedId && *savedId && savedScene && *savedScene;
+            const bool skipExtra = keepsState && g.sceneBoolIn(savedScene, savedId);
             const auto boolTests = p.get("extraBoolTests");
-            for (unsigned i = 0; admit && i < boolTests.size(); ++i) {
+            for (unsigned i = 0; admit && !skipExtra && i < boolTests.size(); ++i) {
                 const auto test = boolTests.at(i);
                 const char* name = f.text(test.get("playerDataBool").valid() ? test.get("playerDataBool") : test.get("name"));
                 if (name && *name) admit = g.playerBool(name) == flag(test.get("value"));
             }
             const auto intTests = p.get("extraIntTests");
-            for (unsigned i = 0; admit && i < intTests.size(); ++i) {
+            // The original asks the int tests only when there are at least two (extraIntTests.Length > 1).
+            for (unsigned i = 0; admit && !skipExtra && intTests.size() > 1 && i < intTests.size(); ++i) {
                 const auto test = intTests.at(i);
                 const char* name = f.text(test.get("playerDataInt").valid() ? test.get("playerDataInt") : test.get("name"));
                 const char* other = f.text(test.get("otherPlayerDataInt"));
                 const int expected = other && *other ? g.playerInt(other) : f.integer(test.get("value"));
                 if (name && *name) admit = additiveIntTest(f.integer(test.get("testType")), g.playerInt(name), expected);
             }
-            if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
+            // usePersistentBoolItem: the named object's saved state (Mines_18 / Battle Scene) keeps the boss away.
+            if (admit && flag(p.get("usePersistentBoolItem"))) {
+                const auto state = p.get("persistentBoolData");
+                admit = !g.sceneBoolIn(f.text(state.get("sceneName")), f.text(state.get("id")));
+            }
+            const char* door = f.text(p.get("doorTrigger"));
+            if (admit && door && *door) admit = g.enteredBy(door);
+            if (admit && keepsState) g.setSceneBoolIn(savedScene, savedId);
             const char* selected = admit ? scene : alternate;
             if (selected && *selected) {
                 const auto range = p.get(admit ? "overlayRange" : "alternateOverlayRange");

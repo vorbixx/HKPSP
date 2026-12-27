@@ -767,6 +767,7 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
             // PromptMarker recycles it on level unload (or owner deactivation).
             departureEntryPause_=gate.entryPause;
             transition=&gate;prompt_=interact&&gate.prompt[0]?&gate:nullptr;
+            if(!interact)std::snprintf(lastEntered_,sizeof(lastEntered_),"%s",gate.name);
             transitionTime_=departureFadeTime_=0;departureFadeDelay_=true;phase=RoomPhase::Transition;
             h.cancelSurfaceWater();
             if(interact){

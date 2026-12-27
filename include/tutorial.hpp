@@ -314,7 +314,7 @@ public:
     bool setPlayerData(std::uint32_t field,std::int32_t value);
     const SavedPlayerData& playerData() const {return playerData_;}
     // Check runs only: the joined boss scene arrives whatever its loader decided.
-    void admitBossScene(){roomFsms.setAdditiveOverlayActive(true);bossLoadResult_=1;}
+    void admitBossScene(){roomFsms.setAdditiveOverlayActive(true);bossLoadResult_=1;bossLoadForced_=sceneName();}
     float countGameCompletion() const;
     const SceneVisitSave& scenesVisited() const {return scenesVisited_;}
     bool mapInRoom() const {return roomFsmBridge_.roomMapInRoom;}
@@ -564,6 +564,9 @@ private:
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
         bool sceneBool(const char* object) override;
         void setSceneBool(const char* object,bool value) override;
+        bool sceneBoolIn(const char* scene,const char* object) override;
+        void setSceneBoolIn(const char* scene,const char* object) override;
+        bool enteredBy(const char* gate) override;
         void itemMessage(std::uint32_t owner) override;
         // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y).
         struct Float { char name[32]{}; float value=0; };
@@ -626,6 +629,7 @@ private:
     int fsmDoorGate(std::uint32_t owner) const;
     RoomFsmBridge roomFsmBridge_;
     int bossLoadResult_=-1;
+    std::string bossLoadForced_;  // admitBossScene's room: the check run did not walk in through the loader's gate
     struct KnightFsmBridge final : RoomFsmGame {
         void broadcastToPeer(const char* event) override;
         TutorialSession* s=nullptr;

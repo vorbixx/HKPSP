@@ -129,6 +129,27 @@ def boss_loaders(level, scene, variants=None):
               'states': [{'name': 'Load', 'actions': [action]}]}, 'own'
 
 
+def event_senders(level):
+    """SendPlaymakerEventOnEnable of a level: OnEnable broadcasts eventName to every FSM (the defeated False Knight's
+    room opens Battle Gate 2 with it), as an FSM of one state."""
+    from export_enemy_particles import room_level, tree
+    environment, _source = room_level(level)
+    objects = next(asset.objects for asset in environment.files.values() if getattr(asset, 'name', '') == level)
+    for component in objects.values():
+        if component.type.name != 'MonoBehaviour':
+            continue
+        data = tree(component)
+        if not isinstance(data, dict) or not data.get('m_Enabled') or not data.get('eventName') or \
+                {key for key in data if not key.startswith('m_')} != {'eventName'}:
+            continue
+        owner = data['m_GameObject']['m_PathID']
+        action = {'type': 'SendEventByName', 'enabled': True, 'params': {
+            'eventTarget': {'target': 4, 'fsmName': '', 'go': {'owner': True}, 'children': False, 'exclude': False},
+            'sendEvent': data['eventName'], 'delay': 0, 'everyFrame': False}}
+        yield owner, tree(objects[owner])['m_Name'], {'fsm': 'SendPlaymakerEventOnEnable', 'start': 'Enable',
+              'states': [{'name': 'Enable', 'actions': [action]}]}, 'own'
+
+
 def lookup_names(fsm):
     fields = {'FindGameObject': 'objectName', 'FindChild': 'childName', 'GetChild': 'childName'}
     variables = fsm.get('variables') or {}
@@ -215,7 +236,12 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
     lookup_owners = {}
     for d in folders:
         for q in d.glob('*-*.json'):
-            if prefab_asset is None or q.name.rsplit('-', 1)[0] == prefab_asset:
+            asset = q.name.rsplit('-', 1)[0]
+            # A joined level may share the room's own folder (Grimm_Main_Tent): the room's objects are not part of it
+            # and must not be read a second time with the joined level's externals.
+            if additive and asset != level and re.fullmatch(r'level\d+', asset):
+                continue
+            if prefab_asset is None or asset == prefab_asset:
                 seen.setdefault(q.name, q)
     if additive:
         imported = _original_additive_fsms(level, seen, records)
@@ -411,6 +437,8 @@ def room_fsms(scene_dir, level='', templates_dir=None, *, read_bytes=Path.read_b
                                    additive=True)
             if disabled_out is not None:
                 disabled_out.extend((owner + base, name) for owner, name in nested_disabled)
+            if re.fullmatch(r'level\d+', lvl):
+                more = [*more, *event_senders(lvl)]
             for go, name, fsm, src in more:
                 fsm = additive_levels.shift_fsm(fsm, base) if src == 'own' else \
                     dict(fsm, variables=additive_levels.shift_fsm(fsm.get('variables'), base))

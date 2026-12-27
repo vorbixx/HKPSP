@@ -67,11 +67,16 @@ def prefab_folder(visuals):
     visuals = Path(visuals)
     root = os.environ.get('HKPSP_ROOM_PREFABS')
     if root:
+        roots = (Path(root), Path(root) / 'prefabs')
+        if visuals.name == 'visuals':
+            for candidate in roots:
+                scene_folder = candidate / visuals.parent.name
+                if (scene_folder / 'manifest.json').is_file():
+                    return scene_folder
         # Export folders have other names than their rooms (crossroads-04-room): the level number decides.
         from room_fsm_scenes import ROOM_FSM_SCENES
         first = next(visuals.glob('level*-*.json'), None)
         level = first.name.split('-', 1)[0] if first else ''
-        roots = (Path(root), Path(root) / 'prefabs')
         for scene in (name for name, value in ROOM_FSM_SCENES.items() if value == level):
             for candidate in roots:
                 if (candidate / scene / 'manifest.json').is_file():

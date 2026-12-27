@@ -3134,6 +3134,19 @@ void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 {
     if(value&&s->sceneSave_.sceneBools.set(SceneBoolSave::key(s->sceneName(),object)))++s->saveRevision;
 }
+bool TutorialSession::RoomFsmBridge::sceneBoolIn(const char* scene,const char* object)
+{
+    return scene&&object&&s->sceneSave_.sceneBools.get(SceneBoolSave::key(scene,object));
+}
+void TutorialSession::RoomFsmBridge::setSceneBoolIn(const char* scene,const char* object)
+{
+    if(s->sceneSave_.sceneBools.set(SceneBoolSave::key(scene,object)))++s->saveRevision;
+}
+bool TutorialSession::RoomFsmBridge::enteredBy(const char* gate)
+{
+    const auto* entry=s->flow.entryGate();
+    return s->bossLoadForced_==s->sceneName()||!std::strcmp(entry?entry->name:s->sceneSave_.gate,"dreamGate")||!std::strcmp(s->flow.lastEnteredGate(),gate);
+}
 // CreateUIMsgGetItem (Knight Cutscene Animator Spawn Msg): the shared spell board shows the item; the room FSM waits
 // for GET ITEM MSG END. Without it the hero stayed frozen after taking Vengeful Spirit (PSP 2026-11-29).
 void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t owner)
