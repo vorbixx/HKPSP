@@ -227,6 +227,11 @@ public:
         texturePaths.resize(retainedPages);
         phase=Category::RoomBanks;
     }
+    void releaseSessionAssets()override{
+        platform.releaseSessionAssets();
+        texturePaths.clear();
+        phase=Category::RoomBanks;
+    }
     void roomBanksReleased()override{platform.roomBanksReleased();}
     void beginFrame()override{phase=Category::Other;platform.beginFrame();}
     void preloadRoomPages(const std::vector<Texture>& textures,const char* scene,bool startup)override{

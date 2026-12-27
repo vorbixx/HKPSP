@@ -315,6 +315,7 @@ void GreenpathEncounter::fixedUpdate(float dt,Hero& hero,const World& world)
         const Vec2 lunge=a.velocity;
         if(a.phase==GreenpathPhase::Dead){
             if(a.kind==GreenpathKind::VolatileMosskin&&a.timer<=0){
+                for(int particle=0;particle<48;++particle)spawnGas(a,2);
                 const Vec2 d{hero.position.x-a.position.x,hero.position.y-a.position.y};if(d.x*d.x+d.y*d.y<9)hero.takeDamage(2,sign(-d.x));
             }
             if(a.timer<=0){

@@ -413,6 +413,30 @@ class Device final:public AudioDevice {
     unsigned roomFirst_=0,roomEnd_=0,roomHead_=audioHeadFrames,clipHead_=audioHeadFrames;
     AudioMixer mixer_{clips_};AudioState state_{};
     std::bitset<audioClipCount> musicClips_;
+    std::bitset<audioClipCount> unavailable_;
+    void admitClip(unsigned id,const std::string& path,bool stream,unsigned head){
+        auto& clip=clips_[id];
+        unavailable_.reset(id);
+        for(unsigned attempt=0;attempt<2;++attempt){
+            try{
+                clip.load(path,stream,head);
+                if((stream||clip.tail())&&!input_.prepare(clip))throw std::runtime_error("Audio retained open");
+                if(stream){
+                    streams_[id]=std::make_unique<FileStream>(clip,input_,id>=audioCueClip);
+                    readers_[id]=streams_[id].get();
+                }
+                return;
+            }catch(const std::bad_alloc&){
+                std::fprintf(stderr,"Audio skipped (memory): %s\n",path.c_str());
+                break;
+            }catch(const std::runtime_error& error){
+                std::fprintf(stderr,"Audio admission %u: %s (%s)\n",attempt+1,path.c_str(),error.what());
+                clip=AudioClip{};
+            }
+        }
+        clip=AudioClip{};
+        unavailable_.set(id);
+    }
     unsigned musicVolume_=100,soundVolume_=100;
     std::array<std::uint64_t,audioVoiceCount> position_{};
     unsigned generation_=0,submitted_=0,applied_=0,totalSamples_=0,queuePeak_=0;
@@ -595,11 +619,8 @@ public:
     }
     void load(unsigned id,const std::string& path,bool stream)override{
         if(started_||id>=clips_.size()||clips_[id].frames)throw std::runtime_error("Audio load state");
-        clips_[id].load(path,stream,clipHead_);
+        admitClip(id,path,stream,clipHead_);
         HKPSP_PROFILE(perf::preloadBytes+=clips_[id].frames*clips_[id].channels*2;)
-        if((stream||clips_[id].tail())&&!input_.prepare(clips_[id]))throw std::runtime_error("Audio retained open: "+path);
-        // Music cue slots stay lazy: their prefix exists only while a cue uses the slot.
-        if(stream){streams_[id]=std::make_unique<FileStream>(clips_[id],input_,id>=audioCueClip);readers_[id]=streams_[id].get();}
     }
     const AudioClip& clip(unsigned id)const override{return clips_.at(id);}
     void clipHead(unsigned head)override{
@@ -640,15 +661,16 @@ public:
             clips_[id]=AudioClip{};
         }
         for(unsigned i=0;i<paths.size();++i){
-            auto& c=clips_[roomFirst_+i];c.load(paths[i],false,roomHead_);
-            HKPSP_PROFILE(perf::preloadBytes+=unsigned(c.pcm.size()*2);)
-            if(c.tail()&&!input_.prepare(c))throw std::runtime_error("Audio room clip open: "+paths[i]);
+            admitClip(roomFirst_+i,paths[i],false,roomHead_);
+            HKPSP_PROFILE(perf::preloadBytes+=unsigned(clips_[roomFirst_+i].pcm.size()*2);)
         }
         return true;
     }
     int reloadCueStream(unsigned slot,const std::string& path)override{
         const unsigned id=audioCueClip+slot;
-        if(!started_||slot>=audioCueChannels||!streams_[id])throw std::runtime_error("Audio cue stream reload");
+        if(!started_||slot>=audioCueChannels)throw std::runtime_error("Audio cue stream reload");
+        if(unavailable_[id])return -1;
+        if(!streams_[id])throw std::runtime_error("Audio cue stream reload");
         // A voice still on the slot: stop it now; the reopen waits for a later frame, after the stop reached the mixer.
         bool busy=false;
         for(unsigned v=0;v<state_.size();++v)if(state_[v].clip==id){stop(v);busy=true;}
@@ -669,13 +691,16 @@ public:
         }
 #endif
         auto& c=clips_[id];
-        AudioClip next;next.load(path,true,clipHead_);
+        AudioClip next;
+        try{next.load(path,true,clipHead_);}
+        catch(const std::runtime_error& error){std::fprintf(stderr,"Audio cue skipped: %s\n",error.what());return -1;}
+        catch(const std::bad_alloc&){return -1;}
         // Only a file admitted before start (the cue bank, an area stream): the I/O worker never allocates an entry.
-        if(!input_.admitted(next.path))throw std::runtime_error("Audio cue clip outside admitted files: "+path);
+        if(!input_.admitted(next.path))return -1;
         c=std::move(next);
         if(testCueAllocFail){testCueAllocFail=false;return -1;}  // test-mode.cfg cue_alloc_fail
         const int bound=stream.rebind();
-        if(!bound)throw std::runtime_error("Audio cue stream prime: "+path);
+        if(!bound)return -1;
         return bound;
     }
     void dropCueStreams()override{
@@ -695,6 +720,7 @@ public:
         }
     }
     void play(unsigned voice,unsigned id,bool loop,float gain,float pitch,float pan)override{
+        if(voice<state_.size()&&id<clips_.size()&&unavailable_[id]){stop(voice);return;}
         if(voice>=state_.size()||id>=clips_.size()||!clips_[id].frames)throw std::runtime_error("Unadmitted audio voice/clip");
         if(clips_[id].tail()&&!(tailVoices_&(1ull<<voice)))throw std::runtime_error("Unreserved audio tail voice");
         if(clips_[id].stream&&(!loop||pitch!=1))throw std::runtime_error("Ambience streams require looping unity pitch");
@@ -704,6 +730,7 @@ public:
     void stop(unsigned voice)override{state_.at(voice).clip=~0u;}
     void advanceStart(unsigned voice,std::uint64_t samples)override{
         auto& state=state_.at(voice);
+        if(state.clip==~0u)return;
         const auto end=std::uint64_t(clips_[state.clip].frames)<<16;
         const auto position=samples*state.step;
         if(!state.loop&&position>=end){stop(voice);return;}

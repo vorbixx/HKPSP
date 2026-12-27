@@ -1796,7 +1796,7 @@ bool TutorialSession::RoomFsmBridge::enemyActive(std::uint32_t handle,bool on)
         const bool admitted=s->sceneEnemies.setRoomEnemyActive(owner,on,s->terrain_->world());
         if(on&&object&&object->hasHealth()&&!admitted&&s->sceneEnemies.addRoomEnemy(owner,object->name,{object->x,object->y},{object->scaleX,object->scaleY},s->terrain_->world()))
             if(std::none_of(s->fsmEnemies_.begin(),s->fsmEnemies_.end(),[owner](const FsmEnemy& e){return e.owner==owner;}))
-                s->fsmEnemies_.push_back({owner,0});
+                s->bindSpawnedEnemy(owner);
     }
     return false;
 }
@@ -2048,9 +2048,10 @@ void TutorialSession::roomFsmSpellHit(Rect swept,const SpiritProjectile& spell)
     for(auto& target:roomFsmTargets_){
         if(!roomFsmGoverned(target.owner)||target.spellSerials[slot]==spell.castSerial)continue;
         const auto* object=roomFsms.object(target.owner);
-        if(!object||!(object->flags&16)||!roomFsms.objectActive(*object))continue;
+        if(!object||!(object->flags&16)||!object->active||object->destroyed)continue;
         const auto bounds=RoomFsms::colliderBounds(*object);
-        if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))continue;
+        if(!overlaps(swept,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top})||
+           !roomFsms.activeNow(target.owner))continue;
         target.spellSerials[slot]=spell.castSerial;
         roomFsms.nailHit(target.owner,int(AttackType::Spell),spell.direction>0?0.f:180.f,spell.damage);
     }
@@ -2614,6 +2615,10 @@ int TutorialSession::RoomFsmBridge::playerInt(const char* name)
         return value>0?value:1;
     return value;
 }
+void TutorialSession::RoomFsmBridge::setPlayerBool(const char* name,bool value)
+{
+    if(s->playerData_.get(name)!=int(value))s->setPlayerData(name,int(value));
+}
 bool TutorialSession::loadMapZones(std::vector<std::uint8_t> bytes)
 {
     if(bytes.size()<8||std::memcmp(bytes.data(),"HMZ1",4))return false;
@@ -3073,25 +3078,30 @@ void TutorialSession::stepEnemyOnlyFsms(float seconds)
 void TutorialSession::bindFsmEnemyChildren()
 {
     fsmEnemyChildren_.clear();
+    for(const auto& e:fsmEnemies_)bindFsmEnemyChildren(e.owner);
+}
+void TutorialSession::bindFsmEnemyChildren(std::uint32_t enemy)
+{
     const auto& objs=roomFsms.loadedObjects();
-    for(auto& e:fsmEnemies_){
-        e.childBegin=unsigned(fsmEnemyChildren_.size());
-        e.childEnd=e.childBegin;
-        e.wakeRegion=0;
-        const auto* root=roomFsms.object(e.owner);if(!root)continue;
-        const char* row=contactDamageRow(root->name);
-        e.contact=contactDamageOf(row);
-        for(const auto& o:objs){
-            if(!e.wakeRegion&&o.parent==e.owner&&!std::strcmp(o.name,"Wake Region"))e.wakeRegion=o.owner;
-            if(o.owner==e.owner)continue;
-            bool under=false;
-            for(int k=o.parentIndex;k>=0&&!under;k=objs[std::size_t(k)].parentIndex)under=objs[std::size_t(k)].owner==e.owner;
-            if(under)fsmEnemyChildren_.push_back({e.owner,o.owner,o.x-root->initialX,o.y-root->initialY,
-                {o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY},root->scaleX});
-            if(under)fsmEnemyChildren_.back().damage=childContactDamage(row,o.name);
-        }
-        e.childEnd=unsigned(fsmEnemyChildren_.size());
+    const auto found=std::find_if(fsmEnemies_.begin(),fsmEnemies_.end(),[&](const auto& e){return e.owner==enemy;});
+    if(found==fsmEnemies_.end())return;
+    auto& e=*found;
+    e.childBegin=e.childEnd=unsigned(fsmEnemyChildren_.size());
+    e.wakeRegion=0;
+    const auto* root=roomFsms.object(e.owner);if(!root)return;
+    const char* row=contactDamageRow(root->name);
+    e.contact=contactDamageOf(row);
+    for(const auto& o:objs){
+        if(!e.wakeRegion&&o.parent==e.owner&&!std::strcmp(o.name,"Wake Region"))e.wakeRegion=o.owner;
+        if(o.owner==e.owner)continue;
+        bool under=false;
+        for(int k=o.parentIndex;k>=0&&!under;k=objs[std::size_t(k)].parentIndex)under=objs[std::size_t(k)].owner==e.owner;
+        if(!under)continue;
+        fsmEnemyChildren_.push_back({e.owner,o.owner,o.x-root->initialX,o.y-root->initialY,
+            {o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY},root->scaleX});
+        fsmEnemyChildren_.back().damage=childContactDamage(row,o.name);
     }
+    e.childEnd=unsigned(fsmEnemyChildren_.size());
 }
 bool TutorialSession::checkGreenpathOwnership()
 {
@@ -3104,6 +3114,67 @@ bool TutorialSession::checkGreenpathOwnership()
         exclusive=false;
     }
     return exclusive;
+}
+void TutorialSession::bindFsmEnemyBody(FsmEnemy& e)
+{
+    auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
+    roomFsms.setExternal(e.owner);e.body=true;
+    // No collider box exported (Jellyfish, Plant Trap); later steps write the body's own box into the object.
+    if(const auto* o=roomFsms.object(e.owner)){e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);e.colliderAuthored=o->colliderOn;}
+
+    if(!fb)return;
+    for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
+        if(const auto* placement=findGreenpathEnemy(spawn.prefab)){
+            greenpath.replacePlacement(placement->kind);
+            fb->config.authoredWakeTrigger=true;
+        }
+        break;
+    }
+    // A split FSM actor can keep the authored animator on a renderer child (Hollow Knight owner 470).
+    // Seed the shared body from that clip before the first sync, while authored defaults cover actors
+    // whose root starts without a Tk2d play (Mushroom Roller/Turret).
+    const char* initialClip=o->clip.empty()?nullptr:o->clip.c_str();
+    unsigned initialFrame=o->clipFrame;
+    for(const auto& child:roomFsms.loadedObjects()){
+        bool descendant=false;
+        for(auto up=child.parent;up;){
+            if(up==e.owner){descendant=true;break;}
+            const auto* parent=roomFsms.object(up);if(!parent)break;up=parent->parent;
+        }
+        const auto* live=!initialClip&&descendant&&child.renderer?roomFsms.object(child.owner):nullptr;
+        if(live&&!live->clip.empty()){initialClip=live->clip.c_str();initialFrame=live->clipFrame;}
+    }
+    if(initialClip)sceneEnemies.fsmBodyClip(e.owner,initialClip,initialFrame);
+    if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
+    // The room table carries no transform scale (every object starts at +1); the placement does. The body's
+    // object takes the placement's localScale: GetScale reads it (False Knight New -1.3, mirrored), its
+    // children's offsets mirror with it (bindFsmEnemyChildren runs after this) and local SetPosition on a
+    // child scales by it (Head hidden at local y 150, shown at -3.27).
+    o->scaleX=fb->scale.x;o->scaleY=fb->scale.y;
+    // A pooled copy (export flag 128) keeps its box around its own origin, not around its place in the room.
+    if(o->box.right>o->box.left&&o->box.top>o->box.bottom){
+        const float ox=(o->flags&128)?0.f:o->x,oy=(o->flags&128)?0.f:o->y;
+        fb->local={o->box.left-ox,o->box.bottom-oy,o->box.right-ox,o->box.top-oy};
+    }
+    if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
+        // Bind from the serialized HealthManager row, not the live FSM object: a room-entry reset can already
+        // have replaced the live one when this attaches the shared body (bosses read hp 1 from it).
+        const RoomFsms::Authored* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
+        if(h->hasHealth()){
+            co->health.ignoreAcid|=h->ignoreAcid;
+            co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;
+        }else if(sceneEnemies.fsmBodyWithoutHealth(e.owner))co->hasHealth=false;
+    }
+    e.startX=fb->position.x;e.injury=fb->injurySerial;
+}
+// An enemy its FSM creates during play (the Grub Mimic inside a Colosseum bottle) is not in the list bindFsmEnemies
+// went through at room start: bind its shared body here, or it is neither drawn nor killed at 0 hp.
+void TutorialSession::bindSpawnedEnemy(std::uint32_t owner)
+{
+    fsmEnemies_.push_back({owner,0});
+    if(!roomFsms.sharedObject(owner)||!sceneEnemies.pendingFsmBody(owner))return;
+    bindFsmEnemyBody(fsmEnemies_.back());
+    bindFsmEnemyChildren(owner);
 }
 void TutorialSession::bindFsmEnemies()
 {
@@ -3138,52 +3209,7 @@ void TutorialSession::bindFsmEnemies()
         // An enemy with no native code (Ceiling Dropper): the shared FsmBody carries it. Its collider is the FSM object's
         // table box around the placement; its HP the room's HealthManager HP.
         if(e.kind==0&&!c&&!v&&!gz&&(!hk||hk->kind()==EnemyBKind::HuskHornhead)&&roomFsms.sharedObject(e.owner)&&sceneEnemies.pendingFsmBody(e.owner)){
-            auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
-            roomFsms.setExternal(e.owner);e.body=true;
-            // No collider box exported (Jellyfish, Plant Trap); later steps write the body's own box into the object.
-            if(const auto* o=roomFsms.object(e.owner)){e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);e.colliderAuthored=o->colliderOn;}
-
-            if(!fb){++i;continue;}
-            for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
-                if(const auto* placement=findGreenpathEnemy(spawn.prefab)){
-                    greenpath.replacePlacement(placement->kind);
-                    fb->config.authoredWakeTrigger=true;
-                }
-                break;
-            }
-            // A split FSM actor can keep the authored animator on a renderer child (Hollow Knight owner 470).
-            // Seed the shared body from that clip before the first sync, while authored defaults cover actors
-            // whose root starts without a Tk2d play (Mushroom Roller/Turret).
-            const char* initialClip=o->clip.empty()?nullptr:o->clip.c_str();
-            unsigned initialFrame=o->clipFrame;
-            for(const auto& child:roomFsms.loadedObjects()){
-                bool descendant=false;
-                for(auto up=child.parent;up;){
-                    if(up==e.owner){descendant=true;break;}
-                    const auto* parent=roomFsms.object(up);if(!parent)break;up=parent->parent;
-                }
-                const auto* live=!initialClip&&descendant&&child.renderer?roomFsms.object(child.owner):nullptr;
-                if(live&&!live->clip.empty()){initialClip=live->clip.c_str();initialFrame=live->clipFrame;}
-            }
-            if(initialClip)sceneEnemies.fsmBodyClip(e.owner,initialClip,initialFrame);
-            if(!roomFsms.hasFall(e.owner))o->gravity=fb->config.gravity;
-            // The room table carries no transform scale (every object starts at +1); the placement does. The body's
-            // object takes the placement's localScale: GetScale reads it (False Knight New -1.3, mirrored), its
-            // children's offsets mirror with it (bindFsmEnemyChildren runs after this) and local SetPosition on a
-            // child scales by it (Head hidden at local y 150, shown at -3.27).
-            o->scaleX=fb->scale.x;o->scaleY=fb->scale.y;
-            if(o->box.right>o->box.left&&o->box.top>o->box.bottom)
-                fb->local={o->box.left-o->x,o->box.bottom-o->y,o->box.right-o->x,o->box.top-o->y};
-            if(auto* co=sceneEnemies.fsmBodyObject(e.owner)){
-                // Bind from the serialized HealthManager row, not the live FSM object: a room-entry reset can already
-                // have replaced the live one when this attaches the shared body (bosses read hp 1 from it).
-                const RoomFsms::Authored* h=roomFsms.loadedObject(e.owner);if(!h)h=o;
-                if(h->hasHealth()){
-                    co->health.ignoreAcid|=h->ignoreAcid;
-                    co->health.hp=h->hp;co->health.specialDeath=h->specialDeath;
-                }else if(sceneEnemies.fsmBodyWithoutHealth(e.owner))co->hasHealth=false;
-            }
-            e.startX=fb->position.x;e.injury=fb->injurySerial;++i;continue;}
+            bindFsmEnemyBody(e);++i;continue;}
         // A sentry the scene activates later (Ruins1_05 Fat B) has no body yet: it is found by owner every frame
         // (syncFsmEnemiesIn), as the Greenpath kinds are.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&(roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail"))){
@@ -3720,7 +3746,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         if(owner>=roomFsmHiddenBits_.size())roomFsmHiddenBits_.resize(owner+1,0);
         roomFsmHiddenBits_[owner]=1;});
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
-    fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();
+    fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();roomFsmTargetSerial_=0;
     if(terrain_)for(auto& lift:terrain_->lifts)lift.fsmChains.clear();
     if(scene.roomFsms.empty()){
         if(scene.roomObjects.empty()){roomFsms.clear();return true;}
@@ -4242,12 +4268,24 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
         roomFsms.broadcast("UPDATE SHAMAN");
     }
     // damages_enemy on the slash: each slash (serial) hits a Geo Rock once, while its collider is on.
+    // Targets are collected when the room loads; an object spawned from the pool or enabled later (the Colosseum's Grub
+    // Mimic bottle) starts to wait for a slash after that. Checked once per slash.
+    if(available&&nails_&&h.nail.hitbox&&h.nail.serial!=roomFsmTargetSerial_){
+        roomFsmTargetSerial_=h.nail.serial;
+        roomFsms.eachNailTrigger([&](std::uint32_t owner,float,float){
+            for(const auto& t:roomFsmTargets_)if(t.owner==owner)return;
+            roomFsmTargets_.push_back({owner,0});
+        });
+    }
     if(available&&nails_&&h.nail.hitbox)for(auto& t:roomFsmTargets_){
         if(t.serial==h.nail.serial)continue;
         const auto* o=roomFsms.object(t.owner);
-        if(!o||!o->colliderOn||!roomFsms.objectActive(*o))continue;
+        if(!o||!o->colliderOn||!o->active||o->destroyed)continue;
         if(o->external&&(o->flags&128)&&!std::strcmp(o->name,"Spawn Roller v2"))continue;
-        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{o->box.left,o->box.bottom,o->box.right,o->box.top}))continue;
+        // A pooled copy keeps its bounds around its origin and may hang under another parent than the authored one.
+        const auto bounds=RoomFsms::colliderBounds(*o);
+        if(!nailOverlaps(h,nails_->shapes[nailVariant(h.nail)],Rect{bounds.left,bounds.bottom,bounds.right,bounds.top})||
+           !roomFsms.activeNow(t.owner))continue;
         t.serial=h.nail.serial;
         const auto d=h.nail.direction;
         roomFsms.nailHit(t.owner,0,d==Strike::Right?0.f:d==Strike::Up?90.f:d==Strike::Left?180.f:270.f,h.effectiveNailDamage());

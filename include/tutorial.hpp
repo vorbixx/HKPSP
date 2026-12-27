@@ -550,6 +550,7 @@ private:
         bool heldButtons(unsigned& buttons) override;
         float axis(const char* name) override;
         int playerInt(const char* name) override;
+         void setPlayerBool(const char* name,bool value) override;
         int sceneDarkness() const override { return s->lightingConfig_ ? s->lightingConfig_->sceneDarkness : 0; }
         const char* playerString(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
@@ -617,6 +618,7 @@ private:
         std::array<std::uint32_t,SpiritProjectiles::capacity> spellSerials{};
     };
     std::vector<RoomFsmTarget> roomFsmTargets_;
+    std::uint32_t roomFsmTargetSerial_=0; // the slash the late targets were last looked up for
     // Gate index -> owner of its running Door Control FSM (0: the native door handles it).
     std::vector<std::uint32_t> fsmDoorOwners_;
     int fsmDoorGate(std::uint32_t owner) const;
@@ -773,6 +775,9 @@ private:
     void syncWalkerClip(FsmEnemy& enemy);
     // Fixed physics steps run so far: an FSM frame with no step since the last one keeps the velocity the FSM set.
     std::uint32_t physicsSteps_=0;
+    void bindSpawnedEnemy(std::uint32_t owner);
+    void bindFsmEnemyBody(FsmEnemy& e);
+    void bindFsmEnemyChildren(std::uint32_t enemy);
     void bindFsmEnemies();
     void syncFsmEnemiesIn(float seconds=0);
     void syncFsmEnemiesOut();

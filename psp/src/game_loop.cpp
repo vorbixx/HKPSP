@@ -3311,7 +3311,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     recordSaveState("tutorial-end.json");
     recordFsmEnemies("tutorial-end");
     if(audio)audio->finish();
-    if(menus)platform.releaseRoomAssets(0);
+    if(menus)platform.releaseSessionAssets();
 #ifndef __PSP__
     std::cout<<"Indexed/full-scan bit-identical quad lists: "<<frames<<" frames, "<<frames*4<<" passes\n";
 #endif
