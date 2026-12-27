@@ -460,7 +460,7 @@ public:
             bool haveCentipedes = false;
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
-            bool haveDisabledColliders = false, haveDisabledRenderers = false, haveJournal = false;
+            bool haveDisabledColliders = false, haveDisabledRenderers = false, haveJournal = false, haveDefaultAnimations = false;
             bool haveShadowGates = false, haveActivateContacts = false;
             std::vector<std::uint32_t> disabledColliders;
             std::vector<std::uint32_t> disabledRenderers;
@@ -554,6 +554,21 @@ public:
                         layers_[i] = {u32(objects, at + 8 + 8 * std::size_t(i)), objects[at + 12 + 8 * std::size_t(i)]};
                     std::sort(layers_.begin(), layers_.end());
                     at += 8 + 8 * std::size_t(k);
+                } else if (!std::memcmp(tag, "HAD1", 4) && !haveDefaultAnimations) {
+                    haveDefaultAnimations = true;
+                    const unsigned k = u32(objects, at + 4);
+                    if (objects.size() < at + 8 + 36 * std::size_t(k)) { clear(); return fail("default animations size"); }
+                    defaultAnimations_.reserve(k);
+                    for (unsigned i = 0; i < k; ++i) {
+                        const std::size_t o = at + 8 + 36 * std::size_t(i);
+                        DefaultAnimation row{}; row.owner = u32(objects, o);
+                        std::memcpy(row.clip, objects.data() + o + 4, 32); row.clip[31] = 0;
+                        if (!row.owner || !row.clip[0] || (!defaultAnimations_.empty() && row.owner <= defaultAnimations_.back().owner)) {
+                            clear(); return fail("default animation record");
+                        }
+                        defaultAnimations_.push_back(row);
+                    }
+                    at += 8 + 36 * std::size_t(k);
                 } else if (!std::memcmp(tag, "HRP1", 4) && !haveOutlines) {
                     haveOutlines = true;
                     const unsigned k = u32(objects, at + 4); at += 8;
@@ -1678,7 +1693,7 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); journalRows_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); journalRows_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear(); defaultAnimations_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
@@ -3104,6 +3119,11 @@ public:
         return index < 0 ? nullptr : &initial_[std::size_t(index)];
     }
     const Object* object(std::uint32_t owner) const { return const_cast<RoomFsms*>(this)->find(owner); }
+    const char* defaultAnimationClip(std::uint32_t owner) const {
+        auto it = std::lower_bound(defaultAnimations_.begin(), defaultAnimations_.end(), owner,
+            [](const DefaultAnimation& row, std::uint32_t value) { return row.owner < value; });
+        return it != defaultAnimations_.end() && it->owner == owner ? it->clip : nullptr;
+    }
     // Active with every current parent (objectActive follows the authored parents).
     bool activeNow(std::uint32_t owner) const { return activeInHierarchy(owner); }
     float clipElapsed(const Object& object) const {
@@ -8011,6 +8031,8 @@ private:
     }
     struct MsgTrigger { std::uint32_t object; const char* event; };
     std::vector<MsgTrigger> msgTriggers_;
+    struct DefaultAnimation { std::uint32_t owner = 0; char clip[32] = {}; };
+    std::vector<DefaultAnimation> defaultAnimations_;
     // HRP1: world outline (x, y pairs in outlinePoints_) at the exported pose; it follows the object's move since.
     struct Outline { std::uint32_t owner; unsigned first, count; };
     // HRK1: world radius of each circle collider; circles_ is this visit's copy (SetCircleColliderRadius changes it).

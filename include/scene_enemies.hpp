@@ -564,10 +564,11 @@ private:
         float recoilTime=0,recoilSpeed=15,recoilBaseSpeed=15,recoilDuration=.15f,recoilDx=0,recoilDy=0;
         bool recoilEnabled=true,recoilFreeze=false,preventRecoilUp=false;
         FsmBodyConfig config{};
+        const char* defaultAnimationClip=nullptr;
         const std::vector<Rect>* frameBodies=nullptr;
         void initWalker(SceneEnemyKind kind,bool startInactive);
         bool bind(CombatObject&,const AnimationBank&,Vec2,Vec2);
-        void playAuthoredClip(){if(config.authoredClip)if(const Clip* c=bank?bank->find(config.authoredClip):nullptr)animation.play(c);}
+        void playAuthoredClip(){const char* clip=defaultAnimationClip?defaultAnimationClip:config.authoredClip;if(clip)if(const Clip* c=bank?bank->find(clip):nullptr)animation.play(c);}
         void step(CombatObject&,float,Hero&,const World&);
         static void acceptedHit(void*,const NailHit&,const NailContact*);
     };

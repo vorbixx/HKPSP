@@ -452,6 +452,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
             if(const auto* loaded=room_?room_->loadedObject(e.owner):nullptr)loaded->applyBodyHealth(object.health);
             if(asset(k)==5)fsmBodies_[count_].frameBodies=bConfig_[0].frameBodies.get();
             fsmBodies_[count_].config=fsmBodyPlacementConfig(k,e.prefab);
+            fsmBodies_[count_].defaultAnimationClip=room_?room_->defaultAnimationClip(e.owner):nullptr;
             if(room_){
                 RoomFsms::RigidbodyData physics{};
                 if(room_->rigidbodyData(e.owner,physics)){
@@ -613,6 +614,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         }
         if(asset(k)==5)fsmBodies_[slotIndex].frameBodies=bConfig_[0].frameBodies.get();
         fsmBodies_[slotIndex].config=fsmBodyPlacementConfig(k,e.prefab);
+        fsmBodies_[slotIndex].defaultAnimationClip=room_?room_->defaultAnimationClip(e.owner):nullptr;
         if(room_){
             RoomFsms::RigidbodyData physics{};
             if(room_->rigidbodyData(e.owner,physics)){
@@ -1433,7 +1435,8 @@ void SceneEnemies::FsmBody::initWalker(SceneEnemyKind kind,bool startInactive){
     }
     walkerInit(settings);
     if(startInactive)inactive=true;
-    if(config.authoredClip)walkerPlay(config.authoredClip);
+    if(defaultAnimationClip)walkerPlay(defaultAnimationClip);
+    else if(config.authoredClip)walkerPlay(config.authoredClip);
     else if(clipPrefix)walkerPlay("Idle");
 }
 void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const NailContact*){

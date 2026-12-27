@@ -264,6 +264,20 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     else:
         joined = []
         vis, ter = maps
+    default_clips = {}
+    manifest_path = scene / 'visuals/tk2d/manifest.json'
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_bytes())
+        for animator in manifest.get('fsm_animators', ()) + manifest.get('lifecycle_animators', ()):
+            if not animator.get('play_automatically'):
+                continue
+            index = animator.get('default_clip', -1)
+            library = scene / 'visuals' / animator.get('library', '')
+            if not isinstance(index, int) or index < 0 or not library.is_file():
+                continue
+            clips = (json.loads(library.read_bytes()).get('m_Structure') or {}).get('clips', ())
+            if index < len(clips) and clips[index].get('name'):
+                default_clips[ident(animator['owner'])] = clips[index]['name']
     rows = {}
     centipede_marker_positions = {}
 
@@ -324,8 +338,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         raise ValueError(f'{level}: missing centipede dust transform for owner {owner}')
 
     def row(go, chain, owners):
-        r = rows.setdefault(ident(go), dict(owner=ident(go), chain=None, owners=None, renderer=0, collider=0,
-                                            flags=0, colliders=[]))
+        owner = ident(go)
+        r = rows.setdefault(owner, dict(owner=owner, chain=None, owners=None, renderer=0, collider=0,
+                                        flags=0, colliders=[], default_clip=default_clips.get(owner)))
         # Audit rows carry no transform chain; a later inventory row of the same object fills it in.
         r['chain'] = r['chain'] or chain
         r['owners'] = r['owners'] or owners
@@ -835,6 +850,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         collider_disabled=collider_disabled, renderer_disabled=False, colliders=colliders,
+                        default_clip=default_clips.get(r['owner']),
                         component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', []),
                         shadow_gate=shadow_gates.get(r['owner']),
                         activate_contact=activate_contacts.get(r['owner'])))
@@ -1247,6 +1263,13 @@ def pack(objs, emitters=b'', *, gameplay=b''):
                             o['flags'], angle, o.get('wave', 0),
                             o['name'].encode('utf-8')[:31].ljust(31, b'\0') + bytes([o.get('component_off', 0)]))
     data += gameplay
+    default_animations = sorted((o['owner'], o['default_clip']) for o in objs
+                                if o.get('default_clip') and 0 < len(o['default_clip'].encode('utf-8')) < 32
+                                and '\0' not in o['default_clip'])
+    if default_animations:
+        data += struct.pack('<4sI', b'HAD1', len(default_animations))
+        for owner, clip in default_animations:
+            data += struct.pack('<I32s', owner, clip.encode('utf-8').ljust(32, b'\0'))
     disabled = [o['owner'] for o in objs if o.get('collider_disabled')]
     if disabled:
         data += struct.pack(f'<4sI{len(disabled)}I', b'HRCD', len(disabled), *disabled)
