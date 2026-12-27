@@ -69,6 +69,8 @@ float follow(float current,float target,float dt,float damp)
 bool interactiveDoorGate(const RoomGate& gate){return interactDoor(gate);}
 Vec2 roomEntryPosition(const RoomGate& gate,bool authoredPosition)
 {
+    if(gate.flags&RoomGate::Door)
+        return {gate.position.x+gate.offset.x,gate.position.y+gate.offset.y};
     Vec2 p=authoredPosition?gate.position:Vec2{(gate.trigger.left+gate.trigger.right)*.5f,
                                                (gate.trigger.bottom+gate.trigger.top)*.5f};
     p.x+=gate.offset.x;p.y+=gate.offset.y;

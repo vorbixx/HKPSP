@@ -1697,6 +1697,11 @@ public:
             trigger.heroInside = false;
         }
         game_ = &game; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        // A joined boss scene stays off until its SceneAdditiveLoadConditional admits it; a rejected one (the boss is
+        // already defeated) never appears. Rooms exported without that loader keep the scene on.
+        if (std::any_of(slots_.begin(), slots_.end(), [](const auto& s) {
+                return !std::strcmp(s->fsm.table().string(s->fsm.definition().name), "SceneAdditiveLoadConditional"); }))
+            for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
         for (auto& part : colliderParts_) part.enabled = part.authored;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
@@ -2792,7 +2797,7 @@ public:
     void broadcast(const char* event) { broadcastLocal(event, nullptr); }
 
     bool hasAdditiveOverlay() const {
-        return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
+        return std::any_of(initial_.begin(), initial_.end(), [](const auto& object) { return object.additiveOverlay(); });
     }
     void setAdditiveOverlayActive(bool active, std::uint32_t first = 0, std::uint32_t end = UINT32_MAX) {
         // Loading the boss scene switches on what is serialized active there; the rest waits for its own FSM. Ruins1_24

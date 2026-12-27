@@ -742,12 +742,19 @@ private:
 // nearest live authored enemy and slash every 12 control steps. A far target pulls the hero beside it
 // once a second, as the start pose places the hero. Ordinary play and the PSP never enable it.
 #ifndef __PSP__
-static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
-    auto& hero=game.simulation.hero;
-    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
-    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
-    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
-    if(nailOverride>0)hero.nailDamage=nailOverride;
+static void traceFsmStates(hk3ds::TutorialSession& game,unsigned step){
+    // HKPSP_TRACE_FLAGS=a,b,c: these PlayerData fields and the live health bodies at the first step of every visit.
+    if(step==0)if(const char* names=std::getenv("HKPSP_TRACE_FLAGS")){
+        std::cout<<"visit "<<game.sceneName()<<" boss load "<<game.roomFsms.hasAdditiveOverlay();
+        std::string list(names);
+        for(std::size_t at=0;at<list.size();){
+            const auto end=std::min(list.find(',',at),list.size());const auto name=list.substr(at,end-at);
+            std::cout<<' '<<name<<'='<<game.playerData().get(name.c_str());at=end+1;
+        }
+        for(const auto& object:game.roomFsms.objects())
+            if(object.hasHealth()&&game.roomFsms.surveyActive(object.owner))std::cout<<" live:"<<object.owner<<':'<<object.name;
+        std::cout<<"\n";
+    }
     // HKPSP_FSM_TRACE=<file>: every FSM state change, in the original trace's columns (frame, kind, object, fsm,
     // value) with the object's own name, for tools/psp/fsm_trace_diff.py against the original's trace.
     static std::FILE* fsmTrace=nullptr;static bool fsmTraceOpened=false;
@@ -764,6 +771,14 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(step%60==0)std::fflush(fsmTrace);
     }
+}
+static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
+    auto& hero=game.simulation.hero;
+    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
+    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
+    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
+    if(nailOverride>0)hero.nailDamage=nailOverride;
+    traceFsmStates(game,step);
     // HKPSP_AUTOFIGHT_START=x,y: stand there for the first 180 steps, where a player enters the fight. A bot that
     // hits the boss before its battle trigger starts leaves the battle scene (and its gates) behind.
     static const hk3ds::Vec2 startAt=[]{hk3ds::Vec2 p{};const char* v=std::getenv("HKPSP_AUTOFIGHT_START");
@@ -1629,7 +1644,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
 #ifndef __PSP__
             if(fight){
-                game.roomFsms.setAdditiveOverlayActive(true);
+                game.admitBossScene();
                 game.roomFsms.update(0);
             }
 #endif
@@ -2549,7 +2564,12 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         autofightInput(game,tick,walkInput,walk.dream);
 #endif
 
-                    }else walkInput.sample(axis,0,held);
+                    }else{
+#ifndef __PSP__
+                        traceFsmStates(game,tick);  // a plain visit is traced like a fight (second visits)
+#endif
+                        walkInput.sample(axis,0,held);
+                    }
 
                     game.advance(step,walkInput);
                     if(game.flow.transition){

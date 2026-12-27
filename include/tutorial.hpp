@@ -313,6 +313,8 @@ public:
     bool setPlayerData(const char* field,std::int32_t value);
     bool setPlayerData(std::uint32_t field,std::int32_t value);
     const SavedPlayerData& playerData() const {return playerData_;}
+    // Check runs only: the joined boss scene arrives whatever its loader decided.
+    void admitBossScene(){roomFsms.setAdditiveOverlayActive(true);bossLoadResult_=1;}
     float countGameCompletion() const;
     const SceneVisitSave& scenesVisited() const {return scenesVisited_;}
     bool mapInRoom() const {return roomFsmBridge_.roomMapInRoom;}
