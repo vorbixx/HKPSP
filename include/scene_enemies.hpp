@@ -336,6 +336,10 @@ private:
     struct PoolEffect{std::uint32_t owner=0;unsigned bank=0,serial=0,plays=0;const Clip* clip=nullptr;AnimationPlayer animation;
         Vec2 position{};float scaleX=1,scaleY=1,rotation=0,alpha=1,tint=1;Rect box{};int damage=0;bool show=false,live=false,over=false;};
     std::vector<PoolEffect> poolEffects_;
+    // A dead enemy's corpse whose prefab has no bank of its own: the enemy's bank at the room corpse's place.
+    struct CorpseView{std::uint32_t enemy=0,owner=0;unsigned bank=0;bool landed=false,show=false;AnimationPlayer animation;
+        Vec2 position{};float scaleX=1,scaleY=1,rotation=0;};
+    std::vector<CorpseView> corpseViews_;
     std::array<CrossroadsEnemyConfig,4> aConfig_{};
     EnemyBConfigs bConfig_{};
     CrawlerConfig crawlerConfig_{};
@@ -551,7 +555,7 @@ private:
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
         int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
-        bool dead=false,gone=false,show=true,transformDriven=false;
+        bool dead=false,gone=false,show=true,transformDriven=false,kinematic=false;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilBaseSpeed=15,recoilDuration=.15f,recoilDx=0,recoilDy=0;
         bool recoilEnabled=true,recoilFreeze=false,preventRecoilUp=false;
@@ -596,6 +600,12 @@ public:
     // true once a Once clip has ended (tk2dSpriteAnimator.Playing false).
     bool bindPoolEffect(const char* root,std::uint32_t owner,const char* bankStem,const char* clip);
     const AnimationBank* poolEffectBank(std::uint32_t owner)const;
+    void corpseView(std::uint32_t enemy,std::uint32_t corpse,bool active,bool landed,Vec2 position,float scaleX,float scaleY,float rotation);
+    // The room's corpse has art of its own: the enemy's native corpse is not drawn beside it.
+    void corpseCovers(std::uint32_t enemy,std::uint32_t corpse){
+        for(auto& c:corpseViews_)if(c.owner==corpse){c.enemy=enemy;return;}
+        corpseViews_.push_back({});corpseViews_.back().enemy=enemy;corpseViews_.back().owner=corpse;}
+    bool hasCorpseView(std::uint32_t enemy)const{for(const auto& c:corpseViews_)if(c.enemy==enemy)return true;return false;}
     bool poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,float rotation,
                     Rect box,int damage,float alpha=1,const char* clip=nullptr,float tint=1,bool over=false,
                     unsigned plays=0,std::uint32_t frame=0);

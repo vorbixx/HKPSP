@@ -459,6 +459,11 @@ void RoomFlow::groundDoorArrival(Hero& hero,const World& world)
     // HeroController.EnterScene uses FindGroundPoint for GatePosition.door.
     if(entryGate_&&(entryGate_->flags&RoomGate::Door))groundArrival(hero,world);
 }
+void RoomFlow::groundRespawn(Hero& hero,const World& world)
+{
+    groundHero(hero,world);
+    snapCameraToHero(hero);
+}
 bool RoomFlow::beginSideArrival(Simulation& simulation,const World& world,float delayBeforeEnter)
 {
     if(!entryGate_||!entryGate_->authoredPosition||(entryGate_->flags&RoomGate::Door))return false;

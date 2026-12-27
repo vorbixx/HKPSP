@@ -245,8 +245,10 @@ def main(argv=None):
         try:
             vis = SRC / scene_source(scene) / 'visuals'
             if not vis.is_dir():
-                from promote_room_fsms import visuals
-                vis = visuals(scene)
+                # The shared scene export, else the dream and White Palace route scenes.
+                folders = [SRC / part / scene / 'visuals' for part in
+                           ('_private/research/crossroads-scenes', '_private/converted-psp/route-scenes-source')]
+                vis = next((folder for folder in folders if folder.is_dir()), folders[0])
             input_skips = defaultdict(int)
             found, missing = room_fsms_with_templates(
                 assets, erf, vis, level, TEMPLATES, input_skips=input_skips)

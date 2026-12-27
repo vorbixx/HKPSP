@@ -655,6 +655,8 @@ private:
     // Owners with a room FSM: their own FSM decides visibility, so the compiled scene activation (initial-state
     // predicates, tools/scene_activation.py) must not re-hide them when PlayerData changes mid-visit.
     std::vector<std::uint8_t> roomFsmOwnerBits_;
+    std::vector<std::uint8_t> roomFsmArtHiddenBits_;  // by owner: it or its children have renderers and none is shown
+    std::vector<std::uint8_t> roomFsmArtScratch_;     // by object index: 1 renderer below, 2 one of them shown
     // Objects in the room FSM table and the scene activation as it was when the table started. The original evaluates
     // these predicates once (an FSM's Check state or a C# Awake); a later PlayerData write must not hide a table object
     // (Abyss_17: Cloth's Emerge sets savedCloth, and the port's re-evaluation hid her Club).
@@ -707,6 +709,8 @@ private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     void startRoomFsms();
     void syncPoolEffects();
 public:
+    struct PoolRow{std::size_t at=~std::size_t(0);bool live=true;};
+    std::vector<PoolRow> poolRows_;  // per pooled visual: its object row, and whether it was live at the last sync
     unsigned poolEffectMisses=0;  // pooled visuals whose bank or clip did not load (room-spawns.bin HRPV)
 private:
     // Scene enemies the exported room table gives their original FSM (tools/psp/fsm_enemies.py): the FSM runs, the
@@ -716,7 +720,10 @@ public:
     struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1,blocksSeen=0;float startX=0;unsigned kind=0,index=0;bool boxless=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
         unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
-        int walkerIndex=-1;};
+        int walkerIndex=-1;
+        unsigned childBegin=0,childEnd=0;
+        std::uint32_t wakeRegion=0;
+        int contact=1;};  // DamageHero on the enemy itself in the original (contact_damage.hpp)
     const std::vector<FsmEnemy>& fsmEnemies()const{return fsmEnemies_;}
     const Crawler* fsmCrawler(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmCrawler(e);}
     const Buzzer* fsmBuzzer(const FsmEnemy& e)const{return const_cast<TutorialSession*>(this)->fsmBuzzer(e);}
@@ -733,7 +740,7 @@ private:
     // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.
     // x / box: offsets from the root at its serialized position and mirror (scaleX0); they mirror with the root.
     struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;
-        float setX=0,setY=0;bool placed=false;};  // where the last follow put it (an FSM move since then re-bases x, y)
+        float setX=0,setY=0;bool placed=false;int damage=0;};  // where the last follow put it (an FSM move since then re-bases x, y)
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();
     bool enemyOnlyFsms_=false;

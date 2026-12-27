@@ -1,3 +1,4 @@
+#include "contact_damage.hpp"
 #include "scene_enemies.hpp"
 #include "broken_vessel_data.hpp"
 #include "room_fsms.hpp"
@@ -226,7 +227,7 @@ void SceneEnemies::clear(){
     audioSerials_={};audioSeconds_=0;
     battle.bind({});
     gateFsms_.clear();gateFsmColliders_.clear();gateFsmOwners_.clear();gateFsmStage_=0;gateFsmOpenWait_=0;gateFsmBits_=0;
-    count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();sentryFsmOwners_.clear();used_.fill(false);poolEffects_.clear();
+    count_=geo_=unsupported=0;freeze_=false;spawns_.clear();activationSpawns_.clear();sentryFsmOwners_.clear();used_.fill(false);poolEffects_.clear();corpseViews_.clear();
     rewards_.clear();life_=nullptr;room_=nullptr;scene_[0]=0;
     elders_={};elderPlacement_=false;elderCount_=0;sceneBools_=nullptr;
     c_.clear();watchers.reset();mantis.reset();brokenVessel.reset();watcherRoom_=mantisRoom_=mantisDefeated_=brokenRoom_=gruzRoom_=false;boss_=nullptr;mawlek_=EnemyCEncounter::capacity;mawlekStarted_=false;
@@ -412,7 +413,7 @@ bool SceneEnemies::restart(const World& terrain,std::uint32_t flags){
                     fsmBodies_[count_].config.gravity=physics.bodyType==0?physics.gravityScale:0;
                 }else fsmBodies_[count_].config.hasRigidbody=false, fsmBodies_[count_].config.gravity=0;
                 int damage=0;
-                fsmBodies_[count_].contactDamage=room_->damageHeroData(e.owner,damage)?damage:0;
+                fsmBodies_[count_].contactDamage=room_->damageHeroData(e.owner,damage)?damage:contactDamageOf(contactDamageRow(e.prefab));
                 float speed=0,duration=0;std::uint8_t recoilFlags=0;
                 if(room_->recoilData(e.owner,speed,duration,recoilFlags)){
                     fsmBodies_[count_].recoilSpeed=speed;fsmBodies_[count_].recoilBaseSpeed=speed;fsmBodies_[count_].recoilDuration=duration;
@@ -579,7 +580,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
-            body.fsmGravity=object->gravity;
+            body.fsmGravity=room_->bodyGravity(*object,&body.kinematic);
             object->scaleX=body.scale.x;object->scaleY=body.scale.y;
             const auto box=object->box;
             if(box.right>box.left&&box.top>box.bottom)
@@ -1361,7 +1362,7 @@ void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const N
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
-    if(transformDriven){
+    if(transformDriven||kinematic){
         position.x+=velocity.x*dt;
         position.y+=velocity.y*dt;
     }else{
@@ -1428,7 +1429,9 @@ const Clip* SceneEnemies::WalkerDrive::findClip(const char* name)const{
     char key[64];
     if(clipPrefix){
         std::snprintf(key,sizeof(key),"%s/%s",clipPrefix,name);
-        name=key;
+        // A bank of its own names its clips plainly (leaping-anim.bin): the Leaper never found "leaping/Attack" and
+        // stood in Anticipate for good.
+        if(const auto* own=bank->find(key))return own;
     }
     return bank->find(name);
 }
@@ -1647,6 +1650,27 @@ const AnimationBank* SceneEnemies::poolEffectBank(std::uint32_t owner)const{
     for(const auto& effect:poolEffects_)if(effect.owner==owner&&effect.bank)return &banks_[effect.bank-1];
     return nullptr;
 }
+void SceneEnemies::corpseView(std::uint32_t enemy,std::uint32_t corpse,bool active,bool landed,Vec2 position,float scaleX,
+                              float scaleY,float rotation){
+    CorpseView* view=nullptr;
+    for(auto& c:corpseViews_)if(c.owner==corpse)view=&c;
+    const bool fresh=!view||view->enemy!=enemy||(view->landed&&!landed);
+    if(fresh||view->landed!=landed){
+        const Slot* slot=nullptr;
+        for(unsigned i=0;i<count_;++i)if(slots_[i].owner==enemy)slot=&slots_[i];
+        // The Crawlid keeps its own corpse; the encounters (EnemyC) draw theirs.
+        if(!slot||!slot->bank||slot->kind==SceneEnemyKind::Crawler)return;
+        const auto& bank=banks_[slot->bank-1];const FsmBody* body=isFsmBodyKind(slot->kind)?&fsmBodies_[slot->actor]:nullptr;
+        const auto find=[&](const char* name){return body?body->findClip(name):bank.find(name);};
+        const Clip* clip=find(landed?"Death Land":"Death Air");
+        if(!clip&&!landed)clip=find("Death");
+        if(!clip&&fresh)return;
+        if(!view){corpseViews_.push_back({});view=&corpseViews_.back();}
+        view->enemy=enemy;view->owner=corpse;view->bank=slot->bank;view->landed=landed;
+        if(clip)view->animation.play(clip,0,true);
+    }
+    view->show=active;view->position=position;view->scaleX=scaleX;view->scaleY=scaleY;view->rotation=rotation;
+}
 bool SceneEnemies::poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,
                               float rotation,Rect box,int damage,float alpha,const char* clip,float tint,bool over,
                               unsigned plays,std::uint32_t frame){
@@ -1668,6 +1692,7 @@ void SceneEnemies::update(float dt,Hero& hero,const World& terrain,bool frozen,V
     };
     if(!frozen)audioSeconds_+=dt;
     // Pooled effects: the clip advances each frame; DamageHero (damageDealt > 0, collider on) hurts the hero on overlap.
+    if(!frozen)for(auto& c:corpseViews_)if(c.show)c.animation.advance(dt);
     if(!frozen)for(auto& e:poolEffects_)if(e.live){
         e.animation.advance(dt);
         if(e.damage>0&&overlaps(e.box,bodyBounds(hero.position)))hero.takeDamage(e.damage,e.position.x<hero.position.x?1:-1);
@@ -1868,6 +1893,14 @@ SceneEnemyMovementAudio SceneEnemies::movementAudio(unsigned i)const{
         return {audioSerials_[i],EnemyClip::HuskFootstep,actor.position,audioDepths_[i].value(audioSeconds_),pitch,
             actor.walkingPlaySerial()};
     }
+    // A shared body's index is its slot, not one of a_: reading a_ there ran past the array (Crossroads_22 crashed) or
+    // took another enemy's position for the sound.
+    if(isFsmBodyKind(s.kind)){
+        const auto& body=fsmBodies_[s.actor];
+        if(body.gone||objects_[i].health.dead)return {};
+        return {audioSerials_[i],s.kind==SceneEnemyKind::Vengefly?EnemyClip::Buzzer:s.kind==SceneEnemyKind::Hatchling?EnemyClip::Hatchling:
+            s.kind==SceneEnemyKind::Tiktik?EnemyClip::Tiktik:EnemyClip::Gruzzer,body.position,audioDepths_[i].value(audioSeconds_)};
+    }
     const auto& actor=a_[s.actor];
     if(!actor.alive())return {};
     if(s.kind==SceneEnemyKind::Vengefly)
@@ -1880,6 +1913,12 @@ SceneEnemyMovementAudio SceneEnemies::movementAudio(unsigned i)const{
 }
 void SceneEnemies::killed(const Slot& s,Vec2 position,float scaleX,float rotation){
     if(room_)room_->playEnemyDeath(s.owner,position.x,position.y);
+    if(room_&&!isFsmBodyKind(s.kind)){
+        if(auto* object=room_->sharedObject(s.owner);object&&!object->dead){
+            object->hp=0;
+            room_->enemyKilled(s.owner);
+        }
+    }
     // A persistent payout requires a recorded death, including at the ledger limit.
     if(life_&&!life_->killed(scene_,s.owner,s.reward))return;
     rewards_.push(s.reward,position,scaleX,s.scaleY,rotation);
@@ -1907,6 +1946,9 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
     out.locked=locked();out.watcherBattle=watchers.active()||mantis.active()||brokenVessel.active();out.arena=mantis.locked()?MantisLords::arena():watchers.locked()?watchers.arena():mawlekArena_;
     out.c.capture(c_,time);
     for(unsigned index=0;index<c_.capacity;++index)out.cOwners[index]=c_.actors[index].cageOwner;
+    for(const auto& c:corpseViews_)if(c.show&&out.count<out.actors.size()){
+        SceneEnemyDraw d;d.bank=c.bank;d.owner=c.owner;d.animation=c.animation;d.position=c.position;
+        d.scaleX=c.scaleX;d.scaleY=c.scaleY;d.rotation=c.rotation;out.actors[out.count++]=d;}
     for(const auto& e:poolEffects_)if(e.show&&out.count<out.actors.size()){
         SceneEnemyDraw d;d.bank=e.bank;d.owner=e.owner;d.animation=e.animation;d.position=e.position;
         d.scaleX=e.scaleX;d.scaleY=e.scaleY;d.rotation=e.rotation;d.alpha=e.alpha;d.tint=e.tint;d.over=e.over;out.actors[out.count++]=d;}
@@ -1925,7 +1967,7 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
                 effect.rotation=std::atan2(shot.velocity.y,shot.velocity.x);
                 out.actors[out.count++]=effect;
             }
-            if(actor.phase==Spitter::Phase::Dead&&actor.animation.complete)continue;
+            if(actor.phase==Spitter::Phase::Dead&&(actor.animation.complete||hasCorpseView(s.owner)))continue;
             d.animation=actor.animation;d.position=actor.presentation.sample(actor.position,time);d.scaleX=actor.scaleX;
         }
         else if(s.kind==SceneEnemyKind::FungusFlyer){
@@ -1970,9 +2012,9 @@ void SceneEnemies::capture(SceneEnemyRenderState& out,PresentationTime time)cons
         else if(s.kind==SceneEnemyKind::Crawler){const auto& a=crawlers_[s.actor];if(!a.visible())continue;
             if(a.alive()){d.flash=a.flash.flashCurrent;d.flashRgb=a.flash.flashRgb;}
             d.animation=a.animation;d.position=a.renderPosition(time);d.scaleX=a.alive()?a.artScale():a.corpseScaleX;}
-        else if(s.kind<=SceneEnemyKind::Hatchling){const auto& a=a_[s.actor];if(!a.visible())continue;
+        else if(s.kind<=SceneEnemyKind::Hatchling){const auto& a=a_[s.actor];if(!a.visible()||(!a.alive()&&hasCorpseView(s.owner)))continue;
             d.animation=a.animation();d.position=a.renderPosition(time);d.scaleX=a.artScale();d.rotation=a.rotation;}
-        else if(usesEnemyB(s.kind)){const auto& a=b_[s.actor];if(!a.visible())continue;
+        else if(usesEnemyB(s.kind)){const auto& a=b_[s.actor];if(!a.visible()||hasCorpseView(s.owner))continue;
             d.animation=a.animation;d.position=a.renderPosition(time);d.scaleX=a.artScale();
             if(s.kind==SceneEnemyKind::Goam)d.rotation=s.goamRotation;}
         else{

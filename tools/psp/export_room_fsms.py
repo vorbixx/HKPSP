@@ -84,17 +84,32 @@ def name_template_clips(value, own_asset):
     return value
 
 
+OWN_SPAWNERS = ('CreateObject', 'SpawnObjectFromGlobalPool', 'SpawnObjectFromGlobalPoolOverTime',
+                'SpawnObjectFromGlobalPoolOverTimeV2')
+
+
 def name_own_spawns(states, own_asset):
     """The prefab of a spawn action in an FSM that lives in an asset file (a template or a spawned prefab), named by a
     bare {"go"} (FileID 0) -> {"go", "asset": own_asset}: "Corpse Big Fly 1" creates "Corpse Big Fly Burster" of its own
-    sharedassets40 (Gruz Mother's babies), which no pool could find without the file name (2026-12-25)."""
-    for state in states or ():
-        for action in state.get('actions') or ():
-            if action.get('type') not in ('CreateObject', 'SpawnObjectFromGlobalPool'):
-                continue
+    sharedassets40 (Gruz Mother's babies), which no pool could find without the file name (2026-12-25). The spawner may
+    name it through a variable that SetGameObject fills (Shockwave Wave: Shockwave Spurt / Spurt L), 2026-12-27."""
+    def bare(target):
+        return isinstance(target, dict) and target.get('go') and not {'file', 'asset', 'var', 'owner'} & target.keys()
+    actions = [action for state in states or () for action in state.get('actions') or ()]
+    spawned = set()
+    for action in actions:
+        if action.get('type') in OWN_SPAWNERS:
             target = (action.get('params') or {}).get('gameObject')
-            if isinstance(target, dict) and target.get('go') and not {'file', 'asset', 'var', 'owner'} & target.keys():
+            if bare(target):
                 action['params']['gameObject'] = {'go': target['go'], 'asset': own_asset}
+            elif isinstance(target, dict) and target.get('var'):
+                spawned.add(target['var'])
+    for action in actions:
+        params = action.get('params') or {}
+        variable = params.get('variable')
+        if (action.get('type') == 'SetGameObject' and isinstance(variable, dict) and variable.get('var') in spawned
+                and bare(params.get('gameObject'))):
+            params['gameObject'] = {'go': params['gameObject']['go'], 'asset': own_asset}
     return states
 
 

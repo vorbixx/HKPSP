@@ -13,7 +13,7 @@ float cross(Vec2 a,Vec2 b) { return a.x*b.y-a.y*b.x; }
 Vec2 sub(Vec2 a,Vec2 b) { return {a.x-b.x,a.y-b.y}; }
 // Numerical tolerances, not Unity contactOffset/edge radius.
 constexpr float tolerance=0.00002f;
-#ifndef HK3DS_RAY_EXHAUSTIVE
+#ifndef HKPSP_RAY_EXHAUSTIVE
 bool outsideTransverse(float p,float low,float high)
 {
     // For unit cardinal rays, u is a quotient of two coordinate differences.
@@ -80,7 +80,7 @@ void addContact(Contacts& c,const TerrainShape& s,Vec2 n,float impulse)
         s.flags&(TerrainShape::steepSlope|TerrainShape::slopeLeft|TerrainShape::slopeRight)};
 }
 }
-#ifndef HK3DS_RAY_EXHAUSTIVE
+#ifndef HKPSP_RAY_EXHAUSTIVE
 bool terrainSensorOverlap(Rect box,const World& w)
 {
     const auto intersect=[&](Rect b){
@@ -156,17 +156,28 @@ bool rayContours(Vec2 p,Vec2 direction,float length,const World& w,float& distan
 {
     bool hit=false;
     if (length<0) return false;
-#ifndef HK3DS_RAY_EXHAUSTIVE
+#ifndef HKPSP_RAY_EXHAUSTIVE
     const bool vertical=direction.x==0 && std::abs(direction.y)==1;
     const bool horizontal=direction.y==0 && std::abs(direction.x)==1;
+#endif
+#ifndef HKPSP_RAY_EXHAUSTIVE
+    // Box around the ray: a shape whose bounds miss it has no edge on the ray and does not contain its origin. The pad
+    // is far above the rounding of both tests; cardinal walk probes (length 1) leave almost no shape after it.
+    const float reach=.02f+std::max(length,distance);
+    const float endX=p.x+direction.x*reach,endY=p.y+direction.y*reach;
+    const Rect rayBox{std::min(p.x,endX)-.02f,std::min(p.y,endY)-.02f,std::max(p.x,endX)+.02f,std::max(p.y,endY)+.02f};
 #endif
     for (std::size_t i=0;i<w.shapeCount;++i)
     {
         observeSimulationWork(SimulationWork::ColliderVisits);
         const auto& s=w.shapes[i];
+#ifndef HKPSP_RAY_EXHAUSTIVE
+        if(s.queryBoundsValid && (s.bounds.right<rayBox.left || s.bounds.left>rayBox.right ||
+                                  s.bounds.top<rayBox.bottom || s.bounds.bottom>rayBox.top))continue;
+#endif
         if(!s.enabled || (s.flags&excludedFlags))continue;
         if ((s.flags&1) && !w.queriesHitTriggers) continue;
-#ifndef HK3DS_RAY_EXHAUSTIVE
+#ifndef HKPSP_RAY_EXHAUSTIVE
         // Cull an infinite cardinal strip, not a rounded ray endpoint. Oblique
         // and non-unit rays retain the exhaustive path, including near parallels.
         const bool outside=s.queryBoundsValid && (vertical?outsideTransverse(p.x,s.bounds.left,s.bounds.right):
@@ -192,7 +203,7 @@ bool rayContours(Vec2 p,Vec2 direction,float length,const World& w,float& distan
             if (w.queriesStartInside) { hit=true; distance=0; }
             continue;
         }
-#ifndef HK3DS_RAY_EXHAUSTIVE
+#ifndef HKPSP_RAY_EXHAUSTIVE
         if(outside)continue;
 #endif
         const std::size_t edges=s.kind==0?s.count:s.count-1;

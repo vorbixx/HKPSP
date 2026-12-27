@@ -408,7 +408,9 @@ public:
     // Operands: a literal or {"var": name}. Hosts use these to read action params.
     const Var* ref(FsmTable::Value v) const { return v.tag() == 7 ? var(v.get("var").stringId()) : nullptr; }
     Var* ref(FsmTable::Value v) { return v.tag() == 7 ? var(v.get("var").stringId()) : nullptr; }
+    // A bool literal counts as 0/1: SendMessage AffectedByGravity(true) read as 0 left the Knight without gravity after a bench.
     float num(FsmTable::Value v) const {
+        if (v.tag() == 2) return 1;
         if (v.tag() != 7) return v.number();
         const auto* x = ref(v); return x ? (x->type == 'f' ? x->f : float(x->i)) : 0;
     }

@@ -35,10 +35,12 @@ BANK = 256
 AUDIO_ACTIONS = ('Audio', 'ForceHeroFootstepSound')
 
 
-def parse_table(data, *, enabled_only=False):
+def parse_table(data, *, enabled_only=False, direct=None):
     """(action type, params) of every action in an HRF1/2/3 HFT1 table."""
     if data[:4] in (b'HRF1', b'HRF2', b'HRF3'):
         n = struct.unpack_from('<I', data, 4)[0]
+        if direct is not None:
+            owners = struct.unpack_from(f'<{n}I', data, 8)
         header = 8 + 4 * n
         if data[:4] == b'HRF2':
             disabled = struct.unpack_from('<I', data, header)[0]
@@ -57,6 +59,7 @@ def parse_table(data, *, enabled_only=False):
     strings = [data[blob + o:data.index(b'\0', blob + o)].decode('utf-8', 'replace') for o in offsets]
     pos = (data.index(b'\0', blob + offsets[-1]) + 1) if offsets else pos
     pos += -pos % 4
+    machines = pos
     pos += nf * 16 + nst * 12 + ntr * 4
     actions = [struct.unpack_from('<HBxI', data, pos + 8 * i) for i in range(nact)]
     values = data[pos + 8 * nact:pos + 8 * nact + nval]
@@ -87,6 +90,20 @@ def parse_table(data, *, enabled_only=False):
                 out[key], p = value(p + 2)
             return out, p
         raise ValueError(f'value tag {tag}')
+    if direct is not None:
+        for index, owner in enumerate(owners):
+            first, count = struct.unpack_from('<HH', data, machines + index * 16 + 4)
+            for state in range(first, first + count):
+                start, size = struct.unpack_from('<HH', data, machines + nf * 16 + state * 12 + 6)
+                for kind, enabled, offset in actions[start:start + size]:
+                    if not enabled or strings[kind] not in ('AudioPlay', 'AudioPlaySimple', 'AudioPlayV2', 'AudioPlayRandom'):
+                        continue
+                    params = value(offset)[0]
+                    if strings[kind] != 'AudioPlayRandom' and not params.get('oneShotClip'):
+                        continue
+                    target = params.get('gameObject') or {}
+                    direct.add(owner if target.get('owner') else target.get('go', 0))
+        return []
     return [(strings[kind], value(offset)[0]) for kind, enabled, offset in actions
             if enabled or not enabled_only]
 
@@ -281,11 +298,15 @@ def main(argv=None):
         scene = folder.name
         if not folder.is_dir() or scene not in levels:
             continue
-        entries = sources.placed_sources(levels[scene])
+        direct = set()
+        table = folder / 'room-fsms.bin'
+        if table.exists():
+            parse_table(table.read_bytes(), direct=direct)
+        entries = sources.placed_sources(levels[scene], direct)
         if entries:
             refs, bad = rooms.setdefault(scene, (set(), 0))
             placed[scene] = entries
-            added[scene] = {entry[0] for entry in entries} - refs
+            added[scene] = {entry[0] for entry in entries if entry[0] is not None} - refs
             refs.update(added[scene])
     every.extend(sorted(set().union(*added.values()) - set(every)))
     if args.limit:

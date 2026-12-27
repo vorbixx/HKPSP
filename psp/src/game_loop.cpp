@@ -526,6 +526,19 @@ public:
         if(worldGeometry)geScene.clear(list,room);
     }
     void prepare(hk3ds::RoomVisualBank& room,hk3ds::Vec2 camera,const hk3ds::TutorialSession& game){
+#ifndef __PSP__
+        // HKPSP_VISIBLE=file: the room's static draws shown 60 prepares after it loaded (oneroom/hidden.py compares them
+        // with the objects the original scene keeps inactive).
+        if(static const char* path=std::getenv("HKPSP_VISIBLE");path){
+            static const hk3ds::RoomDraw* seen=nullptr;static unsigned age=0;
+            if(seen!=room.draws.data()){seen=room.draws.data();age=0;}
+            if(++age==60)if(std::FILE* f=std::fopen(path,"a")){
+                for(const auto& draw:room.draws)if(game.visualAlpha(draw.owner)>0)
+                    std::fprintf(f,"%s\t%u\t%.2f\t%.2f\n",game.sceneName(),unsigned(draw.owner),double(draw.values[2]),double(draw.values[5]));
+                std::fclose(f);
+            }
+        }
+#endif
         constexpr TranslatedChild check{0,1,7,9};
         static_assert(check.position(-3,2).x==4&&check.position(-3,2).y==11&&check.position(0,0).x==7);
         for(const auto& child:translatedChildren)if(const auto* parent=game.roomFsms.object(child.parent)){
@@ -736,12 +749,33 @@ private:
 // nearest live authored enemy and slash every 12 control steps. A far target pulls the hero beside it
 // once a second, as the start pose places the hero. Ordinary play and the PSP never enable it.
 #ifndef __PSP__
-static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
-    auto& hero=game.simulation.hero;
-    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
-    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
-    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
-    if(nailOverride>0)hero.nailDamage=nailOverride;
+// HKPSP_AUDIO_LOG=<file>: which objects' AudioSources start and stop (host runs without an audio device).
+struct AudioLog final:hk3ds::FsmAudio {
+    FILE* file=nullptr;std::map<std::uint32_t,bool> on;
+    bool play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,float,bool loop,bool oneShot,float x,float y,bool,
+              const hk3ds::AudioRolloff*) override {
+        if(!oneShot)on[owner]=loop;
+        std::fprintf(file,"play\t%u\t%s:%u\tvolume %.2f\tloop %d\tshot %d\t%.1f %.1f\n",owner,clip.asset?clip.asset:"",clip.pathId,volume,int(loop),int(oneShot),x,y);
+        std::fflush(file);return true;
+    }
+    void stop(std::uint32_t owner) override {if(on.erase(owner)){std::fprintf(file,"stop\t%u\n",owner);std::fflush(file);}}
+    bool playing(std::uint32_t owner) override {const auto it=on.find(owner);return it!=on.end()&&it->second;}
+};
+static AudioLog audioLog;
+static void traceFsmStates(hk3ds::TutorialSession& game,unsigned step){
+    // HKPSP_CORPSE_LOG=<file>: every active corpse twice a second, to find one that hangs in the air or turns.
+    static std::FILE* corpseLog=[]{const char* path=std::getenv("HKPSP_CORPSE_LOG");return path?std::fopen(path,"w"):nullptr;}();
+    if(corpseLog&&step%30==0){
+        for(const auto& o:game.roomFsms.objects())if(std::strstr(o.name,"orpse")&&!o.destroyed&&game.roomFsms.surveyActive(o.owner)){
+            hk3ds::RoomFsms::RigidbodyData body{};const bool has=game.roomFsms.rigidbodyData(o.owner,body);
+            const char* state=nullptr;game.roomFsms.eachFsmState([&](std::uint32_t id,const char*,const char* st){if(id==o.owner&&!state)state=st;});
+            std::fprintf(corpseLog,"%u\t%u\t%s\t%.3f\t%.3f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%s\t%d\n",step,o.owner,o.name,o.x,o.y,o.vx,o.vy,o.scaleX,o.gravity,has?int(body.bodyType):-1,state?state:"",int(o.visible));
+        }
+        std::fflush(corpseLog);
+    }
+    // A looping source must fall silent with its object: reported once a second with the log.
+    if(audioLog.file&&step%60==59)for(const auto& [owner,loop]:audioLog.on)
+        if(const auto* o=game.roomFsms.object(owner);loop&&o&&!game.roomFsms.surveyActive(owner)){std::fprintf(audioLog.file,"inactive\t%u\t%s\t%u\n",owner,o->name,step);std::fflush(audioLog.file);}
     // HKPSP_FSM_TRACE=<file>: every FSM state change, in the original trace's columns (frame, kind, object, fsm,
     // value) with the object's own name, for tools/psp/fsm_trace_diff.py against the original's trace.
     static std::FILE* fsmTrace=nullptr;static bool fsmTraceOpened=false;
@@ -758,10 +792,30 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         });
         if(step%60==0)std::fflush(fsmTrace);
     }
+}
+static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){
+    auto& hero=game.simulation.hero;
+    // HKPSP_AUTOFIGHT_NAIL=<damage>: the nail of a later save (Pure Nail 21) for late bosses whose fight with the
+    // starting nail (5) does not end within a check run (the Radiance: 600 hits). Check runs only.
+    static const int nailOverride=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_NAIL");return v?std::atoi(v):0;}();
+    if(nailOverride>0)hero.nailDamage=nailOverride;
+    traceFsmStates(game,step);
+    // HKPSP_AUTOFIGHT_START=x,y: stand there for the first 180 steps, where a player enters the fight. A bot that
+    // hits the boss before its battle trigger starts leaves the battle scene (and its gates) behind.
+    static const hk3ds::Vec2 startAt=[]{hk3ds::Vec2 p{};const char* v=std::getenv("HKPSP_AUTOFIGHT_START");
+        if(!v||std::sscanf(v,"%f,%f",&p.x,&p.y)!=2)p={};
+        return p;}();
+    if(step<180&&startAt.x!=0){
+        if(step==0){hero.position=startAt;hero.velocity={};}
+        latch.sample(0,0,0);return;
+    }
     // HKPSP_AUTOFIGHT_TALK=1: walk to anyone whose own npc_control waits for the Knight, press up, then page the text
     // with jump. For fights that end with a conversation (Hornet Sentinel opens the gates only after it).
     static const bool talk=std::getenv("HKPSP_AUTOFIGHT_TALK")!=nullptr;
+    static bool itemTaken=false;if(step==0)itemTaken=false;  // a new item may open triggers that refused the hero before
     if(talk){
+        // A script that opens the box itself (Grimm's battle lines) has no npc_control: any open box is paged.
+        if(game.worldQuestDialogue.visible()&&!game.worldQuestDialogue.choiceVisible){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
         int talking=0;float npcX=0;
         game.roomFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
             if(!fsm||!state||std::strcmp(fsm,"npc_control"))return;
@@ -770,6 +824,14 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             else if(npc&&!talking&&(!std::strcmp(state,"Idle")||!std::strncmp(state,"In Range",8))){float y=0;talking=1;game.roomFsms.objectNamed(npc->name,owner,npcX,y);}
         });
         static const bool debugTalk=std::getenv("HKPSP_AUTOFIGHT_DEBUG")!=nullptr;
+        // While the game has a body the nail can hurt, the fight comes first: a bystander whose npc_control also waits
+        // (Brumm in Grimm's tent, a warrior's own ghost) kept the hero away from the boss for the whole run.
+        if(talking==1)game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
+                                                               const hk3ds::Vec2* position,const hk3ds::Vec2*){
+            if(active&&position&&object.canReceiveNailHit()&&!object.health.dead&&object.health.hp>0&&
+               !(object.health.blocksDirection(hk3ds::Strike::Right)&&object.health.blocksDirection(hk3ds::Strike::Left))&&
+               (!game.roomFsms.object(id)||game.roomFsms.surveyActive(id)))talking=0;
+        });
         if(talking==1){
             if(debugTalk&&step%120==0)std::cout<<"autofight: talk npc x "<<npcX<<" hero "<<hero.position.x<<","<<hero.position.y<<"\n";
             const float away=npcX-hero.position.x;
@@ -778,7 +840,28 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             return;
         }
         if(talking==2){latch.sample(0,0,step%60<2?hk3ds::Jump:0);return;}
+        // A shown item (Shiny Control) that waits for the Knight: placed over it once, then up on the ground. The room
+        // may open only after it is taken (Hornet's cloak).
+        static unsigned itemPlaced=~0u;if(step==0)itemPlaced=~0u;
+        bool fighting=false;
+        game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
+                                                 const hk3ds::Vec2* position,const hk3ds::Vec2*){
+            if(active&&position&&object.canReceiveNailHit()&&!object.health.dead&&object.health.hp>0&&
+               (!game.roomFsms.object(id)||game.roomFsms.surveyActive(id)))fighting=true;});
+        if(!fighting)for(const auto& object:game.roomFsms.objects()){
+            if(!object.owner||!game.roomFsms.surveyActive(object.owner))continue;
+            const char* st=game.roomFsms.state(object.owner,"Shiny Control");
+            if(!st||(std::strcmp(st,"Idle")&&std::strcmp(st,"In Range")))continue;
+            if(itemPlaced==~0u||step<itemPlaced||step-itemPlaced>600){itemPlaced=step;hero.position={object.x,object.y+.5f};hero.velocity={};game.roomFsms.heroTeleported();itemTaken=true;
+                std::cout<<"autofight: to item "<<object.owner<<" at "<<object.x<<","<<object.y<<" step "<<step<<"\n";}
+            latch.sample(0,hero.contacts.ground&&step%30<4?1.f:0.f,0);return;
+        }
     }
+    // HKPSP_AUTOFIGHT_DELAY=<ticks>: keep the host bot idle through a scripted intro before it can
+    // damage a target. This is a check-only control; ordinary play and the PSP never enable it.
+    static const unsigned startDelay=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_DELAY");
+        return v?unsigned(std::strtoul(v,nullptr,10)):0u;}();
+    if(step<startDelay){latch.sample(0,0,0);return;}
     // Targets come only from the game's own hit flags (collider on, not invincible, alive): no per-boss rules.
     // A target whose hp has not changed for 300 steps (5 s) is skipped: unreachable or not hittable.
     static std::map<std::uint32_t,std::pair<int,unsigned>> seen;static std::set<std::uint32_t> skipped;
@@ -910,6 +993,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     if(!found||stalled){
         static std::set<std::uint32_t> tried;static std::uint32_t triggerOwner=0,triggerSince=0;static const void* triggerRoom=nullptr;
         if(step==0||triggerRoom!=game.sceneName()){tried.clear();triggerOwner=0;triggerRoom=game.sceneName();}
+        if(itemTaken){itemTaken=false;tried.clear();triggerOwner=0;}
         bool longPause=false;
         if(triggerOwner&&step-triggerSince>120){tried.insert(triggerOwner);triggerOwner=0;if(found){resumeAt=step+400;longPause=true;}}
         bool walking=false;
@@ -933,6 +1017,16 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         if(longIdle&&!longPause)game.roomFsms.eachHeroTrigger([&](std::uint32_t o,float x,float y){
             if(walking||tried.count(o)||(triggerOwner&&o!=triggerOwner))return;
             if(!triggerOwner&&enemyTrigger&&!ofEnemy(o))return;
+            // A pooled object only around the picture: a missed projectile keeps falling with its trigger on
+            // (Room_Colosseum_Gold: a sickle at y -5930), and following it takes the hero out of the arena. The room's
+            // own triggers count at any distance (Crossroads_22: the arena is a whole room away from the entrance).
+            const auto pooled=[&](std::uint32_t owner){
+                for(unsigned depth=0;owner&&depth<8;++depth){
+                    const auto* object=game.roomFsms.object(owner);if(!object)return false;
+                    if(object->flags&128)return true;
+                    owner=object->parent;}
+                return false;};
+            if((std::fabs(x-hero.position.x)>80.f||std::fabs(y-hero.position.y)>60.f)&&pooled(o))return;
             // A trigger at a room gate (an enemy detector spanning the doorway) would walk the hero out of the room.
             if(const auto* rules=game.roomRules())for(const auto& gate:rules->gates)
                 if(x>gate.trigger.left-2.f&&x<gate.trigger.right+2.f&&y>gate.trigger.bottom-2.f&&y<gate.trigger.top+2.f){tried.insert(o);return;}
@@ -1282,7 +1376,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     // "act=<name part>,<a|u|d|s> wait=N" (mechanics check, host only): stand next to the first active object
                     // whose name contains <name part> and press attack / up / dream nail / attack-up, then N idle steps.
                     else if(char act[24]{},sequence[96]{};std::sscanf(space+1,"act=%23[^,],%95s wait=%u",act,sequence,&wait)==3&&wait&&sequence[0]){
-                        for(const char* p=sequence;*p;p++)if(!std::strchr("audsij,weit0123456789",*p))throw std::runtime_error("Invalid mechanics action sequence");
+                        for(const char* p=sequence;*p;p++)if(!std::strchr("audsijlrf,weit0123456789",*p))throw std::runtime_error("Invalid mechanics action sequence");
                         walk.wait=wait;walk.button=sequence[0];std::memcpy(walk.act,act,sizeof act);std::memcpy(walk.sequence,sequence,sizeof sequence);
                     }
 #endif
@@ -1938,7 +2032,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     }
     // Test-only start pose: the run plays normally from here (tape input, live enemies), hero invulnerable.
     if(const auto* start=platform.startPose()){
-        game.testInvulnerable=!start->mortal;
+        game.testInvulnerable=!start->mortal;game.simulation.hero.transitionInvincible=false;
         // A mortal start also fills Soul, so a test can focus at once (Baldur Shell blocks need a focus).
         if(start->mortal)game.simulation.hero.vitals.soul=game.simulation.hero.vitals.maxSoul;
         // The gate entry (Entering) would walk the hero back from the gate: start already in play, as the fixed pose does.
@@ -1990,6 +2084,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     }
 #endif
 #ifndef __PSP__
+    if(const char* path=std::getenv("HKPSP_AUDIO_LOG");path&&!audioLog.file&&(audioLog.file=std::fopen(path,"w")))hk3ds::setFsmAudio(&audioLog);
     if(platform.waitForReplayControl()){
         if(!enteredSavedRoom||!replay.active())throw std::runtime_error("Replay boundary requires a restored room and tape");
         hk3ds::InputLatch neutral;
@@ -2320,7 +2415,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         const std::size_t end=script.find(',',begin);
                         const std::string token=script.substr(begin,end==std::string::npos?std::string::npos:end-begin);
                         if(token.rfind("wait",0)==0)at+=static_cast<unsigned>(std::strtoul(token.c_str()+4,nullptr,10));
-                        else if(token.size()==1&&std::strchr("audsij",token[0])){actionEvents.emplace_back(at,token[0]);at+=30;}
+                        else if(token.size()==1&&std::strchr("audsijlrf",token[0])){actionEvents.emplace_back(at,token[0]);at+=30;}
                         if(end==std::string::npos)break;
                         begin=end+1;
                     }
@@ -2345,7 +2440,14 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     else if(!walk.sequence[0]&&action=='d'&&actionTick<90)held=hk3ds::Dream;
                     if(walk.sequence[0]&&action=='a'&&actionTick<2)held=hk3ds::Attack|hk3ds::Jump;
                     if(walk.sequence[0]&&action=='j'&&actionTick<2)held=hk3ds::Jump;
+                    // f: hurt, with Soul and the "hold to focus" hint up, then the button held for 180 steps.
+                    if(walk.sequence[0]&&action=='f'){
+                        if(actionTick==0){h.vitals.health=std::max(1,h.vitals.maxHealth-1);h.vitals.soul=h.vitals.maxSoul;
+                            game.prompts.remind(hk3ds::TutorialReminder::Focus);}
+                        if(actionTick>=30&&actionTick<210)held=hk3ds::Focus;
+                    }
                     if(walk.sequence[0]&&action=='i'&&actionTick<2)held=hk3ds::Down;
+                    if(walk.sequence[0]&&(action=='l'||action=='r'))ax=action=='l'?-1.f:1.f;  // walk until the next token
                     if(walk.sequence[0]&&(action=='u'||action=='i')){
                         h.position.x=tx-offset;
                         h.velocity={};
@@ -2359,6 +2461,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     actInput.sample(ax,ay,held);
                     game.advance(step,actInput);
                     traceStates(tick+1);
+                    if(actTrace&&tick%10==0)std::fprintf(actTrace.get(),"%u\thero\t%.3f\t%.3f\t%.2f\tgravity %d\tcontrol %d\tground %d\tanim %d\tfocus %d\thealth %d\thint %d %.2f\n",tick+1,h.position.x,h.position.y,h.velocity.y,int(h.gravityEnabled),int(h.controlEnabled),int(h.contacts.ground),int(h.animationControl),int(h.focus),h.vitals.health,int(game.prompts.reminder()),game.prompts.alpha());
                     if(game.flow.transition){
                         std::cout<<"act: room change at step "<<tick<<" to "<<game.flow.transition->scene<<"\n";
                         break;
@@ -2461,7 +2564,12 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                         autofightInput(game,tick,walkInput,walk.dream);
 #endif
 
-                    }else walkInput.sample(axis,0,held);
+                    }else{
+#ifndef __PSP__
+                        traceFsmStates(game,tick);
+#endif
+                        walkInput.sample(axis,0,held);
+                    }
 
                     game.advance(step,walkInput);
                     if(game.flow.transition){

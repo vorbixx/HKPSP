@@ -41,7 +41,7 @@ int main(int argc,char** argv){
                 };
                 pair(argv[i+2],options.pose.heroX,options.pose.heroY);
                 pair(argv[i+4],options.pose.cameraX,options.pose.cameraY);
-                options.fixedPose=arg=="--pose";options.startPose=!options.fixedPose;i+=4;continue;
+                options.fixedPose=arg=="--pose";options.startPose=!options.fixedPose;options.pose.mortal=std::getenv("HKPSP_MORTAL")!=nullptr;i+=4;continue;
             }
             if(i+1>=argc)throw std::runtime_error("Missing value for "+arg);
             const std::string value=argv[++i];

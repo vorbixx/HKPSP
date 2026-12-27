@@ -281,7 +281,10 @@ private:
     float pick(float lo, float hi) { return lo + (hi - lo) * unit(); }
     static float mid(float lo, float hi) { return (lo + hi) * .5f; }
     void spawn(Emitter& e, const Shot* shot = nullptr, unsigned cohort = 1) {
-        // First free slot from a rolling cursor; a full pool skips the particle (Unity's maxParticles does the same).
+        // maxParticles belongs to the emitter: with only the shared pool as a limit, a swarm of 7 glow bugs filled the room's
+        // whole pool (Crossroads_19: 1882 live, 32 screens of fill a frame).
+        if (e.liveCount >= e.need) return;
+        // First free slot from a rolling cursor; a full pool skips the particle.
         const std::size_t n = particles_.size();
         for (std::size_t k = 0; k < n; ++k) {
             Particle& p = particles_[(free_ + k) % n];

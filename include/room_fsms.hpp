@@ -1286,6 +1286,7 @@ public:
         // shrinkStartScale, framesOffscreen. AutoRecycleSelf TIME timer. PushableRubble: hero / enemies overlapping.
         int body = -1; std::uint8_t sprite = 0, finish = 0; float tint = 1, scale = 1, finishTimer = 0, shrinkStart = 1,
         autoTimer = 0; bool didSpin = true, baseSet = false; int offscreen = 0; unsigned heroIn = 0, enemiesIn = 0;
+        int detector = -1;  // row of its EnemyDetector child (-1 not looked up, -2 none)
         RoomFsmGame::Box base{};
         const char* spriteName(const std::vector<DebrisBody>& d) const {
             return body >= 0 && d[std::size_t(body)].count ? d[std::size_t(body)].sprites[sprite] : clip;
@@ -1296,12 +1297,27 @@ public:
     static RoomFsmGame::Box colliderBounds(const Object& object) { return worldBox(object); }
     struct RigidbodyData { float gravityScale = 0; std::uint8_t bodyType = 0; };
     // The object has a Rigidbody2D record (HRG1): physics can move it, so its baked art must follow it.
+    // Physics2DSettings: a solid collider blocks the hero (layer 9) or enemies (11); terrain layers 8 and 25 always count.
+    bool blocksActors(std::uint32_t owner) {
+        const int layer = layerOf(owner);
+        return layer < 0 || layer == 8 || layer == 25 || layersCollide(layer, 9) || layersCollide(layer, 11);
+    }
     bool hasFall(std::uint32_t owner) const { for (const auto& f : falls_) if (f.owner == owner) return true; return false; }
     bool rigidbodyData(std::uint32_t owner, RigidbodyData& out) const {
         for (const auto& f : falls_) if (f.owner == owner) {
             out.gravityScale = f.gravity; out.bodyType = f.type; return true;
         }
         return false;
+    }
+    // Gravity that acts on the body now: a kinematic or static Rigidbody2D keeps its gravityScale but does not fall
+    // (Fluke Mother: kinematic, scale 1).
+    float bodyGravity(const Object& o, bool* kinematic = nullptr) const {
+        if (kinematic) *kinematic = false;
+        for (const auto& f : falls_) if (f.owner == o.owner) {
+            if (kinematic) *kinematic = f.type == 1;
+            return f.type == 0 ? o.gravity : 0.f;
+        }
+        return o.gravity;
     }
     bool damageHeroData(std::uint32_t owner, int& amount) const {
         const auto* object = loadedObject(owner);
@@ -1385,12 +1401,18 @@ public:
                 const auto box = worldBox(*o);
                 const unsigned hero = overlap(hb, box) ? 1u : 0u;
                 unsigned enemies = 0;
-                for (const auto& c : objects_)
-                    if (c.parent == v.owner && !std::strcmp(c.name, "EnemyDetector") && c.box.right > c.box.left) {
-                        const auto db = worldBox(c);
-                        for (unsigned i = 0; i < n; ++i) if (overlap(enemyBodies_[i].box, db)) ++enemies;
-                        break;
+                // The detector's row is looked up once per room visit: every lying piece asks each step.
+                if (v.detector == -1) {
+                    v.detector = -2;
+                    for (std::size_t i = 0; i < objects_.size(); ++i) {
+                        const auto& c = objects_[i];
+                        if (c.parent == v.owner && !std::strcmp(c.name, "EnemyDetector") && c.box.right > c.box.left) { v.detector = int(i); break; }
                     }
+                }
+                if (v.detector >= 0 && std::size_t(v.detector) < objects_.size() && objects_[std::size_t(v.detector)].parent == v.owner && n) {
+                    const auto db = worldBox(objects_[std::size_t(v.detector)]);
+                    for (unsigned i = 0; i < n; ++i) if (overlap(enemyBodies_[i].box, db)) ++enemies;
+                }
                 for (unsigned k = (hero > v.heroIn ? 1u : 0u) + (enemies > v.enemiesIn ? enemies - v.enemiesIn : 0u); k; --k) {
                     const float fx = float(int(std::floor(range(-100.f, 100.f)))), fy = float(int(std::floor(range(0.f, 40.f))));
                     addForce(v.owner, fx, fy, float(int(std::floor(range(-50.f, 50.f)))), v, d);
@@ -1632,7 +1654,7 @@ public:
             trigger.contact.prev.clear();
             trigger.heroInside = false;
         }
-        game_ = &game; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         // The boss of this joined scene is already defeated: its scene does not join the room (original boss loader).
         overlayOff_ = overlayDefeated_ && game.playerBool(overlayDefeated_);
         if (overlayOff_)
@@ -1774,15 +1796,7 @@ public:
         }
         updateAnimationLifecycle(0);
         beforeEntry();
-        for (const auto& src : sources_) {
-            if (!src.playOnAwake || centipedeAudioIndex(src.owner) < centipedes_.size() || fsmAudio().playing(src.owner)) continue;
-            const Object* object = find(src.owner);
-            if (!object || !object->active || object->destroyed) continue;
-            float x = 0, y = 0;
-            const bool at = position(src.owner, x, y);
-            if (!fsmAudio().play({src.asset, src.pathId}, src.owner, src.volume, 1.f, src.loop, false, x, y, at))
-                ++audioMisses_;
-        }
+        for (const auto& src : sources_) awakeSource(src);
         for (auto& s : slots_) if (!s->started && runnable(*s)) begin(*s);
         for (const auto target : awakened) deactivateLifecycle(target);
     }
@@ -2003,6 +2017,7 @@ public:
             } else for (const auto& o : objects_)
                 if ((o.flags & 128) && !o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
             stepFalls();
+            stepCorpses();
             stepBodies();
             const bool sparse = !hasDriven_ && !exposed_;
             const auto count = sparse ? pooledIds_.size() : objects_.size();
@@ -2541,6 +2556,15 @@ public:
         }
     }
     // GameObject.SetActive from the game's own code (GameCameras.StartScene switches HudCamera on in gameplay scenes).
+    // AudioSource.playOnAwake at room entry: only with its GameObject active in the hierarchy.
+    template <class S> void awakeSource(const S& src) {
+        if (!src.playOnAwake || centipedeAudioIndex(src.owner) < centipedes_.size() || fsmAudio().playing(src.owner)) return;
+        const Object* object = find(src.owner);
+        if (!object || !activeInHierarchy(src.owner) || object->destroyed) return;
+        float x = 0, y = 0;
+        const bool at = position(src.owner, x, y);
+        if (!fsmAudio().play({src.asset, src.pathId}, src.owner, src.volume, 1.f, src.loop, false, x, y, at)) ++audioMisses_;
+    }
     void setActive(std::uint32_t owner, bool on) {
         auto* o = find(owner);
         if (!o) return;
@@ -2575,6 +2599,15 @@ public:
         o = find(owner);
         if (!o) return;
         o->active = on; o->changed = true; ++revision_;
+        // An inactive GameObject is silent: its AudioSource and those of its children stop (Dirtmouth: Zote, the Grimm
+        // tents and the Gravedigger were heard before they are there).
+        for (auto& src : sources_) {
+            std::uint32_t at = src.owner;
+            for (int depth = 0; at && at != owner && depth < 32; ++depth) { const auto* up = find(at); at = up ? up->parent : 0; }
+            if (at != owner) continue;
+            if (on) src.stopped = false;
+            else if (fsmAudio().playing(src.owner)) fsmAudio().stop(src.owner);
+        }
         for (const auto& entry : affected) {
             Slot* slot = slotOf(entry);
             if (!slot) continue;
@@ -3009,6 +3042,14 @@ public:
         return -1.f;
     }
     bool surveyActive(std::uint32_t owner) { return activeInHierarchy(owner); }
+    // A placed AudioSource (room-audio.bin) is heard only while its object is there: active with all its parents, alive.
+    bool sourceAudible(std::uint32_t owner) const {
+        const Object* o = find(owner);
+        if (!o) return true;
+        // AudioStop silences it (the Gravedigger's ghost before the Dream Nail) until the object is activated again.
+        const auto* src = source(owner);
+        return !o->dead && !(src && src->stopped) && activeInHierarchy(owner);
+    }
     float stateElapsed(std::uint32_t owner) const {
         for (const auto& slot : slots_)
             if (slot->fsm.owner() == owner) return slot->started ? slot->fsm.stateElapsed() : -1.f;
@@ -3647,7 +3688,9 @@ private:
                 } else if (cardinal == 1) { angle = range(75.f, 105.f); speed *= 1.3f; }
                 pose.vx = std::cos(angle * .017453293f) * speed; pose.vy = std::sin(angle * .017453293f) * speed;
             }
-            respawn(placedTwin(link.owner), true, x, y, true, 0, &pose);
+            const auto corpse = placedTwin(link.owner);
+            respawn(corpse, true, x, y, true, 0, &pose);
+            startCorpse(corpse, o.owner);
             break;
         }
         setActive(o.owner, false); o.changed = true; ++revision_; enemyKilled(o.owner);
@@ -3739,12 +3782,18 @@ private:
                 return c.owner;
         return 0;
     }
+    std::vector<std::uint32_t> alertRanges_; std::size_t alertRangesFor_ = ~std::size_t(0);
     bool canSeeHero(std::uint32_t go) {
         const Object* o = find(go);
         if (!o || !(o->components() & 8) || !game_) return false;
         bool ranges = false, inRange = false;  // GetComponentsInChildren<AlertRange> (Awake)
-        for (const auto& c : objects_)
-            if ((c.components() & 4) && childOf(c.owner, go)) { ranges = true; inRange = inRange || heroInside(c.owner); }
+        // Component bits are fixed when the room loads: list the AlertRange objects once, not per enemy and step.
+        if (alertRangesFor_ != objects_.size()) {
+            alertRangesFor_ = objects_.size(); alertRanges_.clear();
+            for (std::size_t i = 0; i < objects_.size(); ++i) if (objects_[i].components() & 4) alertRanges_.push_back(std::uint32_t(i));
+        }
+        for (const auto i : alertRanges_)
+            if (const auto& c = objects_[i]; childOf(c.owner, go)) { ranges = true; inRange = inRange || heroInside(c.owner); }
         if (ranges && !inRange) return false;
         const auto h = game_->heroBox();
         const float dx = (h.left + h.right) * .5f - o->x, dy = (h.bottom + h.top) * .5f - o->y;
@@ -4507,7 +4556,16 @@ private:
             std::uint32_t path = asset ? prefabPath : 0;
             if (!asset && g.valid() && g.get("var").valid()) {
                 const std::uint32_t v = f.object(g);
-                if (v & 0x80000000u) for (const auto& sp : spawns_) if (sp.path == (v & 0x7fffffffu)) { asset = sp.asset; path = sp.path; break; }
+                // Path ids repeat across asset files (67: a spurt here, another prefab there): the spawner's own file first.
+                if (v & 0x80000000u) {
+                    const char* own = nullptr;
+                    for (const auto& sp : spawns_) if (sp.owner == f.owner()) { own = sp.asset; break; }
+                    for (const auto& sp : spawns_) if (sp.path == (v & 0x7fffffffu)) {
+                        const bool same = own && !std::strcmp(sp.asset, own);
+                        if (!asset || same) { asset = sp.asset; path = sp.path; }
+                        if (!own || same) break;
+                    }
+                }
             }
             if (!asset) {  // no room prefab data: a game prefab (Knight pools), else presentation only (effects, messages)
                 if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")));
@@ -7141,7 +7199,13 @@ private:
             }
             return true;
         }
-        if (!std::strcmp(type, "AudioStop")) { if (const auto o = obj("gameObject")) fsmAudio().stop(o); return true; }
+        if (!std::strcmp(type, "AudioStop")) {
+            if (const auto o = obj("gameObject")) {
+                fsmAudio().stop(o);
+                for (auto& src : sources_) if (src.owner == o) src.stopped = true;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "SetAudioPitch")) {
             if (const auto o = obj("gameObject"); o && given(p.get("pitch"))) fsmAudio().setPitch(o, f.num(p.get("pitch")));
             return true;
@@ -7280,6 +7344,15 @@ private:
     std::vector<Spawn> spawns_;
     struct CorpseLink { std::uint32_t enemy = 0, owner = 0, flags = 0; float x = 0, y = 0, speed = 0; };
     std::vector<CorpseLink> corpseLinks_;
+public:
+    // The script class of the original corpse prefab: what it does after the enemy's death besides falling.
+    enum class CorpseKind : std::uint8_t { Plain, Chunker, StunChunker, FungusExplode, GoopExplode, SpineBurst };
+    struct CorpseRun { std::uint32_t owner = 0, enemy = 0, steam = 0, flame = 0; float age = 0, settle = 0; bool landed = false, done = false;
+        CorpseKind kind = CorpseKind::Plain; std::uint8_t stage = 0; std::uint32_t stun = 0, antic = 0, gas = 0, gasBox = 0, chunks = 0, effects = 0, spines = 0, lines = 0;
+        float stunLeft = 0, wait = 0, x = 0, y = 0, vx = 0, vy = 0; };
+    const std::vector<CorpseRun>& corpseRuns() const { return corpseRuns_; }
+private:
+    std::vector<CorpseRun> corpseRuns_;
     std::vector<PoolVisual> poolVisuals_;
     struct PoolBullet {
         std::uint32_t owner = 0, audioId = 0;
@@ -8225,7 +8298,7 @@ private:
     std::vector<unsigned> rubble_;
     struct Fall { std::uint32_t owner = 0; float gravity = 1, bounce = 0, threshold = 1; std::uint8_t type = 0, flags = 0, type0 = 0;
                   float spin = 0, angularDrag = 0, freeDamping = -1;  // colliderless SoulOrb: HRPO damping
-                  bool awake = false, touching = false, bounceStopped = false; int steps = 0; float lastX = 0, lastY = 0, dirX = 0, dirY = 0, speed = 0, rest = 0;
+                  bool awake = false, touching = false, grounded = false, bounceStopped = false; int steps = 0; float lastX = 0, lastY = 0, dirX = 0, dirY = 0, speed = 0, rest = 0;
                   unsigned firstKid = 0, kids = 0;
                   int rubbleTicks = 0; bool rubbleInside = false, rubbleEnded = false; };
     std::vector<Fall> falls_;
@@ -8278,6 +8351,7 @@ private:
     // resting sleeps after .5 s.
     void resetFalls() {
         fallKids_.clear();
+        corpseRuns_.clear();
         rubble_.clear();
         for (auto& b : falls_) {
             b.rubbleTicks = 0; b.rubbleInside = b.rubbleEnded = false;
@@ -8349,6 +8423,133 @@ private:
     // Random.Range(.8, 1.2) (and BOUNCE is sent when sendFSMEvent); otherwise the normal component stops, and on the
     // ground Coulomb friction (default material 0.4 [H]) slows the slide. A body still for .5 s sleeps until it
     // gets a velocity again. A body woken by a velocity starts here; resting ones never pay for it.
+    // Corpse (decompiled): it falls with "Death Air", plays "Death Land" on the ground, and one second later its steam
+    // stops; the flame stops five seconds after the start. A corpse with an FSM of its own (bosses) is the FSM's.
+    void startCorpse(std::uint32_t owner, std::uint32_t enemy) {
+        for (const auto& s : slots_) if (s->fsm.owner() == owner) return;
+        corpseRuns_.erase(std::remove_if(corpseRuns_.begin(), corpseRuns_.end(), [&](const CorpseRun& r) { return r.owner == owner; }), corpseRuns_.end());
+        CorpseRun run; run.owner = owner; run.enemy = enemy;
+        if (const Object* o = find(owner)) run.kind = corpseKind(o->name);
+        for (const auto& c : objects_) if (c.parent == owner) {
+            if (!std::strcmp(c.name, "Corpse Steam")) run.steam = c.owner;
+            else if (!std::strcmp(c.name, "Corpse Flame")) run.flame = c.owner;
+            else if (!std::strcmp(c.name, "Stun Steam")) run.stun = c.owner;
+            else if (!std::strcmp(c.name, "Antic Steam")) run.antic = c.owner;
+            else if (!std::strcmp(c.name, "Gas Attack")) run.gas = c.owner;
+            else if (!std::strcmp(c.name, "Gas Hit Box")) run.gasBox = c.owner;
+            else if (!std::strcmp(c.name, "Chunks")) run.chunks = c.owner;
+            else if (!std::strcmp(c.name, "Effects")) run.effects = c.owner;
+            else if (!std::strcmp(c.name, "Spine Hit")) run.spines = c.owner;
+            else if (!std::strcmp(c.name, "Lines")) run.lines = c.owner;
+        }
+        // These systems wait for their moment (Play in the script), whatever the pool left running.
+        for (const auto waiting : {run.antic, run.gas}) if (waiting) particles_.stop(waiting);
+        if (auto* f = fallOf(owner)) f->grounded = false;
+        if (Object* o = find(owner); o && run.kind == CorpseKind::StunChunker) {
+            // DeathStun: held in the air and shaken for .75 s, then it goes on with the speed it had.
+            run.stunLeft = .75f; run.x = o->x; run.y = o->y; run.vx = o->vx; run.vy = o->vy; o->vx = o->vy = 0;
+            if (run.stun) particles_.play(run.stun);
+        } else if (run.stun) particles_.stop(run.stun);
+        corpseClip(owner, "Death Air");
+        corpseRuns_.push_back(run);
+    }
+    void corpseClip(std::uint32_t owner, const char* clip) {
+        if (Object* o = find(owner)) { o->clip = clip; o->clipFrame = 0; ++o->clipPlays; o->changed = clipsChanged_ = true; ++revision_; }
+    }
+    // Classes of the original corpse prefabs (Corpse and its subclasses); every other corpse is a plain Corpse.
+    static CorpseKind corpseKind(const char* name) {
+        static constexpr struct { const char* name; CorpseKind kind; } kinds[] = {
+            {"Corpse Mushroom Brawler", CorpseKind::StunChunker}, {"Corpse Mawlek Turret", CorpseKind::StunChunker},
+            {"Corpse Heavy Mantis", CorpseKind::Chunker}, {"Corpse Spitting Zombie", CorpseKind::Chunker}, {"Corpse Zombie Hive", CorpseKind::Chunker},
+            {"Corpse Zombie Fung", CorpseKind::FungusExplode}, {"Corpse_Mossman_Shaker", CorpseKind::FungusExplode},
+            {"Corpse Angry Buzzer", CorpseKind::GoopExplode}, {"Corpse Bursting Bouncer", CorpseKind::GoopExplode},
+            {"Corpse Garden Zombie", CorpseKind::SpineBurst}};
+        for (const auto& k : kinds) if (!std::strncmp(name, k.name, std::strlen(k.name))) return k.kind;
+        return CorpseKind::Plain;
+    }
+    void corpseShake(const Object& o) {
+        float cx = 0, cy = 0;
+        if (game_ && game_->cameraCenter(cx, cy) && onScreen(o, cx, cy, 0)) game_->cameraParentEvent("EnemyKillShake");
+    }
+    void corpseHide(std::uint32_t owner) { if (Object* o = find(owner)) { o->visible = false; o->changed = true; ++revision_; } }
+    void corpseStill(std::uint32_t owner, float x, float y, float jitter) {
+        if (Object* o = find(owner)) { o->x = x + (jitter > 0 ? range(-jitter, jitter) : 0.f); o->y = y; o->vx = o->vy = 0; o->changed = true; ++revision_; }
+    }
+    void corpseShow(std::uint32_t child, float x, float y) {
+        if (!child) return;
+        place(child, x, y); particles_.place(child, x, y); setActive(child, true);
+        for (const auto& c : objects_) if (c.parent == child) { place(c.owner, x, y); particles_.place(c.owner, x, y); }
+    }
+    // CorpseChunker.LandEffects: blood, shake, the splat effects, the pieces fly (15..20, 60..120 degrees), the body is gone.
+    void corpseChunks(const CorpseRun& run) {
+        const Object* o = find(run.owner); if (!o) return;
+        const float x = o->x, y = o->y;
+        particles_.blood(x, y, 39, 39, 6.f, 36.f, 60.f, 60.f, nullptr);
+        corpseShake(*o); corpseShow(run.effects, x, y); corpseShow(run.chunks, x, y);
+        if (run.chunks) for (auto& c : objects_) if (c.parent == run.chunks && !c.destroyed) {
+            Fall* b = fallOf(c.owner); if (!b) continue;
+            const float speed = range(15.f, 20.f), angle = range(60.f, 120.f) * .017453293f;
+            c.vx = speed * std::cos(angle); c.vy = speed * std::sin(angle);
+            if (b->type == 0) { b->awake = true; b->touching = b->grounded = false; b->steps = 0; b->rest = 0; b->lastX = c.x; b->lastY = c.y; }
+        }
+        corpseHide(run.owner);
+    }
+    // The coroutines after the landing (CorpseFungusExplode, CorpseGoopExplode, CorpseSpineBurst DoLandEffects).
+    void corpseAfterLanding(CorpseRun& run) {
+        if (run.stage == 0 || run.stage > 4) return;
+        const bool shaking = run.stage == 2 && run.kind != CorpseKind::SpineBurst;
+        corpseStill(run.owner, run.x, run.y, shaking ? .1f : 0.f);
+        if ((run.wait -= fixedStep) > 0) return;
+        const Object* o = find(run.owner); if (!o) { run.stage = 5; return; }
+        if (run.stage == 1) {
+            run.stage = 2;
+            if (run.kind == CorpseKind::SpineBurst) { run.wait = .9f; corpseClip(run.owner, "Burst Antic"); return; }
+            if (run.flame) particles_.stop(run.flame);
+            run.wait = run.kind == CorpseKind::GoopExplode ? .7f : .9f;
+            if (const auto steam = run.kind == CorpseKind::GoopExplode ? run.steam : run.antic) { particles_.place(steam, run.x, run.y); particles_.play(steam); }
+        } else if (run.stage == 2) {
+            corpseShake(*o);
+            if (run.kind == CorpseKind::SpineBurst) {
+                run.stage = 5; corpseClip(run.owner, "Burst"); corpseShow(run.spines, run.x, run.y); corpseShow(run.lines, run.x, run.y); return;
+            }
+            if (run.kind == CorpseKind::GoopExplode) { run.stage = 5; if (run.steam) particles_.stop(run.steam); corpseHide(run.owner); return; }
+            if (run.antic) particles_.stop(run.antic);
+            if (run.gas) { particles_.place(run.gas, run.x, run.y); particles_.play(run.gas); }
+            corpseShow(run.gasBox, run.x, run.y); run.stage = 3; run.wait = .4f;
+        } else if (run.stage == 3) { corpseHide(run.owner); run.stage = 4; run.wait = .4f; }
+        else { if (run.gasBox) setActive(run.gasBox, false); run.stage = 5; }
+    }
+    void stepCorpses() {
+        for (auto& run : corpseRuns_) {
+            if (run.done && run.age >= 5 && (run.stage == 0 || run.stage > 4)) continue;
+            if (run.stunLeft > 0) {
+                run.stunLeft -= fixedStep; corpseStill(run.owner, run.x, run.y, run.stunLeft > 0 ? .15f : 0.f);
+                if (run.stunLeft > 0) continue;
+                if (Object* o = find(run.owner)) { o->vx = run.vx; o->vy = run.vy; }
+                if (auto* f = fallOf(run.owner)) { f->awake = true; f->grounded = false; f->rest = 0; }
+                if (run.stun) particles_.stop(run.stun);
+                continue;
+            }
+            run.age += fixedStep;
+            corpseAfterLanding(run);
+            if (!run.landed) {
+                const auto* f = fallOf(run.owner);
+                if (f ? f->grounded : run.age >= .5f) { 
+                    run.landed = true; run.settle = 1; corpseClip(run.owner, "Death Land");
+                    if (run.kind == CorpseKind::Chunker || run.kind == CorpseKind::StunChunker) corpseChunks(run);
+                    else if (run.kind != CorpseKind::Plain) {
+                        run.stage = 1; run.wait = 1;
+                        if (const Object* o = find(run.owner)) { run.x = o->x; run.y = o->y; }
+                    }
+                }
+            } else if (!run.done && (run.settle -= fixedStep) <= 0) {
+                run.done = true;
+                if (run.steam && run.kind != CorpseKind::GoopExplode) particles_.stop(run.steam);
+                if (run.flame) particles_.stop(run.flame);
+            }
+            if (run.flame && run.age >= 5) { particles_.stop(run.flame); run.flame = 0; }
+        }
+    }
     void stepFalls() {
         constexpr float h = fixedStep, skin = .01f, friction = .4f, maxMove = 2.f;
         for (auto& b : falls_) {
@@ -8393,10 +8594,15 @@ private:
                 if (d == 0) return;
                 const float s = d > 0 ? 1.f : -1.f;
                 const float e = axis ? (s > 0 ? ext[0] : ext[2]) : (s > 0 ? ext[1] : ext[3]);
-                const float sx = o->x + (axis ? 0.f : s * (e + skin)), sy = o->y + (axis ? s * (e + skin) : 0.f);
+                // Start inside the body: one that rests on a floor or overlaps it a little is held, not dropped through.
+                const float inset = std::min(.1f, std::max(0.f, e)), from = e - inset;
+                // Across the move the ray leaves the middle of the collider: a pivot at floor level (Shockwave Wave: its box
+                // starts .32 above it) met the floor itself, and the wave died where the club struck.
+                const float midX = (ext[1] - ext[3]) * .5f, midY = (ext[0] - ext[2]) * .5f;
+                const float sx = o->x + (axis ? midX : s * from), sy = o->y + (axis ? s * from : midY);
                 float hit = 0;
-                if (game_ && game_->terrainRay(sx, sy, axis ? 0.f : s, axis ? s : 0.f, std::fabs(d) + skin, hit)) {
-                    const float move = std::max(0.f, hit - skin);
+                if (game_ && game_->terrainRay(sx, sy, axis ? 0.f : s, axis ? s : 0.f, std::fabs(d) + inset + 2 * skin, hit)) {
+                    const float move = std::max(0.f, hit - inset - 2 * skin);
                     if (axis) { o->y += s * move; ny = -s; } else { o->x += s * move; nx = -s; }
                     contact = true;
                 } else if (axis) o->y += d; else o->x += d;
@@ -8444,7 +8650,7 @@ private:
                 b.spin *= 1 / (1 + h * b.angularDrag);
                 if (contact && ny > 0) b.spin = 0;
             }
-            b.touching = contact;
+            b.touching = contact; b.grounded = contact && ny > 0;
             if (o->vx * o->vx + o->vy * o->vy > 1e-4f) b.rest = 0;
             else if ((b.rest += h) >= .5f) { b.awake = false; o->vx = o->vy = 0; b.spin = 0; }
         }
@@ -8705,7 +8911,7 @@ private:
     bool playNow_ = false;
     std::vector<std::pair<std::uint32_t, FsmAudioClip>> clipOverrides_;
     // AudioSource of a table object (HRS1): its clip (AudioSource.m_Resource), loop, playOnAwake and volume.
-    struct Source { std::uint32_t owner = 0; char asset[33] = {}; std::uint32_t pathId = 0; bool loop = false, playOnAwake = false; float volume = 1; };
+    struct Source { std::uint32_t owner = 0; char asset[33] = {}; std::uint32_t pathId = 0; bool loop = false, playOnAwake = false, stopped = false; float volume = 1; };
     std::vector<Source> sources_;
     struct InfectedHit {
         RoomFsms* room = nullptr;

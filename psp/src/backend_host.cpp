@@ -1,3 +1,5 @@
+#include <vector>
+#include <map>
 #include "../include/platform.hpp"
 #include "draw_list.hpp"
 #include "room_ge.hpp"
@@ -490,6 +492,37 @@ public:
 #endif
 #ifndef HKPSP_PAGE_TRACE
         const bool capture=list.info.frame%options.every==0||list.info.frame+1==options.frames;
+        // HKPSP_FILL=file: covered screens per frame (clipped quad areas, everything blended), for the GE fill cost.
+        if(const char* fill=std::getenv("HKPSP_FILL")){
+            static std::ofstream file(fill);
+            double total=0,small=0;unsigned count=0;std::map<unsigned,double> pages;
+            for(const auto& q:list.quads){
+                double area=0;
+                if(q.blend==Blend::FadeBlack||cameraGrade(q.blend))area=1;
+                else{
+                    std::vector<Point> poly(q.positions.begin(),q.positions.end());
+                    for(int edge=0;edge<4&&!poly.empty();++edge){
+                        const auto side=[&](Point v){return edge==0?v.x:edge==1?float(screenWidth)-v.x:edge==2?v.y:float(screenHeight)-v.y;};
+                        std::vector<Point> next;
+                        for(std::size_t i=0;i<poly.size();++i){const auto v=poly[i],w=poly[(i+1)%poly.size()];const float d=side(v),e=side(w);
+                            if(d>=0)next.push_back(v);
+                            if((d<0)!=(e<0)){const float k=d/(d-e);next.push_back({v.x+(w.x-v.x)*k,v.y+(w.y-v.y)*k});}}
+                        poly.swap(next);
+                    }
+                    for(std::size_t i=0;i<poly.size();++i){const auto v=poly[i],w=poly[(i+1)%poly.size()];area+=double(v.x)*w.y-double(w.x)*v.y;}
+                    area=std::abs(area)/2/(screenWidth*screenHeight);
+                }
+                total+=area;++count;if(area<.05)small+=area;if(samplesTexture(q.blend))pages[q.page]+=area;
+            }
+            file<<list.info.frame<<'\t'<<list.info.scene<<'\t'<<total<<'\t'<<small<<'\t'<<count;
+            std::vector<std::pair<double,unsigned>> top;for(const auto& x:pages)top.push_back({x.second,x.first});
+            std::sort(top.rbegin(),top.rend());for(std::size_t i=0;i<top.size()&&i<4;++i)file<<'\t'<<top[i].second<<':'<<top[i].first;
+            if(!top.empty()){unsigned n=0;for(const auto& q:list.quads)if(samplesTexture(q.blend)&&q.page==top[0].second){
+                if(n==0||n==40||n==400)file<<"\tq"<<n<<'('<<q.positions[0].x<<','<<q.positions[0].y<<' '<<q.positions[2].x<<','<<q.positions[2].y<<" blend "<<int(q.blend)<<" uv "<<q.u0<<','<<q.v0<<','<<q.u1<<','<<q.v1<<" a "<<q.rgba[3]<<')';
+                ++n;}
+                file<<"\tn "<<n<<" tex "<<list.textures->at(top[0].second).width<<'x'<<list.textures->at(top[0].second).height;}
+            file<<std::endl;
+        }
         if(options.raster&&(!options.capturesOnly||capture))for(const auto& q:list.quads){
 #ifdef HKPSP_GPU_ATTRIB
             activePass=unsigned(list.gpuPasses.at(list.quads.indexOf(q)));

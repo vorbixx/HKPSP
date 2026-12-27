@@ -108,6 +108,8 @@ private:
         std::size_t motionIndex;
     };
     std::vector<PlacedSource> placed_;
+    struct DirectSource { unsigned owner; float volume; hk3ds::AudioRolloff rolloff; };
+    std::vector<DirectSource> direct_;
     std::vector<PlacedGroup> groups_;
     unsigned placedStart_=~0u;
     void mixPlaced(unsigned frame,const hk3ds::RoomFsms& room);

@@ -158,6 +158,7 @@ public:
     const RoomGate* entryGate() const { return entryGate_; }
     void startHazardCheckpoint(const Hero& hero) {hazardMarker=hero.position;hazardRight=hero.facingRight;}
     void groundDoorArrival(Hero& hero,const World& world);
+    void groundRespawn(Hero& hero,const World& world);
     bool beginSideArrival(Simulation& simulation,const World& world,float delayBeforeEnter=0);
     bool beginDoorArrival(Simulation& simulation,const AnimationBank& bank,float delayBeforeEnter=0);
     void groundHero(Hero& hero,const World& world) const;

@@ -477,7 +477,7 @@ void AudioScene::update(const TutorialSession& game,unsigned frame){
 AudioScene::~AudioScene(){if(&hk3ds::fsmAudio()==this)hk3ds::setFsmAudio(nullptr);}
 void AudioScene::loadRoomClips(const char* scene,const RoomFsms& room){
     // HRA1 (tools/psp/export_fsm_audio.py): <4s I> magic, count; count x <40s I I> asset, path id, clip index.
-    roomClips_.clear();roomPaths_.clear();placed_.clear();groups_.clear();placedStart_=~0u;
+    roomClips_.clear();roomPaths_.clear();placed_.clear();direct_.clear();groups_.clear();placedStart_=~0u;
     FILE* f=std::fopen(platform_->path(std::string("scenes/")+scene+"/room-audio.bin").c_str(),"rb");
     if(!f)return;
     unsigned char header[8]{};unsigned count=0;
@@ -505,6 +505,10 @@ void AudioScene::loadRoomClips(const char* scene,const RoomFsms& room){
             for(unsigned key=0;key<curve.keys;++key){
                 curve.time[key]=keys[4*key];curve.value[key]=keys[4*key+1];
                 curve.inSlope[key]=keys[4*key+2];curve.outSlope[key]=keys[4*key+3];
+            }
+            if(source.slot==~0u){
+                direct_.push_back({source.owner,source.volume,curve});
+                continue;
             }
             if(source.slot>=roomClips_.size())continue;
             source.motionIndex=room.centipedeAudioIndex(source.owner);
@@ -537,6 +541,8 @@ void AudioScene::mixPlaced(unsigned frame,const RoomFsms& room){
         else if(group.loop)++available;
     }
     for(const auto& source:placed_){
+        // Dirtmouth: Zote, the Gravedigger and the Grimm tents were heard before they are there.
+        if(!room.sourceAudible(source.owner))continue;
         float x=source.x,y=source.y,volume=source.volume,pitch=source.pitch;
         const bool moving=room.centipedeAudio(source.motionIndex,source.owner,x,y,volume,pitch);
         const float dx=x-cameraX_,dy=y-cameraY_,depth=source.z+38.1f;
@@ -590,6 +596,13 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         if(!c.frames||!std::isfinite(volume)||volume<0||!std::isfinite(pitch)||pitch<=0)return false;
         auto& pool=events_.voices();
         const bool placed=positional&&std::isfinite(x)&&std::isfinite(y);
+        if(placed&&oneShot&&!rolloff){
+            for(const auto& source:direct_)if(source.owner==owner){
+                rolloff=&source.rolloff;
+                volume*=source.volume;
+                break;
+            }
+        }
         const float distanceGain=placed&&rolloff?rolloff->gain(x-cameraX_,y-cameraY_):1.f;
         if(distanceGain<=0){
             ++fsmSilent_;
@@ -603,7 +616,7 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         if(index==hk3ds::AudioVoices::VoiceCount)return false;
         if(placed){
             const float dx=x-cameraX_,dy=y-cameraY_,distance=std::sqrt(dx*dx+dy*dy+38.1f*38.1f);
-            const float direction=std::clamp(dx/distance,-1.f,1.f);
+            const float direction=std::clamp(dx/distance,-1.f,1.f)*(rolloff?rolloff->spatialBlend:1.f);
             const float left=std::sqrt((1-direction)*.5f),right=std::sqrt((1+direction)*.5f);
             pool.voices()[index].pan=(right-left)/(right+left);
         }

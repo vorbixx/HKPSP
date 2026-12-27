@@ -31,7 +31,7 @@ def scene_levels(game):
     return {Path(path).stem: game / f'level{number}' for number, path in enumerate(settings['scenes'])}
 
 
-def placed_sources(level):
+def placed_sources(level, direct=()):
     """Enabled play-on-awake sources, including objects outside the FSM owner set."""
     import UnityPy
     import numpy as np
@@ -42,6 +42,9 @@ def placed_sources(level):
         if obj.type.name != 'AudioSource':
             continue
         source = obj.read_typetree()
+        owner = source['m_GameObject']['m_PathID']
+        if owner in direct:
+            result.append((None, owner, (0, 0, 0), source))
         if not (source['m_Enabled'] and source['m_PlayOnAwake']) or source['Mute']:
             continue
         clip = source.get('m_audioClip') or {}
@@ -74,11 +77,12 @@ def placed_section(sources, slots):
     body = bytearray()
     count = 0
     for ref, owner, position, source in sources:
-        if ref not in slots:
+        if ref is not None and ref not in slots:
             continue
         curve = source['rolloffCustomCurve']['m_Curve'] if source['rolloffMode'] == 2 else []
         blend = source['panLevelCustomCurve']['m_Curve']
-        body.extend(PLACED.pack(owner, slots[ref], *position, source['m_Volume'], source['m_Pitch'],
+        body.extend(PLACED.pack(owner, slots[ref] if ref is not None else 0xffffffff, *position,
+                                0 if source['Mute'] else source['m_Volume'], source['m_Pitch'],
                                 source['MinDistance'], source['MaxDistance'], blend[0]['value'] if blend else 0,
                                 source['Loop'], source['rolloffMode'], len(curve), 0))
         for key in curve:

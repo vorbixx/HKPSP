@@ -140,10 +140,30 @@ def tk2d(only=()):
     return failed
 
 
-def prefabs():
+def _prefab_part(job):
     import export_room_prefabs
+    audit, rooms = job
+    return export_room_prefabs.main(['--audit', str(audit), *rooms])
+
+
+def prefabs():
+    """Every room with room FSMs: a fixed list of 69 left 34 rooms (the False Knight's shockwaves, corpses, shots,
+    spawned enemies) without the objects their FSMs create, unlike the developer data (2026-12-27)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from room_fsm_scenes import ROOM_FSM_SCENES
     audit = ROOT / 'build/psp/logs/room-prefab-skips.json'
-    return ['prefabs'] if export_room_prefabs.main(['--audit', str(audit), *LIST['prefabs']]) else []
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    rooms = [f'{scene}:{level}' for scene, level in ROOM_FSM_SCENES.items()]
+    count = max(1, min(6, (os.cpu_count() or 2) - 1))
+    parts = [(audit.with_name(f'room-prefab-skips-{index}.json'), rooms[index::count]) for index in range(count)]
+    with ProcessPoolExecutor(max_workers=count) as pool:
+        bad = any(list(pool.map(_prefab_part, parts)))
+    skips = []
+    for part, _rooms in parts:
+        skips.extend(json.loads(part.read_text(encoding='utf-8'))['skips'])
+        part.unlink()
+    audit.write_text(json.dumps(dict(exporter='room-prefabs', skips=skips), indent=2) + '\n', encoding='utf-8')
+    return ['prefabs'] if bad else []
 
 
 if __name__ == '__main__':
