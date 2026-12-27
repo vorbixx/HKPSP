@@ -627,7 +627,7 @@ bool SceneEnemies::activateSpawn(unsigned spawn,const World& terrain){
         if(auto* object=room_?room_->sharedObject(e.owner):nullptr){
             auto& body=fsmBodies_[slotIndex];
             if(!room_->hasFall(e.owner))object->gravity=body.config.gravity;
-            body.fsmGravity=room_->bodyGravity(*object);
+            body.fsmGravity=room_->bodyGravity(*object,&body.kinematic);
             object->scaleX=body.scale.x;object->scaleY=body.scale.y;
             const auto box=object->box;
             if(box.right>box.left&&box.top>box.bottom)
@@ -1452,7 +1452,7 @@ void SceneEnemies::FsmBody::acceptedHit(void* context,const NailHit& hit,const N
 void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const World& terrain){
     if(gone)return;
     PresentationPosition::Step history(presentation,position);
-    if(transformDriven){
+    if(transformDriven||kinematic){
         position.x+=velocity.x*dt;
         position.y+=velocity.y*dt;
     }else{

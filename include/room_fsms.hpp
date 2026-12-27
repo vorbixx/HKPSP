@@ -1384,8 +1384,12 @@ public:
     }
     // Gravity that acts on the body now: a kinematic or static Rigidbody2D keeps its gravityScale but does not fall
     // (Fluke Mother: kinematic, scale 1).
-    float bodyGravity(const Object& o) const {
-        for (const auto& f : falls_) if (f.owner == o.owner) return f.type == 0 ? o.gravity : 0.f;
+    float bodyGravity(const Object& o, bool* kinematic = nullptr) const {
+        if (kinematic) *kinematic = false;
+        for (const auto& f : falls_) if (f.owner == o.owner) {
+            if (kinematic) *kinematic = f.type == 1;
+            return f.type == 0 ? o.gravity : 0.f;
+        }
         return o.gravity;
     }
     bool damageHeroData(std::uint32_t owner, int& amount) const {

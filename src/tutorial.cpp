@@ -3884,7 +3884,7 @@ void TutorialSession::syncFsmEnemiesOut()
                             if(child&&child->damageHero>=0&&child->colliderOn&&roomFsms.objectActive(*child)){contactDamage=child->damageHero;break;}
                         }
                     }
-                    fb->contactDamage=contactDamage;fb->fsmGravity=roomFsms.bodyGravity(*o);
+                    fb->contactDamage=contactDamage;fb->fsmGravity=roomFsms.bodyGravity(*o,&fb->kinematic);
                     if(auto* co=sceneEnemies.fsmBodyObject(e.owner);co&&o->hp!=e.hpSeen){co->health.hp=o->hp;e.hpSeen=o->hp;}
                     // SetInvincible reaches the body's HealthManager: False Knight Stun Start blocks hits on the armour
                     // (only the Head takes them) until Idle Pause / Stun Fail; a hit at hp <= 0 re-stunned it before.

@@ -559,7 +559,7 @@ private:
         std::array<Part,4> parts{};
         unsigned bonks=0,injurySerial=0;
         int lastHp=0;unsigned lastHits=0;bool lastKnown=false;
-        bool dead=false,gone=false,show=true,transformDriven=false;
+        bool dead=false,gone=false,show=true,transformDriven=false,kinematic=false;
         int contactDamage=-1;
         float recoilTime=0,recoilSpeed=15,recoilBaseSpeed=15,recoilDuration=.15f,recoilDx=0,recoilDy=0;
         bool recoilEnabled=true,recoilFreeze=false,preventRecoilUp=false;
