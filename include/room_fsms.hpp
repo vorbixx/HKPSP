@@ -16,6 +16,7 @@
 #include "uumuu_zap_data.hpp"
 #include "physics2d_layers.hpp"
 #include "fsm_table.hpp"
+#include "saved_player_data.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
@@ -6341,6 +6342,19 @@ private:
         if (!std::strcmp(type, "CallStaticMethod")) {
             const char* cls = f.text(p.get("className")); const char* method = f.text(p.get("methodName"));
             if (cls && method && !std::strcmp(cls, "IInitialisable") && !std::strncmp(method, "DoFullInit", 10)) return true;
+            // EnemyDeathEffects.RecordKillForJournal(name): killed / kills / newData + name. Only Grimm Control's Set PD
+            // calls it ("NightmareGrimm", PlayerData.killsNightmareGrimm starts at 1).
+            if (cls && method && !std::strcmp(cls, "EnemyDeathEffects") && !std::strcmp(method, "RecordKillForJournal")) {
+                const char* name = f.text(p.get("parameters").at(0).get("s"));
+                if (game_ && name && *name) {
+                    char killed[64], kills[64], fresh[64];
+                    std::snprintf(killed, sizeof(killed), "killed%s", name);
+                    std::snprintf(kills, sizeof(kills), "kills%s", name);
+                    std::snprintf(fresh, sizeof(fresh), "newData%s", name);
+                    game_->journalKill(SavedPlayerData::key(killed), SavedPlayerData::key(kills), SavedPlayerData::key(fresh), 1, 0);
+                }
+                return true;
+            }
             if (std::find(unsupported_.begin(), unsupported_.end(), "CallStaticMethod") == unsupported_.end())
                 unsupported_.push_back("CallStaticMethod");
             return true;

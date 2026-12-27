@@ -265,6 +265,8 @@ bool TutorialSession::bind(const RoomConfig& rules,TerrainBank& terrain,const An
 }
 void TutorialSession::applySceneActivation()
 {
+    conditionalEvents.followGrimmQuest(playerData_.get("grimmChildLevel"),playerData_.get("flamesCollected"),
+                                       playerData_.get("flamesRequired"),playerData_.get("equippedCharm_40")!=0);
     if(!rules_)return;
     // These original PlayerData fields have dedicated versioned save storage.
     // Feed their authoritative values to the same predicates as ordinary PD.
@@ -1534,6 +1536,8 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
         const bool conditionalWasLocked=conditionalEvents.locked();
         const auto conditionalBefore=conditionalEvents.saved();
         conditionalEvents.update(simulation.scaledSeconds,simulation.hero,*nails_,testFreezeEnemies);
+        if(conditionalEvents.saved().flamesCollected!=conditionalBefore.flamesCollected&&playerData_.get("grimmChildLevel")>0)
+            setPlayerData("flamesCollected",int(conditionalEvents.saved().flamesCollected));
         const auto& conditionalAfter=conditionalEvents.saved();
         if(conditionalBefore.mrMushroomState!=conditionalAfter.mrMushroomState||
            conditionalBefore.flags!=conditionalAfter.flags||
@@ -2444,6 +2448,7 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
 {
     // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
     if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"IsGameplayScene")){fsm.store(params.get("storeResult"),1.f);return true;}
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"GetSceneNameString")){fsm.storeString(params.get("storeResult"),s->sceneName());return true;}
     if(!std::strcmp(behaviour,"GrimmEnemyRange")&&!std::strcmp(method,"GetTarget")){
         const auto* range=s->knightFsms.object(7692);
         std::uint32_t target=0;
@@ -2634,6 +2639,7 @@ void TutorialSession::updateKnightFsms(float seconds)
         knightFsms.start(knightFsmBridge_);
         for(int i=0;i<60;++i)knightFsms.update(1.f/60);
         knightFsms.broadcast("CHARM EQUIP CHECK");
+        knightFsms.broadcast("LEVEL LOADED");  // the first room of the session
         knightCharm5_=h.charms.baldurShell;knightCharm12_=h.charms.thorns;knightCharm10_=h.charms.defendersCrest;knightCharm19_=h.charms.shamanStone;knightFocusSerial_=h.focusStartSerial;
         knightSpellDamage();
         knightHealth_=h.vitals.health;knightBlue_=h.vitals.blueHealth;
@@ -4016,6 +4022,9 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
     if(roomFsms.bridgeRoarLocked())roomFsmBridge_.bridgeRumble(false);
     if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
+    // And the Knight's: Spawn Grimmchild asks in every room whether he may come (Nightmare?: not into the Nightmare
+    // King's arenas, where his fireballs restarted the king's death over and over).
+    if(knightStarted_&&!knightFsms.empty())knightFsms.broadcast("LEVEL LOADED");
     simulation.hero.walkZone=false;
     simulation.hero.inConveyorZone=false;
     simulation.hero.onConveyorBelt=false;

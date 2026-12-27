@@ -784,10 +784,12 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     traceFsmStates(game,step);
     // HKPSP_AUTOFIGHT_START=x,y: stand there for the first 180 steps, where a player enters the fight. A bot that
     // hits the boss before its battle trigger starts leaves the battle scene (and its gates) behind.
+    // A third value replaces the 180 steps: a boss that lies dormant during a long intro (Nightmare King, ~800 steps).
+    static unsigned startSteps=180;
     static const hk3ds::Vec2 startAt=[]{hk3ds::Vec2 p{};const char* v=std::getenv("HKPSP_AUTOFIGHT_START");
-        if(!v||std::sscanf(v,"%f,%f",&p.x,&p.y)!=2)p={};
+        if(!v||std::sscanf(v,"%f,%f,%u",&p.x,&p.y,&startSteps)<2)p={};
         return p;}();
-    if(step<180&&startAt.x!=0){
+    if(step<startSteps&&startAt.x!=0){
         if(step==0){hero.position=startAt;hero.velocity={};}
         latch.sample(0,0,0);return;
     }

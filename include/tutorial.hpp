@@ -634,6 +634,7 @@ private:
         void broadcastToPeer(const char* event) override;
         TutorialSession* s=nullptr;
         bool grimmChildEquipped=false;
+        const char* sceneName() override {return s->sceneName();}  // Dream? / Nightmare? of Spawn Grimmchild
         Box heroBox() override {return s->roomFsmBridge_.heroBox();}
         int playerInt(const char* name) override;
         void setPlayerInt(const char* name,int value) override;

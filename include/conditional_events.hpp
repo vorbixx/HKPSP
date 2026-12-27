@@ -48,6 +48,14 @@ public:
     void update(float seconds,Hero& hero,const NailBank& nails,bool freezeEnemies=false);
     const ConditionalSave& saved() const {return save_;}
     // Ownership uses the existing save flag; acquisition/seals belong to the Dreamer controller.
+    // PlayerData is written by the original FSMs (Grimm's tent, the flames, the Nightmare King's Set PD): follow it.
+    void followGrimmQuest(int level,int flames,int required,bool worn) {
+        if(level<=0)return;
+        save_.grimmChildLevel=std::uint32_t(level<5?level:5);
+        save_.flamesCollected=std::uint32_t(flames<0?0:flames<3?flames:3);
+        save_.flamesRequired=std::uint32_t(required<0?0:required<3?required:3);
+        if(worn)save_.flags|=ConditionalSave::Grimmchild;
+    }
     void setDreamNailOwned(bool owned) {
         if(owned)save_.flags|=ConditionalSave::DreamNail;
         else save_.flags&=~ConditionalSave::DreamNail;
