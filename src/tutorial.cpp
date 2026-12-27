@@ -1916,6 +1916,8 @@ bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec
 // (CombatScene::hitResponders).
 void TutorialSession::RoomFsmBridge::healthManagerDeathEvent(std::uint32_t owner)
 {
+    if (const auto* object=s->roomFsms.object(owner); object&&object->specialDeath)
+        s->roomFsms.enemyKilled(owner);
     s->sceneEnemies.fsmBodyEnd(owner);
 }
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)

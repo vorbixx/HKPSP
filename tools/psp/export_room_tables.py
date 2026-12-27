@@ -34,15 +34,15 @@ def main(argv=None):
     levels = {}
     for room in args.rooms:
         original = promote_room_fsms.visuals(room)
-        copies = [(original.parent, room)]
+        copies = [(original.parent, room, None)]
         for suffix in ('_boss', '_boss_defeated'):
             found = additive_levels.exported_variant(original, room, suffix)
             if found:
                 folder = Path(found[1])
                 root = folder.parent if folder.name in ('visuals', 'terrain') else folder
                 if root.resolve() != original.parent.resolve():
-                    copies.append((root, room + suffix))
-        for src, name in copies:
+                    copies.append((root, room + suffix, found[0]))
+        for src, name, _level in copies:
             if not (source / name).is_dir():
                 print(f'{room}: copy {src}', flush=True)
                 part = source / (name + '.part')
@@ -50,7 +50,10 @@ def main(argv=None):
                 shutil.copytree(src, part)
                 part.rename(source / name)
         levels[room] = regen_room_tables.source_level(source / room)
-        print(f'{room}: filled {len(fill_room_export.fill_existing(source / room, levels[room]))}', flush=True)
+        # The joined boss scenes too: Soul Master's kept 108 of its 706 objects when only the room itself was filled.
+        for _src, name, level in copies:
+            level = level or levels[room]
+            print(f'{name}: filled {len(fill_room_export.fill_existing(source / name, level))}', flush=True)
     eastern_rooms.scene_source = lambda scene: source / scene
     if export_room_prefabs.main(['--out', str(prefabs), *(f'{r}:{levels[r]}' for r in args.rooms)]):
         return 1
