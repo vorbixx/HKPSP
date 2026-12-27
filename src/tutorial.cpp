@@ -2021,6 +2021,10 @@ bool TutorialSession::RoomFsmBridge::heroState(const char* name)
     if(!std::strcmp(name,"bouncing"))return h.bouncing;
     return false;
 }
+float TutorialSession::RoomFsmBridge::viewportAspect() const
+{
+    return s->viewportAspect_;
+}
 void TutorialSession::RoomFsmBridge::setHeroWalkZone(bool inside)
 {
     s->simulation.hero.walkZone=inside;

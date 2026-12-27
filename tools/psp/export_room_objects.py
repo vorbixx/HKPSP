@@ -454,6 +454,8 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
     def bridge_owner(ref):
         return bridge_link(ref)['m_GameObject']['m_PathID']
     rubble_owners = set()
+    shadow_gates = {}
+    activate_contacts = {}
     gameplay_targets = set()
     statue_starts = {}
     statue_assets = None
@@ -471,6 +473,30 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         return asset.objects[ref['m_PathID']].read_typetree()
     infected_roots = set()
     lvl = scene_level(vis)
+
+    def local_owner(ref):
+        if not ref or ref.get('m_FileID') or not ref.get('m_PathID'):
+            return 0
+        component = read_json(scene, f"level{lvl}-{ref['m_PathID']}.json") or {}
+        return int((component.get('m_GameObject') or {}).get('m_PathID') or 0)
+
+    def collider_kind(ref):
+        if not ref or ref.get('m_FileID') or not ref.get('m_PathID'):
+            return 0
+        component = read_json(scene, f"level{lvl}-{ref['m_PathID']}.json") or {}
+        return 2 if 'm_Radius' in component else 3 if 'm_Points' in component else 1
+
+    def direct_children(owner):
+        game_object = read_json(scene, f'level{lvl}-{owner}.json') or {}
+        for item in game_object.get('m_Component') or game_object.get('m_Components') or ():
+            ref = item.get('component', item.get('m_Component', item))
+            if not isinstance(ref, dict) or ref.get('m_FileID') or not ref.get('m_PathID'):
+                continue
+            transform = read_json(scene, f"level{lvl}-{ref['m_PathID']}.json") or {}
+            if 'm_Children' in transform:
+                # Transform references: local_owner gives the child's GameObject, the id of its row.
+                return tuple(child for child in map(local_owner, transform['m_Children']) if child)
+        return ()
     if not parents_only:
         lift_platforms = lift_platform_links(ter, lambda key: read_json(scene, key))
         gameplay_targets.update(lift_platforms)
@@ -508,7 +534,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                                  for ref in scan(part)['registers'] if ref in indexed]})
             for group in groups:
                 for components in group if isinstance(group, list) else (group,):
-                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever', 'BossStatue'):
+                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever', 'BossStatue', 'ShadowGateColliderControl', 'ActivateChildrenOnContact'):
                         for ref in (components or {}).get(kind, ()):
                             component = read_json(scene, ref) or {}
                             owner = int((component.get('m_GameObject') or {}).get('m_PathID') or 0)
@@ -573,6 +599,19 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                     chain = transform_chain(scene, read_json(scene, key) or {}, f'level{lvl}')
                                     if chain:
                                         row(key, chain, chain_owners(scene, chain, lvl))
+                                elif kind == 'ShadowGateColliderControl':
+                                    data = component.get('m_Structure', component)
+                                    collider = data.get('disableCollider') or {}
+                                    shadow_gates[owner] = (local_owner(collider), collider_kind(collider))
+                                elif kind == 'ActivateChildrenOnContact':
+                                    data = component.get('m_Structure', component)
+                                    circle = data.get('circleCollider') or {}
+                                    box = data.get('boxCollider') or {}
+                                    flags = 1 if data.get('skipInUltrawide') else 0
+                                    activate_contacts[owner] = (local_owner(circle), collider_kind(circle),
+                                                                 local_owner(box), collider_kind(box), flags,
+                                                                 float(data.get('ultrawideThreshold', 0.01)))
+                                    gameplay_targets.update(direct_children(owner))
                                 elif kind == 'BridgeLever':
                                     data = component['m_Structure']
                                     sections = []
@@ -650,7 +689,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
             gameplay_targets.update(link for link in links if link)
         for animator, collider, strike, *_ in drop_platforms.values():
             gameplay_targets.update(link for link in (animator, collider, strike) if link)
-        for owner in gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() | event_registers.keys() | rubble_owners:
+        for owner in (gameplay_owners.keys() | gameplay_targets | entry_events.keys() | kill_events.keys() |
+                      event_registers.keys() | rubble_owners | shadow_gates.keys() |
+                      activate_contacts.keys()):
             rows.setdefault(owner, dict(owner=owner, chain=None, owners=None, renderer=0, collider=0, flags=0))
     # Every GameObject below an FSM owner gets a row, renderer or collider or not: FSMs find them by name (FindChild)
     # and use them as points. Fungus1_01's Moss Walker casts its turn rays from its bare Edge / Wall / Ground Range
@@ -794,7 +835,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                         x=float(x), y=float(y), scale_x=scale_x, scale_y=scale_y, angle=float(angle), bounds=bounds,
                         flags=r['flags'] | (1 if active else 0), name=name, wave=r.get('wave', 0),
                         collider_disabled=collider_disabled, renderer_disabled=False, colliders=colliders,
-                        component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', [])))
+                        component_off=int(r['owner'] in switched) | marks.get(r['owner'], 0), extra=r.get('extra', []),
+                        shadow_gate=shadow_gates.get(r['owner']),
+                        activate_contact=activate_contacts.get(r['owner'])))
     if owners_with_fsm or gameplay_only or anchors:
         from export_room_health import HIT_PREFABS
         receivers = {ident(item['go']) for item in (*vis['inventory'], *vis.get('mesh_renderer_audit', ()))
@@ -1195,7 +1238,7 @@ def scene_level(vis):
 
 
 def pack(objs, emitters=b'', *, gameplay=b''):
-    from export_room_components import statue_start_section
+    from export_room_components import bridge_gap_section, statue_start_section
     data = bytearray(b'HRO3' + struct.pack('<I', len(objs)))
     for o in objs:
         angle = int(round(o.get('angle', 0.0) * 100)) % 36000
@@ -1303,6 +1346,7 @@ def pack(objs, emitters=b'', *, gameplay=b''):
         for strike in sorted(strikes):
             data += struct.pack('<Ifff', *strike)
     data += statue_start_section(objs)
+    data += bridge_gap_section(objs)
     data += emitters
     return bytes(data)
 

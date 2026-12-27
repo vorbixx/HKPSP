@@ -174,6 +174,21 @@ def statue_start_section(objects):
     return bytes(result)
 
 
+def bridge_gap_section(objects):
+    shadows = [(row['owner'], *row['shadow_gate']) for row in objects if row.get('shadow_gate')]
+    contacts = [(row['owner'], *row['activate_contact']) for row in objects if row.get('activate_contact')]
+    result = bytearray()
+    if shadows:
+        result += b'HSG2' + struct.pack('<I', len(shadows))
+        for owner, collider, kind in shadows:
+            result += struct.pack('<IIB3x', owner, collider, kind)
+    if contacts:
+        result += b'HAC1' + struct.pack('<I', len(contacts))
+        for owner, circle, circle_kind, box, box_kind, flags, threshold in contacts:
+            result += struct.pack('<IIB3xIB3xIf', owner, circle, circle_kind, box, box_kind, flags, threshold)
+    return bytes(result)
+
+
 def collect_lifecycle(records, owner, name, component, load):
     flags, animator, targets, *speeds = records.get(owner, (0, 0, ()))
     conveyor = tuple(speeds[:2]) if flags & 7168 else (0., 0.)

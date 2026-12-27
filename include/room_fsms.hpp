@@ -128,6 +128,7 @@ struct RoomFsmGame {
     // HeroController.GetState(name): onGround, attacking, dashing... (the bench sits the hero only on the ground and
     // not mid-attack or dash). Default: standing still on the ground.
     virtual bool heroState(const char* name) { return name && !std::strcmp(name, "onGround"); }
+    virtual float viewportAspect() const { return 400.f / 240.f; }
     virtual void heroAnimation(const char* /*clip*/) {}
     // Buttons pressed this frame (Button bits).
     virtual unsigned pressed() { return 0; }
@@ -236,6 +237,13 @@ struct RoomFsmGame {
 class RoomFsms {
 private:
     struct Slot;
+    struct ShadowGate { std::uint32_t owner, collider; std::uint8_t kind; bool unlocked = false; };
+    struct ActivateContact {
+        std::uint32_t owner, circle, box, flags = 0;
+        std::uint8_t circleKind = 0, boxKind = 0;
+        float threshold = .01f;
+        bool activated = false;
+    };
 public:
     // An object as the room's files describe it. Everything the loader sets lives here, so the table kept for
     // respawns stays small: Room_Colosseum_Gold has 5723 objects and a second full copy (1.5 MB) stopped a PSP-1000.
@@ -453,6 +461,7 @@ public:
             bool haveBridges = false;
             bool haveShopStock = false, haveComponentStrikes = false;
             bool haveDisabledColliders = false, haveDisabledRenderers = false, haveJournal = false;
+            bool haveShadowGates = false, haveActivateContacts = false;
             std::vector<std::uint32_t> disabledColliders;
             std::vector<std::uint32_t> disabledRenderers;
             for (std::size_t at = end; at < objects.size();) {
@@ -980,6 +989,32 @@ public:
                             animCurves_.push_back(v);
                         }
                         animClips_.push_back(c);
+                    }
+                } else if (!std::memcmp(tag, "HSG2", 4) && !haveShadowGates) {
+                    haveShadowGates = true;
+                    const unsigned count = u32(objects, at + 4);
+                    if (count > (objects.size() - at - 8) / 12) { clear(); return fail("shadow gate size"); }
+                    at += 8;
+                    for (unsigned index = 0; index < count; ++index, at += 12) {
+                        ShadowGate gate{u32(objects, at), u32(objects, at + 4), objects[at + 8]};
+                        if (!gate.owner || !gate.collider || gate.kind > 3) { clear(); return fail("shadow gate record"); }
+                        shadowGates_.push_back(gate);
+                    }
+                } else if (!std::memcmp(tag, "HAC1", 4) && !haveActivateContacts) {
+                    haveActivateContacts = true;
+                    const unsigned count = u32(objects, at + 4);
+                    if (count > (objects.size() - at - 8) / 28) { clear(); return fail("activate contact size"); }
+                    at += 8;
+                    for (unsigned index = 0; index < count; ++index, at += 28) {
+                        ActivateContact contact{};
+                        contact.owner = u32(objects, at); contact.circle = u32(objects, at + 4); contact.circleKind = objects[at + 8];
+                        contact.box = u32(objects, at + 12); contact.boxKind = objects[at + 16]; contact.flags = u32(objects, at + 20);
+                        std::memcpy(&contact.threshold, objects.data() + at + 24, 4);
+                        if (!contact.owner || contact.flags > 1 || !std::isfinite(contact.threshold) || contact.threshold < 0.f ||
+                            (contact.circle && contact.circleKind > 3) || (contact.box && contact.boxKind > 3)) {
+                            clear(); return fail("activate contact record");
+                        }
+                        activateContacts_.push_back(contact);
                     }
                 } else if (!std::memcmp(tag, "HGS1", 4) && !haveStatueStart) {
                     haveStatueStart = true;
@@ -1648,7 +1683,7 @@ public:
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
-        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); colliderParts_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
+        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); colliderParts_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear(); shadowGates_.clear(); activateContacts_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -1975,6 +2010,7 @@ public:
             for (auto& v : poolVisuals_) if ((v.flags & 128) && v.waveTimer >= 0) v.waveAccel = std::max(.5f, v.waveAccel * .95f);
             // PlayMakerFSM.FixedUpdate: OnFixedUpdate of the everyFrame actions that run there (FsmInstance::fixedRepeat).
             for (auto& s : slots_) if (s->fsm.hasFixedActions() && runnable(*s)) s->fsm.fixedUpdate(fixedStep);
+            stepBridgeGaps();
             // SendEnemyMessageTrigger.OnTriggerStay2D: the last computed contacts (prev after the frame's swap).
             for (const auto& t : msgTriggers_) if (const Contact* c = contact(t.object)) for (auto go : c->prev) {
                 sendTo(go, t.event);  // then SendWalkerGoInDirection for GO LEFT / GO RIGHT
@@ -3931,6 +3967,36 @@ private:
         if (!(o && (o->flags & 16) && o->colliderOn && activeInHierarchy(owner) && overlap(game_->heroBox(), worldBox(*o)))) return false;
         const Circle* c = circleOf(owner);
         return !c || circleTouches(*o, c->r, game_->heroBox());
+    }
+    bool setBridgeCollider(std::uint32_t owner, std::uint8_t kind, bool enabled) {
+        if (!owner) return false;
+        if (kind) {
+            if (auto* object = find(owner); object && setColliderPart(*object, kind, enabled)) return true;
+        }
+        auto* object = find(owner);
+        if (!object) return false;
+        object->colliderOn = enabled;
+        object->changed = true;
+        return true;
+    }
+    void stepBridgeGaps() {
+        for (auto& gate : shadowGates_) {
+            if (!gate.unlocked && game_->playerBool("hasShadowDash")) gate.unlocked = true;
+            if (gate.unlocked) setBridgeCollider(gate.collider, gate.kind, !game_->heroState("dashing"));  // cState.dashing: any dash
+        }
+        for (auto& contact : activateContacts_) {
+            if (contact.activated) continue;
+            if ((contact.flags & 1) && game_->viewportAspect() - 1.7777778f >= contact.threshold)
+                contact.activated = true;
+            else if (heroInside(contact.owner)) contact.activated = true;
+            if (!contact.activated) continue;
+            // ActivateChildrenOnContact.Activate: every direct child on, then its own two colliders off.
+            std::vector<std::uint32_t> children;
+            for (const auto& child : objects_) if (!child.destroyed && child.parent == contact.owner) children.push_back(child.owner);
+            for (const auto child : children) setActive(child, true);
+            setBridgeCollider(contact.circle, contact.circleKind, false);
+            setBridgeCollider(contact.box, contact.boxKind, false);
+        }
     }
     // ChaseObjectV2 / DecelerateV2 (decompiled), one FixedUpdate.
     struct Motor { Slot* slot; unsigned gen; std::uint32_t go, target; bool chase; float a, b, ox, oy; };
@@ -9509,6 +9575,8 @@ private:
     struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; bool active = false; };
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
+    std::vector<ShadowGate> shadowGates_;
+    std::vector<ActivateContact> activateContacts_;
     struct StatuePredicate {
         char scene[48], key[48];
         std::int32_t expected;

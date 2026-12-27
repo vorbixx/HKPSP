@@ -501,6 +501,7 @@ private:
         char pending[96]{};
         char last[96]{};  // last conversation a room FSM started ("@sheet/key"), for automatic checks
         bool heroState(const char* name) override;
+        float viewportAspect() const override;
         Box heroBox() override;
         Box heroTriggerBox() override;
         void stepTouchShakes(float seconds) override;
