@@ -41,9 +41,9 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
         }else if(cpuGroup!=exact)throw std::logic_error("GE emitted group mixed ordering rules");
         const auto order=firstOrder+static_cast<unsigned>(out.commands.size());
         if(exact){
-            q->order=order;
+            q->order=order|(q->order&worldParticleBit);
             out.commands.push_back({roomGeCpuBit|static_cast<unsigned>(out.cpu.quads.size()),order});
-            out.cpu.quads.push_back(*q);reorderRoomTail(out.cpu,cpuFirst);
+            out.cpu.quads.push_back(*q);reorderRoomTail(out.cpu,cpuFirst,camera);
         }else{
             out.commands.push_back({entry,order});
             if(cpu::clutReorder)if(const auto* group=plan.group(entry)){
@@ -113,6 +113,39 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
             ++out.cpuProjected;if(!projectRoomQuad(*cached,camera,plan.focal,q))continue;
         }else{
             const auto& sprite=room.atlas.sprites.at(d.sprite+(particle?particleSprite:0));
+#ifndef HKPSP_GPU_ATTRIB
+            const auto& pose=d.values;
+            if(particle&&cpu::roomEmission&&pose[13]==0&&pose[14]==0&&d.grass.amplitude==0&&d.grass.push==0){
+                if((pose[6]>=room.blurSplitDepth)!=plan.background)continue;
+                const float depth=38.1f+pose[6];
+                if(depth<10||depth>1000)continue;
+                if(depth>10&&hk3ds::roomMaterial(d)!=hk3ds::RoomMaterial::LinearDodge){
+                    const auto corner=[&](float horizontal,float vertical){
+                        return Point{pose[0]*horizontal+pose[1]*vertical+pose[2],pose[3]*horizontal+pose[4]*vertical+pose[5]};
+                    };
+                    q.positions={corner(sprite.left,sprite.top),corner(sprite.right,sprite.top),
+                                 corner(sprite.right,sprite.bottom),corner(sprite.left,sprite.bottom)};
+                    float left=q.positions[0].x,right=left,low=q.positions[0].y,high=low;
+                    for(const auto point:q.positions){
+                        left=std::min(left,point.x);right=std::max(right,point.x);
+                        low=std::min(low,point.y);high=std::max(high,point.y);
+                    }
+                    const float inverse=1.f/depth;
+                    left=screenWidth*.5f+plan.focal*(left-camera.x)*inverse;
+                    right=screenWidth*.5f+plan.focal*(right-camera.x)*inverse;
+                    const float top=screenHeight*.5f-plan.focal*(high-camera.y)*inverse;
+                    const float bottom=screenHeight*.5f-plan.focal*(low-camera.y)*inverse;
+                    if(right<0||left>screenWidth||bottom<0||top>screenHeight)continue;
+                    if(left>=-1806&&right<=2285&&top>=-1910&&bottom<=2181){
+                        q.page=sprite.page;q.clut=sprite.clut;q.material=hk3ds::roomMaterial(d);
+                        q.u0=sprite.x;q.u1=sprite.x+sprite.width;q.v0=sprite.y;q.v1=sprite.y+sprite.height;
+                        q.rgba={pose[7],pose[8],pose[9],pose[10]};q.inverseDepth.fill(inverse);
+                        q.order=worldParticleBit;applyRoomAmbient(out.cpu,q,d.owner);
+                        emit(d,entry,&q);continue;
+                    }
+                }
+            }
+#endif
             hk3ds::RoomSpriteClip clip{sprite};
             if(!pspRoomClip(sprite,d,plan.background,clip,room.blurSplitDepth)){HKPSP_PROFILE(++perf::current[perf::RejectClip];)continue;}
             if(clip.homogeneousClip)throw std::runtime_error("Diagonal split-plane clipping is unsupported");

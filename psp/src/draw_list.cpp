@@ -433,7 +433,7 @@ void applyRoomAmbient(const DrawList& list,Quad& q,std::uint32_t owner){
     if(roomOwnerLit(list,owner))
         for(unsigned i=0;i<3;++i)q.rgba[i]=std::clamp(q.rgba[i]*list.roomAmbient[i],0.f,1.f);
 }
-void reorderRoomTail(DrawList& list,std::size_t first){
+void reorderRoomTail(DrawList& list,std::size_t first,hk3ds::Vec2 camera){
     if(!cpu::clutReorder||list.quads.size()<2)return;
     const auto last=list.quads.size()-1;
     if(first>=last)return;
@@ -445,11 +445,16 @@ void reorderRoomTail(DrawList& list,std::size_t first){
         q.material!=hk3ds::RoomMaterial::AmbientAdditive;};
     const auto& q=list.quads.back();if(!simple(q))return;
     struct Bounds {float left,top,right,bottom;};
-    const auto bounds=[](const Quad& v){
+    const auto bounds=[&](const Quad& v){
         Bounds r{v.positions[0].x,v.positions[0].y,v.positions[0].x,v.positions[0].y};
         for(const auto p:v.positions){
             r.left=std::min(r.left,p.x);r.right=std::max(r.right,p.x);
             r.top=std::min(r.top,p.y);r.bottom=std::max(r.bottom,p.y);
+        }
+        if(v.order&worldParticleBit){
+            const float focal=screenFocalLength(),inverse=v.inverseDepth[0];
+            return Bounds{screenWidth*.5f+focal*(r.left-camera.x)*inverse,screenHeight*.5f-focal*(r.bottom-camera.y)*inverse,
+                          screenWidth*.5f+focal*(r.right-camera.x)*inverse,screenHeight*.5f-focal*(r.top-camera.y)*inverse};
         }
         return r;
     };

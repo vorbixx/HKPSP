@@ -196,7 +196,8 @@ struct DrawList {
 // Join the appended room quad to a preceding state run within 32 quads. The
 // caller's first index fences one append/pass and identical authored layer/depth.
 // Crossed screen rectangles must be disjoint; all other pairs stay stable.
-void reorderRoomTail(DrawList&,std::size_t first);
+inline constexpr unsigned worldParticleBit=0x80000000u;
+void reorderRoomTail(DrawList&,std::size_t first,hk3ds::Vec2 camera={});
 using RoomTiles=std::vector<std::vector<hk3ds::SpriteFrame>>;
 hk3ds::RoomVisualBank readRoom(const std::string& path,RoomTiles* tiles=nullptr);
 hk3ds::RoomVisualBank readLightAtlas(const std::string& path);

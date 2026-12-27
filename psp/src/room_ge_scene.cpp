@@ -109,7 +109,15 @@ void expandRoomGe(const DrawList& source,DrawList& destination){
     // Orders count the quads listed here: a command the GE clips leaves no gap.
     const auto copy=[&](unsigned first,unsigned last){
         for(;first<last;++first){
-            destination.quads.push_back(source.quads[first]);auto& order=destination.quads.back().order;
+            destination.quads.push_back(source.quads[first]);auto& quad=destination.quads.back();auto& order=quad.order;
+            if(order&worldParticleBit){
+                order&=~worldParticleBit;
+                const float focal=hk3ds::roomFocalLength(screenWidth,screenHeight);
+                for(auto& point:quad.positions){
+                    point.x=screenWidth*.5f+focal*(point.x-source.info.cameraX)*quad.inverseDepth[0];
+                    point.y=screenHeight*.5f-focal*(point.y-source.info.cameraY)*quad.inverseDepth[0];
+                }
+            }
             if(order)order-=clipped;  // HUD quads carry no order
         }
     };

@@ -248,7 +248,9 @@ try {
             foreach ($name in @('test-mode.cfg','room-survey.txt','room-replay.hkir','menu-replay.hkir','replay-save.bin')) {
                 Remove-Item -LiteralPath (Join-Path $targetData $name) -Force -ErrorAction SilentlyContinue
             }
-        } elseif ($sameVolume) {
+        } else {
+            # Never robocopy here: with $Data on another volume it wrote into the hard links that an earlier run had made to
+            # the shared data (2026-12-28: a package check overwrote 900 shared files). A changed file is replaced, not rewritten.
             $source=[IO.Path]::GetFullPath($Data).TrimEnd('\')
             $wanted=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($file in [IO.Directory]::EnumerateFiles($source,'*',[IO.SearchOption]::AllDirectories)) {
@@ -258,15 +260,13 @@ try {
                 if ($have.Exists -and $have.Length -eq $info.Length -and $have.LastWriteTimeUtc -eq $info.LastWriteTimeUtc) { continue }
                 if ($have.Exists) { $have.Delete() }
                 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+                if (-not $sameVolume) { [IO.File]::Copy($file,$target,$true); continue }
                 try { New-Item -ItemType HardLink -Path $target -Target $file -ErrorAction Stop | Out-Null }
                 catch { [IO.File]::Copy($file,$target,$true) }
             }
             foreach ($file in [IO.Directory]::EnumerateFiles($targetData,'*',[IO.SearchOption]::AllDirectories)) {
                 if (-not $wanted.Contains($file.Substring($targetData.TrimEnd('\').Length+1))) { [IO.File]::Delete($file) }
             }
-        } else {
-            $null = robocopy $Data $targetData /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1
-            if ($LASTEXITCODE -ge 8) { throw "Data mirror failed (robocopy $LASTEXITCODE)" }
         }
         $global:LASTEXITCODE = 0
         # Per-run files: give each its own copy so a later write never reaches the shared source through a hard link.

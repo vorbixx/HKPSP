@@ -1723,12 +1723,13 @@ public:
             trigger.contact.prev.clear();
             trigger.heroInside = false;
         }
-        game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; up_.clear(); objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; up_.clear(); shown_.clear(); objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         // The boss of this joined scene is already defeated: its scene does not join the room (original boss loader).
         overlayOff_ = overlayDefeated_ && game.playerBool(overlayDefeated_);
         overlayEventDue_ = overlayOff_ && overlayEvent_;
         if (overlayOff_)
             for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
+        hierarchyChanged();
         pooledIds_.clear(); waveIds_.clear(); moversChanged_ = true; clipsChanged_ = true;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
@@ -2540,7 +2541,7 @@ public:
             std::none_of(corpseLinks_.begin(), corpseLinks_.end(), [&](const CorpseLink& link) { return link.enemy == enemy; }) &&
             !placedCorpse(enemy))
             bossGateAt_ = clock_ + 2;
-        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; o->changed = true; ++revision_; }
+        if (auto* o = find(enemy); o && !o->destroyed) { o->dead = true; setActive(enemy, false); o->destroyed = true; hierarchyChanged(); o->changed = true; ++revision_; }
         for (auto& l : battleLinks_) {
             if (l.enemy != enemy || l.notified) continue;
             l.notified = true;
@@ -2676,7 +2677,7 @@ public:
         }
         o = find(owner);
         if (!o) return;
-        o->active = on; o->changed = true; ++revision_;
+        o->active = on; hierarchyChanged(); o->changed = true; ++revision_;
         // An inactive GameObject is silent: its AudioSource and those of its children stop (Dirtmouth: Zote, the Grimm
         // tents and the Gravedigger were heard before they are there).
         const bool alone = childless(owner);
@@ -3661,15 +3662,22 @@ private:
         for (int depth = 0; owner && depth < 64;) {
             int index = findIndex(resolvedOwner(owner));
             if (index < 0) return true;
+            // The answer is kept per row until something is switched, destroyed or given another parent.
+            if (shown_.size() != objects_.size()) shown_.assign(objects_.size(), -1);
+            const auto first = std::size_t(index); const bool whole = depth == 0;
+            if (shown_[first] >= 0) return shown_[first] != 0;
             do {
                 const Object& o = objects_[std::size_t(index)];
-                if (!o.active || o.destroyed) return false;
+                if (!o.active || o.destroyed) { if (whole) shown_[first] = 0; return false; }
                 owner = o.parent; index = o.parentIndex;
             } while (index >= 0 && ++depth < 64);
+            if (whole && !owner) shown_[first] = 1;
             ++depth;  // a parent without an index (virtual child): looked up by its owner
         }
         return true;
     }
+    mutable std::vector<signed char> shown_;  // activeInHierarchy per row: -1 not known
+    void hierarchyChanged() const { shown_.clear(); }
     bool childOf(std::uint32_t owner, std::uint32_t parent) const {
         for (int depth = 0; owner && depth < 64;) {
             int index = findIndex(resolvedOwner(owner));
@@ -3689,6 +3697,7 @@ private:
     static constexpr std::uint16_t noParent = 0xffff, looseParent = 0xfffe;  // loose: a parent id without a row index
     mutable std::vector<std::uint16_t> up_;
     void noteParent(std::size_t i) const {
+        hierarchyChanged();
         if (i >= up_.size()) return;
         const Object& o = objects_[i];
         up_[i] = o.parentIndex >= 0 ? std::uint16_t(o.parentIndex) : o.parent ? looseParent : noParent;
@@ -3780,7 +3789,7 @@ private:
             objects_[k].x += dx; objects_[k].y += dy; objects_[k].changed = true; ++revision_;
             if (id != owner) animTranslate(objects_[k], dx, dy);  // a level child's box is in world space
             // A pooled prefab instance (export flag 128) is stored inactive; spawning it switches its root on.
-            if (activate && id == owner) objects_[k].active = true;
+            if (activate && id == owner) { objects_[k].active = true; hierarchyChanged(); }
         }
         if (activate) {
             lastSpawned_ = owner;
@@ -3880,12 +3889,12 @@ private:
                 for (std::size_t i = 0; i < objects_.size(); ++i) if (under(i) && !objects_[i].destroyed) children.push_back(objects_[i].owner);
             }
             if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, pending.owner, 0, o->parent, false);
-            o->destroyed = true; o->pendingDestroy = false; o->changed = true; ++revision_;
+            o->destroyed = true; hierarchyChanged(); o->pendingDestroy = false; o->changed = true; ++revision_;
             for (const auto child : children) {
                 auto* c = find(child);
                 if (!c) continue;
                 if (pending.detachChildren) { c->parent = 0; c->parentIndex = -1; noteParent(std::size_t(findIndex(child))); c->changed = true; ++revision_; continue; }
-                c->destroyed = true; c->pendingDestroy = false; c->changed = true; ++revision_;
+                c->destroyed = true; hierarchyChanged(); c->pendingDestroy = false; c->changed = true; ++revision_;
             }
             if (childless(pending.owner)) {
                 if (auto it = slotsByOwner_.find(pending.owner); it != slotsByOwner_.end()) for (auto* s : it->second) s->fsm.stop();
@@ -6807,7 +6816,7 @@ private:
                 const int n = hi > lo ? lo + int(f.draw() % unsigned(hi - lo + 1)) : lo;
                 for (int i = 0; i < n && !kids.empty(); ++i) {
                     Object& o = *kids[f.draw() % kids.size()];
-                    o.active = true; o.changed = true; ++revision_; move(o);
+                    o.active = true; hierarchyChanged(); o.changed = true; ++revision_; move(o);
                 }
                 int left = n; float px = 0, py = 0; position(parent, px, py);
                 for (auto& fill : poolFills_) if (fill.pool == parent && fill.count > 0 && left > 0) {

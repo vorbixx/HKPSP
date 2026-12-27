@@ -1370,6 +1370,7 @@ public:
             for(unsigned i=submittedQuads;i<batchEnd;++i){
                 const auto item=submission.at(i);if(item.world())continue;
                 auto& g=geometry[item.cpu];g={};
+                if(list.quads[item.cpu].order&worldParticleBit){g.count=6;g.split=~0u;continue;}
                 if(cameraGrade(list.quads[item.cpu].blend))continue;
                 prepareGeometry(list.quads[item.cpu],g,clippedGeometry);
             }
@@ -1400,10 +1401,11 @@ public:
                     flushTriangles();previousState=nullptr;cpuStamp[part]=perf::runClock(perf::gameThread);
                     sceGuSignal(GU_SIGNAL_WAIT,int(part));gePart=part;
                 })
-            if(item.world()!=worldProjection){
+            const bool useWorld=item.world()||(q.order&worldParticleBit);
+            if(useWorld!=worldProjection){
                 flushTriangles();previousState=nullptr;
-                setRoomGeProjection(item.world()?worldMatrix:roomExactProjection());
-                worldProjection=item.world();
+                setRoomGeProjection(useWorld?worldMatrix:roomExactProjection());
+                worldProjection=useWorld;
             }
             currentGeometry=item.world()?nullptr:&geometry[item.cpu];
             HKPSP_PROFILE(emittingRoom=item.world()||list.isRoomQuad(item.cpu);)
@@ -1692,8 +1694,9 @@ public:
                         const float z0=1/iz[0];
                         const bool flat=iz[0]==iz[1]&&iz[0]==iz[2]&&iz[0]==iz[3];
                         const auto corner=[&](unsigned k,float z){
+                            const float scale=worldProjection?1.f:z;
                             return Vertex{k==1||k==2?sprite.u1:sprite.u0,k>=2?sprite.v1:sprite.v0,packed,
-                                          sprite.positions[k].x*z,sprite.positions[k].y*z,z};
+                                          sprite.positions[k].x*scale,sprite.positions[k].y*scale,z};
                         };
                         const auto a=corner(0,z0),c=corner(2,flat?z0:1/iz[2]);
                         auto* dst=directVertices+directCount;
