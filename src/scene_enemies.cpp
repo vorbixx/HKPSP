@@ -1392,7 +1392,11 @@ void SceneEnemies::FsmBody::step(CombatObject& object,float dt,Hero& hero,const 
             scale.x=-scale.x;
             if(bank&&config.turnClip)if(const auto* c=bank->find(config.turnClip))animation.play(c,0,true);}
         if(contacts.ground && velocity.y==0) position.y-=2.f*terrain.contact.offset;
-        bonks|=(contacts.roof?1u:0u)|(contacts.right?2u:0u)|(contacts.ground?4u:0u)|(contacts.left?8u:0u);
+        // CheckCollisionSide casts its .08 rays after the step moved the body: a side it leaves faster than that is not
+        // touched. False Knight's Floor Break (up at 15) took the floor he jumped from for his landing one floor below.
+        const float leave=.08f/dt;
+        bonks|=(contacts.roof&&velocity.y>-leave?1u:0u)|(contacts.right&&velocity.x>-leave?2u:0u)|
+               (contacts.ground&&velocity.y<leave?4u:0u)|(contacts.left&&velocity.x<leave?8u:0u);
     }
     object.bounds=childHitOn?Rect{position.x+childHit.left,position.y+childHit.bottom,position.x+childHit.right,position.y+childHit.top}:bounds();
     if(!childHitOn&&frameBodies&&bank&&frameBodies->size()==bank->frames.size()&&animation.clip&&animation.clip->count){

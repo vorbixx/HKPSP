@@ -97,7 +97,11 @@ def levels(visuals):
     scene = scene_of(visuals)
     entries = [(name, visuals / name) for name in ADDITIVE.get(scene, ())]
     boss = exported_boss(visuals, scene)
-    if boss and boss[0] not in dict(entries) and not (visuals / boss[0]).is_dir():
+    if boss and boss[0] in dict(entries):
+        # The whole level, exported on its own, before a folder inside the room: the folder of the False Knight holds
+        # only what is drawn, so the floor he breaks (colliders without a renderer) was missing from the tables.
+        entries = [boss if name == boss[0] else (name, folder) for name, folder in entries]
+    elif boss and not (visuals / boss[0]).is_dir():
         entries.append(boss)
     if not entries:
         return []
