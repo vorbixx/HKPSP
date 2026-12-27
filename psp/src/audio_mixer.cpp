@@ -10,6 +10,11 @@
 namespace hkpsp {
 namespace {
 unsigned u32(const unsigned char* p){return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);}
+inline int interpolate16(int first,int second,unsigned fraction){
+    const int delta=second-first;
+    const unsigned amount=unsigned(delta<0?-delta:delta)*fraction/65536u;
+    return delta<0?first-int(amount):first+int(amount);
+}
 }
 void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     const auto slash=filename.find_last_of("/\\");
@@ -165,6 +170,30 @@ void AudioMixer::render(std::int16_t* stereo,unsigned frames,AudioStream* const*
                 while(remaining){const unsigned count=std::min(remaining,c.frames);mix(frame,count);frame=count;remaining-=count;}
             }
             position_[v]=std::uint64_t(frame)<<16;continue;
+        }
+        if(!tail&&frames){
+            unsigned frame=unsigned(position_[v]>>16),fraction=unsigned(position_[v]&65535u),output=0;
+            const unsigned lastAdvance=(fraction+s.step*(frames-1))>>16;
+            if(frame+lastAdvance+1<c.frames){
+                if(c.channels==1){
+                    for(;output<frames;++output){
+                        const int sample=interpolate16(c.pcm[frame],c.pcm[frame+1],fraction);
+                        sum[output*2]+=std::int64_t(sample)*s.left;
+                        sum[output*2+1]+=std::int64_t(sample)*s.right;
+                        fraction+=s.step;frame+=fraction>>16;fraction&=65535u;
+                    }
+                }else{
+                    for(;output<frames;++output){
+                        const auto* sample=c.pcm.data()+frame*2;
+                        const int left=interpolate16(sample[0],sample[2],fraction);
+                        const int right=interpolate16(sample[1],sample[3],fraction);
+                        sum[output*2]+=std::int64_t(left)*s.left;
+                        sum[output*2+1]+=std::int64_t(right)*s.right;
+                        fraction+=s.step;frame+=fraction>>16;fraction&=65535u;
+                    }
+                }
+                position_[v]=(std::uint64_t(frame)<<16)|fraction;continue;
+            }
         }
         std::array<const std::int16_t*,audioTailPages> pages{};
         std::array<unsigned,audioTailPages> tags;tags.fill(~0u);

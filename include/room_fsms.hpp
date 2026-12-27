@@ -1723,7 +1723,7 @@ public:
             trigger.contact.prev.clear();
             trigger.heroInside = false;
         }
-        game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; up_.clear(); objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         // The boss of this joined scene is already defeated: its scene does not join the room (original boss loader).
         overlayOff_ = overlayDefeated_ && game.playerBool(overlayDefeated_);
         overlayEventDue_ = overlayOff_ && overlayEvent_;
@@ -2609,13 +2609,15 @@ public:
         const auto it = slotsByOwner_.find(owner);
         if (it != slotsByOwner_.end())
             for (auto* slot : it->second) affected.push_back({slot, activeInHierarchy(slot->fsm.owner())});
-        for (const auto& child : objects_)
-            if (!child.destroyed && child.parent == owner) collectSlotTree(child.owner, affected);
+        const auto under = below(owner);
+        for (std::size_t i = 0; i < objects_.size(); ++i)
+            if (under.parentIs(i) && !objects_[i].destroyed) collectSlotTree(objects_[i].owner, affected);
     }
     void collectObjectTree(std::uint32_t owner, std::vector<std::uint32_t>& targets) const {
         targets.push_back(owner);
-        for (const auto& child : objects_)
-            if (!child.destroyed && child.parent == owner) collectObjectTree(child.owner, targets);
+        const auto under = below(owner);
+        for (std::size_t i = 0; i < objects_.size(); ++i)
+            if (under.parentIs(i) && !objects_[i].destroyed) collectObjectTree(objects_[i].owner, targets);
     }
     void activateFromAction(Slot& slot, std::uint32_t owner, bool on, bool recursive, bool resetOnExit) {
         if (!owner) return;
@@ -2677,10 +2679,9 @@ public:
         o->active = on; o->changed = true; ++revision_;
         // An inactive GameObject is silent: its AudioSource and those of its children stop (Dirtmouth: Zote, the Grimm
         // tents and the Gravedigger were heard before they are there).
+        const bool alone = childless(owner);
         for (auto& src : sources_) {
-            std::uint32_t at = src.owner;
-            for (int depth = 0; at && at != owner && depth < 32; ++depth) { const auto* up = find(at); at = up ? up->parent : 0; }
-            if (at != owner) continue;
+            if (src.owner != owner && (alone || !childOf(src.owner, owner))) continue;
             if (on) src.stopped = false;
             else if (fsmAudio().playing(src.owner)) fsmAudio().stop(src.owner);
         }
@@ -3682,6 +3683,57 @@ private:
         }
         return false;
     }
+    // Each object's parent as an index, side by side: the objects are large, and a walk over all of them that asks
+    // "is this below X?" (a copy spawned or destroyed, an event sent to children) searched every owner again. Removing
+    // the False Knight's rubble pieces one second after the room starts took 0.64 s on a PSP-1000.
+    static constexpr std::uint16_t noParent = 0xffff, looseParent = 0xfffe;  // loose: a parent id without a row index
+    mutable std::vector<std::uint16_t> up_;
+    void noteParent(std::size_t i) const {
+        if (i >= up_.size()) return;
+        const Object& o = objects_[i];
+        up_[i] = o.parentIndex >= 0 ? std::uint16_t(o.parentIndex) : o.parent ? looseParent : noParent;
+    }
+    void ensureParents() const {
+        if (up_.size() == objects_.size()) return;
+        up_.resize(objects_.size());
+        for (std::size_t i = 0; i < up_.size(); ++i) noteParent(i);
+    }
+    // childOf(objects_[i].owner, owner) for a walk over many objects.
+    struct Below {
+        const RoomFsms& room; std::uint32_t owner; int root; bool direct;
+        bool operator()(std::size_t i) const {
+            if (!direct) return room.childOf(room.objects_[i].owner, owner);
+            std::size_t at = i;
+            for (int depth = 0; depth < 64; ++depth) {
+                const auto up = room.up_[at];
+                if (up == noParent) return false;
+                if (up == looseParent) return room.childOf(room.objects_[i].owner, owner);
+                if (int(up) == root) return true;
+                at = up;
+            }
+            return false;
+        }
+        bool parentIs(std::size_t i) const {
+            return !direct || room.up_[i] == looseParent ? room.objects_[i].parent == owner : int(room.up_[i]) == root;
+        }
+    };
+    Below below(std::uint32_t owner) const {
+        ensureParents();
+        const int root = owner && resolvedOwner(owner) == owner ? findIndex(owner) : -1;
+        return {*this, owner, root, root >= 0};
+    }
+    // No row hangs under this owner (a rubble piece, most projectiles): only its own FSMs and sounds are concerned.
+    bool childless(std::uint32_t owner) const {
+        const auto under = below(owner);
+        if (!under.direct) return false;
+        for (const auto up : up_) if (up == looseParent || int(up) == under.root) return false;
+        return true;
+    }
+    // The same for an FSM's object, whose row the slot knows.
+    bool slotBelow(const Slot& s, const Below& under) const {
+        return s.objectIndex >= 0 && std::size_t(s.objectIndex) < objects_.size() && objects_[std::size_t(s.objectIndex)].owner == s.fsm.owner()
+            ? under(std::size_t(s.objectIndex)) : childOf(s.fsm.owner(), under.owner);
+    }
 
     bool runnable(const Slot& s) const {
         return !s.fsm.stopped() && !s.blocked && !s.activatorBlocked && !s.disabledComponent &&
@@ -3719,11 +3771,12 @@ private:
         const int root = indexOf(initial_, owner);
         if (root < 0 || objects_.size() != initial_.size()) return;
         const float dx = place ? x - initial_[std::size_t(root)].x : 0.f, dy = place ? y - initial_[std::size_t(root)].y : 0.f;
+        const auto copyRows = below(owner);
         for (std::size_t k = 0; k < objects_.size(); ++k) {
             const auto id = initial_[k].owner;
-            if (id != owner && !childOf(id, owner)) continue;
+            if (id != owner && !copyRows(k)) continue;
             const bool external = objects_[k].external;
-            objects_[k] = Object(initial_[k]); objects_[k].external = external;
+            objects_[k] = Object(initial_[k]); objects_[k].external = external; noteParent(k);
             objects_[k].x += dx; objects_[k].y += dy; objects_[k].changed = true; ++revision_;
             if (id != owner) animTranslate(objects_[k], dx, dy);  // a level child's box is in world space
             // A pooled prefab instance (export flag 128) is stored inactive; spawning it switches its root on.
@@ -3768,7 +3821,8 @@ private:
         }
         if (activate) trackSpawn(spawner, owner);
         if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, owner, spawner, objects_[std::size_t(root)].parent, true);
-        for (auto& s : slots_) if (s->fsm.owner() == owner || childOf(s->fsm.owner(), owner)) {
+        ensureParents();
+        for (auto& s : slots_) if (s->fsm.owner() == owner || slotBelow(*s, copyRows)) {
             s->started = s->saved = false;
             s->variablesInitialized = false;
             // runnable() is false for an FSM DestroySelf stopped; the fresh instance runs regardless.
@@ -3821,17 +3875,25 @@ private:
             if (!o || o->destroyed) continue;
             setActive(pending.owner, false);
             std::vector<std::uint32_t> children;
-            for (const auto& c : objects_) if (!c.destroyed && childOf(c.owner, pending.owner)) children.push_back(c.owner);
+            {
+                const auto under = below(pending.owner);
+                for (std::size_t i = 0; i < objects_.size(); ++i) if (under(i) && !objects_[i].destroyed) children.push_back(objects_[i].owner);
+            }
             if (lifetimeObserver_) lifetimeObserver_(lifetimeContext_, pending.owner, 0, o->parent, false);
             o->destroyed = true; o->pendingDestroy = false; o->changed = true; ++revision_;
             for (const auto child : children) {
                 auto* c = find(child);
                 if (!c) continue;
-                if (pending.detachChildren) { c->parent = 0; c->parentIndex = -1; c->changed = true; ++revision_; continue; }
+                if (pending.detachChildren) { c->parent = 0; c->parentIndex = -1; noteParent(std::size_t(findIndex(child))); c->changed = true; ++revision_; continue; }
                 c->destroyed = true; c->pendingDestroy = false; c->changed = true; ++revision_;
             }
+            if (childless(pending.owner)) {
+                if (auto it = slotsByOwner_.find(pending.owner); it != slotsByOwner_.end()) for (auto* s : it->second) s->fsm.stop();
+                continue;
+            }
+            const auto under = below(pending.owner);
             for (auto& s : slots_) if (s->fsm.owner() == pending.owner ||
-                                        (!pending.detachChildren && childOf(s->fsm.owner(), pending.owner))) s->fsm.stop();
+                                        (!pending.detachChildren && slotBelow(*s, under))) s->fsm.stop();
         }
     }
     // The Knight's transform sits above its body collider's bottom: BoxCollider2D offset y -0.75, size y 1.28125
@@ -3903,8 +3965,9 @@ private:
             alertRangesFor_ = objects_.size(); alertRanges_.clear();
             for (std::size_t i = 0; i < objects_.size(); ++i) if (objects_[i].components() & 4) alertRanges_.push_back(std::uint32_t(i));
         }
+        const auto under = below(go);
         for (const auto i : alertRanges_)
-            if (const auto& c = objects_[i]; childOf(c.owner, go)) { ranges = true; inRange = inRange || heroInside(c.owner); }
+            if (const auto& c = objects_[i]; under(i)) { ranges = true; inRange = inRange || heroInside(c.owner); }
         if (ranges && !inRange) return false;
         const auto h = game_->heroBox();
         const float dx = (h.left + h.right) * .5f - o->x, dy = (h.bottom + h.top) * .5f - o->y;
@@ -3999,9 +4062,9 @@ private:
         if (target >= 1 && target <= 3) sendTo(e, go, children, fsmName);
     }
     void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName) {
+        const auto under = below(go);
         for (auto& s : slots_) {
-            const auto o = s->fsm.owner();
-            if (!runnable(*s) || !(o == go || (children && childOf(o, go)))) continue;
+            if (!(s->fsm.owner() == go || (children && slotBelow(*s, under))) || !runnable(*s)) continue;
             if (fsmName && *fsmName && std::strcmp(s->fsm.name(), fsmName)) continue;
             if (!s->started) begin(*s);
             s->fsm.send(event);
@@ -5585,7 +5648,7 @@ private:
             const auto go = obj("gameObject"), parent = obj("parent");
             if (auto* o = go ? find(go) : nullptr) {
                 if (o->parent != parent) animHierarchyDirty_ = true;
-                o->parent = parent; o->parentIndex = parent ? indexOf(objects_, parent) : -1;
+                o->parent = parent; o->parentIndex = parent ? indexOf(objects_, parent) : -1; noteParent(std::size_t(findIndex(o->owner)));
                 if (parent && f.flag(p.get("resetLocalPosition"))) if (const auto* q = find(parent)) { o->x = q->x; o->y = q->y; }
                 o->changed = true; ++revision_;
             }
@@ -5599,7 +5662,7 @@ private:
         }
         if (!std::strcmp(type, "DetachChildren")) {
             const auto go = obj("gameObject");
-            if (go) for (auto& c : objects_) if (c.parent == go) { c.parent = 0; c.parentIndex = -1; animHierarchyDirty_ = true; c.changed = true; ++revision_; }
+            if (go) for (auto& c : objects_) if (c.parent == go) { c.parent = 0; c.parentIndex = -1; noteParent(std::size_t(findIndex(c.owner))); animHierarchyDirty_ = true; c.changed = true; ++revision_; }
             return true;
         }
         if (!std::strcmp(type, "ActivateAllChildren")) {
@@ -8107,6 +8170,7 @@ private:
                         if (dust->parent) animHierarchyDirty_ = true;
                         dust->parent = 0;
                         dust->parentIndex = -1;
+                        noteParent(std::size_t(findIndex(dust->owner)));
                         if (marker) { dust->x = marker->x; dust->y = marker->y; }
                     }
                 };
