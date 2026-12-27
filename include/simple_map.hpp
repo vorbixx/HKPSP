@@ -42,6 +42,7 @@ struct MapRoom {
     std::vector<MapLine> outlines;
     std::vector<MapGate> gates;
 };
+struct MapTilemap { bool inRoom=false,valid=false;float originX=0,originY=0,width=0,height=0; };
 class SimpleMap {
 public:
     static constexpr std::size_t maxRooms=32,maxLines=1024;
@@ -93,6 +94,8 @@ public:
         }
     }
     const CartographySave& cartographyState() const { return cartography_; }
+    void mapTilemap(bool inRoom,float originX,float originY,float width,float height) {const MapTilemap next{inRoom,width>0&&height>0,originX,originY,width,height};if(std::memcmp(&mapTilemap_,&next,sizeof next)!=0){mapTilemap_=next;++revision_;}}
+    const MapTilemap& mapTilemap() const {return mapTilemap_;}
     const std::vector<MapRoom>& rooms() const { return rooms_; }
     std::size_t current() const { return current_; }
     unsigned revision() const { return revision_; }
@@ -114,5 +117,6 @@ private:
     std::size_t current_=0;
     unsigned revision_=0;
     CartographySave cartography_{};
+    MapTilemap mapTilemap_{};
 };
 }

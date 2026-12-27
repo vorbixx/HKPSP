@@ -1990,6 +1990,9 @@ static int runGameSession(int argc,char** argv)
         }
         const auto& mapRules=returning?roomRules:activeScene.rules;
         map.visit({scene,hk3ds::collisionMapBounds(world),world,mapRules.gates.data(),mapRules.gates.size(),mapOrigin});
+        map.mapTilemap(tutorial.mapInRoom(),tutorial.mapFloat("gMap_doorOriginOffsetX"),
+                       tutorial.mapFloat("gMap_doorOriginOffsetY"),tutorial.mapFloat("gMap_doorSceneWidth"),
+                       tutorial.mapFloat("gMap_doorSceneHeight"));
         audio.sceneAudio(tutorial.sceneName());
         consoleTest.sceneEntered(tutorial.sceneName());
         diagnosticPrint("\x1b[2J\x1b[1;1H%s\nEntry: %s\n",scene,gate);
@@ -2326,7 +2329,12 @@ static int runGameSession(int argc,char** argv)
         if(hk3ds::performanceObservation.serializedGpu)
             hk3ds::performanceObservation.owners.begin((sweepFrame-1)/hk3ds::gpuProfileStride);
         profile.simulation(frame.logicTicks,frame.snapshotTicks,waitTicks,frame.sections,frame.details,pipeline.asynchronous());
-        if(tutorialReady)map.cartography(tutorial.cartographer.progress);
+        if(tutorialReady){
+            map.cartography(tutorial.cartographer.progress);
+            map.mapTilemap(tutorial.mapInRoom(),tutorial.mapFloat("gMap_doorOriginOffsetX"),
+                           tutorial.mapFloat("gMap_doorOriginOffsetY"),tutorial.mapFloat("gMap_doorSceneWidth"),
+                           tutorial.mapFloat("gMap_doorSceneHeight"));
+        }
         const auto& current=tutorialReady?tutorial.simulation:simulation;
         if(testFrameCaptureActive&&tutorialReady){
             hk3ds_test_frames.reminderKind=unsigned(tutorial.prompts.reminder());

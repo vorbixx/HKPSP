@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include "conditional_save.hpp"
 #include "resting.hpp"
@@ -13,6 +14,33 @@
 #include "save_slots.hpp"
 namespace hk3ds
 {
+struct SceneVisitSave
+{
+    static constexpr std::size_t capacity=512;
+    std::uint32_t ids[capacity]{};
+    bool add(std::uint32_t id){
+        if(!id||!valid())return false;
+        std::size_t index=0;while(index<capacity&&ids[index]&&ids[index]<id)++index;
+        if(index<capacity&&ids[index]==id)return true;
+        if(index==capacity||ids[capacity-1])return false;
+        for(std::size_t move=capacity-1;move>index;--move)ids[move]=ids[move-1];
+        ids[index]=id;return true;
+    }
+    bool contains(std::uint32_t id) const{
+        if(!id)return false;
+        for(const auto value:ids){
+            if(value==id)return true;
+            if(!value||value>id)break;
+        }
+        return false;
+    }
+    bool valid() const{
+        std::uint32_t previous=0;bool empty=false;
+        for(const auto id:ids){if(!id){empty=true;continue;}if(empty||id<=previous)return false;previous=id;}return true;
+    }
+};
+static_assert(sizeof(SceneVisitSave)==2048,"scene visit save layout");
+
 struct TutorialSave
 {
     // Main v1 uses bits 0..5; main v2 adds Fury. v3 also stores the Shade.
@@ -43,6 +71,7 @@ struct TutorialSave
     WatcherProgress watcherProgress{};
     UumuuProgress uumuuProgress{};
     SceneBoolSave sceneBools{};
+    SceneVisitSave scenesVisited{};
     std::uint32_t playTicks=0;
     // PlayerData.dreamReturnScene: the room the current dream returns to; empty outside a dream (v15, v14 loads empty).
     char dreamReturnScene[32]{};

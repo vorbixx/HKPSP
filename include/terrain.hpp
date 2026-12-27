@@ -55,6 +55,7 @@ struct TerrainLift {
     Vec2 position{},upperControl{},lowerControl{};
     PresentationPosition presentation;
     bool moving=false,scripted=false;
+    bool platformStickEnabled=true;
     bool falling=false,cut=false,saveOnLand=false;
     float acceleration=0,velocity=0;
     SceneBoolSave::Entry key{};

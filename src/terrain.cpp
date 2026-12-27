@@ -555,6 +555,7 @@ void TerrainBank::fixedMotion(float seconds,Hero& hero,const NailBank* nails)
         PresentationPosition::Step motionStep(lift.presentation,lift.position);
         const auto body=bodyBounds(hero.position);
         bool riding=false;
+        if(!lift.platformStickEnabled)continue;
         for(unsigned index:lift.shapes){
             const auto& shape=shapes[index];
             if(shape.actorContact(true)&&body.right>shape.bounds.left&&body.left<shape.bounds.right&&

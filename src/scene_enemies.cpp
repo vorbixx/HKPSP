@@ -299,7 +299,7 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
         unsigned count = 0;
         bool battleControl = false;
         for (const auto& object : room->loadedObjects()) {
-            if (room->fsm(object.owner, "Battle Control")) battleControl = true;
+            if (room->fsm(object.owner, "Battle Control")&&!room->disabledInHierarchy(object.owner)) battleControl = true;
             if (std::strncmp(object.name, "Mantis Lord", 11)) continue;
             if (room->fsm(object.owner, "Mantis Lord") || room->fsm(object.owner, "Mantis Lord S1") ||
                 room->fsm(object.owner, "Mantis Lord S2") || room->fsm(object.owner, "Mantis Lord S3")) ++count;

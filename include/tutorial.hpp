@@ -314,6 +314,9 @@ public:
     bool setPlayerData(std::uint32_t field,std::int32_t value);
     const SavedPlayerData& playerData() const {return playerData_;}
     float countGameCompletion() const;
+    const SceneVisitSave& scenesVisited() const {return scenesVisited_;}
+    bool mapInRoom() const {return roomFsmBridge_.roomMapInRoom;}
+    float mapFloat(const char* name) const {return roomFsmBridge_.playerFloat(name);}
     // Transport controllers publish through session activation and revision.
     LiftPlayerBoolHooks worldLiftSaveHooks();
     SceneBoolHooks worldSceneBoolSaveHooks();
@@ -560,13 +563,15 @@ private:
         bool sceneBool(const char* object) override;
         void setSceneBool(const char* object,bool value) override;
         void itemMessage(std::uint32_t owner) override;
-        // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y); not saved yet.
+        // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y).
         struct Float { char name[32]{}; float value=0; };
         std::array<Float,8> floats{};
+        bool roomMapInRoom=false;
         struct String { char name[32]{}; char value[64]{}; };
         std::array<String,8> strings{};
         bool wroteDreamReturn=false;
         float playerFloat(const char* name) override;
+        float playerFloat(const char* name) const;
         void setPlayerFloat(const char* name,float value) override;
         void cameraFade(std::uint32_t owner,bool out) override;
         void cameraParentEvent(const char* event) override;
@@ -650,6 +655,7 @@ private:
     void sendCameraParent(const char* event);
     std::vector<std::uint8_t> knightFsmBytes_,knightObjectBytes_;
     std::vector<std::uint8_t> mapZones_;
+    SceneVisitSave scenesVisited_{};
     // PlayerData.dreamReturnScene: the room the hero left for the current dream (Dream_* rooms read it to go back).
     char dreamReturnScene_[32]{};
     int knightHealth_=-1,knightBlue_=-1;  // HERO DAMAGED / HEALED / ADD BLUE HEALTH edges for Charm Effects / Fury

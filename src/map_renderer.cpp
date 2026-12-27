@@ -36,7 +36,7 @@ bool MapRenderer::needsDraw(const SimpleMap& map,Vec2 hero,const CollectibleProg
     if(!page_||map.rooms().empty())return compass_!=compass||revision_!=map.revision();
     const auto& current=map.rooms()[map.current()];
     const auto* art=mapArtwork(current.id.c_str());
-    const auto position=art?mapHeroPosition(*art,current.bounds,hero):camera_.center;
+    const auto position=art?mapHeroPosition(*art,current.bounds,hero,map.mapTilemap()):camera_.center;
     auto camera=camera_;const bool panning=camera.update(position);
     const auto marker=camera.project(position);
     return panning||compass_!=compass||inventoryRevision_!=(inventory?inventory->count:0)||revision_!=map.revision()||current_!=map.current()||
@@ -49,7 +49,7 @@ void MapRenderer::draw(const SimpleMap& map,Vec2 hero,const CollectibleProgress*
     if(!page_||map.rooms().empty())return;
     const auto& current=map.rooms()[map.current()];
     const auto* art=mapArtwork(current.id.c_str());
-    const auto position=art?mapHeroPosition(*art,current.bounds,hero):camera_.center;
+    const auto position=art?mapHeroPosition(*art,current.bounds,hero,map.mapTilemap()):camera_.center;
     camera_.update(position);
     const auto marker=camera_.project(position);
     const int x=std::round(marker.x),y=std::round(marker.y);

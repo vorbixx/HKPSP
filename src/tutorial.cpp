@@ -644,7 +644,7 @@ bool TutorialSession::restart(bool retry)
     doorPromptPresentation.reset();arrowPrompt.reset();
     enemyCRewards_.clear();
     if(!retry){enemyLife.clear();sceneSave_.sceneBools={};}
-    if(!retry)playerData_={};
+    if(!retry){playerData_={};scenesVisited_={};}
     if(!retry)collectibles.restore({},simulation.hero.vitals);
     resetWorldQuest();
     focusEffects.reset();
@@ -1578,10 +1578,10 @@ void TutorialSession::presentPlants()
 TutorialSave TutorialSession::saved() const
 {
     SimulationScope timing(PerformanceSection::SimSnapshot);
-    if(sceneActive_){auto s=sceneSave_;std::memcpy(s.dreamReturnScene,dreamReturnScene_,32);s.enemyDeaths=enemyLife.snapshot();s.playerData=playerData_;s.cartography=cartographer.progress;s.watcherProgress=watcherProgress;s.uumuuProgress=uumuuProgress;s.geo=geo;s.charms=charmInventory;s.resting=resting.saved;s.collectibles=collectibles.saved();s.conditional=conditionalEvents.saved();s.shadePresent=shadePresent_;s.shadeGeo=shadeGeo_;s.shadeX=shadeSpawn_.x;s.shadeY=shadeSpawn_.y;s.shadeHealth=shadeHealth_;s.flags=(s.flags&~TutorialSave::abilityFlags)|abilityFlags_|bossFlags_|greenpath.savedFlags();if(s.playerData.get("openedCityGate"))s.flags&=~TutorialSave::cityCrestFlag;return s;}
+    if(sceneActive_){auto s=sceneSave_;std::memcpy(s.dreamReturnScene,dreamReturnScene_,32);s.enemyDeaths=enemyLife.snapshot();s.playerData=playerData_;s.cartography=cartographer.progress;s.scenesVisited=scenesVisited_;s.watcherProgress=watcherProgress;s.uumuuProgress=uumuuProgress;s.geo=geo;s.charms=charmInventory;s.resting=resting.saved;s.collectibles=collectibles.saved();s.conditional=conditionalEvents.saved();s.shadePresent=shadePresent_;s.shadeGeo=shadeGeo_;s.shadeX=shadeSpawn_.x;s.shadeY=shadeSpawn_.y;s.shadeHealth=shadeHealth_;s.flags=(s.flags&~TutorialSave::abilityFlags)|abilityFlags_|bossFlags_|greenpath.savedFlags();if(s.playerData.get("openedCityGate"))s.flags&=~TutorialSave::cityCrestFlag;return s;}
     TutorialSave save{flow.progress.broken,(floorBroken?1u:0u)|(flow.progress.collapsed?2u:0u)|(greatDoor.activated()?4u:0u)|furyChest.flags()|prompts.savedFlags()|credits.savedFlags()|(areaTitle.visitedCrossroads()?AreaTitle::visitedCrossroadsFlag:0u)|secretFlags|bossFlags_,geo,crawlerJournalKills,buzzerJournalKills,shadePresent_?1u:0u,shadeGeo_,shadeSpawn_.x,shadeSpawn_.y,shadeHealth_,conditionalEvents.saved()};
     std::memcpy(save.dreamReturnScene,dreamReturnScene_,32);
-    save.enemyDeaths=enemyLife.snapshot();save.sceneBools=sceneSave_.sceneBools;save.playerData=playerData_;save.cartography=cartographer.progress;save.watcherProgress=watcherProgress;save.uumuuProgress=uumuuProgress;save.charms=charmInventory;save.collectibles=collectibles.saved();save.flags|=abilityFlags_;std::memcpy(save.gate,sceneSave_.gate,32);save.resting=resting.saved;if(save.playerData.get("openedCityGate"))save.flags&=~TutorialSave::cityCrestFlag;return save;
+    save.enemyDeaths=enemyLife.snapshot();save.sceneBools=sceneSave_.sceneBools;save.playerData=playerData_;save.cartography=cartographer.progress;save.scenesVisited=scenesVisited_;save.watcherProgress=watcherProgress;save.uumuuProgress=uumuuProgress;save.charms=charmInventory;save.collectibles=collectibles.saved();save.flags|=abilityFlags_;std::memcpy(save.gate,sceneSave_.gate,32);save.resting=resting.saved;if(save.playerData.get("openedCityGate"))save.flags&=~TutorialSave::cityCrestFlag;return save;
 }
 void TutorialSession::requestRestTransition(const char* scene,const char* entry){
     restTransition_={};std::snprintf(restTransition_.scene,32,"%s",scene);std::snprintf(restTransition_.entry,32,"%s",entry);
@@ -1663,7 +1663,7 @@ void TutorialSession::updateResting(const Input& command){
     if(resting.update(command,simulation.hero,rules_->restPoints,sceneName(),simulation.scaledSeconds,&geo,&playerData_,blockedStations,roomFsmBench))++saveRevision;
     if(!wasSitting&&resting.sitting){
         enemyLife.resetSemiPersistent();
-        if(cartographer.progress.mapVisited())++saveRevision;
+        if(mapVisitedAreas(cartographer.progress))++saveRevision;
     }
     if(equipped!=resting.saved.equippedCharms){syncRestCharms(true);charmInventory.apply(simulation.hero);}
     // Release only the seated pose; other interactions own their overrides.
@@ -2872,6 +2872,48 @@ void TutorialSession::RoomFsmBridge::endBossScene() {
 }
 bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params)
 {
+    if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"AddToScenesVisited")){
+        const auto args=params.get("parameters");
+        if(!args.valid()||args.size()<1)return false;
+        const char* scene=fsm.text(args.at(0));
+        if(!scene||!*scene)return false;
+        const auto key=SavedPlayerData::key(scene);
+        const bool changed=!s->scenesVisited_.contains(key);
+        if(changed&&s->scenesVisited_.add(key)){
+            const auto room=savedMapRoomIndex(scene);
+            if(room<savedMapRoomCount)s->cartographer.progress.visitRoom(unsigned(room));
+            ++s->saveRevision;
+            return true;
+        }
+        return !changed;
+    }
+    if(!std::strcmp(behaviour,"GameMap")&&!std::strcmp(method,"SetInRoom")){
+        const auto args=params.get("parameters");
+        if(!args.valid()||!args.size())return false;
+        s->roomFsmBridge_.roomMapInRoom=fsm.flag(args.at(args.size()-1));
+        return true;
+    }
+    if(!std::strcmp(behaviour,"GameMap")&&!std::strcmp(method,"SetManualTilemap")){
+        const auto args=params.get("parameters");
+        if(!args.valid()||args.size()<4)return false;
+        static constexpr const char* names[4]={"gMap_doorOriginOffsetX","gMap_doorOriginOffsetY",
+                                               "gMap_doorSceneWidth","gMap_doorSceneHeight"};
+        for(unsigned i=0;i<4;++i)s->roomFsmBridge_.setPlayerFloat(names[i],fsm.num(args.at(i)));
+        return true;
+    }
+    if(!std::strcmp(behaviour,"HeroPlatformStick")&&
+       (!std::strcmp(method,"Activate")||!std::strcmp(method,"Deactivate"))){
+        const bool enabled=!std::strcmp(method,"Activate");
+        const auto owner=fsm.owner();
+        if(!s->terrain_)return false;
+        for(auto& lift:s->terrain_->lifts){
+            if(std::find(lift.owners.begin(),lift.owners.end(),owner)==lift.owners.end()&&
+               std::find(lift.chains.begin(),lift.chains.end(),owner)==lift.chains.end())continue;
+            lift.platformStickEnabled=enabled;
+            return true;
+        }
+        return false;
+    }
     if(!std::strcmp(behaviour,"ShopMenuStock")&&!std::strcmp(s->sceneName(),"Room_shop")){
         const bool stockLeft=!std::strcmp(method,"StockLeft");
         if(stockLeft||!std::strcmp(method,"GetItemCount")){
@@ -3015,6 +3057,10 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
     return false;
 }
 float TutorialSession::RoomFsmBridge::playerFloat(const char* name)
+{
+    return static_cast<const RoomFsmBridge&>(*this).playerFloat(name);
+}
+float TutorialSession::RoomFsmBridge::playerFloat(const char* name) const
 {
     for(const auto& f:floats)if(name&&f.name[0]&&!std::strcmp(f.name,name))return f.value;
     return 0;
@@ -5028,7 +5074,7 @@ bool TutorialSession::restore(const TutorialSave& save)
     if(!enemyLife.bindPersistent(sceneSave_.sceneBools))return false;
     playerData_=save.playerData;
     std::memcpy(dreamReturnScene_,save.dreamReturnScene,32);dreamReturnScene_[31]=0;
-    cartographer.progress=save.cartography;
+    cartographer.progress=save.cartography;scenesVisited_=save.scenesVisited;
     resting.saved=save.resting;watcherProgress=save.watcherProgress;uumuuProgress=save.uumuuProgress;
     if(!std::strcmp(save.scene,"Tutorial_01"))rememberTutorialGate(save.gate);
     flow.progress.broken=save.broken;floorBroken=save.flags&1;flow.progress.collapsed=save.flags&2;

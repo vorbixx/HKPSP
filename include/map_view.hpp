@@ -38,6 +38,18 @@ inline const mapdata::Room& savedMapRoom(std::size_t index)
 {
     return index<mapdata::roomCount?mapdata::rooms[index]:regionalmap::rooms[index-mapdata::roomCount];
 }
+inline bool mapVisitedAreas(CartographySave& state)
+{
+    if(!state.ownsMap()||!state.quill())return false;
+    bool changed=false;
+    for(std::size_t index=0;index<savedMapRoomCount;++index){
+        const auto& room=savedMapRoom(index);
+        if(state.ownsArea(room.area)&&state.visitedRoom(unsigned(index))&&!state.mappedRoom(unsigned(index))){
+            state.mapped[index/32]|=1u<<(index%32);changed=true;
+        }
+    }
+    return changed;
+}
 inline bool mapRevealed(const SimpleMap& map,const char* id)
 {
     const auto index=mapRoomIndex(id);
@@ -54,15 +66,18 @@ inline unsigned mapInkImage(const CartographySave& state,const mapdata::Room& ar
     return !state.ownsArea(art.area)||
            state.mappedRoom(index)||art.rough==~0u?art.image:art.rough;
 }
-inline Vec2 mapHeroPosition(const mapdata::Room& art,Rect bounds,Vec2 hero)
+inline Vec2 mapHeroPosition(const mapdata::Room& art,Rect bounds,Vec2 hero,const MapTilemap& tilemap={})
 {
     const auto fraction=[](float p,float low,float high){
         return std::isfinite(p)&&high>low?std::clamp((p-low)/(high-low),0.f,1.f):.5f;
     };
-    // Approximation: physical room bounds substitute for the original tk2d
-    // tilemap dimensions until those dimensions are exported for every scene.
-    return {art.x+(fraction(hero.x,bounds.left,bounds.right)-.5f)*art.w,
-            art.y+(fraction(hero.y,bounds.bottom,bounds.top)-.5f)*art.h};
+    const bool authored=tilemap.inRoom&&tilemap.valid;
+    const float left=authored?tilemap.originX:bounds.left;
+    const float bottom=authored?tilemap.originY:bounds.bottom;
+    const float right=authored?tilemap.originX+tilemap.width:bounds.right;
+    const float top=authored?tilemap.originY+tilemap.height:bounds.top;
+    return {art.x+(fraction(hero.x,left,right)-.5f)*art.w,
+            art.y+(fraction(hero.y,bottom,top)-.5f)*art.h};
 }
 struct MapCamera {
     Vec2 center{};
