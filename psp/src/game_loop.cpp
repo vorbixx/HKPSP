@@ -2334,14 +2334,17 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             constexpr auto maskDisappear=mask::bodySprite[std::size(mask::bodySprite)-1].time;
             constexpr auto maskCaptureTick=unsigned((maskDisappear-step*.5f)/step);
             const bool maskCinematic=!std::strcmp(game.sceneName(),"Cutscene_Boss_Door");
+            // A visit that walks afterwards needs the real arrival: flow.update alone sets the walk-in speed but moves
+            // nobody, so the hero stayed in the doorway and fell out of the world (Deepnest_East_06, 2026-12-27).
+            const bool walkedArrival=frame&&(surveyWalks[frame].side||surveyWalks[frame].stimulus);
             hk3ds::InputLatch neutral;
             hk3ds::SavedPlayerData isolatedMaskProgress;
             while(game.credits.blankerAlpha()>0||game.flow.transitionFade()>0||game.flow.deathFade()>0||
-                  (!frame&&game.flow.phase!=hk3ds::RoomPhase::Playing)||
+                  ((!frame||walkedArrival)&&game.flow.phase!=hk3ds::RoomPhase::Playing)||
                   (maskCinematic&&surveyEntryTicks<maskCaptureTick)){
                 if(surveyEntryTicks==maxEntryTicks||game.flow.transition)
                     throw std::runtime_error("Room survey entry did not clear: "+std::string(game.sceneName()));
-                if(!frame)game.advance(step,neutral);
+                if(!frame||walkedArrival)game.advance(step,neutral);
                 else if((game.flow.phase==hk3ds::RoomPhase::DoorArrival||game.flow.phase==hk3ds::RoomPhase::SideArrival)&&
                         !game.monomon.locked())
                     game.flow.update(step,game.simulation,terrain.world(),&terrain,step,false,&hero);

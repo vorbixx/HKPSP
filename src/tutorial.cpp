@@ -4978,7 +4978,8 @@ void TutorialSession::placeBenchRespawn()
         if(resting.saved.benchX==checkpoint.position.x&&resting.saved.benchY==checkpoint.position.y)
             placeTraversalCheckpoint(hero,terrain_->world(),checkpoint);
     }
-    flow.groundArrival(hero,terrain_->world());
+    flow.groundHero(hero,terrain_->world());
+    flow.snapCameraToHero(hero);
     hero.vitals.health=hero.vitals.maxHealth;hero.vitals.blueHealth=charmBlueHealth(hero.charms);hero.shellHits=4;hero.vitals.soul=hero.vitals.reserve=0;
 }
 void TutorialSession::placeAuthoredRespawn()
@@ -5003,7 +5004,8 @@ void TutorialSession::placeAuthoredRespawn()
     auto& hero=simulation.hero;
     hero.position=checkpoint.position;
     hero.facingRight=checkpoint.facingRight;
-    flow.groundArrival(hero,terrain_->world());
+    flow.groundHero(hero,terrain_->world());
+    flow.snapCameraToHero(hero);
     hero.presentation.reset(hero.position);
     if(std::strcmp(sceneName(),shamanquest::scene)){
         flow.hazardMarker=hero.position;
