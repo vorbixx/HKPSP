@@ -1470,7 +1470,7 @@ def tail_sections(level, objs, rf, work, joined=(), *, burst_blood=False):
     journals = erh.journal_effects(level, [(owner, owner) for owner in level_owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
-        journals += erh.journal_effects(asset, pairs)
+        journals += erh.journal_effects(asset, [(owner, local) for local, owner in pairs])
     blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
     if candidates or blood or pooled or deaths or hits:
         section, mats, _live, sizes = eep.section_sizes(level, candidates, blood=blood, pooled=pooled,
@@ -1522,7 +1522,7 @@ def _joined_tail(level, objs, rf, work, joined, burst_blood):
         journals += erh.journal_effects(lvl, [(owner + base, owner) for owner in owners])
     for asset, pairs in pooled:
         infected += erh.infected_effects(asset, pairs)
-        journals += erh.journal_effects(asset, pairs)
+        journals += erh.journal_effects(asset, [(owner, local) for local, owner in pairs])
     blood = burst_blood or uses_spawn_blood(rf) or any(not (row[3] & 1) for row in infected)
     if cand or blood or pooled or any(o for _l, o, _b in cmore):
         section, mats, _live, sizes = eep.section_sizes(level, cand, blood=blood, joined=cmore, pooled=pooled)
