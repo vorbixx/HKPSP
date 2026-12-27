@@ -141,6 +141,8 @@ class RoomIndex {
         bool orderedKeys=true;
     };
     std::array<Pass,4> passes;
+    hk3ds::Vec2 visibilityCamera{};
+    bool visibilityValid=false;
     std::vector<hk3ds::RoomCameraBounds> bounds;
     std::vector<unsigned> moving;
     std::vector<std::pair<unsigned,std::array<float,9>>> debrisDraws;
@@ -178,9 +180,20 @@ class RoomIndex {
     void invalidateAlpha(unsigned owner){
         const auto found=std::lower_bound(ownerOrder.begin(),ownerOrder.end(),owner,
             [&](unsigned id,unsigned raw){return owners[id]<raw;});
-        if(found!=ownerOrder.end()&&owners[*found]==owner)denseAlpha[*found]=-1.f;
+        if(found!=ownerOrder.end()&&owners[*found]==owner){denseAlpha[*found]=-1.f;alphaChanging=true;}
+    }
+    // Reading every controller's owners costs ~3 ms a frame on the console. While nothing fades or switches, every third
+    // frame is enough (a change shows two frames later at most); while something changes, every frame, so fades stay smooth.
+    bool alphaChanging=true;unsigned alphaAge=0;
+    bool alphaInputsDue(){
+#ifdef __PSP__
+        if(!alphaChanging&&++alphaAge<3)return false;
+        alphaAge=0;
+#endif
+        return true;
     }
     void updateAlphaInputs(const hk3ds::TutorialSession& game){
+        alphaChanging=false;
         game.captureVisualAlphaInputs(owners,alphaInputs);
         const auto less=[](const auto& a,const auto& b){
             return a.owner<b.owner||(a.owner==b.owner&&a.source<b.source);
@@ -601,11 +614,15 @@ public:
             }
             HKPSP_PROFILE(else ++perf::current[perf::SpatialRejects];)
         }
+        const bool reuseVisibility=grouped&&visibilityValid&&camera.x==visibilityCamera.x&&camera.y==visibilityCamera.y;
+        visibilityCamera=camera;visibilityValid=grouped;
         for(unsigned p=0;p<passes.size();++p){
             auto& pass=passes[p];
             pass.candidates.clear();
-            std::fill(pass.visible.begin(),pass.visible.end(),0);
-            if(!pass.nodes.empty())query(pass,0,camera);
+            if(!reuseVisibility){
+                std::fill(pass.visible.begin(),pass.visible.end(),0);
+                if(!pass.nodes.empty())query(pass,0,camera);
+            }
             if(cpu::roomCandidates){
                 HKPSP_PHASE(Sort,
                     // BVH leaves mark room-load order slots. Enumerate only set
@@ -647,7 +664,7 @@ public:
         }
         HKPSP_PHASE(OwnerTable,
             if(cpu::roomCandidates){
-                updateAlphaInputs(game);
+                if(alphaInputsDue())updateAlphaInputs(game);
                 for(const auto& pass:passes)for(const auto& ref:pass.candidates){
                     auto& value=denseAlpha[ref.owner];
                     if(value>=0)continue;
@@ -860,6 +877,8 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
     }
     // HKPSP_AUTOFIGHT_DELAY=<ticks>: keep the host bot idle through a scripted intro before it can
     // damage a target. This is a check-only control; ordinary play and the PSP never enable it.
+    // HKPSP_AUTOFIGHT_ONLY=<owner>: fight that owner alone, so other enemies do not draw the bot out of the arena.
+    static const std::uint32_t onlyOwner=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_ONLY");return v?std::uint32_t(std::strtoul(v,nullptr,10)):0u;}();
     static const unsigned startDelay=[]{const char* v=std::getenv("HKPSP_AUTOFIGHT_DELAY");
         return v?unsigned(std::strtoul(v,nullptr,10)):0u;}();
     if(step<startDelay){latch.sample(0,0,0);return;}
@@ -909,12 +928,18 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
         // Up is a fresh press (ListenForUp wasPressed) every other step while the prompt is in range and grounded.
         latch.sample(0,!std::strcmp(st,"In Range")&&hero.contacts.ground&&step%4<2?1.f:0.f,0);return;
     }
+    // The Mantis Lords' own challenge prompt: stand in its box and press up once grounded.
+    if(const hk3ds::Vec2 seat{30.3f,7.4f};game.sceneEnemies.mantis.challengeAvailable({seat.x,6.6f})){
+        if(std::fabs(hero.position.x-seat.x)>2){hero.position=seat;hero.velocity={};}
+        latch.sample(0,hero.contacts.ground&&step%20<4?1.f:0.f,0);return;
+    }
 #endif
     // The last step any target lost hp: targets that are only unreachable must not keep an arena waiting for the hero.
     static unsigned lastHit=0;if(step==0)lastHit=0;
     float best=1e30f;hk3ds::Vec2 target{};std::uint32_t owner=0;bool found=false;
     game.sceneEnemies.eachAuthoredHealth([&](std::uint32_t id,bool active,const hk3ds::CombatObject& object,
                                              const hk3ds::Vec2* position,const hk3ds::Vec2*){
+        if(onlyOwner&&id!=onlyOwner)return;
 #ifndef __PSP__
         // An invincible body whose FSM takes a nail hit right now is a target too (False Knight's armour while Opened).
         // invincibleFromDirection leaves the other sides open (Crystal Crawler's back): blocked only if both sides are.
@@ -1806,7 +1831,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             if(!game.restore(*saved))throw std::runtime_error("Tutorial save restore failed");
             // Match the shared startup policy: the last bench takes precedence
             // over the scene/gate recorded while travelling.
-            if(saved->resting.benchScene[0]){
+            bool keepScene=false;
+#ifndef __PSP__
+            keepScene=std::getenv("HKPSP_KEEP_SCENE")!=nullptr;  // check runs: start in the saved room, the bench elsewhere
+#endif
+            if(!keepScene&&saved->resting.benchScene[0]){
                 std::snprintf(saved->scene,sizeof(saved->scene),"%s",saved->resting.benchScene);
                 std::strcpy(saved->gate,"bench");
             }
@@ -1904,7 +1933,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         gameplay<<"prompt="<<(prompt.label?prompt.label:"")<<"\nflame="<<game.conditionalEvents.flameVisible()
                 <<"\ngrimm_phase="<<unsigned(game.conditionalEvents.grimmkin)<<"\nbaked_flame="
                 <<game.visualAlpha(3714)<<','<<game.visualAlpha(3744)<<"\nhero="<<hero.position.x<<','<<hero.position.y
-                <<"\nrecoil="<<hero.recoilStep<<"\nbounce="<<hero.bounceTime<<'\n';
+                <<"\nrecoil="<<hero.recoilStep<<"\nbounce="<<hero.bounceTime<<"\nreturn="<<game.resting.saved.benchScene<<' '<<game.resting.saved.benchX<<','<<game.resting.saved.benchY<<'\n';
         if(!gameplay.flush())throw std::runtime_error("Gameplay state write failed");
         // Room FSM state for automatic checks against the original (tests/psp/room_fsm_ppsspp_check.py): every
         // table object with a renderer or collider, plus the prompt and the PlayerData the temple rows read.
@@ -3138,6 +3167,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             const auto controlBefore=stateInterval?game.simulation.controlTicks:0;
             const float coroutineDelta=source.steps<unscaledDeltas.size()?unscaledDeltas[source.steps]:-1;
             game.advance(hk3ds::tuning::controlStep,input,nullptr,coroutineDelta);
+            {static unsigned played=0;traceFsmStates(game,played++);}  // the traces also follow an ordinary replay
 #else
             game.advance(hk3ds::tuning::controlStep,input);
 #endif

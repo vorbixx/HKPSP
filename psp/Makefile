@@ -81,6 +81,10 @@ PSP_EBOOT_SFO = ../build/psp/PARAM-DIAG.SFO
 endif
 ifeq ($(PERF),1)
 CFLAGS += -DHKPSP_PERF
+# ROUTE_PERF=1: profile the room of data/test-start.sav with data/room-replay.hkir, reports to HKPSP/out.
+ifeq ($(ROUTE_PERF),1)
+CFLAGS += -DHKPSP_ROUTE_PERF
+endif
 PSP_EBOOT_TITLE = HKPSP perf
 PSP_EBOOT = ../build/psp/EBOOT-PERF.PBP
 PSP_EBOOT_SFO = ../build/psp/PARAM-PERF.SFO

@@ -1,6 +1,7 @@
 // Kept empty in the PC build, like the PSP backend.
 #ifdef __PSP__
 #include "page_residency.hpp"
+#include "psp_audio.hpp"
 #include "look_grade.hpp"
 #include "perf.hpp"
 #include "diag.hpp"
@@ -104,7 +105,14 @@ public:
     explicit PageFile(const char* name):path(name),fd(-1),owned(false){
         const unsigned start=sceKernelGetSystemTimeLow();
         if(const auto* entry=texturePack.find(name)){fd=texturePack.fd;base=entry->offset;size=entry->size;}
-        else{fd=sceIoOpen(name,PSP_O_RDONLY,0);owned=true;}
+        else{
+            fd=sceIoOpen(name,PSP_O_RDONLY,0);owned=true;
+            // Too many open files: the audio thread gives handles back within its next pass.
+            for(unsigned wait=0;unsigned(fd)==0x80020320u&&wait<60;++wait){
+                audioFileLimit.store(3);sceKernelDelayThread(5000);fd=sceIoOpen(name,PSP_O_RDONLY,0);
+            }
+            audioFileLimit.store(8);  // the limit is for this open only: under it streams would reopen their files all the time
+        }
         pageFrame.openUs+=sceKernelGetSystemTimeLow()-start;
         if(fd<0)throw memory_report::IoFailure("Texture open",path,errorNumber(fd),fd);
         if(!owned)seek();

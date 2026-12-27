@@ -73,6 +73,7 @@ struct VisualAlphaCacheEntry {
     float monomon=1,sceneWalls=1;
     bool sceneEnemyHidden=false,activated=true;
 };
+struct AnimationColliderClipData;
 class TutorialSession
 {
     friend struct SimulationStateHash;
@@ -546,7 +547,7 @@ private:
         void setHeroVelocityX(float x) override {vx=x;}
         void heroControl(bool enabled) override {control=enabled;if(enabled)vx=0;}
         void heroAnimation(const char* name) override {clip=name;}
-        unsigned pressed() override;
+        unsigned pressed() override;bool gathered=false;unsigned presses=0;  // presses kept over the ticks between two FSM steps
         bool heldButtons(unsigned& buttons) override;
         float axis(const char* name) override;
         int playerInt(const char* name) override;
@@ -619,6 +620,7 @@ private:
     };
     std::vector<RoomFsmTarget> roomFsmTargets_;
     std::uint32_t roomFsmTargetSerial_=0; // the slash the late targets were last looked up for
+    float roomFsmSeconds_=0;unsigned roomFsmPresses_=0,roomFsmTick_=0;  // time and presses waiting for the next room FSM step
     // Gate index -> owner of its running Door Control FSM (0: the native door handles it).
     std::vector<std::uint32_t> fsmDoorOwners_;
     int fsmDoorGate(std::uint32_t owner) const;
@@ -760,7 +762,10 @@ private:
     // Unity children follow their parent's transform. Initial positions and boxes from the loaded table.
     // x / box: offsets from the root at its serialized position and mirror (scaleX0); they mirror with the root.
     struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;
-        float setX=0,setY=0;bool placed=false;int damage=0;};  // where the last follow put it (an FSM move since then re-bases x, y)
+        float setX=0,setY=0;bool placed=false;int damage=0;
+        // The collider the current animation frame sets (animation_colliders_data.hpp): frameType 0 = the clip has none
+        // of its own and the exported collider counts, 1 = off, 2 = box, 3 = polygon in outline.
+        const AnimationColliderClipData* shapes=nullptr;std::string shapeClip;bool shapeOn=false;unsigned shapePlays=0;unsigned frameType=0;std::vector<Vec2> outline;};  // where the last follow put it (an FSM move since then re-bases x, y)
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();
     bool enemyOnlyFsms_=false;
@@ -800,6 +805,8 @@ private:
     void placeBenchRespawn();
     void placeAuthoredRespawn();
     void updateResting(const Input&);
+    void stepRespawnTriggers();
+    std::uint32_t respawnTriggerInside_=0;
     void requestRestTransition(const char* scene,const char* entry);
     const LightingConfig* lightingConfig_=nullptr;
     std::uint32_t lightDamageSerial_=0;

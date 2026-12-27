@@ -1003,7 +1003,11 @@ public:
                 if (index < 0 || !(initial_[index].flags & 4)) { clear(); return fail("disabled renderer owner"); }
                 initial_[index].visible = false;
             }
-            for (auto& x : initial_) x.parentIndex = indexOf(initial_, x.parent);
+            namedBench_ = false;
+            for (auto& x : initial_) {
+                x.parentIndex = indexOf(initial_, x.parent);
+                namedBench_ |= !std::strcmp(x.name, "BoneBench") || !std::strcmp(x.name, "RestBench");
+            }
             for (const auto& activator : fsmActivators_) {
                 if (indexOf(initial_, activator.owner) < 0) { clear(); return fail("activator owner"); }
                 for (const auto slot : activator.slots)
@@ -1088,6 +1092,8 @@ public:
             slots_.push_back(std::make_unique<Slot>(*this, *table_, i, owners[i]));
             slots_.back()->objectIndex = indexOf(initial_, owners[i]);
             slotsByOwner_[owners[i]].push_back(slots_.back().get());
+            if (slots_.back()->hits() || slots_.back()->activated()) persistent_.push_back(slots_.back().get());
+            if (slots_.back()->fsm.mayRepeatFixed()) fixedSlots_.push_back(slots_.back().get());
             slots_.back()->disabledComponent = std::any_of(disabledComponents.begin(), disabledComponents.end(), [&](const DisabledComponent& entry) {
                 const std::string name = slots_.back()->fsm.name();
                 return entry.owner == owners[i] && (entry.fsm.empty() ||
@@ -1602,12 +1608,12 @@ public:
         boundsLifecycle_.clear();
         walkAreas_.clear();
         animationLifecycle_.clear();
-        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
+        bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); persistent_.clear(); fixedSlots_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
-        spawns_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
+        spawns_.clear(); persistent_.clear(); fixedSlots_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); debris_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); extraColliders_.clear();
         listeners_.clear(); deferred_.clear(); tweens_.clear(); colorEases_.clear(); spriteLerps_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
     }
     bool empty() const { return slots_.empty(); }
@@ -1646,9 +1652,18 @@ public:
         for (const auto& entry : lifecycle_) {
             if (!(entry.flags & 128)) continue;
             const auto* marker = object(entry.owner);
-            if (marker && marker->x == x && marker->y == y && activeInHierarchy(entry.owner)) return marker;
+            if (marker && std::fabs(marker->x - x) < .05f && std::fabs(marker->y - y) < .05f && activeInHierarchy(entry.owner)) return marker;
         }
         return nullptr;
+    }
+    // The authored place of any marker of the room, active or not (a RespawnTrigger may store one that is off now).
+    bool authoredRespawnMarkerAt(float x, float y) const {
+        for (const auto& entry : lifecycle_) {
+            if (!(entry.flags & 128)) continue;
+            const auto* marker = loadedObject(entry.owner);
+            if (marker && std::fabs(marker->x - x) < .1f && std::fabs(marker->y - y) < .1f) return true;
+        }
+        return false;
     }
     bool respawnMarker(const char* name, float& x, float& y, bool& facingRight) {
         for (const auto& entry : lifecycle_) {
@@ -1714,11 +1729,10 @@ public:
         overlayEventDue_ = overlayOff_ && overlayEvent_;
         if (overlayOff_)
             for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
-        pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
+        pooledIds_.clear(); waveIds_.clear(); moversChanged_ = true; clipsChanged_ = true;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
             if (objects_[i].flags & 64) waveIds_.push_back(i);
-            hasDriven_ |= objects_[i].driven;
         }
         startBridges();
         for (auto& actor : centipedes_) {
@@ -1899,33 +1913,37 @@ public:
             menuInputs_.push_back(in); checkMenuInput(*in.slot, in.p);
         }
         for (auto& s : slots_) {
+            // Most FSMs only wait for an event: nothing to run, so the walk up their parents is not needed either.
+            if (s->started && s->fsm.idle()) { s->fsm.idleStep(dt); continue; }
             if (!runnable(*s)) continue;
             if (!s->started) { begin(*s); continue; }
             s->fsm.update(dt);
         }
         bindPoolClaims();
-        for (auto& s : slots_) persist(*s);
+        for (auto* s : persistent_) persist(*s);
         // Clips the FSMs (re)started this step start now (Tk2dWatchAnimationEvents reads the time into the clip).
-        if (clipsChanged_ || exposed_) {
+        if (clipsChanged_) {
             clipsChanged_ = false;
             for (auto& o : objects_) if (o.clipPlays != o.clipSeen) { o.clipSeen = o.clipPlays; o.clipStart = clock_; }
         }
         shake(dt);
         // Test trace: the first state changes of each run (frame, FSM, new state, event, hero Y); fixed size, no heap.
         ++frame_;
+#if !defined(__PSP__) || defined(HKPSP_DIAG)
         for (std::size_t i = 0; i < slots_.size() && traced_ < trace_.size(); ++i) {
             auto& s = *slots_[i]; const unsigned st = s.fsm.stateIndex();
             if (s.traceState == st) continue;
             s.traceState = st;
             trace_[traced_++] = {frame_, unsigned(i), st, s.fsm.lastEvent(), game_->heroBox().bottom};
         }
+#endif
         // Rigidbody2D of pooled prefab instances (Spore Bomb): Unity runs FixedUpdate (ChaseObjectV2, DecelerateV2)
         // every 0.02 s, then the physics step moves each body by its velocity (mass 1, no gravity, no damping).
         for (fixed_ += dt; fixed_ >= fixedStep; fixed_ -= fixedStep) {
             // WaveEffectControl.FixedUpdate (decompiled): accel *= .95, at least .5.
             for (auto& v : poolVisuals_) if ((v.flags & 128) && v.waveTimer >= 0) v.waveAccel = std::max(.5f, v.waveAccel * .95f);
             // PlayMakerFSM.FixedUpdate: OnFixedUpdate of the everyFrame actions that run there (FsmInstance::fixedRepeat).
-            for (auto& s : slots_) if (s->fsm.hasFixedActions() && runnable(*s)) s->fsm.fixedUpdate(fixedStep);
+            for (auto* s : fixedSlots_) if (s->fsm.hasFixedActions() && runnable(*s)) s->fsm.fixedUpdate(fixedStep);
             // SendEnemyMessageTrigger.OnTriggerStay2D: the last computed contacts (prev after the frame's swap).
             for (const auto& t : msgTriggers_) if (const Contact* c = contact(t.object)) for (auto go : c->prev) {
                 sendTo(go, t.event);  // then SendWalkerGoInDirection for GO LEFT / GO RIGHT
@@ -2060,7 +2078,7 @@ public:
                 const Body* bd = body(q.owner);
                 const float mass = bd && bd->mass > 0 ? bd->mass : 1.f;
                 o->vx += q.fx / mass * fixedStep; o->vy += q.fy / mass * fixedStep;
-                if (!(o->flags & 128)) o->driven = hasDriven_ = true;
+                if (!(o->flags & 128)) setDriven(*o);
             }
             forces_.clear();
             stepRubble();
@@ -2068,20 +2086,19 @@ public:
             // A pooled copy's children follow its root (Transform hierarchy): the Falling Barrel's Dust Trail emitter
             // falls with it. Children with their own velocity move by it instead.
             auto& roots = poolRootScratch_; roots.clear();
-            if (!exposed_) {
-                for (auto index : pooledIds_) {
-                    const auto& o = objects_[index];
-                    if (!o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
-                }
-            } else for (const auto& o : objects_)
-                if ((o.flags & 128) && !o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
+            for (auto index : pooledIds_) {
+                const auto& o = objects_[index];
+                if (!o.parent && o.active && !o.destroyed) roots.push_back({o.owner, o.x, o.y});
+            }
             stepFalls();
             stepCorpses();
             stepBodies();
-            const bool sparse = !hasDriven_ && !exposed_;
-            const auto count = sparse ? pooledIds_.size() : objects_.size();
-            for (std::size_t k = 0; k < count; ++k) {
-                auto& o = objects_[sparse ? pooledIds_[k] : k];
+            if (moversChanged_) {  // pooled copies and bodies an FSM has driven, in object order
+                moversChanged_ = false; movers_.clear();
+                for (unsigned i = 0; i < objects_.size(); ++i) if ((objects_[i].flags & 128) || objects_[i].driven) movers_.push_back(i);
+            }
+            for (std::size_t k = 0; k < movers_.size(); ++k) {
+                auto& o = objects_[movers_[k]];
                 if (o.external || !((o.flags & 128) || o.driven) || !o.active || o.destroyed || (o.vx == 0 && o.vy == 0)) continue;
                 if (o.driven) {
                     // Transform children keep their local position (the talk area of Hornet's corpse, thrown on her death).
@@ -2349,7 +2366,7 @@ public:
         // WaveEffectControl (decompiled): OnEnable timer 0, accel = accelStart; Update timer += dt * accel, alpha =
         // 1 - timer; FixedUpdate accel *= .95 (min .5); timer > 1 -> SetActive(false) (doNotRecycle). The PSP draws
         // the baked wave at full alpha until then (the growth and fade are not drawn).
-        const bool sparseWaves = !exposed_;
+        constexpr bool sparseWaves = true;
         const auto waveCount = sparseWaves ? waveIds_.size() : objects_.size();
         for (std::size_t k = 0; k < waveCount; ++k) {
             auto& o = objects_[sparseWaves ? waveIds_[k] : k];
@@ -3028,6 +3045,8 @@ public:
     const Object* object(std::uint32_t owner) const { return const_cast<RoomFsms*>(this)->find(owner); }
     // Active with every current parent (objectActive follows the authored parents).
     bool activeNow(std::uint32_t owner) const { return activeInHierarchy(owner); }
+    bool hasNamedBench() const { return namedBench_ && !initial_.empty(); }
+    void worldScale(const Object& object, float& x, float& y) { lossyScale(object, x, y); }
     float clipElapsed(const Object& object) const {
         return (object.clipFrame ? object.clipOffset : 0.f) + (object.clipPlays != object.clipSeen ? 0.f : float(clock_ - object.clipStart));
     }
@@ -3052,7 +3071,7 @@ public:
     }
     // An object a native actor shares with its FSM (an enemy run on its FSM): the game writes the body's position in
     // and reads velocity, facing and clip out.
-    Object* sharedObject(std::uint32_t owner) { exposed_ = true; return find(owner); }
+    Object* sharedObject(std::uint32_t owner) { return find(owner); }
     const char* state(std::uint32_t owner, const char* fsmName = nullptr) const {
         for (const auto& s : slots_)
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.state();
@@ -3597,14 +3616,24 @@ private:
         const auto index = std::size_t(handle - claimBase);
         return (handle & claimMask) == claimBase && index < poolClaims_.size() ? poolClaims_[index].owner : handle;
     }
+    // Where an owner was found last, by the low bits of its id: the objects are large, and the binary search missed the
+    // PSP's cache at nearly every step. The entry is checked against the object, so a stale one only costs the search.
+    mutable std::array<std::uint16_t, 256> found_{};
+    int findIndex(std::uint32_t owner) const {
+        auto& hint = found_[(owner ^ (owner >> 8)) & 255];
+        if (hint < objects_.size() && objects_[hint].owner == owner) return hint;
+        const int index = objects_.findOwner(owner);
+        if (index >= 0) hint = std::uint16_t(index);
+        return index;
+    }
     Object* find(std::uint32_t owner) {
         owner = resolvedOwner(owner);
-        const int index = objects_.findOwner(owner);
+        const int index = findIndex(owner);
         return index < 0 ? nullptr : &objects_[std::size_t(index)];
     }
     const Object* find(std::uint32_t owner) const {
         owner = resolvedOwner(owner);
-        const int index = objects_.findOwner(owner);
+        const int index = findIndex(owner);
         return index < 0 ? nullptr : &objects_[std::size_t(index)];
     }
     Object* findName(const char* name) {
@@ -3623,21 +3652,33 @@ private:
         }
         return true;
     }
+    // The room table has an authored bench (known since the load; asked every tick).
+    bool namedBench_ = false;
     bool activeInHierarchy(std::uint32_t owner) const {
-        for (int depth = 0; owner && depth < 64; ++depth) {
-            const Object* o = find(owner);
-            if (!o) return true;  // not in the table (prefab, global): treated as active
-            if (!o->active || o->destroyed) return false;
-            owner = o->parent;
+        // Not in the table (prefab, global): treated as active. The parents follow by index: a search per level cost
+        // the PSP more than a tenth of the room logic.
+        for (int depth = 0; owner && depth < 64;) {
+            int index = findIndex(resolvedOwner(owner));
+            if (index < 0) return true;
+            do {
+                const Object& o = objects_[std::size_t(index)];
+                if (!o.active || o.destroyed) return false;
+                owner = o.parent; index = o.parentIndex;
+            } while (index >= 0 && ++depth < 64);
+            ++depth;  // a parent without an index (virtual child): looked up by its owner
         }
         return true;
     }
     bool childOf(std::uint32_t owner, std::uint32_t parent) const {
-        for (int depth = 0; owner && depth < 64; ++depth) {
-            const Object* o = find(owner);
-            if (!o) return false;
-            if (o->parent == parent) return true;
-            owner = o->parent;
+        for (int depth = 0; owner && depth < 64;) {
+            int index = findIndex(resolvedOwner(owner));
+            if (index < 0) return false;
+            do {
+                const Object& o = objects_[std::size_t(index)];
+                if (o.parent == parent) return true;
+                owner = o.parent; index = o.parentIndex;
+            } while (index >= 0 && ++depth < 64);
+            ++depth;
         }
         return false;
     }
@@ -3668,8 +3709,8 @@ private:
         if (auto* h = s.hits(); h && h->i != s.savedHits) { s.savedHits = h->i; if (const char* n = ownerName(s)) game_->setSceneInt(n, h->i); }
         if (s.saved) return;
         const auto* v = s.activated();
-        const char* n = ownerName(s);
-        if (v && v->type == 'b' && v->i && n) { game_->setSceneBool(n, true); s.saved = true; }
+        if (!v || v->type != 'b' || !v->i) return;
+        if (const char* n = ownerName(s)) { game_->setSceneBool(n, true); s.saved = true; }
     }
     // CreateObject on a prefab with a scene twin: the twin and its children start over from their serialized state
     // at the given position and their FSMs run their start states, as a fresh instance would (AP59).
@@ -4038,7 +4079,7 @@ private:
                 move(body->x, xMin, xMax, ax, sx, body->vx, dx);
                 move(body->y, yMin, yMax, ay, sy, body->vy, dy);
                 f.storeInt(p.get("direction_x"), dx); f.storeInt(p.get("direction_y"), dy);
-                if (!(body->flags & 128)) body->driven = hasDriven_ = true;
+                if (!(body->flags & 128)) setDriven(*body);
             }
             return true;
         }
@@ -4838,7 +4879,7 @@ private:
             if (!f.vec(p.get("vector"), fx, fy, fz)) f.vec(p.get("vector3"), fx, fy, fz);
             if (given(p.get("x"))) fx = f.num(p.get("x"));
             if (given(p.get("y"))) fy = f.num(p.get("y"));
-            if (!(o->flags & 128)) o->driven = hasDriven_ = true;
+            if (!(o->flags & 128)) setDriven(*o);
             if (const Body* b = body(o->owner); b && b->mass > 0) { fx /= b->mass; fy /= b->mass; }
             const bool impulse = int(p.get("forceMode").number(0)) == 1;
             if (p.get("everyFrame").boolean() && !impulse) {
@@ -5061,7 +5102,7 @@ private:
         // then moves by its velocity (Object::driven).
         if (!std::strcmp(type, "AccelerateVelocity")) {
             if (auto* o = find(obj("gameObject"))) {
-                o->driven = hasDriven_ = true;
+                setDriven(*o);
                 const bool ax = given(p.get("xAccel")), ay = given(p.get("yAccel"));
                 accels_.push_back({&s, s.fsm.generation(), o->owner, ax ? f.num(p.get("xAccel")) : 0.f, ay ? f.num(p.get("yAccel")) : 0.f,
                                    f.num(p.get("xMaxSpeed")), f.num(p.get("yMaxSpeed")), ax, ay});
@@ -5079,7 +5120,7 @@ private:
             // Taken over by the check, the Gruz Mother's body slid on at its landing speed, through the walls of the arena,
             // and burst outside: the fight never ended.
             if (Fall* body = o->external || o->driven ? nullptr : fallOf(o->owner); body && body->type == 0) body->awake = true;
-            else if (!o->external) { o->driven = hasDriven_ = true; if (!hasFall(o->owner)) o->gravity = 1; }
+            else if (!o->external) { setDriven(*o); if (!hasFall(o->owner)) o->gravity = 1; }
             SideCheck c{&s, s.fsm.generation(), o->owner, {f.eventId(p.get("topHitEvent")), f.eventId(p.get("rightHitEvent")),
                         f.eventId(p.get("bottomHitEvent")), f.eventId(p.get("leftHitEvent"))}, type[18] == 'E', {false, false, false, false},
                         {p.get("topHit"), p.get("rightHit"), p.get("bottomHit"), p.get("leftHit")}};
@@ -5375,7 +5416,7 @@ private:
         // 2000, new ones every waitMin..waitMax s), turned back past roamingRange from its start, clamped to speedMax.
         if (!std::strcmp(type, "IdleBuzz")) {
             if (auto* o = find(obj("gameObject"))) {
-                o->driven = hasDriven_ = true;
+                setDriven(*o);
                 buzzes_.push_back({&s, s.fsm.generation(), o->owner, f.num(p.get("waitMin")), f.num(p.get("waitMax")),
                                    f.num(p.get("speedMax")), f.num(p.get("accelerationMax")), f.num(p.get("roamingRange")),
                                    f.num(p.get("roamingRange")), o->x, o->y, 0, 0, 0});
@@ -5389,7 +5430,7 @@ private:
             if (auto* o = find(obj("gameObject"))) {
                 float sx = o->x, sy = o->y, sz = 0;
                 if (given(p.get("manualStartPos"))) f.vec(p.get("manualStartPos"), sx, sy, sz);
-                o->driven = hasDriven_ = true;
+                setDriven(*o);
                 Buzz b{&s, s.fsm.generation(), o->owner, f.num(p.get("waitMin")), f.num(p.get("waitMax")),
                        f.num(p.get("speedMax")), f.num(p.get("accelerationMax")), f.num(p.get("roamingRangeX")),
                        f.num(p.get("roamingRangeY")), sx, sy, 0, 0, 0};
@@ -7391,7 +7432,11 @@ private:
     ChunkedArray<Object> objects_;
     ChunkedArray<Authored> initial_;
     std::vector<unsigned> pooledIds_, waveIds_;
-    bool clipsChanged_ = true, hasDriven_ = false, exposed_ = false;
+    bool clipsChanged_ = true, moversChanged_ = true;
+    std::vector<unsigned> movers_;       // indices in objects_ that move by their own velocity
+    std::vector<Slot*> fixedSlots_;      // FSMs with an action that repeats in FixedUpdate
+    std::vector<Slot*> persistent_;      // FSMs with a saved "Activated" or a geo rock's "Hits"
+    void setDriven(Object& o) { if (!o.driven) { o.driven = true; moversChanged_ = true; } }
     double clock_ = 0;  // runtime seconds (update), for clip times
     // Handles of the item message and its children; far above scene and pooled object ids.
     static constexpr std::uint32_t kItemMsg = 0x7ff00001u, kItemTute = 0x7ff00002u, kItemIcon = 0x7ff00003u,
@@ -7457,6 +7502,7 @@ public:
         CorpseKind kind = CorpseKind::Plain; std::uint8_t stage = 0; std::uint32_t stun = 0, antic = 0, gas = 0, gasBox = 0, chunks = 0, effects = 0, spines = 0, lines = 0;
         float stunLeft = 0, wait = 0, x = 0, y = 0, vx = 0, vy = 0; };
     const std::vector<CorpseRun>& corpseRuns() const { return corpseRuns_; }
+    bool heroTouches(std::uint32_t owner) { return game_ && heroInside(owner); }
 private:
     std::vector<CorpseRun> corpseRuns_;
     std::vector<PoolVisual> poolVisuals_;
@@ -8871,7 +8917,8 @@ private:
         const RoomFsmGame::Box box = worldBox(*t);
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = enemyBodies_[i];
-            if (!overlap(box, e.box) || ignoresContact(c.object, e.owner)) continue;
+            // A collider never meets itself: every worm hit itself as it came out (36 TakeDamage in one frame, 60 ms on a PSP-1000).
+            if (e.owner == c.object || !overlap(box, e.box) || ignoresContact(c.object, e.owner)) continue;
             const int el = enemyLayers_[i];
             if (el >= 0 && layersCollide(own, el) && outlineTouches(*t, e.box)) c.now.push_back(e.owner);
         }
@@ -8954,7 +9001,7 @@ private:
             if (given(p.get("vector"))) f.vec(p.get("vector"), vx, vy, vz);
             if (given(p.get("x"))) vx = f.num(p.get("x"));
             if (given(p.get("y"))) vy = f.num(p.get("y"));
-            o->vx = vx; o->vy = vy; if (!(o->flags & 128)) o->driven = hasDriven_ = true;
+            o->vx = vx; o->vy = vy; if (!(o->flags & 128)) setDriven(*o);
             if (b) { b->w = 3; b->sleep = 0; }
         }
         (void)fixed;
@@ -9023,7 +9070,7 @@ private:
             const unsigned k = game_->enemyBodies(enemyBodies_.data(), unsigned(enemyBodies_.size()));
             for (unsigned i = 0; i < k; ++i) {
                 const auto& e = enemyBodies_[i];
-                if (overlap(box, e.box) && !ignoresContact(go, e.owner) && counts(layerOf(e.owner)) && outlineTouches(*t, e.box)) ++n;
+                if (e.owner != go && overlap(box, e.box) && !ignoresContact(go, e.owner) && counts(layerOf(e.owner)) && outlineTouches(*t, e.box)) ++n;
             }
         }
         return n;
@@ -9263,7 +9310,7 @@ private:
         }
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     // FaceDirection (decompiled DoFace), mode 'd': scale.x = +-|start scale.x| by the sign of velocity.x (x > 0 faces
     // right; 0 counts as left), the sprite facing right when spriteFacesRight. A turn arms pauseTimer = pauseTime
@@ -9297,7 +9344,7 @@ private:
         }
         o.vx = clampAbs(o.vx + (o.x < tx + a.px ? a.ax : -a.ax), a.mx);
         o.vy = clampAbs(o.vy + (o.y < ty + a.py ? a.ax : -a.ax), a.mx);
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     // DistanceFly (decompiled), mode 'D': beyond distance (offset) toward the target, inside it away; targetsHeight (y)
     // holds target.y + height (py) instead. ax acceleration, mx speedMax.
@@ -9311,7 +9358,7 @@ private:
         if (!a.y) o.vy += (o.y < ty) == far ? a.ax : -a.ax;
         else { if (o.y < ty + a.py) o.vy += a.ax; if (o.y > ty + a.py) o.vy -= a.ax; }
         o.vx = clampAbs(o.vx, a.mx); o.vy = clampAbs(o.vy, a.mx);
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     // WalkLeftRight (decompiled Walk / Turn coroutines), mode 'W': ax walkSpeed, x spriteFacesLeft, lo turnDelay,
     // hi nextTurnTime, timer the clock, reset the turn time left (> 0 while turning), spreadOn shouldTurn, clip walk,
@@ -9330,7 +9377,7 @@ private:
         }
         const float dir = (o.scaleX < 0 ? -1.f : 1.f) * (a.x ? -1.f : 1.f);
         o.vx = a.ax * dir;
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
         const auto b = worldBox(o);
         const float cx = (b.left + b.right) * .5f, w = b.right - b.left, bottom = b.bottom + .5f;
         const bool grounded = walkRay(cx, bottom, 0, -1, 1);
@@ -9360,7 +9407,7 @@ private:
             const auto slow = [&](float& c) { if (c < 0) { c *= a.ay; if (c > 0) c = 0; } else if (c > 0) { c *= a.ay; if (c < 0) c = 0; } };
             slow(o.vx); slow(o.vy);
         }
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     void distanceWalk(Object& o, Accel& a, float dt) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -9376,7 +9423,7 @@ private:
         }
         if (o.vx > -.1f && o.vx < .1f) { if (random01() > .5f) { vx = a.ax; a.spreadOn = true; } else vx = -a.ax; }
         o.vx = vx;
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
         if (a.x) {
             const bool ahead = a.y == a.spreadOn;
             playClip(o, (o.scaleX > 0) == ahead ? a.clip : a.clip2);
@@ -9397,7 +9444,7 @@ private:
         }
         if (o.vx > a.mx) o.vx = a.mx;
         if (o.vx < -a.mx) o.vx = -a.mx;
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     void lookAtSmooth(Object& o, const Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -9438,7 +9485,7 @@ private:
         if (a.capX >= 0) o.vx = clampAbs(o.vx, a.capX);
         if (a.capY >= 0) o.vy = clampAbs(o.vy, a.capY);
         if (a.cap >= 0) { const float v = std::sqrt(o.vx * o.vx + o.vy * o.vy); if (v > a.cap && v > 0) { o.vx *= a.cap / v; o.vy *= a.cap / v; } }
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     void fireAt(FsmInstance& f, Object& o, const Accel& a) {
         float tx, ty; if (!position(a.target, tx, ty)) return;
@@ -9446,7 +9493,7 @@ private:
         if (a.spreadOn) deg += a.spread * (2 * float(f.draw() % 10001) / 10000 - 1);
         const float r = deg * .0174532925f;
         o.vx = a.ax * std::cos(r); o.vy = a.ax * std::sin(r);
-        if (!(o.flags & 128)) o.driven = hasDriven_ = true;
+        if (!(o.flags & 128)) setDriven(o);
     }
     std::vector<Accel> accels_, accelScratch_;
     // Rigidbody2D forces queued this fixed step (AddForce2dV2), integrated before the bodies move: v += F / mass x h,

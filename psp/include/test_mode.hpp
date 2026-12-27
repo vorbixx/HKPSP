@@ -4,6 +4,7 @@ namespace hkpsp {
 // start a capture in its room (original | PSP comparisons; user 2026-11-18 "compare before merging").
 // Shipped play (no test-mode.cfg) is unaffected.
 inline bool captureRestoresSave=false;
+inline bool testStartSave=false;  // start=save: the run starts from data/test-start.sav
 enum class CaptureEvent { None, Break, Damage, Cast };
 inline CaptureEvent captureEvent=CaptureEvent::None;
 inline bool captureEventThisFrame=false;

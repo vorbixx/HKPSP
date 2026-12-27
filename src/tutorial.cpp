@@ -1,5 +1,6 @@
 #include "inactive_art_data.hpp"
 #include "waterways_pump.hpp"
+#include "animation_colliders_data.hpp"
 #include "contact_damage.hpp"
 #include "tutorial.hpp"
 #include "broken_vessel_data.hpp"
@@ -1061,7 +1062,8 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             }
             simulation.hero.testInvulnerable=testInvulnerable;
             if(worldQuestDialogue.locked()||jijiDoor.controlsHero()||cityCrest.controlsHero()||waterways.controlsHero()||cityToll.controlsHero()||cityLift.controlsHero()||cityTransport.locked()){simulation.hero.controlEnabled=false;simulation.hero.velocity={worldQuestDialogue.velocity(),0};}
-            const auto before=saved();
+            const unsigned beforeGeo=geo;
+            const auto beforeSceneBools=sceneSave_.sceneBools;
             const auto beforeRoomFlags=sceneSave_.flags;
             const unsigned collected=coins.collectedValue;
             SimulationScope worldTiming(PerformanceSection::SimWorld);
@@ -1175,8 +1177,8 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             if(sceneEnemies.takeFreeze())simulation.clock.enemyKill();
             sceneSave_.flags|=sceneEnemies.savedFlags()|greenpath.savedFlags();
             if(((beforeRoomFlags^sceneSave_.flags)&TutorialSave::falseKnightFlag)!=0)applySceneActivation();
-            if(beforeRoomFlags!=sceneSave_.flags||before.geo!=geo||
-               std::memcmp(&before.sceneBools,&sceneSave_.sceneBools,sizeof(SceneBoolSave)))++saveRevision;
+            if(beforeRoomFlags!=sceneSave_.flags||beforeGeo!=geo||
+               std::memcmp(&beforeSceneBools,&sceneSave_.sceneBools,sizeof(SceneBoolSave)))++saveRevision;
             if(nails_&&collectibles.update(simulation.hero,*nails_,geo))++saveRevision;
             // RelinquishControl ignores hero input, while message FSM listeners
             // still consume the original edges. World clocks remain scaled.
@@ -1617,9 +1619,7 @@ void TutorialSession::updateResting(const Input& command){
     // FSM1077 owns the Crossroads bell until its toll completes. Do not let
     // the generic Resting adapter open the travel menu on the same UP press.
     if(stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")&&stagToll.blocksResting())return;
-    const bool roomFsmBench=std::any_of(roomFsms.loadedObjects().begin(),roomFsms.loadedObjects().end(),[&](const auto& object){
-        return !std::strcmp(object.name,"BoneBench")||!std::strcmp(object.name,"RestBench");
-    });
+    const bool roomFsmBench=roomFsms.hasNamedBench();
     const auto equipped=resting.saved.equippedCharms;
     const bool wasSitting=resting.sitting;
     unsigned blockedStations=stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")&&
@@ -2195,6 +2195,7 @@ float TutorialSession::RoomFsmBridge::axis(const char* name)
 }
 unsigned TutorialSession::RoomFsmBridge::pressed()
 {
+    if(gathered)return presses;
     const auto& in=s->simulation.hero.input;
     const bool up=in.y>.5f,left=in.x<-.5f,right=in.x>.5f;
     unsigned b=0;
@@ -3068,6 +3069,33 @@ bool TutorialSession::bindEnemyOnlyFsms(const std::vector<std::uint8_t>& fsms,co
     syncFsmEnemiesOut();
     return true;
 }
+// RespawnTrigger (decompiled): the hero entering the box stores the marker as the place he returns to after a death. A
+// single-use trigger does it once per save (its FSM bool "Activated"). These are all the triggers of the original scenes.
+void TutorialSession::stepRespawnTriggers()
+{
+    struct Trigger {const char* scene;std::uint32_t owner,marker;bool singleUse;};
+    static constexpr Trigger triggers[]={{"Town",31,944,true},{"Town",748,361,true},{"Crossroads_ShamanTemple",1906,1350,true},
+        {"RestingGrounds_12",407,56,false},{"Room_Final_Boss_Atrium",330,430,false}};
+    const auto& hero=simulation.hero;
+    if(flow.phase!=RoomPhase::Playing||hero.actor==Actor::Dead||hero.vitals.health<=0)return;
+    const char* scene=sceneName();
+    std::uint32_t inside=0;
+    for(const auto& trigger:triggers){
+        if(std::strcmp(trigger.scene,scene)||!roomFsms.heroTouches(trigger.owner))continue;
+        inside=trigger.owner;
+        if(respawnTriggerInside_==trigger.owner)continue;
+        const auto* source=roomFsms.object(trigger.owner);const auto* marker=roomFsms.object(trigger.marker);
+        if(!source||!marker)continue;
+        if(trigger.singleUse){
+            if(roomFsmBridge_.sceneBool(source->name))continue;
+            roomFsmBridge_.setSceneBool(source->name,true);
+        }
+        auto& saved=resting.saved;
+        std::snprintf(saved.benchScene,sizeof(saved.benchScene),"%s",scene);
+        saved.benchX=marker->x;saved.benchY=marker->y;++saveRevision;
+    }
+    respawnTriggerInside_=inside;
+}
 void TutorialSession::stepEnemyOnlyFsms(float seconds)
 {
     roomFsmBridge_.positioned=true;
@@ -3097,8 +3125,9 @@ void TutorialSession::bindFsmEnemyChildren(std::uint32_t enemy)
         bool under=false;
         for(int k=o.parentIndex;k>=0&&!under;k=objs[std::size_t(k)].parentIndex)under=objs[std::size_t(k)].owner==e.owner;
         if(!under)continue;
-        fsmEnemyChildren_.push_back({e.owner,o.owner,o.x-root->initialX,o.y-root->initialY,
-            {o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY},root->scaleX});
+        auto& child=fsmEnemyChildren_.emplace_back();
+        child.enemy=e.owner;child.owner=o.owner;child.x=o.x-root->initialX;child.y=o.y-root->initialY;child.scaleX0=root->scaleX;
+        child.box={o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY};
         fsmEnemyChildren_.back().damage=childContactDamage(row,o.name);
     }
     e.childEnd=unsigned(fsmEnemyChildren_.size());
@@ -3496,7 +3525,9 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
     for(auto& c:fsmEnemyChildren_){
         const auto* root=roomFsms.object(c.enemy);auto* o=roomFsms.sharedObject(c.owner);
         if(!root||!o)continue;
-        if(!roomFsms.isChildOf(c.owner,c.enemy)){c.placed=false;continue;}
+        // A child the FSM set free (Crystal Guardian's Beam) stays where it was put, but its frames still decide its hit area.
+        if(!roomFsms.isChildOf(c.owner,c.enemy))c.placed=false;
+        else{
         // A child follows its root's mirror (FlipScale / SetScale): Moss Walker Wall / Edge Range Obj stay in front.
         const float k=(root->scaleX<0)!=(c.scaleX0<0)?-1.f:1.f;
         // An FSM moved the child since the last follow (SetPosition: False Knight Head to local y 150 / -3.27): its
@@ -3508,6 +3539,31 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         o->x=root->x+k*c.x;o->y=root->y+c.y;c.setX=o->x;c.setY=o->y;c.placed=true;
         const float l=root->x+k*c.box.left,r=root->x+k*c.box.right;
         o->box={std::min(l,r),root->y+c.box.bottom,std::max(l,r),root->y+c.box.top};
+        }
+        c.frameType=0;
+        if(c.damage<=0&&o->damageHero<=0)continue;
+        const bool started=!c.shapeOn;c.shapeOn=o->active;
+        if(!o->active)continue;
+        if(started||c.shapeClip!=o->clip||(!c.shapes&&o->clip.empty()&&o->clipPlays!=c.shapePlays)){c.shapeClip=o->clip;c.shapePlays=o->clipPlays;
+            const char* clip=o->clip.empty()?fsmAnimation().defaultClip(c.owner,o->clipPlays!=0):o->clip.c_str();
+            if(!clip)clip=animationColliderStartClip(o->name);
+            c.shapes=clip?animationColliderClip(o->name,clip):nullptr;}
+        if(!c.shapes)continue;
+        const auto& frame=animationColliderFrame(*c.shapes,started?0.f:roomFsms.clipElapsed(*o));
+        const float* v=animationColliderValueData+frame.first;
+        float sx=1,sy=1;roomFsms.worldScale(*o,sx,sy);
+        const float turn=o->angle*.017453293f;const bool turned=std::fabs(std::sin(turn))>.01f||std::cos(turn)<0;
+        if(frame.type==2&&frame.count>=4&&!turned){c.frameType=2;
+            o->box={o->x+std::min(v[0]*sx,v[2]*sx),o->y+std::min(v[1]*sy,v[3]*sy),o->x+std::max(v[0]*sx,v[2]*sx),o->y+std::max(v[1]*sy,v[3]*sy)};
+        }else if((frame.type==2&&frame.count>=4)||(frame.type==3&&frame.count>=3)){c.frameType=3;c.outline.clear();
+            // Scaled, then turned with the object: an aimed beam hurts along its line, not in a level box.
+            const float cs=turned?std::cos(turn):1.f,sn=turned?std::sin(turn):0.f;
+            const auto corner=[&](float x,float y){x*=sx;y*=sy;c.outline.push_back({o->x+x*cs-y*sn,o->y+x*sn+y*cs});};
+            if(frame.type==2){corner(v[0],v[1]);corner(v[2],v[1]);corner(v[2],v[3]);corner(v[0],v[3]);}
+            else for(unsigned i=0;i<frame.count;++i)corner(v[i*2],v[i*2+1]);
+            auto& b=o->box;b={c.outline[0].x,c.outline[0].y,c.outline[0].x,c.outline[0].y};
+            for(const auto& p:c.outline){b.left=std::min(b.left,p.x);b.right=std::max(b.right,p.x);b.bottom=std::min(b.bottom,p.y);b.top=std::max(b.top,p.y);}
+        }else c.frameType=1;
     }
 }
 void TutorialSession::syncFsmEnemiesOut()
@@ -3633,8 +3689,17 @@ void TutorialSession::syncFsmEnemiesOut()
                         const auto& c=fsmEnemyChildren_[ci];
                         const auto* ch=roomFsms.object(c.owner);if(!ch)continue;
                         const int damage=ch->damageHero>=0?ch->damageHero:c.damage;
-                        if(damage<=0||!ch->active||ch->destroyed||!ch->colliderOn||!roomFsms.objectActive(*ch))continue;
-                        if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},bodyBounds(simulation.hero.position)))
+#ifndef __PSP__
+                        // HKPSP_STRIKES=<file>: every attack child of an enemy while it is on, and whether it can hurt now.
+                        static std::FILE* const strikes=[]{const char* path=std::getenv("HKPSP_STRIKES");return path?std::fopen(path,"a"):nullptr;}();
+                        if(strikes&&damage>0&&!ch->destroyed&&roomFsms.objectActive(*ch))
+                            std::fprintf(strikes,"%s\t%u\t%s\t%u\t%s\t%u\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%s\t%.1f\n",sceneName(),unsigned(e.owner),o->name,unsigned(c.owner),ch->name,
+                                c.frameType,int(c.frameType?c.frameType>1:ch->colliderOn),double(ch->box.left),double(ch->box.bottom),double(ch->box.right),double(ch->box.top),damage,ch->clip.c_str(),double(ch->angle));
+#endif
+                        if(damage<=0||!ch->active||ch->destroyed||c.frameType==1||(!c.frameType&&!ch->colliderOn)||!roomFsms.objectActive(*ch))continue;
+                        const Rect hero=bodyBounds(simulation.hero.position);
+                        if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},hero)&&
+                           (c.frameType!=3||polygonOverlapsBox(c.outline.data(),c.outline.size(),hero)))
                             simulation.hero.takeDamage(damage,simulation.hero.position.x<fb->position.x?-1:1);}
                     // Child parts from the body's library (False Knight Head): shown while the child and its renderer
                     // are on; the clip is the one the FSM last played on the child.
@@ -4077,6 +4142,15 @@ void TutorialSession::applyRoomFsmObjects()
         if(o.owner>=roomFsmHiddenBits_.size()&&o.owner<(1u<<16))roomFsmHiddenBits_.resize(o.owner+1,0);
         if(o.owner<roomFsmHiddenBits_.size())roomFsmHiddenBits_[o.owner]=1;
     }
+    // An enemy is drawn from its own art. The room's table holds a picture of most of them too (their renderers belong
+    // to FSM objects), a still one that followed the enemy: every such enemy showed two bodies.
+    const auto drawnElsewhere=[&](std::uint32_t owner){
+        if(owner>=(1u<<16)||(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner]))return;
+        if(owner>=roomFsmHiddenBits_.size())roomFsmHiddenBits_.resize(owner+1,0);
+        roomFsmHiddenBits_[owner]=1;roomFsmHidden_.push_back(owner);
+    };
+    sceneEnemies.visitArtOwners(drawnElsewhere);
+    for(const auto& e:fsmEnemies_)if(e.kind!=0||e.gp)drawnElsewhere(e.owner);
     std::fill(roomFsmArtHiddenBits_.begin(),roomFsmArtHiddenBits_.end(),std::uint8_t(0));
     for(std::size_t index=0;index<all.size();++index)if(roomFsmArtScratch_[index]==1&&all[index].owner<(1u<<16)){
         const auto owner=all[index].owner;
@@ -4295,10 +4369,24 @@ void TutorialSession::updateRoomFsms(float seconds,bool nativeInteraction)
     // update(0) runs before that. WaitForHeroInPosition waits for this first frame (2026-12-04: FSMs loaded after a
     // restore stayed in Pause in Crossroads_01/04, Fungus2_15, Fungus3_47).
     roomFsmBridge_.positioned=true;
-    syncFsmEnemiesIn(available?seconds:0);
-    if(available)roomFsms.update(seconds);
-    syncFsmEnemiesOut();
-    applyRoomFsmObjects();
+    // PlayMaker updates once per drawn frame and gets that frame's delta time. The console draws every second control
+    // tick, so the FSMs take both ticks' time in one step there; presses of the tick between are kept for it, and the
+    // fixed steps inside update() still run at 50 Hz. Two steps a frame cost it a fifth of the frame in rooms with enemies.
+    roomFsmSeconds_+=available?seconds:0;
+    roomFsmPresses_|=b.pressed();
+#ifndef __PSP__
+    static const bool everyTick=std::getenv("HKPSP_FSM_EVERY_TICK")!=nullptr;  // compare with a step per control tick
+#else
+    constexpr bool everyTick=false;
+#endif
+    if(!available||nativeInteraction||everyTick||(roomFsmTick_^=1u)==0u){
+        syncFsmEnemiesIn(available?roomFsmSeconds_:0);
+        b.gathered=true;b.presses=roomFsmPresses_;
+        if(available)roomFsms.update(roomFsmSeconds_);
+        b.gathered=false;roomFsmPresses_=0;roomFsmSeconds_=0;
+        syncFsmEnemiesOut();
+        applyRoomFsmObjects();
+    }
     // A Door Control marker is the door's own arrow prompt (RoomFlow draws it), not the Listen prompt.
     const int doorPrompt=fsmDoorGate(roomFsms.prompt());
     flow.setFsmDoorPrompt(doorPrompt);
@@ -4373,6 +4461,7 @@ void TutorialSession::updateWorldQuest(float seconds)
     }
     const bool fullRoomFsms=!roomFsms.empty()&&!enemyOnlyFsms_;
     if(!roomFsms.empty()&&enemyOnlyFsms_)stepEnemyOnlyFsms(seconds);
+    stepRespawnTriggers();
     if(!fullRoomFsms&&stagToll.bound()&&!std::strcmp(sceneName(),"Crossroads_47")){
         Rect range{};float stationX=0;bool found=false;
         if(rules_)for(const auto& point:rules_->restPoints)if(point.kind==1&&point.station==StagStationToll::station){
@@ -4822,7 +4911,7 @@ void TutorialSession::placeAuthoredRespawn()
 {
     if(std::strcmp(sceneSave_.gate,"bench")||std::strcmp(sceneName(),resting.saved.benchScene))return;
     const Vec2 saved{resting.saved.benchX,resting.saved.benchY};
-    const auto samePoint=[&](Vec2 point){return point.x==saved.x&&point.y==saved.y;};
+    const auto samePoint=[&](Vec2 point){return std::fabs(point.x-saved.x)<.05f&&std::fabs(point.y-saved.y)<.05f;};
     const char* name=nullptr;
     if(!std::strcmp(sceneName(),shamanquest::scene)&&samePoint(shamanquest::checkpoint))name=shamanquest::marker;
     else if(const auto* source=traversalReward(sceneName());source&&source->checkpoint&&samePoint(source->checkpoint->position))
@@ -4833,7 +4922,21 @@ void TutorialSession::placeAuthoredRespawn()
         for(const auto& rest:rules_->restPoints)if(rest.kind==0&&samePoint(rest.position))return;
         if(const auto* marker=roomFsms.respawnMarkerAt(saved.x,saved.y))name=marker->name;
     }
-    if(!name)return;
+    if(!name){
+        if(roomFsms.authoredRespawnMarkerAt(saved.x,saved.y))return;
+        // The original finds the return point by its name in the scene, so it cannot be a wrong place. A stored point that
+        // is neither a bench nor a marker of this room (another version's save) put the hero below the town: use the bench.
+        for(const auto& rest:rules_->restPoints)if(rest.kind==0){
+            auto& hero=simulation.hero;
+            hero.position=rest.position;
+            resting.saved.benchX=rest.position.x;resting.saved.benchY=rest.position.y;
+            flow.groundRespawn(hero,terrain_->world());
+            hero.presentation.reset(hero.position);
+            flow.hazardMarker=hero.position;
+            return;
+        }
+        return;
+    }
     TraversalCheckpoint checkpoint{};
     if(!roomFsms.respawnMarker(name,checkpoint.position.x,checkpoint.position.y,checkpoint.facingRight))return;
     if(!samePoint(checkpoint.position))return;
@@ -5093,7 +5196,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     activation_.visitDisabledVisuals([&](unsigned owner){add(Activation,owner,0);});
     // These scene controllers contain authored special-case owners. Query the
     // room's dense owner set only while the corresponding encounter is active.
-    if(monomon.active())for(const auto owner:owners)add(Monomon,owner,cachedVisualAlpha(owner)->monomon);
+    if(monomon.active())for(const auto& entry:visualAlphaCache_)add(Monomon,entry.owner,entry.monomon);
     sceneWalls.visitAlphaOwners([&](unsigned owner){
         const auto* cached=cachedVisualAlpha(owner);
         add(SceneWalls,owner,cached?cached->sceneWalls:sceneWalls.alpha(owner));
@@ -5115,7 +5218,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     abilityPickup.visitHiddenOwners([&](unsigned owner){add(AbilityPickup,owner,0);});
     captureDreamPlatformAlpha(DreamPlatforms<<16,output);
     for(const unsigned owner:{222u,223u,220u,218u,219u,238u,152u})if(waterwaysHides(owner))add(Waterways,owner,0);
-    if(sceneActive_)for(const auto owner:owners)if(cachedVisualAlpha(owner)->sceneEnemyHidden)add(SceneEnemies,owner,0);
+    if(sceneActive_)for(const auto& entry:visualAlphaCache_)if(entry.sceneEnemyHidden)add(SceneEnemies,entry.owner,0);
     for(unsigned i=0;i<collectibles.records().size();++i)if(collectibles.collected(i)){
         const auto& record=collectibles.records()[i];add(Collectibles,record.owner,0);
         for(const auto owner:record.visualOwners)add(Collectibles,owner,0);

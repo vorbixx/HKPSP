@@ -27,9 +27,11 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
     // Include even currently transparent/offscreen particles. They may have the
     // same key as immutable room geometry, and source fences are not emitted fences.
     if(particles)for(const auto& d:particles->draws)out.exactKeys.push_back(key(d));
-    std::sort(out.exactKeys.begin(),out.exactKeys.end());
+    if(!std::is_sorted(out.exactKeys.begin(),out.exactKeys.end()))
+        std::sort(out.exactKeys.begin(),out.exactKeys.end());
     out.exactKeys.erase(std::unique(out.exactKeys.begin(),out.exactKeys.end()),out.exactKeys.end());
-    std::size_t ri=selection.first,pi=0,groupFirst=0,cpuFirst=0;
+    std::size_t ri=selection.first,pi=0,groupFirst=0,cpuFirst=0,exactCursor=0;
+    std::array<float,2> exactLast{};bool exactScan=true,haveExactLast=false;
     std::array<float,2> groupKey{};bool haveGroup=false,cpuGroup=false;
     const auto emit=[&](const hk3ds::RoomDraw& d,unsigned entry,Quad* q){
         HKPSP_PROFILE(++perf::current[perf::RoomQuads];)
@@ -61,6 +63,7 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
         const auto& d=particle?particles->draws[pi++]:room.draws[ref.index];
         if(!particle)++ri;
         HKPSP_PROFILE(++perf::current[perf::Draws];++perf::current[perf::RoomTests];)
+        if(entry==~0u&&!hk3ds::roomDrawHasOpacity(d)){HKPSP_PROFILE(++perf::current[perf::RejectOpacity];)continue;}
         if(entry==~0u&&hk3ds::roomDrawBehindHero(d)!=plan.behindHero){HKPSP_PROFILE(++perf::current[perf::RejectPass];)continue;}
         if(split&&(!selection.splitSelected||particle)&&
            hk3ds::roomDrawBefore(d,split->layer,split->order,split->depth)==afterSplit){HKPSP_PROFILE(++perf::current[perf::RejectSplit];)continue;}
@@ -79,9 +82,16 @@ void appendRoomGe(RoomGeFrame& out,const RoomGePlan& plan,const hk3ds::RoomVisua
             }
             continue;
         }
-        HKPSP_PROFILE(++perf::current[perf::RoomGeKeySearches];)
-        const bool exact=std::binary_search(out.exactKeys.begin(),out.exactKeys.end(),key(d));
-        if(entry!=~0u&&!exact){
+        const auto requiresCpu=[&](){
+            HKPSP_PROFILE(++perf::current[perf::RoomGeKeySearches];)
+            const auto drawKey=key(d);
+            if(haveExactLast&&drawKey<exactLast)exactScan=false;
+            exactLast=drawKey;haveExactLast=true;
+            if(!exactScan)return std::binary_search(out.exactKeys.begin(),out.exactKeys.end(),drawKey);
+            while(exactCursor<out.exactKeys.size()&&out.exactKeys[exactCursor]<drawKey)++exactCursor;
+            return exactCursor<out.exactKeys.size()&&out.exactKeys[exactCursor]==drawKey;
+        };
+        if(entry!=~0u&&!requiresCpu()){
             const auto& e=plan.buffers.ordered[entry];
             if(e.geometry&roomGeCpuBit)throw std::logic_error("CPU entry escaped its exact key");
             const auto& run=plan.buffers.runs.at(e.geometry);

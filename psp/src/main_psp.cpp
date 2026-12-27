@@ -95,7 +95,7 @@ namespace {
 constexpr const char* out="ms0:/PSP/GAME/HKPSPDIAG/out";
 #elif defined(HKPSP_GPU_ATTRIB)
 constexpr const char* out="ms0:/PSP/GAME/HKPSPGPU/out";
-#elif defined(HKPSP_PERF)
+#elif defined(HKPSP_PERF) && !defined(HKPSP_ROUTE_PERF)
 constexpr const char* out="ms0:/PSP/GAME/HKPSPPERF/out";
 #else
 constexpr const char* out="ms0:/PSP/GAME/HKPSP/out";
@@ -248,6 +248,9 @@ int main(int argc,char** argv){
         hkpsp::bootStep("callbacks");
 #ifdef HKPSP_PERF
         const unsigned frames=hkpsp::perf::frames,every=1;const bool test=true;
+#ifdef HKPSP_ROUTE_PERF
+        hkpsp::testStartSave=true;
+#endif
 #else
         unsigned frames=300,every=30;bool test=false;
         const char* config="ms0:/PSP/GAME/HKPSP/data/test-mode.cfg";
@@ -270,6 +273,7 @@ int main(int argc,char** argv){
                 else if(std::strcmp(token,"capture_event=break")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Break;
                 else if(std::strcmp(token,"capture_event=damage")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Damage;
                 else if(std::strcmp(token,"capture_event=cast")==0)hkpsp::captureEvent=hkpsp::CaptureEvent::Cast;
+                else if(std::strcmp(token,"start=save")==0)hkpsp::testStartSave=true;
                 else if(std::strcmp(token,"cue_alloc_fail")==0)hkpsp::testCueAllocFail=true;
                 else if(std::sscanf(token,"music_cue=%47[^:]:%u",asset,&path)==2){
                     std::memcpy(hkpsp::testMusicCueAsset,asset,sizeof asset);hkpsp::testMusicCuePath=path;

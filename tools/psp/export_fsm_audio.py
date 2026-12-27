@@ -350,6 +350,17 @@ def main(argv=None):
         ta.pack_bank(bank, names)
         for name in names:
             (bank / name).unlink()
+    # One file for all banks (AudioClip::load): the console may keep about ten files open.
+    joined = args.out / 'rooms' / 'fsm-audio-all'
+    joined.mkdir(parents=True, exist_ok=True)
+    banks = sorted((args.out / 'rooms').glob('fsm-audio-[0-9]*'), key=lambda p: int(p.name.rsplit('-', 1)[1]))
+    with open(joined / 'audio.pak', 'wb') as out:
+        for bank in banks:
+            with open(bank / 'audio.pak', 'rb') as source:
+                shutil.copyfileobj(source, out, 1 << 20)
+    for bank in banks:
+        (bank / 'audio.pak').unlink()
+        bank.rmdir()
 
     resident = {(r['asset'], r['path_id']): r['resident_bytes'] for r in rows if 'clip' in r}
     short_heads = {(row['asset'], row['path_id']): ta.resident_frames(row['frames'], 0, ta.RATE * 60 // 1000)

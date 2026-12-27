@@ -43,6 +43,11 @@ public:
     struct TouchAudio { std::vector<TouchAudioChoice> choices; float gain, low, high; bool positional; };
     void clear() { entries_.clear(); clips_.clear(); frames_.clear(); touches_.clear(); touchAudio_.clear(); bound_ = false; }
     bool empty() const { return entries_.empty(); }
+    // The clip the object's animator plays without a name: Play Automatically, or a play call with no clip. Else null.
+    const char* defaultClip(std::uint32_t owner, bool played) const {
+        for (const auto& e : entries_) if (e.owner == owner && (e.autoPlay || played) && e.defaultClip < e.clips) return clips_[e.firstClip + e.defaultClip].name;
+        return nullptr;
+    }
     bool load(const std::vector<std::uint8_t>& b) {
         clear();
         if (b.empty()) return true;

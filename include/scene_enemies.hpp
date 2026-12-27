@@ -606,6 +606,13 @@ public:
     void corpseCovers(std::uint32_t enemy,std::uint32_t corpse){
         for(auto& c:corpseViews_)if(c.owner==corpse){c.enemy=enemy;return;}
         corpseViews_.push_back({});corpseViews_.back().enemy=enemy;corpseViews_.back().owner=corpse;}
+    // Owners whose picture this class draws from the enemy art: enemies, their thrown corpses, pooled effects.
+    template<class F> void visitArtOwners(F visit)const{
+        for(unsigned i=0;i<count_;++i){const auto& s=slots_[i];
+            if(s.owner&&(!isFsmBodyKind(s.kind)||fsmBodies_[s.actor].animation.clip))visit(s.owner);}
+        for(const auto& c:corpseViews_)if(c.animation.clip)visit(c.owner);
+        for(const auto& e:poolEffects_)if(e.animation.clip)visit(e.owner);
+    }
     bool hasCorpseView(std::uint32_t enemy)const{for(const auto& c:corpseViews_)if(c.enemy==enemy)return true;return false;}
     bool poolEffect(std::uint32_t owner,bool active,bool visible,unsigned serial,Vec2 position,float scaleX,float scaleY,float rotation,
                     Rect box,int damage,float alpha=1,const char* clip=nullptr,float tint=1,bool over=false,

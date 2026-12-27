@@ -155,13 +155,25 @@ class AudioFile {
         if(empty){empty->clip=&clip;empty->path=clip.path;}
         return empty;
     }
+public:
+    // The console allows few open files for the whole program. When a picture page cannot be opened (page_residency.cpp),
+    // the audio thread gives back all but its few latest handles; a closed clip opens again at its next read.
+    void trim(unsigned limit){
+        for(;;){
+            unsigned count=0;Entry* oldest=nullptr;
+            for(auto& e:files_)if(isOpen(e)){++count;if(!oldest||e.used<oldest->used)oldest=&e;}
+            if(count<=limit||!oldest)return;
+            close(*oldest);
+        }
+    }
+private:
     bool open(Entry& entry){
         entry.used=++tick_;
         if(isOpen(entry))return true;
         if(!isOpen(entry)){
             unsigned count=0;Entry* oldest=nullptr;
             for(auto& e:files_)if(isOpen(e)){++count;if(!oldest||e.used<oldest->used)oldest=&e;}
-            if(count>=maxOpen&&oldest)close(*oldest);
+            if(count>=std::min(maxOpen,audioFileLimit.load())&&oldest)close(*oldest);
         }
 #ifdef __PSP__
         if(entry.file<0)entry.file=audioCall(IoOperation::Open,[&]{return sceIoOpen(entry.path.c_str(),PSP_O_RDONLY,0);});
@@ -505,6 +517,7 @@ class Device final:public AudioDevice {
             if(quit_.load(std::memory_order_acquire))break;
             HKPSP_PROFILE(perf::audioWake();)
             ioBusy_.store(true);
+            if(audioFileLimit.load()<8)input_.trim(audioFileLimit.load());
             bool work;
             do{
                 work=false;

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "actors.hpp"
 #include "../include/platform.hpp"
 #include <stdexcept>
@@ -165,6 +166,8 @@ const char* sceneEnemyStem(unsigned i){
 }
 void SceneEnemyArt::clear(){
     for(auto& bank:banks)bank=ActorAtlas{};
+    lastSourceClip.fill(nullptr);
+    lastRenderClip.fill(nullptr);
     ready.fill(false);
 }
 void SceneEnemyArt::load(Platform& platform,std::vector<Texture>& textures,AnimationPages& pages,const hk3ds::SceneEnemies& enemies){
@@ -191,7 +194,13 @@ void appendSceneEnemiesOver(DrawList& list,SceneEnemyArt& art,const ActorAtlas& 
         if(!a.over||!a.animation.clip)continue;
         if(!(a.bank==0||(a.bank<SceneEnemyArt::slots&&art.ready[a.bank])))continue;
         const auto& atlas=a.bank==0?crawler:art.banks[a.bank];
-        const auto* clip=atlas.bank.find(a.animation.clip->name);
+        const auto* clip=a.bank==0?atlas.bank.find(a.animation.clip->name):
+            (art.lastSourceClip[a.bank]==a.animation.clip?art.lastRenderClip[a.bank]:nullptr);
+        if(a.bank!=0&&art.lastSourceClip[a.bank]!=a.animation.clip){
+            clip=atlas.bank.find(a.animation.clip->name);
+            art.lastSourceClip[a.bank]=a.animation.clip;
+            art.lastRenderClip[a.bank]=clip;
+        }
         if(!clip)throw std::runtime_error(std::string("Scene enemy clip missing: ")+a.animation.clip->name);
         hk3ds::AnimationPlayer player=a.animation;player.clip=clip;
         draw(list,atlas,player,camera,a.position,{a.scaleX,a.scaleY},a.depth,a.alpha,a.rotation,hk3ds::RoomMaterial::Normal,0,a.tint);
@@ -202,6 +211,13 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
     if(!art.state)return;
     auto& state=*art.state;
     g.sceneEnemies.capture(state,g.presentationTime());
+#ifndef __PSP__
+    // HKPSP_ENEMY_DRAWS=<file>: every enemy picture of every frame (a body drawn twice shows as two lines).
+    static std::FILE* const draws=[]{const char* path=std::getenv("HKPSP_ENEMY_DRAWS");return path?std::fopen(path,"w"):nullptr;}();
+    static unsigned drawFrame=0;++drawFrame;
+    // "H": owners whose picture in the room's own table is off because this function draws them.
+    if(draws&&drawFrame%20==2)g.sceneEnemies.visitArtOwners([&](std::uint32_t owner){std::fprintf(draws,"H\t%u\t%s\t%u\n",drawFrame,g.sceneName(),unsigned(owner));});
+#endif
     static unsigned traceFrame=0;
     static std::string traceScene;
     if(survey&&traceScene!=g.sceneName()){traceScene=g.sceneName();traceFrame=0;}
@@ -218,9 +234,15 @@ void appendSceneEnemies(DrawList& list,SceneEnemyArt& art,const ActorAtlas& craw
                           std::array<float,3> flashRgb={1,1,1}){
         const bool bound=bank==0||(bank<SceneEnemyArt::slots&&art.ready[bank]);
         const auto first=survey?list.quads.size():0;
+#ifndef __PSP__
+        if(draws&&animation.clip)std::fprintf(draws,"%u\t%s\t%u\t%u\t%s\t%u\t%.2f\t%.2f\t%.2f\t%d\n",drawFrame,g.sceneName(),owner,bank,
+            animation.clip->name,unsigned(animation.frame),double(position.x),double(position.y),double(scale.x),int(bound));
+#endif
         if(bound&&animation.clip){
             const auto& atlas=bank==0?crawler:art.banks[bank];
-            const auto* clip=atlas.bank.find(animation.clip->name);
+            const auto* clip=bank&&art.lastSourceClip[bank]==animation.clip?art.lastRenderClip[bank]:nullptr;
+            if(!clip){clip=atlas.bank.find(animation.clip->name);
+                if(bank){art.lastSourceClip[bank]=animation.clip;art.lastRenderClip[bank]=clip;}}
             if(!clip)throw std::runtime_error(std::string("Scene enemy clip missing: ")+animation.clip->name);
             hk3ds::AnimationPlayer player=animation;player.clip=clip;
             draw(list,atlas,player,camera,position,scale,depth,alpha,rotation,hk3ds::RoomMaterial::Normal,flash,tint,flashRgb);
@@ -265,15 +287,17 @@ void EnemyParticleArt::load(Platform& platform,std::vector<Texture>& textures,An
     // A room table with emitters but no texture bank (an older staging) draws none instead of failing the room.
     if(std::FILE* f=std::fopen(platform.path(table).c_str(),"rb"))std::fclose(f);else return;
     atlas=pages.load(platform,textures,table,std::string("scenes/")+scene+"/enemy-particles");
+    for(unsigned i=0;i<clips.size();++i){char name[8];std::snprintf(name,sizeof(name),"tex%u",i);clips[i]=atlas.bank.find(name);}
     ready=true;
 }
 void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds::TutorialSession& g,hk3ds::Vec2 camera){
     if(!art.ready)return;
     const auto& ps=g.roomFsms.enemyParticles();
-    std::array<const hk3ds::Clip*,16> clips{};
-    for(unsigned i=0;i<clips.size();++i){char name[8];std::snprintf(name,sizeof(name),"tex%u",i);clips[i]=art.atlas.bank.find(name);}
-    for(const auto& p:ps.particles()){
+    const auto& clips=art.clips;
+    std::size_t left=ps.live();
+    if(left)for(const auto& p:ps.particles()){
         if(!p.alive)continue;
+        if(!left--)break;
         const unsigned texture=ps.emitters()[p.emitter].texture;
         if(texture>=clips.size()||!clips[texture])continue;
         float size=0;std::array<float,4> c{};ps.look(p,size,c);

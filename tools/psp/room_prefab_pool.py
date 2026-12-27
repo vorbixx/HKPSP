@@ -50,6 +50,26 @@ def _collider(folder, components):
     return None
 
 
+def _strike_collider(folder, components):
+    """The same for an attack child (DamageHero) whose collider is a polygon: its bounds, as the attack children of
+    enemies placed in a room have. Without it the slashes of the Colosseum's spawned sentries never hurt."""
+    if not components.get('DamageHero'):
+        return None
+    for key in components.get('PolygonCollider2D') or []:
+        p = folder / key
+        if not p.is_file():
+            continue
+        c = json.loads(p.read_text(encoding='utf-8'))
+        off = c.get('m_Offset') or {}
+        points = [q for path in (c.get('m_Points') or {}).get('m_Paths') or [] for q in path]
+        if not points or not c.get('m_Enabled', 1):
+            continue
+        xs = [float(q['m_X']) + float(off.get('m_X', 0)) for q in points]
+        ys = [float(q['m_Y']) + float(off.get('m_Y', 0)) for q in points]
+        return [min(xs), min(ys), max(xs), max(ys)], bool(c.get('m_IsTrigger'))
+    return None
+
+
 # Sorting-layer ordinal of the camera vignette split (psp/src/game_loop.cpp vignetteSplit).
 OVER_LAYER = 13
 
@@ -612,7 +632,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                 del stack[n['depth']:]
                 parent = ids[stack[-1]] if stack else 0
                 stack.append(g)
-                col = _collider(folder, n['components'])
+                col = _collider(folder, n['components']) or _strike_collider(folder, n['components'])
                 has_fsm = any(x[0] == g for x in own)
                 flags = POOLED | (2 if has_fsm else 0) | (1 if n['depth'] and n.get('active', True) else 0)
                 if col:

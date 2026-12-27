@@ -2,6 +2,7 @@
 #include "../../include/audio_channels.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -13,10 +14,24 @@ unsigned u32(const unsigned char* p){return unsigned(p[0])|(unsigned(p[1])<<8)|(
 void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
     const auto slash=filename.find_last_of("/\\");
     const auto name=filename.substr(slash==std::string::npos?0:slash+1);
-    const auto pack=filename.substr(0,slash==std::string::npos?0:slash+1)+"audio.pak";
-    std::unique_ptr<FILE,decltype(&std::fclose)> file(std::fopen(pack.c_str(),"rb"),&std::fclose);
+    auto pack=filename.substr(0,slash==std::string::npos?0:slash+1)+"audio.pak";
+    unsigned base=0,size=0,bankBase=0;bool ok=true,shortCopy=false;
+    std::unique_ptr<FILE,decltype(&std::fclose)> file(nullptr,&std::fclose);
+    // rooms/fsm-audio-all/audio.pak: the banks fsm-audio-0, 1, ... one after another. The console opens about ten files
+    // at once, and an open costs it 13 ms: a room that streamed from more banks than it may keep open did nothing else.
+    if(const auto at=filename.find("rooms/fsm-audio-");at!=std::string::npos){
+        const auto all=filename.substr(0,at)+"rooms/fsm-audio-all/audio.pak";
+        const unsigned bank=unsigned(std::strtoul(filename.c_str()+at+16,nullptr,10));
+        file.reset(std::fopen(all.c_str(),"rb"));
+        for(unsigned i=0;file&&i<bank;++i){
+            unsigned char header[16]{};
+            if(std::fread(header,1,16,file.get())!=16||std::memcmp(header,"HPK1",4)||u32(header+12)<2048||
+               std::fseek(file.get(),long(bankBase+=u32(header+12)),SEEK_SET)){file.reset();bankBase=0;}
+        }
+        if(file)pack=all;
+    }
+    if(!file)file.reset(std::fopen(pack.c_str(),"rb"));
     FILE* f=file.get();
-    unsigned base=0,size=0;bool ok=true,shortCopy=false;
     if(f){
         // HPK1 v1: bounded stack directory scan at admission only. Every HPA1
         // blob starts on a 2 KiB boundary; streaming retains no directory heap.
@@ -27,9 +42,10 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         const unsigned count=u32(header+8),total=u32(header+12);
         ok=ok&&count>0&&count<=audioClipCount&&total<0x80000000u&&
             std::fseek(f,0,SEEK_END)==0;
-        const long length=ok?std::ftell(f):-1;
+        const long length=ok?std::ftell(f)-long(bankBase):-1;
+        const bool joined=pack.find("fsm-audio-all/")!=std::string::npos;  // other banks may follow
         shortCopy=shortCopy||(length>=0&&length<long(total));
-        ok=ok&&length==long(total)&&std::fseek(f,16,SEEK_SET)==0;
+        ok=ok&&(joined?length>=long(total):length==long(total))&&std::fseek(f,long(bankBase+16),SEEK_SET)==0;
         unsigned end=(16+count*64+2047)/2048*2048;
         for(unsigned i=0;ok&&i<count;++i){
             unsigned char record[64]{};ok=std::fread(record,1,64,f)==64;
@@ -38,7 +54,7 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
                 offset<=total&&bytes>=audioPcmOffset&&bytes%audioSectorBytes==0&&bytes<=total-offset;
             if(ok&&name==reinterpret_cast<const char*>(record)){
                 if(size)ok=false; // Duplicate logical clip is never ambiguous.
-                base=offset;size=bytes;
+                base=bankBase+offset;size=bytes;
             }
             if(ok)end=(offset+bytes+2047)/2048*2048;
         }
@@ -119,25 +135,34 @@ void AudioMixer::render(std::int16_t* stereo,unsigned frames,AudioStream* const*
         }
         const std::uint64_t end=std::uint64_t(c.frames)<<16;
         if(s.loop)position_[v]%=end;
+        // Spatially silent loops still keep phase, without touching resident or tail PCM.
+        // Keep this before tail preparation: a zero-gain tail must not enqueue a page read.
+        if(!s.left&&!s.right){position_[v]+=std::uint64_t(frames)*s.step;
+            if(s.loop)position_[v]%=end;
+            continue;
+        }
         AudioTail* tail=nullptr;
         if(c.tail()){
             if(!tails||!tails[v])throw std::runtime_error("Missing voice tail reader");
             tail=tails[v];tail->prepare(s.clip,unsigned(position_[v]>>16),s.loop);
         }
-        // Spatially silent loops still keep phase, without interpolating PCM.
-        if(!s.left&&!s.right){position_[v]+=std::uint64_t(frames)*s.step;
-            if(s.loop)position_[v]%=end;
-            continue;
-        }
         // Most authored loops use unity pitch. Integer positions need no
         // interpolation or 64-bit position arithmetic in their sample loop.
-        if(!tail&&s.step==65536&&!(position_[v]&65535)){
-            unsigned frame=unsigned(position_[v]>>16);
-            for(unsigned i=0;i<frames;++i){
-                if(frame>=c.frames){if(!s.loop)break;frame=0;}
-                sum[i*2]+=std::int64_t(c.pcm[frame*c.channels])*s.left;
-                sum[i*2+1]+=std::int64_t(c.pcm[frame*c.channels+c.channels-1])*s.right;
-                ++frame;
+        if(!tail&&c.frames&&s.step==65536&&!(position_[v]&65535)){
+            unsigned frame=std::min(unsigned(position_[v]>>16),c.frames),output=0;
+            const auto mix=[&](unsigned source,unsigned count){
+                for(unsigned i=0;i<count;++i){
+                    const auto* sample=c.pcm.data()+source*c.channels;
+                    sum[(output+i)*2]+=std::int64_t(sample[0])*s.left;
+                    sum[(output+i)*2+1]+=std::int64_t(sample[c.channels-1])*s.right;
+                    ++source;
+                }
+                output+=count;
+            };
+            const unsigned first=std::min(frames,c.frames-frame);mix(frame,first);frame+=first;
+            if(first<frames&&s.loop){
+                unsigned remaining=frames-first;frame=0;
+                while(remaining){const unsigned count=std::min(remaining,c.frames);mix(frame,count);frame=count;remaining-=count;}
             }
             position_[v]=std::uint64_t(frame)<<16;continue;
         }

@@ -89,7 +89,8 @@ AudioScene::AudioScene(Platform& platform,bool diagnostic):device_(makeAudio(pla
     {   // tools/psp/export_fsm_audio.py banks: rooms/fsm-audio-<n>/audio.pak (asset_path.hpp allows rooms/<dir>/<file>),
         // admitted before the workers start.
         std::vector<std::string> banks;
-        for(unsigned n=0;n<fsmBanks;++n){const auto bank=platform.path("rooms/fsm-audio-"+std::to_string(n)+"/audio.pak");
+        if(const auto all=platform.path("rooms/fsm-audio-all/audio.pak");FILE* f=std::fopen(all.c_str(),"rb")){std::fclose(f);banks.push_back(all);}
+        else for(unsigned n=0;n<fsmBanks;++n){const auto bank=platform.path("rooms/fsm-audio-"+std::to_string(n)+"/audio.pak");
             if(FILE* f=std::fopen(bank.c_str(),"rb")){std::fclose(f);banks.push_back(bank);}}
         device_->reserveRoomClips(fsmFirst,fsmCount,banks,clipHeads().room);
     }

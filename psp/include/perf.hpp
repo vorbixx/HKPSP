@@ -100,7 +100,11 @@ inline constexpr unsigned frames=150;
 inline constexpr const char* directory="ms0:/PSP/GAME/HKPSPGPU/out/";
 #else
 inline constexpr unsigned frames=600;
+#ifdef HKPSP_ROUTE_PERF
+inline constexpr const char* directory="ms0:/PSP/GAME/HKPSP/out/";
+#else
 inline constexpr const char* directory="ms0:/PSP/GAME/HKPSPPERF/out/";
+#endif
 #endif
 enum Column { Input, Simulation, DrawList, Gu, Sync, Vblank, Total,
               Draws, Quads, Triangles, TextureBinds, BlendChanges, Clipping,

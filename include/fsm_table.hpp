@@ -245,6 +245,9 @@ public:
         if (event && send(event)) return;
         if (!pending_ && repeat_.empty() && fixed_.empty()) transit(t_.finished(), 0);
     }
+    // The state only waits for an event: update() would do nothing but keep the time.
+    bool idle() const { return next_ == -1 && waits_.empty() && repeat_.empty(); }
+    void idleStep(float dt) { dt_ = dt; stateElapsed_ += dt; }
     void update(float dt) {
         dt_ = dt;
         stateElapsed_ += dt;
@@ -295,6 +298,17 @@ public:
         if (!std::strcmp(type, "SetVelocity2d") || !std::strcmp(type, "GhostMovement")) return true;
         return (!std::strcmp(type, "FloatMultiplyV2") || !std::strcmp(type, "FloatAddV2") || !std::strcmp(type, "FloatDivideV2")) &&
                p.get("fixedUpdate").boolean();
+    }
+    // Some state has an action that can repeat in FixedUpdate.
+    bool mayRepeatFixed() const {
+        for (unsigned s = 0; s < f_.states; ++s) {
+            const auto& st = t_.state(f_.firstState + s);
+            for (unsigned a = 0; a < st.acts; ++a) {
+                const auto& action = t_.action(st.firstAct + a);
+                if (fixedRepeat(t_.string(action.type), t_.value(action.params))) return true;
+            }
+        }
+        return false;
     }
     const char* state() const { return t_.string(t_.state(f_.firstState + cur_).name); }    std::string stateActionTypes() const {
         const auto& st = t_.state(f_.firstState + cur_);

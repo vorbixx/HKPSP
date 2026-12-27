@@ -25,6 +25,8 @@ struct SceneEnemyArt {
     static constexpr unsigned slots=hk3ds::SceneEnemies::bankCount;
     std::array<ActorAtlas,slots> banks{};
     std::array<bool,slots> ready{};
+    std::array<const hk3ds::Clip*,slots> lastSourceClip{};
+    std::array<const hk3ds::Clip*,slots> lastRenderClip{};
     std::unique_ptr<hk3ds::SceneEnemyRenderState> state; // heap: 128 actor records stay off the main stack
     void clear();
     // Loads only the banks the scene's simulation uses.
@@ -44,7 +46,8 @@ struct GreenpathArt {
 struct EnemyParticleArt {
     ActorAtlas atlas;
     bool ready=false;
-    void clear(){atlas=ActorAtlas{};ready=false;}
+    std::array<const hk3ds::Clip*,16> clips{};  // tex0..tex15, looked up at load
+    void clear(){atlas=ActorAtlas{};ready=false;clips={};}
     void load(Platform&,std::vector<Texture>&,AnimationPages&,const hk3ds::TutorialSession&,const char* scene);
 };
 void appendEnemyParticles(DrawList&,const EnemyParticleArt&,const hk3ds::TutorialSession&,hk3ds::Vec2 camera);

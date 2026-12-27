@@ -1,8 +1,10 @@
 #pragma once
+#include <atomic>
 #include "audio_mixer.hpp"
 #include <memory>
 
 namespace hkpsp {
+inline std::atomic<unsigned> audioFileLimit{8};  // open sound files the audio thread may keep; a page load lowers it when the console has no handle left
 // Owned by runGame. Asset loading is startup-only; frame commands never read files.
 class AudioDevice {
 public:

@@ -1015,6 +1015,8 @@ public:
         return every!=0;
     }
     std::string savePath()const override{
+        // start=save in test-mode.cfg: a measured run starts from its own save beside the tape, never the player's.
+        if(testStartSave)return "ms0:/PSP/GAME/HKPSP/data/test-start.sav";
 #if !defined(HKPSP_PERF) && !defined(HKPSP_GPU_ATTRIB) && !defined(HKPSP_DIAG)
         // A fixed pose with restore=save renders the saved room at that pose (original-frame comparison of any room);
         // without it a pose capture stays in King's Pass.
@@ -1025,7 +1027,7 @@ public:
     }
     std::string inputReplay()const override{
         if(interactiveMenus)return {};
-#ifndef HKPSP_PERF
+#if !defined(HKPSP_PERF) || defined(HKPSP_ROUTE_PERF)
         const char* tape="ms0:/PSP/GAME/HKPSP/data/room-replay.hkir";
         if(auto* file=std::fopen(tape,"rb")){std::fclose(file);return tape;}
 #endif

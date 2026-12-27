@@ -4,6 +4,7 @@
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
 #include <algorithm>
+#include "psp_audio.hpp"
 #endif
 
 namespace hkpsp {
@@ -12,6 +13,12 @@ TutorialSaveWriter::~TutorialSaveWriter(){finish(true);}
 void TutorialSaveWriter::write(){
     ok_=snapshot_.write(path_.c_str(),cursor_,hk3ds::stdioSaveStorage());
 #ifdef __PSP__
+    // The console allows few open files at once: a save that cannot be written lets the audio thread close some, then tries again.
+    for(unsigned tries=0;!ok_&&tries<10;++tries){
+        audioFileLimit.store(3);sceKernelDelayThread(20000);cursor_={};
+        ok_=snapshot_.write(path_.c_str(),cursor_,hk3ds::stdioSaveStorage());
+    }
+    audioFileLimit.store(8);
     // stdio closes each slot write; commit only after the memory-stick driver
     // has flushed it too. done.txt must never race a pending memory-stick save.
     if(ok_){ok_=sceIoSync("ms0:",0)>=0;if(ok_)++syncs_;}
