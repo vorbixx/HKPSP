@@ -29,16 +29,20 @@ RUN = [('Blocker Shield', 'Control'), ('Charm Effects', 'Thorn Counter'), ('Char
 
 # Prefabs a Knight FSM takes from the global pool: stored parked (flag 128, root inactive), as the room exporter does;
 # RoomFsms::spawnPooledPrefab refuses a row without the flag.
-POOLED = {7821}  # Grimmchild (Charm Effects / Spawn Grimmchild)
+POOLED = {7821, 7784}
+PROJECTILE_FSMS = {(7784, 'Control'), (7428, 'Attack')}
 
 
 def table(source):
     found, missing = erf.room_fsms(source, 'resources.assets', source)
     if missing:
         raise SystemExit(f'{len(missing)} Knight FSM templates missing')
-    picked = [x for x in found if (x[1], x[2]['fsm']) in RUN]
+    picked = [x for x in found if (x[1], x[2]['fsm']) in RUN or (x[0], x[2]['fsm']) in PROJECTILE_FSMS]
+    absent = PROJECTILE_FSMS - {(go, fsm['fsm']) for go, _, fsm, _ in picked}
+    if absent:
+        raise SystemExit(f'Knight projectile FSMs not found: {sorted(absent)}')
     names = {(x[1], x[2]['fsm']) for x in picked}
-    if names != set(RUN):
+    if not set(RUN) <= names:
         raise SystemExit(f'Knight FSMs not found: {sorted(set(RUN) - names)}')
     t = Table()
     for _, _, fsm, _ in picked:
@@ -94,7 +98,7 @@ def main(argv=None):
     args.out.write_bytes(data)
     objs = objects(args.source, {go for go, _, _, _ in picked})
     args.out.with_name('knight-objects.bin').write_bytes(objs)
-    print(f'{args.out.with_name("knight-objects.bin")}: {(len(objs) - 8) // 76} objects, {len(objs)} B')
+    print(f'{args.out.with_name("knight-objects.bin")}: {struct.unpack_from("<I", objs, 4)[0]} objects, {len(objs)} B')
     print(f'{args.out}: {len(picked)} FSMs, {len(data)} B: ' + ', '.join(f'{o}/{f["fsm"]}' for _, o, f, _ in picked))
     return 0
 

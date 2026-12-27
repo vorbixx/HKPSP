@@ -634,6 +634,7 @@ private:
         void broadcastToPeer(const char* event) override;
         TutorialSession* s=nullptr;
         bool grimmChildEquipped=false;
+        Box heroBox() override {return s->roomFsmBridge_.heroBox();}
         int playerInt(const char* name) override;
         void setPlayerInt(const char* name,int value) override;
         void cameraParentEvent(const char* event) override;
@@ -641,6 +642,7 @@ private:
         unsigned pressed() override;
         bool heldButtons(unsigned& buttons) override;
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
+        bool sharedEnemyPosition(std::uint32_t owner,Vec2& position) override;
         bool spawnPrefab(int prefab,std::uint32_t spawnPoint) override;
         int tagCount(const char* tag) override;
         bool heroMessage(const char* function,float value) override;
@@ -781,6 +783,7 @@ private:
     void bindFsmEnemies();
     void syncFsmEnemiesIn(float seconds=0);
     void syncFsmEnemiesOut();
+    unsigned grimmChildTargets(RoomFsmGame::EnemyBody* out,unsigned max);
     void syncGrimmchild();
     void updateRoomFsms(float seconds,bool nativeInteraction=false);
     void applyRoomFsmObjects();

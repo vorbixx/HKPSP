@@ -2444,6 +2444,31 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
 {
     // GameManager.IsGameplayScene: every room the port loads is a gameplay scene (Dung / Control Charms Allowed?).
     if(!std::strcmp(behaviour,"GameManager")&&!std::strcmp(method,"IsGameplayScene")){fsm.store(params.get("storeResult"),1.f);return true;}
+    if(!std::strcmp(behaviour,"GrimmEnemyRange")&&!std::strcmp(method,"GetTarget")){
+        const auto* range=s->knightFsms.object(7692);
+        std::uint32_t target=0;
+        if(range){
+            constexpr float radius=7.81f;
+            const float cx=range->x,cy=range->y,radius2=radius*radius;
+            // GrimmEnemyRange.GetTarget: the nearest enemy (by its centre) whose collider is in the range and that no
+            // terrain hides (Physics2D.Linecast, layer 8).
+            float best=99999.f;
+            const auto world=s->terrain_?s->terrain_->world():World{};
+            std::array<RoomFsmGame::EnemyBody,64> bodies;
+            const unsigned count=s->grimmChildTargets(bodies.data(),unsigned(bodies.size()));
+            for(unsigned i=0;i<count;++i){
+                const auto& box=bodies[i].box;
+                const float ex=std::clamp(cx,box.left,box.right)-cx,ey=std::clamp(cy,box.bottom,box.top)-cy;
+                if(ex*ex+ey*ey>radius2)continue;
+                const float dx=(box.left+box.right)*.5f-cx,dy=(box.bottom+box.top)*.5f-cy,distance2=dx*dx+dy*dy;
+                if(distance2>=best)continue;
+                const float length=std::sqrt(distance2);float hit=0;
+                if(length>1e-4f&&world.count&&rayTerrain({cx,cy},{dx/length,dy/length},length,world,hit))continue;
+                best=distance2;target=bodies[i].owner;
+            }
+        }
+        fsm.storeObject(params.get("storeResult"),target);return true;
+    }
     if(std::strcmp(behaviour,"HeroController"))return false;
     if(!std::strcmp(method,"SetBenchRespawn")){
         const auto args=params.get("parameters");
@@ -2482,6 +2507,14 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     if(!std::strcmp(method,"StopMPDrain")){s->knightDrain_=false;return true;}
     // AddHealth(n): PlayerData.AddHealth.
     if(!std::strcmp(method,"AddHealth")){h.vitals.heal(int(arg()));return true;}
+    return false;
+}
+bool TutorialSession::KnightFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec2& position)
+{
+    if(const auto* object=s->fsmEnemyCombatObject(owner)){
+        position={(object->bounds.left+object->bounds.right)*.5f,(object->bounds.bottom+object->bounds.top)*.5f};
+        return true;
+    }
     return false;
 }
 // Spell Control waits on Knight clips (Fireball Antic, Fireball1 Cast, Focus End ...): their real length from the hero
@@ -3457,6 +3490,17 @@ void TutorialSession::syncPoolEffects()
                             o->x<simulation.hero.position.x?1:-1, v.hazard==3&&simulation.hero.abilities.acidArmour);
     }
 }
+// Bodies the Grimmchild sees: scene enemies, Greenpath actors and the King's Pass actors.
+unsigned TutorialSession::grimmChildTargets(RoomFsmGame::EnemyBody* out,unsigned max)
+{
+    unsigned n=roomFsmBridge_.enemyBodies(out,max);
+    for(const auto& enemy:fsmEnemies_){
+        if(!enemy.kind||n>=max)continue;
+        const auto* o=fsmEnemyCombatObject(enemy.owner);
+        if(o&&o->canReceiveNailHit())out[n++]={enemy.owner,{o->bounds.left,o->bounds.bottom,o->bounds.right,o->bounds.top}};
+    }
+    return n;
+}
 void TutorialSession::syncGrimmchild()
 {
     const bool equipped=simulation.hero.charms.grimmChild;
@@ -3505,7 +3549,7 @@ void TutorialSession::syncGrimmchild()
                             {child->x,child->y},child->scaleX,child->scaleY,0,box,0,child->alpha,clip,child->red,true,
                             child->clipPlays,child->clipFrame);
     for(const auto& object:knightFsms.objects()){
-        if(!std::strstr(object.name,"Flameball"))continue;
+        if(object.owner!=7784)continue;
         if(!knightFsms.objectActive(object)||!object.visible){
             sceneEnemies.unbindPoolEffect(object.owner);
             grimmChildFlameHits_.erase(std::remove_if(grimmChildFlameHits_.begin(),grimmChildFlameHits_.end(),
@@ -3517,37 +3561,43 @@ void TutorialSession::syncGrimmchild()
            !sceneEnemies.bindPoolEffect(sceneAssetRoot_,object.owner,stem,flameClip))continue;
         const auto* flameBank=sceneEnemies.poolEffectBank(object.owner);
         if(!flameBank||!flameBank->find(flameClip))continue;
-        const Rect flameBox{object.x-.2f,object.y-.2f,object.x+.2f,object.y+.2f};
+        constexpr float radius=.89062506f*.6975736f;
+        const Rect flameBox{object.x-radius,object.y-radius,object.x+radius,object.y+radius};
         auto world=terrain_?terrain_->world():World{};
         world.queriesStartInside=true;
         float wallDistance=0;
         const bool wall=world.count&&rayTerrain({object.x,object.y},{1,0},0,world,wallDistance);
         if(wall){
-            knightFsms.sendToFsm(object.owner,"Fireball Control","WALL");
+            knightFsms.sendToFsm(object.owner,"Control","IMPACT");
             continue;
         }
         float authoredDamage=0;
-        if(!knightFsms.fsmNumber(object.owner,"damages_enemy","damageDealt",authoredDamage))
-            knightFsms.fsmNumber(object.owner,"damages_enemy","DamageDealt",authoredDamage);
+        knightFsms.fsmNumber(7428,"Attack","Damage",authoredDamage);
         const int damage=std::max(0,int(std::lround(authoredDamage)));
-        if(damage>0){
-            const auto hitOnce=[&](std::uint32_t target){
-                const bool seen=std::any_of(grimmChildFlameHits_.begin(),grimmChildFlameHits_.end(),
-                    [&](const GrimmChildFlameHit& hit){return hit.owner==object.owner&&hit.serial==object.clipPlays&&hit.target==target;});
-                if(seen)return;
-                grimmChildFlameHits_.push_back({object.owner,object.clipPlays,target});
-                roomFsms.nailHit(target,int(AttackType::Spell),object.angle,damage);
-            };
-            for(const auto& target:roomFsmTargets_){
-                const auto* targetObject=roomFsms.object(target.owner);
-                if(targetObject&&targetObject->colliderOn&&roomFsms.objectActive(*targetObject)){
-                    const auto bounds=RoomFsms::colliderBounds(*targetObject);
-                    if(overlaps(flameBox,Rect{bounds.left,bounds.bottom,bounds.right,bounds.top}))hitOnce(target.owner);
-                }
+        const auto* state=knightFsms.stateOf(object.owner,"Control");
+        if(damage>0&&state&&!std::strcmp(state,"Init")){
+            std::uint32_t target=0;
+            std::array<RoomFsmGame::EnemyBody,64> bodies;
+            const unsigned count=grimmChildTargets(bodies.data(),unsigned(bodies.size()));
+            for(unsigned i=0;i<count&&!target;++i){
+                const auto& box=bodies[i].box;
+                const float dx=object.x-std::clamp(object.x,box.left,box.right);
+                const float dy=object.y-std::clamp(object.y,box.bottom,box.top);
+                if(dx*dx+dy*dy<=radius*radius)target=bodies[i].owner;
             }
-            for(const auto& enemy:fsmEnemies_){
-                const auto* combat=fsmEnemyCombatObject(enemy.owner);
-                if(combat&&combat->canReceiveNailHit()&&overlaps(flameBox,combat->bounds))hitOnce(enemy.owner);
+            if(target){
+                RoomFsmGame::Hit hit{};
+                hit.damage=damage;hit.attackType=int(AttackType::Spell);hit.cardinal=object.vx<0?2:0;
+#ifndef __PSP__
+                const auto* body=fsmEnemyCombatObject(target);
+                const int before=body?body->health.hp:0;
+#endif
+                if(roomFsmBridge_.hitObject(target,hit)){
+#ifndef __PSP__
+                    if(body&&std::getenv("HKPSP_FSM_TRACE"))std::printf("Grimmchild hit %u damage=%d HP=%d->%d\n",target,damage,before,body->health.hp);
+#endif
+                    knightFsms.sendToFsm(object.owner,"Control","IMPACT");
+                }
             }
         }
         sceneEnemies.poolEffect(object.owner,true,knightFsms.rendererShownInHierarchy(object.owner),object.clipPlays,

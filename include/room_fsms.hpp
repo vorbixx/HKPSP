@@ -3849,6 +3849,10 @@ private:
         if (go == mainCamera) return game_ && game_->cameraCenter(x, y);
         if (const auto* o = find(go)) { x = o->x; y = o->y; return true; }
         if (const auto* claim = poolClaim(go); claim && !claim->done) { x = claim->x; y = claim->y; return true; }
+        if (game_) {
+            Vec2 shared{};
+            if (game_->sharedEnemyPosition(go, shared)) { x = shared.x; y = shared.y; return true; }
+        }
         return false;
     }
     void place(std::uint32_t go, float x, float y) {
@@ -4706,7 +4710,15 @@ private:
             }
             if (!asset) {  // no room prefab data: a game prefab (Knight pools), else presentation only (effects, messages)
                 if (const int prefab = g.valid() ? int(g.get("go").number()) : 0) {
-                    if (!game_->spawnPrefab(prefab, f.object(p.get("spawnPoint")))) {
+                    const auto point = f.object(p.get("spawnPoint"));
+                    if (!game_->spawnPrefab(prefab, point)) {
+                        if (const auto* local = find(prefab); local && !local->parent && (local->flags & 128)) {
+                            float x = 0, y = 0;
+                            const bool located = point && position(point, x, y);
+                            respawn(prefab, located, x, y, true, f.owner());
+                            f.storeObject(p.get("storeObject"), prefab);
+                            return true;
+                        }
 #ifndef __PSP__
                         recordSpawnRefusal(s, type, nullptr, std::uint32_t(prefab), "unknown prefab");
 #endif
