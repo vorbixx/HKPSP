@@ -3469,7 +3469,8 @@ void TutorialSession::syncGrimmchild()
         grimmChildBankLevel_=0;
         return;
     }
-    const unsigned level=std::clamp(simulation.hero.grimmChildLevel,1u,4u);
+    // The save, not the hero: a room entry clears the hero's copy until the Knight's FSMs run, and the wrong bank was read.
+    const unsigned level=std::clamp(unsigned(conditionalEvents.saved().grimmChildLevel),1u,4u);
     if(grimmChildBankLevel_!=int(level)){
         sceneEnemies.unbindPoolEffect(7821);
         grimmChildBankLevel_=int(level);
@@ -3487,7 +3488,7 @@ void TutorialSession::syncGrimmchild()
     };
     const char* clip=clipName(child->clip.c_str());
     if(!sceneEnemies.poolEffectBank(7821)&&!sceneEnemies.bindPoolEffect(sceneAssetRoot_,7821,stem,clip)){
-        std::printf("Grimmchild hidden: bank=%s resident load failed\n",stem);
+        std::printf("Grimmchild hidden: bank=%s clip=%s: no bank or no such clip\n",stem,clip);
         return;
     }
     const auto* bank=sceneEnemies.poolEffectBank(7821);

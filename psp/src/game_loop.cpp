@@ -2197,6 +2197,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         std::vector<unsigned char>().swap(textures[fontPage+i].indices);
 #endif
     if(!enteredSavedRoom)preload("Tutorial_01",true);
+    // A survey that starts from a save: its first frame is the room of that save.
+    else if(surveying)std::snprintf(roomSurvey.front().scene,sizeof(roomSurvey.front().scene),"%s",game.sceneName());
 #ifdef HKPSP_SIM_TRACE
     // Host work counts only: a zero clock deliberately supplies no timing data.
     std::unique_ptr<FILE,decltype(&std::fclose)> simulationCounts(
