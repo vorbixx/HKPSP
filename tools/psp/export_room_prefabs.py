@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools/psp'))
 TEMPLATES = Path(os.environ.get('HKPSP_FSM_TEMPLATES') or ROOT / '_private/fsm-templates')
-from component_fields import DIRECT_ROOM_SPAWNS, TIMED_ROOM_SPAWNS, references
+from component_fields import DIRECT_ROOM_SPAWNS, SPAWN_FIELDS, TIMED_ROOM_SPAWNS, references
 
 SPAWNERS = DIRECT_ROOM_SPAWNS | TIMED_ROOM_SPAWNS
 ROOM_POOL_FLINGS = {('resources.assets', 4231), ('resources.assets', 7254), ('sharedassets10.assets', 200),
@@ -51,10 +51,12 @@ def spawn_refs(found):
         for action in actions:
             kind = action.get('type')
             if kind in SPAWNERS or kind in ('FlingObjectsFromGlobalPool', 'SpawnRandomObjects'):
-                for target in references((action.get('params') or {}).get('gameObject'), values):
-                    ref = (target.get('asset'), int(target['go']))
-                    if ref[0] and (kind in SPAWNERS or ref in ROOM_POOL_FLINGS):
-                        refs.add(ref)
+                params = action.get('params') or {}
+                for field in SPAWN_FIELDS & params.keys():
+                    for target in references(params[field], values):
+                        ref = (target.get('asset'), int(target['go']))
+                        if ref[0] and (kind in SPAWNERS or ref in ROOM_POOL_FLINGS):
+                            refs.add(ref)
     return sorted(refs)
 
 

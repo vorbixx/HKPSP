@@ -1635,6 +1635,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     quest.flags|=hk3ds::ConditionalSave::Grimmchild;quest.grimmChildLevel=2;quest.flamesRequired=quest.flamesCollected=3;
                     game.conditionalEvents.reset(quest);
                 }
+                if(references("SceneAdditiveLoadConditional")&&references("hasShadowDash")&&!game.setPlayerData("hasShadowDash",1))
+                    throw std::runtime_error("Cannot prepare survey boss loader save");
                 if(references("flukeMotherDefeated")&&!game.setPlayerData("flukeMotherDefeated",0))
                     throw std::runtime_error("Cannot prepare survey undefeated save");
                 if(!std::strcmp(gate.scene,"Mines_32")&&!game.setPlayerData("defeatedMegaBeamMiner",1))
@@ -2211,7 +2213,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     unsigned stateTick=0;
     double scaledGameTime=0;
     std::ofstream stateTrace,clockTrace,dispatchTrace,lifetimeTrace;
-    struct DispatchTraceContext { const Source& source; std::ofstream& stream; } dispatchContext{source,dispatchTrace};
+    struct DispatchTraceContext { const Source& source; std::ofstream& stream; const hk3ds::RoomFsms& room; } dispatchContext{source,dispatchTrace,game.roomFsms};
     struct LifetimeTraceContext {
         const Source& source;
         std::ofstream& stream;
@@ -2240,11 +2242,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 trace.stream<<trace.source.steps<<'\t'<<owner<<'\t'<<parent<<'\t'<<spawner<<'\t'<<ordinal<<"\tspawn\n";
             }
         });
-        dispatchTrace<<"update\towner\tfsm\tevent\n";
-        game.roomFsms.observeDispatch(&dispatchContext,[](void* context,const hk3ds::FsmInstance& fsm,const char* event){
+        dispatchTrace<<"update\treceiver_owner\treceiver_fsm\tsender_owner\tsender_fsm\tevent\n";
+        game.roomFsms.observeDispatch(&dispatchContext,[](void* context,const hk3ds::FsmInstance& fsm,const hk3ds::FsmInstance* sender,const char* event){
             auto& trace=*static_cast<DispatchTraceContext*>(context);
-            if(trace.source.steps)
-                trace.stream<<trace.source.steps<<'\t'<<fsm.owner()<<'\t'<<std::quoted(fsm.name())<<'\t'<<std::quoted(event)<<'\n';
+            trace.stream<<trace.room.frame()<<'\t'<<fsm.owner()<<'\t'<<std::quoted(fsm.name())<<'\t'
+                <<(sender?std::to_string(sender->owner()):"-")<<'\t'<<std::quoted(sender?sender->name():"-")<<'\t'<<std::quoted(event)<<'\n';
         });
         stateTrace<<"{\"diagnostic_schema\":1,\"source\":\"port\",\"complete\":false,\"hero_flags\":true}\n"<<std::setprecision(9)<<std::boolalpha;
         clockTrace<<"frame\tupdateTime\tgameTime\tfixedDeltaTime\tfixedSteps\n"<<std::setprecision(17);

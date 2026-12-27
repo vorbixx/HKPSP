@@ -1,4 +1,4 @@
-FSM_BODY_KIND("jellyfish", FSM_PREFABS("Jellyfish",nullptr), FSM_FSMS("Jellyfish",nullptr), FSM_CONFIG())
+FSM_BODY_KIND("jellyfish", FSM_PREFABS("Jellyfish","Jellyfish GG",nullptr), FSM_FSMS("Jellyfish",nullptr), FSM_CONFIG())
 FSM_BODY_KIND("ceiling-dropper", FSM_PREFABS("Ceiling Dropper","Ceiling Dropper Col",nullptr), FSM_FSMS("Ceiling Dropper",nullptr), FSM_CONFIG())
 FSM_BODY_KIND("moss-flyer", FSM_PREFABS("Moss Flyer",nullptr), FSM_FSMS("Moss Flyer",nullptr), FSM_CONFIG())
 FSM_BODY_KIND("zombie-miner", FSM_PREFABS("Zombie Miner","Zombie Miner 1","Zombie Myla"), FSM_FSMS("Zombie Miner",nullptr), FSM_CONFIG(1,-5,5,"Run","Turn"))

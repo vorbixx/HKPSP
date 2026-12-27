@@ -137,6 +137,14 @@ def visual(folder, asset, components):
     64 its scaleOnEnable, 128 WaveEffectControl, 256 ParticleSystemAutoRecycle, 512 / 1024 wave doNotRecycle /
     isRealtime, 2048 DebrisParticle (scale_min / max are its scaleMin / Max), 4096 FinishingRigidBody, 8192
     PushableRubble, 16384 AutoRecycleSelf after a time; with any of the last four, 'body' (room_spawns HRPD)."""
+    zap = _component(folder, components, 'MegaJellyZap')
+    if zap is not None:
+        damage = _component(folder, components, 'DamageHero') or {}
+        return dict(bank='', clip='', seconds=0.0, flags=0, enabled=False,
+                    damage=int(damage.get('damageDealt', 0)),
+                    hazard=int(damage.get('hazardType', 1)), sx=1.0, sy=1.0,
+                    scale_min=1.0, scale_max=1.0, wave_accel=0.0, wave_scale=1.0,
+                    zap=True)
     anim = _component(folder, components, 'tk2dSpriteAnimator')
     renderer = _component(folder, components, 'SpriteRenderer')
     enabled = True
@@ -182,6 +190,9 @@ def visual(folder, asset, components):
     elif components.get('ParticleSystemAutoRecycle') and components.get('ParticleSystem'):
         # No renderer of its own: a particle prefab (Dust Hit Plume R) that recycles when its system has finished;
         # its emitters are HRE1 records of the copy (export_room_objects.pooled_candidates).
+        stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
+    elif components.get('ParticleSystem'):
+        # Standalone particle prefabs are also emitted through HRE1; the pool row keeps their source objects alive.
         stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
     elif components.get('DamageHero') and components.get('PlayMakerFSM') and _collider(folder, components):
         stem, name, frames, fps, wrap, play, scale = '', '', 0, 0.0, 0, False, {}
@@ -292,14 +303,23 @@ def _remap(v, ids, asset=None):
 SPAWN_ACTIONS = ('CreateObject', 'SpawnObjectFromGlobalPool')
 
 
+def spawn_targets(fsm, action):
+    """All prefab references in a spawn action, including non-gameObject fields and variables."""
+    from component_fields import SPAWN_FIELDS, references
+
+    params = action.get('params') or {}
+    variables = {}
+    for name, variable in (fsm.get('variables') or {}).items():
+        if variable.get('type') in ('gameobject', 'object'):
+            variables[name] = [variable.get('value')]
+    for field in SPAWN_FIELDS & params.keys():
+        yield from references(params[field], variables)
+
+
 def spawn_target(fsm, action):
     """The prefab a spawn action names, directly or through an FSM variable (a Colosseum cage keeps its enemy in
     "Corpse to Instantiate")."""
-    target = (action.get('params') or {}).get('gameObject') or {}
-    if isinstance(target, dict) and isinstance(target.get('var'), str):
-        value = (fsm.get('variables') or {}).get(target['var'])
-        target = value if isinstance(value, dict) and 'asset' in value else (value or {}).get('value') if isinstance(value, dict) else {}
-    return target if isinstance(target, dict) else {}
+    return next(spawn_targets(fsm, action), {})
 
 
 def spawns_prefab(room, asset, pid):
@@ -309,8 +329,8 @@ def spawns_prefab(room, asset, pid):
         for _state, action in _actions(fsm):
             if action['type'] not in SPAWN_ACTIONS and action['type'] not in TIMED_ROOM_SPAWNS:
                 continue
-            target = spawn_target(fsm, action)
-            if target.get('go') == pid and target.get('asset') == asset:
+            if any(target.get('go') == pid and target.get('asset') == asset
+                   for target in spawn_targets(fsm, action)):
                 return True
     return False
 
@@ -397,8 +417,9 @@ def series_bound(fsms, asset, pid):
     best = 0
     for fsm in fsms:
         for st, a in _actions(fsm):
-            g = (a.get('params') or {}).get('gameObject') or {}
-            if a['type'] not in SPAWN_ACTIONS or g.get('go') != pid or g.get('asset') != asset:
+            if a['type'] not in SPAWN_ACTIONS:
+                continue
+            if not any(g.get('go') == pid and g.get('asset') == asset for g in spawn_targets(fsm, a)):
                 continue
             best = max(best, _count_up(fsm, st))
             for b in st.get('actions') or ():
@@ -497,9 +518,9 @@ def timed_copies(room, own, asset, pid):
     for _, _, fsm, _ in room:
         targets = set()
         for state, action in _actions(fsm):
-            prefab = (action.get('params') or {}).get('gameObject')
-            if (action['type'] in SPAWN_ACTIONS and isinstance(prefab, dict)
-                    and (prefab.get('asset'), prefab.get('go')) == (asset, pid)):
+            if action['type'] in SPAWN_ACTIONS and any(
+                    (target.get('asset'), target.get('go')) == (asset, pid)
+                    for target in spawn_targets(fsm, action)):
                 if state['name'] in targets:
                     targets.clear()
                     break
@@ -547,9 +568,9 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         for _state, action in _actions(fsm):
             if action['type'] not in spawn_actions:
                 continue
-            target = spawn_target(fsm, action)
-            if isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
-                direct.add((target['asset'], target['go']))
+            for target in spawn_targets(fsm, action):
+                if isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
+                    direct.add((target['asset'], target['go']))
     pending = list(direct | corpses.keys())
     manifest_refs = {(key.rsplit(':', 1)[0], int(key.rsplit(':', 1)[1])) for key in manifest}
     while pending:
@@ -565,10 +586,10 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             for _state, action in _actions(fsm):
                 if action['type'] not in spawn_actions:
                     continue
-                target = spawn_target(fsm, action)
-                child = (target.get('asset'), target.get('go'))
-                if isinstance(child[0], str) and isinstance(child[1], int):
-                    pending.append(child)
+                for target in spawn_targets(fsm, action):
+                    child = (target.get('asset'), target.get('go'))
+                    if isinstance(child[0], str) and isinstance(child[1], int):
+                        pending.append(child)
     nxt = base
     timed_budget = TIMED_POOL_BUDGET
 
@@ -635,8 +656,10 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                 look = dict(look, root_scale=(rx, ry))
         # Without an FSM: presentation prefabs that end themselves (RecycleAfter2dtkAnimation: Slam Effect R;
         # WaveEffectControl: Death Wave Infected R; ParticleSystemAutoRecycle: Dust Hit Plume R).
+        has_particle = any(n['components'].get('ParticleSystem') for n in tree)
         effect = (not root.get('PlayMakerFSM') and look and
-                  (look['flags'] & (2 | 128 | 256) or look.get('bank') == 'enemy-hit-effects'))
+                  (look.get('zap') or look['flags'] & (2 | 128 | 256) or look.get('bank') == 'enemy-hit-effects'))
+        effect = effect or has_particle
         # DebrisParticle rocks (FK Floor rubble) when a room FSM spawns them one by one (CreateObject,
         # SpawnObjectFromGlobalPool). FlingObjectsFromGlobalPool chips stay with the game's chip effect (Geo Rock).
         if not root.get('PlayMakerFSM') and look and look['flags'] & 2048:
@@ -650,21 +673,20 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                     if action['type'] not in ('FlingObjectsFromGlobalPool', 'SpawnRandomObjects'):
                         continue
                     params = action.get('params') or {}
-                    target = params.get('gameObject') or {}
-                    if isinstance(target, dict) and (target.get('asset'), target.get('go')) == (asset, pid):
+                    if any((target.get('asset'), target.get('go')) == (asset, pid)
+                           for target in spawn_targets(fsm, action)):
                         fling_copies += _int_max(fsm, params.get('spawnMax')) or 0
             effect = effect or fling_copies > 0
         # Every FSM prefab spawned by a room or nested FSM needs an instance, even when it has no renderer,
         # Rigidbody2D or DamageHero component (False Knight Stun Effect). A corpse prefab reached only through a
         # death-effect reference gets its corpse copies, not a normal pool, unless an FSM also spawns it.
         corpse_only = (asset, pid) in corpses and not spawns_prefab(room, asset, pid)
-        spawned = bool(root.get('PlayMakerFSM') and
-                       ((asset, pid) in nested_spawned or spawns_prefab(room, asset, pid)) and
+        spawned = bool(((asset, pid) in nested_spawned or spawns_prefab(room, asset, pid)) and
                        not corpse_only)
         corpse_copies = corpses.get((asset, pid), ())
         normal = (asset, pid) not in twinned and bool(effect or (root.get('PlayMakerFSM') and (
-            root.get('Rigidbody2D') or (root.get('DamageHero') and look) or spawned) and
-            ((asset, pid) not in corpses or spawned)))
+            root.get('Rigidbody2D') or (root.get('DamageHero') and look)) and
+            ((asset, pid) not in corpses or spawned)) or spawned)
         if not (normal or corpse_copies):
             continue
         if asset not in decoded:
@@ -674,7 +696,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
                               for g, n, f, s in erf.room_fsms(folder, asset, templates, prefab_asset=asset)[0]]
         gos = [_id(n['go']) for n in tree]
         own = [x for x in decoded[asset] if x[0] in gos]
-        if not own and not effect and not corpse_copies:
+        if not own and not effect and not corpse_copies and not spawned:
             continue
         # A copy that recycles when its Once clip ends (RecycleAfter2dtkAnimation) lives that long; a spawner may make one
         # every 60-Hz update (SpawnObjectFromGlobalPoolOverTimeV2), so the pool holds that many.

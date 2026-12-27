@@ -191,7 +191,7 @@ struct FsmHost {
     // World position of an object handle (GetPosition semantics: the hero's feet centre); false when unknown.
     virtual bool objectPosition(std::uint32_t /*go*/, float& /*x*/, float& /*y*/) { return false; }
 #ifndef __PSP__
-    virtual void observeDispatch(const FsmInstance&, const char*) {}
+    virtual void observeDispatch(const FsmInstance&, const FsmInstance*, const char*) {}
 #endif
 };
 
@@ -527,7 +527,7 @@ private:
     bool transit(int event, int depth) {
         if (event < 0 || stopped_ || !host_.canRun()) return false;
 #ifndef __PSP__
-        host_.observeDispatch(*this, t_.string(unsigned(event)));
+        host_.observeDispatch(*this, nullptr, t_.string(unsigned(event)));
 #endif
         for (unsigned i = 0; i < f_.globals; ++i) {
             const auto& tr = t_.transition(f_.firstGlobal + i);

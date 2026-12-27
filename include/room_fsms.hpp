@@ -13,6 +13,7 @@
 #include "combat.hpp"
 #include "unity_tags.hpp"
 #include "fsm_audio.hpp"
+#include "uumuu_zap_data.hpp"
 #include "physics2d_layers.hpp"
 #include "fsm_table.hpp"
 #include <cmath>
@@ -174,7 +175,7 @@ struct RoomFsmGame {
     virtual int tagCount(const char* /*tag*/) { return -1; }
     // SendMessage to the hero: HeroController.<function>(value) (Hatchling Spawn: TakeMP 8).
     virtual bool heroMessage(const char* /*function*/, float /*value*/) { return false; }
-    enum class ManagerMessage { Save, ResetSemiPersistent, SetRespawnZone, TimePasses, AddDreamPlant };
+    enum class ManagerMessage { Save, ResetSemiPersistent, SetRespawnZone, TimePasses, AddDreamPlant, ReportGameEnding };
     virtual void managerMessage(ManagerMessage /*message*/) {}
     // PersistentBoolItem: an FSM's bool "Activated" is saved per scene under its GameObject name (Bone Gate stays open
     // after its OPEN). The game keeps these in its scene save.
@@ -1218,7 +1219,7 @@ public:
     }
     // Prefabs a room FSM creates that the scene holds as a twin (HRS1, tools/psp/room_spawns.py).
     bool loadSpawns(const std::vector<std::uint8_t>& b) {
-        spawns_.clear(); poolVisuals_.clear(); debris_.clear(); bullets_.clear(); orbs_.clear();
+        spawns_.clear(); poolVisuals_.clear(); debris_.clear(); bullets_.clear(); orbs_.clear(); zapOwners_.clear(); zapStates_.clear();
         if (b.empty()) return true;
         if (b.size() < 8 || std::memcmp(b.data(), "HRS1", 4)) return fail("spawns header");
         const unsigned n = u32(b, 4);
@@ -1247,9 +1248,17 @@ public:
         // Optional sections after the visuals, each at most once: HRPD (tools/psp/room_spawns.py: DebrisParticle,
         // FinishingRigidBody, AutoRecycleSelf and body data) and HRPS (a copy's root Transform.localScale).
         std::size_t tail = end + 8 + 88 * std::size_t(m);
-        bool haveBodies = false, haveScales = false, haveBullets = false, haveOrbs = false;
+        bool haveBodies = false, haveScales = false, haveBullets = false, haveOrbs = false, haveZaps = false;
         while (tail < b.size()) {
         if (b.size() < tail + 8) return fail("spawns section header");
+        if (!std::memcmp(b.data() + tail, "HRPZ", 4) && !haveZaps) {
+            haveZaps = true;
+            const unsigned count = u32(b, tail + 4);
+            if (count > (b.size() - tail - 8) / 4) return fail("spawns zaps size");
+            tail += 8;
+            for (unsigned index = 0; index < count; ++index, tail += 4) zapOwners_.push_back(u32(b, tail));
+            continue;
+        }
         if (!std::memcmp(b.data() + tail, "HRPO", 4) && !haveOrbs) {
             haveOrbs = true;
             const unsigned count = u32(b, tail + 4);
@@ -1490,6 +1499,12 @@ public:
         const auto b = worldBox(o);
         return b.right >= cx - hw && b.left <= cx + hw && b.top >= cy - hh && b.bottom <= cy + hh;
     }
+    void zapParticles(std::uint32_t owner, const char* part, bool on) {
+        for (const auto& child : objects_) {
+            if (!childOf(child.owner, owner) || std::strcmp(child.name, part)) continue;
+            if (on) particles_.play(child.owner); else particles_.stop(child.owner);
+        }
+    }
     void stepPoolEffects(float dt) {
         stepBodies(dt);
         if (!orbs_.empty()) stepOrbs(dt);
@@ -1548,6 +1563,26 @@ public:
                 if (alive) v.psActivated = true;
                 else if (v.psActivated) destroy(v.owner);
             }
+        }
+        for (const auto owner : zapOwners_) {
+            auto* object = find(owner);
+            if (!object || !object->active || object->destroyed) continue;
+            const auto visual = std::find_if(poolVisuals_.begin(), poolVisuals_.end(),
+                [owner](const PoolVisual& v) { return v.owner == owner; });
+            if (visual == poolVisuals_.end()) continue;
+            auto& state = zapStates_[owner];
+            if (state.serial != visual->serial) {
+                state.serial = visual->serial; state.phase = 0; state.timer = uumuu_zap_data::anticWait;
+                setColliderPart(*object, 2, false); zapParticles(owner, "Pt Attack", false); zapParticles(owner, "Pt Antic", true);
+            }
+            state.timer -= dt;
+            if (state.timer > 0) continue;
+            if (state.phase == 0) {
+                state.phase = 1; state.timer = uumuu_zap_data::activeWait; setColliderPart(*object, 2, true);
+                zapParticles(owner, "Pt Antic", false); zapParticles(owner, "Pt Attack", true);
+            } else if (state.phase == 1) {
+                state.phase = 2; state.timer = uumuu_zap_data::endPause; setColliderPart(*object, 2, false); zapParticles(owner, "Pt Attack", false);
+            } else destroy(owner);
         }
     }
     bool fail(const char* why) { loadError_ = why; return false; }
@@ -3146,13 +3181,14 @@ public:
     }
 #ifndef __PSP__
     void stimulateTimedPoolCopy(std::uint32_t owner) { respawn(owner, false, 0, 0, true, 0); }
-    using DispatchObserver = void (*)(void*, const FsmInstance&, const char*);
+    using DispatchObserver = void (*)(void*, const FsmInstance&, const FsmInstance*, const char*);
     void observeDispatch(void* context, DispatchObserver observer) {
         dispatchContext_ = context;
         dispatchObserver_ = observer;
     }
 #endif
     const FsmInstance& at(std::size_t i) const { return slots_.at(i)->fsm; }
+    unsigned frame() const { return frame_; }
     bool blocked(std::size_t i) const { return slots_.at(i)->blocked; }
 
     template<class Report>
@@ -3406,6 +3442,7 @@ private:
 #ifndef __PSP__
     void* dispatchContext_ = nullptr;
     DispatchObserver dispatchObserver_ = nullptr;
+    const FsmInstance* dispatchSender_ = nullptr;
 #endif
     void* lifetimeContext_ = nullptr;
     LifetimeObserver lifetimeObserver_ = nullptr;
@@ -3462,8 +3499,8 @@ private:
         std::uint32_t globalObject(const char* n) override { return room.global(n); }
         bool objectPosition(std::uint32_t go, float& x, float& y) override { return room.position(go, x, y); }
 #ifndef __PSP__
-        void observeDispatch(const FsmInstance& fsm, const char* event) override {
-            if (room.dispatchObserver_ && event) room.dispatchObserver_(room.dispatchContext_, fsm, event);
+        void observeDispatch(const FsmInstance& fsm, const FsmInstance*, const char* event) override {
+            if (room.dispatchObserver_ && event) room.dispatchObserver_(room.dispatchContext_, fsm, room.dispatchSender_, event);
         }
 #endif
         // PersistentBoolItem's "Activated", looked up once instead of by name every frame.
@@ -3932,14 +3969,30 @@ private:
         if (!game_ || (objects_.empty() && !initial_.empty())) return;
         for (auto& slot : slots_) if (&slot->fsm != sender && runnable(*slot)) {
             if (!slot->started) begin(*slot);
+#ifndef __PSP__
+            const auto* prior = dispatchSender_;
+            dispatchSender_ = sender;
+#endif
             slot->fsm.send(event);
+#ifndef __PSP__
+            dispatchSender_ = prior;
+#endif
         }
     }
     void broadcastAll(FsmInstance& sender, const char* event) {
         const auto generation = sender.generation();
         broadcastLocal(event, &sender);
         game_->broadcastToPeer(event);
-        if (sender.generation() == generation) sender.send(event);
+        if (sender.generation() == generation) {
+#ifndef __PSP__
+            const auto* prior = dispatchSender_;
+            dispatchSender_ = &sender;
+#endif
+            sender.send(event);
+#ifndef __PSP__
+            dispatchSender_ = prior;
+#endif
+        }
     }
     // An event to a target other than this FSM: the objects the game stands in for, broadcast (4), or a GameObject's
     // FSMs (1-3). SendEvent* immediate and delayed sends both come here.
@@ -5601,7 +5654,8 @@ private:
         // SetTextMeshProColor (decompiled): TextMeshPro.color on the object, the same drawn colour. everyFrame repeats
         // both each frame until the state exits (color_fader / prompt FSM Up and Down: SetMaterialColor and
         // SetTextMeshProColor every frame on the colour an EaseColor moves), as the original OnUpdate does.
-        if (!std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "SetMaterialColor run") ||
+        if (!std::strcmp(type, "SetSpriteRendererColor") || !std::strcmp(type, "SetSpriteRendererColor run") ||
+            !std::strcmp(type, "SetMaterialColor") || !std::strcmp(type, "SetMaterialColor run") ||
             !std::strcmp(type, "SetTextMeshProColor") || !std::strcmp(type, "SetTextMeshProColor run")) {
             const bool run = std::strstr(type, " run") != nullptr;
             if (auto* o = find(obj("gameObject"))) paint(*o, colorOf(f, p.get("color"), drawnColor(*o)));
@@ -7179,6 +7233,7 @@ private:
                     if (!std::strcmp(fn, "CountCharms")) return true;
                     if (!std::strcmp(fn, "AddToDreamPlantList")) { g.managerMessage(Message::AddDreamPlant); return true; }
                     if (!std::strcmp(fn, "SaveGame")) { g.managerMessage(Message::Save); return true; }
+                    if (!std::strcmp(fn, "ReportGameEnding")) { g.managerMessage(Message::ReportGameEnding); return true; }
                     if (!std::strcmp(fn, "ResetSemiPersistentItems")) { g.managerMessage(Message::ResetSemiPersistent); return true; }
                     if (!std::strcmp(fn, "SetCurrentMapZoneAsRespawn")) { g.managerMessage(Message::SetRespawnZone); return true; }
                     if (!std::strcmp(fn, "TimePasses")) { g.managerMessage(Message::TimePasses); return true; }
@@ -7480,6 +7535,9 @@ private:
         double remaining = 0;
     };
     std::vector<PoolBullet> bullets_;
+    struct PoolZap { unsigned serial = 0, phase = 0; float timer = 0; };
+    std::vector<std::uint32_t> zapOwners_;
+    std::unordered_map<std::uint32_t, PoolZap> zapStates_;
     struct PoolOrb {
         std::uint32_t owner = 0, flags = 0;
         std::array<float, 6> settings{};

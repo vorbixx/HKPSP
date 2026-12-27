@@ -12,6 +12,8 @@ Then, only when some pooled instance has one (tools/psp/room_prefab_pool.py visu
 owner, char bank[24], char clip[32], u16 flags, i8 damage, u8 hazard, f32 sprite scale x, y, f32 RandomScale
 minScale, maxScale, f32 WaveEffectControl accelStart, scaleMultiplier (88 bytes). An empty bank: nothing drawn (a
 particle prefab that only recycles itself).
+Then, only when pooled MegaJellyZap instances exist, optional 'HRPZ', u32 n, n records of u32 owner. The runtime
+applies the authored generic ZapSequence lifecycle to these records.
 Then, in any order, optional 'HRPS' (u32 owner, f32 root localScale x, y of copies whose prefab root is scaled) and,
 only when some visual has body extras: 'HRPD', u32 n, n records of u32 owner, u8 sprite count, u8
 FinishingRigidBody conclusion (0 Disable, 1 Recycle, 2 Destroy), u8 persistOffScreen, pad, char sprites[4][24]
@@ -95,6 +97,11 @@ def pack(rows, visuals=()):
                 raise ValueError(f"Visual names too long: {v['bank']} {v['clip']}")
             data += struct.pack('<I24s32sHbBffffff', v['owner'], bank, clip, v['flags'], v['damage'], v['hazard'],
                                 v['sx'], v['sy'], v['scale_min'], v['scale_max'], v['wave_accel'], v['wave_scale'])
+        zaps = [v for v in visuals if v.get('zap')]
+        if zaps:
+            data += struct.pack('<4sI', b'HRPZ', len(zaps))
+            for v in zaps:
+                data += struct.pack('<I', v['owner'])
     bodies = [v for v in visuals if v.get('body')]
     if bodies:
         data += struct.pack('<4sI', b'HRPD', len(bodies))

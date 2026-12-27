@@ -339,45 +339,47 @@ bool TutorialSession::setPlayerData(const char* field,std::int32_t value)
 float TutorialSession::countGameCompletion() const
 {
     const auto flag=[&](const char* name){return playerData_.get(name)!=0;};
+    const auto value=[&](const char* name){return std::max(0,static_cast<int>(playerData_.get(name)));};
     float completion=0;
     const auto add=[&](const char* name,float amount=1){if(flag(name))completion+=amount;};
+    const auto addThreshold=[&](const char* name,int thresholds){completion+=std::min(value(name),thresholds);};
     const auto ability=[&](const char* name){
-        if(!std::strcmp(name,"hasDash"))return hasAbility(AbilityReward::MothwingCloak);
-        if(!std::strcmp(name,"hasWalljump"))return hasAbility(AbilityReward::MantisClaw);
-        if(!std::strcmp(name,"hasDoubleJump"))return hasAbility(AbilityReward::MonarchWings);
-        if(!std::strcmp(name,"hasAcidArmour"))return hasAbility(AbilityReward::IsmasTear);
-        if(!std::strcmp(name,"hasSuperDash"))return hasAbility(AbilityReward::CrystalHeart);
-        if(!std::strcmp(name,"hasShadowDash"))return hasAbility(AbilityReward::ShadeCloak);
-        if(!std::strcmp(name,"hasDreamNail"))return hasAbility(AbilityReward::DreamNail);
+        if(!std::strcmp(name,"hasDash"))return hasAbility(AbilityReward::MothwingCloak)||flag(name);
+        if(!std::strcmp(name,"hasWalljump"))return hasAbility(AbilityReward::MantisClaw)||flag(name);
+        if(!std::strcmp(name,"hasDoubleJump"))return hasAbility(AbilityReward::MonarchWings)||flag(name);
+        if(!std::strcmp(name,"hasAcidArmour"))return hasAbility(AbilityReward::IsmasTear)||flag(name);
+        if(!std::strcmp(name,"hasSuperDash"))return hasAbility(AbilityReward::CrystalHeart)||flag(name);
+        if(!std::strcmp(name,"hasShadowDash"))return hasAbility(AbilityReward::ShadeCloak)||flag(name);
+        if(!std::strcmp(name,"hasDreamNail"))return hasAbility(AbilityReward::DreamNail)||flag(name);
         return flag(name);
     };
-    const auto abilityOwned=[&](const char* name){return ability(name)||flag(name);};
-    const auto abilityLevel=[&](){return std::max({hasAbility(AbilityReward::ShadeSoul)?2:0,
-        hasAbility(AbilityReward::VengefulSpirit)?1:0,static_cast<int>(playerData_.get("fireballLevel"))});};
-    const auto addAbility=[&](const char* name,float amount=1){if(abilityOwned(name))completion+=amount;};
+    const auto addAbility=[&](const char* name,float amount=1){if(ability(name))completion+=amount;};
+    const auto countCharmOwned=[&](){
+        unsigned count=0;for(const auto& definition:charmDefinitions)count+=charmInventory.has(definition.id);
+        return std::max<unsigned>(count,static_cast<unsigned>(value("charmsOwned")));
+    };
 
-    add("hornet1Defeated");
-    add("hornetOutskirtsDefeated");
-    add("killedInfectedKnight");
-    add("killedTraitorLord");
-    add("killedJarCollector");
-    add("killedGhostXero");
-    completion+=abilityLevel();
-    add("hasDashSlash");
-    addAbility("hasDash",2);
-    addAbility("hasWalljump",2);
-    addAbility("hasDoubleJump",2);
-    addAbility("hasAcidArmour",2);
-    addAbility("hasSuperDash",2);
-    addAbility("hasShadowDash",2);
-    add("lurienDefeated");
-    add("hegemolDefeated");
-    add("monomonDefeated");
-    addAbility("hasDreamNail");
-    completion+=std::max<std::uint32_t>(conditionalEvents.saved().nailSmithUpgrades,
-        static_cast<std::uint32_t>(std::max<std::int32_t>(0,playerData_.get("nailSmithUpgrades"))));
-    add("killedGrimm");
-    add("hasGodfinder");
+    completion+=std::min<unsigned>(countCharmOwned(),40);
+    const char* bosses[]={"killedFalseKnight","hornet1Defeated","hornetOutskirtsDefeated","killedMantisLord",
+        "killedMageLord","killedDungDefender","killedBlackKnight","killedInfectedKnight","killedMimicSpider",
+        "killedMegaJellyfish","killedTraitorLord","killedJarCollector","killedBigFly","killedMawlek","killedHiveKnight"};
+    for(const char* boss:bosses)add(boss);
+    const char* trials[]={"colosseumBronzeCompleted","colosseumSilverCompleted","colosseumGoldCompleted"};
+    for(const char* trial:trials)add(trial);
+    const char* warriors[]={"killedGhostAladar","killedGhostHu","killedGhostXero","killedGhostMarkoth","killedGhostNoEyes","killedGhostMarmu","killedGhostGalien"};
+    for(const char* warrior:warriors)add(warrior);
+    addThreshold("fireballLevel",2); addThreshold("quakeLevel",2); addThreshold("screamLevel",2);
+    add("hasCyclone"); add("hasDashSlash"); add("hasUpwardSlash");
+    addAbility("hasDash",2); addAbility("hasWalljump",2); addAbility("hasDoubleJump",2);
+    addAbility("hasAcidArmour",2); addAbility("hasSuperDash",2); addAbility("hasShadowDash",2); add("hasKingsBrand");
+    add("lurienDefeated"); add("hegemolDefeated"); add("monomonDefeated");
+    addAbility("hasDreamNail"); add("dreamNailUpgraded"); add("mothDeparted");
+    completion+=std::min<unsigned>(4,std::max<unsigned>(conditionalEvents.saved().nailSmithUpgrades,static_cast<unsigned>(value("nailSmithUpgrades"))));
+    // The original starts at five masks and counts the four above them; a full soul vessel adds 33.
+    completion+=std::min<unsigned>(4,std::max<unsigned>(collectibles.saved().maskShards/4,static_cast<unsigned>(std::max(0,value("maxHealthBase")-5))));
+    completion+=std::min<unsigned>(3,std::max<unsigned>(collectibles.saved().vesselFragments/3,static_cast<unsigned>(value("MPReserveMax")/33)));
+    add("killedGrimm"); add("killedNightmareGrimm"); add("destroyedNightmareLantern"); add("hasGodfinder");
+    for(unsigned tier=1;tier<=4;++tier){const std::string name="bossDoorStateTier"+std::to_string(tier)+".completed";add(name.c_str());}
     return completion;
 }
 bool TutorialSession::slyStockVisible(unsigned index) const
@@ -2696,6 +2698,7 @@ void TutorialSession::RoomFsmBridge::managerMessage(ManagerMessage message)
 {
     switch(message){
     case ManagerMessage::Save: ++s->saveRevision; break;
+    case ManagerMessage::ReportGameEnding: ++s->saveRevision; break;
     case ManagerMessage::ResetSemiPersistent:
         s->enemyLife.resetSemiPersistent();
         ++s->saveRevision;
