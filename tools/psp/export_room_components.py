@@ -121,6 +121,59 @@ def animator_owner(component, load):
     return int(owner.get('m_PathID', 0)) if not owner.get('m_FileID') else 0
 
 
+def statue_start(component, load_scene):
+    data = component.get('m_Structure', component)
+    state = data['statueStatePD']
+    boss = load_scene(data['bossScene'])
+    if not boss or not state:
+        return None
+
+    def owners(refs):
+        if any(ref.get('m_FileID') for ref in refs):
+            raise ValueError(f'Nonlocal Godhome statue activation target: {state}')
+        return tuple(dict.fromkeys(ref['m_PathID'] for ref in refs if ref['m_PathID']))
+
+    on = owners([*data['disableIfLocked'], data['statueDisplay']])
+    off = owners(data['enableIfLocked'])
+    alt, = owners([data['statueDisplayAlt']]) or (0,)
+    clauses = []
+    for test in boss['bossTests']:
+        persistent = test['persistentBool']
+        scene, name = persistent['sceneName'], persistent['id']
+        predicates = [(1, int(bool(persistent['activated'])), scene, name)] if scene and name else []
+        predicates += [(0, int(bool(item['value'])), '', item['playerDataBool']) for item in test['boolTests']]
+        predicates += [(2 + int(item['comparison']), int(item['value']), '', item['playerDataInt']) for item in test['intTests']]
+        if any(value != 'GGUnlock' for value in test['sharedData']):
+            raise ValueError(f'Unknown Godhome shared-data test: {state}')
+        if test['sharedData']:
+            predicates.append((3, 1, '', 'RecBossRushMode'))
+        clauses.append(predicates)
+    automatic = data['isAlwaysUnlocked'] or (not clauses and not boss['requireUnlock'])
+    return state, bool(automatic), on, off, alt, clauses
+
+
+def statue_start_section(objects):
+    def text(value, capacity):
+        encoded = value.encode('utf-8')
+        if len(encoded) >= capacity or b'\0' in encoded:
+            raise ValueError(f'Invalid Godhome key: {value!r}')
+        return encoded
+
+    records = [(row['owner'], row['statue_start']) for row in objects if row.get('statue_start')]
+    if not records:
+        return b''
+    result = bytearray(b'HGS1' + struct.pack('<I', len(records)))
+    for owner, (state, automatic, on, off, alt, clauses) in records:
+        result += struct.pack('<IIHHHBB48s', owner, alt, len(on), len(off), len(clauses), int(automatic), 0, text(state, 48))
+        targets = (*on, *off)
+        result += struct.pack(f'<{len(targets)}I', *targets)
+        for clause in clauses:
+            result += struct.pack('<I', len(clause))
+            for operation, value, scene, name in clause:
+                result += struct.pack('<B3xi48s48s', operation, value, text(scene, 48), text(name, 48))
+    return bytes(result)
+
+
 def collect_lifecycle(records, owner, name, component, load):
     flags, animator, targets, *speeds = records.get(owner, (0, 0, ()))
     conveyor = tuple(speeds[:2]) if flags & 7168 else (0., 0.)

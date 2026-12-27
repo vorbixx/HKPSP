@@ -455,6 +455,20 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         return bridge_link(ref)['m_GameObject']['m_PathID']
     rubble_owners = set()
     gameplay_targets = set()
+    statue_starts = {}
+    statue_assets = None
+
+    def boss_scene(ref):
+        nonlocal statue_assets
+        if not ref['m_PathID']:
+            return None
+        if statue_assets is None:
+            from export_room_prefabs import Assets
+            statue_assets = Assets()
+        asset = statue_assets.file('level' + lvl)
+        if ref['m_FileID']:
+            asset = statue_assets.file(asset.externals[ref['m_FileID'] - 1].path.split('/')[-1])
+        return asset.objects[ref['m_PathID']].read_typetree()
     infected_roots = set()
     lvl = scene_level(vis)
     if not parents_only:
@@ -494,7 +508,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                                  for ref in scan(part)['registers'] if ref in indexed]})
             for group in groups:
                 for components in group if isinstance(group, list) else (group,):
-                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever'):
+                    for kind in (*LIFECYCLE_SCRIPTS, 'SendFSMEventOnEntry', 'EnemyKillEventListener', 'EventRegister', 'PushableRubble', 'DreamPlant', 'DreamPlatform', 'DropPlatform', 'FlipPlatform', 'BigCentipede', 'BigCentipedeSection', 'BridgeLever', 'BossStatue'):
                         for ref in (components or {}).get(kind, ()):
                             component = read_json(scene, ref) or {}
                             owner = int((component.get('m_GameObject') or {}).get('m_PathID') or 0)
@@ -506,7 +520,17 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
                                     data = component.get('m_Structure', component)
                                     if data.get('respawnFacingRight'):
                                         marks[owner] = marks.get(owner, 0) | 64
-                                if kind == 'PushableRubble':
+                                if kind == 'BossStatue':
+                                    from export_room_components import statue_start
+                                    if owner not in statue_starts:
+                                        startup = statue_start(component, boss_scene)
+                                        if startup:
+                                            statue_starts[owner] = startup
+                                            _, _, unlock, locked, alt, _ = startup
+                                            gameplay_targets.update((owner, *unlock, *locked))
+                                            if alt:
+                                                gameplay_targets.add(alt)
+                                elif kind == 'PushableRubble':
                                     rubble_owners.add(owner)
                                 elif kind == 'SendFSMEventOnEntry':
                                     data = component.get('m_Structure', component)
@@ -778,6 +802,9 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         out = reachable(out, set(owners_with_fsm) | gameplay_roots | receivers, anchors=anchors)
     if parents_only:
         return out + joined
+    for record in out:
+        if record['owner'] in statue_starts:
+            record['statue_start'] = statue_starts[record['owner']]
     mark_probes(out)
     detectors = {row['owner'] for row in out if row['flags'] & 48 == 48}
     # After the probes: a probe is a renderer the scene hides, whatever its own enabled flag.
@@ -797,7 +824,7 @@ def objects(scene, owners_with_fsm, maps=None, *, parents_only=False, gameplay_o
         if o['owner'] in hazard_motion:
             o['hazard_motion'] = hazard_motion[o['owner']]
         damage = damage_owners.get(o['owner'])
-        if damage and o['flags'] & 48 == 48 and movers.intersection(damage[0]):
+        if damage and o['flags'] & 16 and movers.intersection(damage[0]):
             o['moving_damage_source'] = damage[1]
             o['moving_damage'] = damage[2:]
         if o['owner'] in centipedes:
@@ -1168,6 +1195,7 @@ def scene_level(vis):
 
 
 def pack(objs, emitters=b'', *, gameplay=b''):
+    from export_room_components import statue_start_section
     data = bytearray(b'HRO3' + struct.pack('<I', len(objs)))
     for o in objs:
         angle = int(round(o.get('angle', 0.0) * 100)) % 36000
@@ -1274,6 +1302,7 @@ def pack(objs, emitters=b'', *, gameplay=b''):
         data += struct.pack('<4sI', b'HNS1', len(strikes))
         for strike in sorted(strikes):
             data += struct.pack('<Ifff', *strike)
+    data += statue_start_section(objs)
     data += emitters
     return bytes(data)
 

@@ -83,7 +83,7 @@ def static_hazard_fsm(read, name, acid=False, spike=False):
         all(action in allowed for action in state['actionData']['actionNames']) for state in states)
 
 
-def collect(inventory, read, moving_damage=()):
+def collect(inventory, read, moving_damage=(), *, resolve_marker=None):
     hazards, checkpoints, unsupported = [], [], []
     for row in inventory:
         local = row['components'][0]
@@ -165,16 +165,25 @@ def collect(inventory, read, moving_damage=()):
                         if pointer.get('m_FileID', 0) or not pointer['m_PathID']:
                             raise ValueError('respawn reference is not local')
                         return f"{prefix}-{pointer['m_PathID']}.json"
-                    marker = read(reference(data['respawnMarker']))
-                    owner = read(reference(marker['m_GameObject']))
-                    components = [read(reference(p['m_Component'])) for p in owner['m_Components']]
-                    chain = [next(p for p in components if 'm_LocalPosition' in p)]
-                    while chain[-1]['m_Father']['m_PathID']:
-                        if len(chain) >= 64:
-                            raise ValueError('cyclic/too deep marker hierarchy')
-                        chain.append(read(reference(chain[-1]['m_Father'])))
-                    checkpoints.append(dict(rect=rectangle(), position=transform_point([0, 0], chain),
-                                            facing_right=marker['m_Structure']['respawnFacingRight'],
+                    trigger = rectangle()
+                    try:
+                        marker = read(reference(data['respawnMarker']))
+                        owner = read(reference(marker['m_GameObject']))
+                        components = [read(reference(p['m_Component'])) for p in owner['m_Components']]
+                        chain = [next(p for p in components if 'm_LocalPosition' in p)]
+                        while chain[-1]['m_Father']['m_PathID']:
+                            if len(chain) >= 64:
+                                raise ValueError('cyclic/too deep marker hierarchy')
+                            chain.append(read(reference(chain[-1]['m_Father'])))
+                        position = transform_point([0, 0], chain)
+                        facing = marker['m_Structure']['respawnFacingRight']
+                    except FileNotFoundError:
+                        authored = resolve_marker(prefix, data) if resolve_marker else None
+                        if authored is None:
+                            raise
+                        x, y, facing = authored
+                        position = (x, y)
+                    checkpoints.append(dict(rect=trigger, position=position, facing_right=facing,
                                             fire_once=data['fireOnce'], source=local[kind][0]))
             except (ValueError, FileNotFoundError, KeyError, StopIteration) as error:
                 unsupported.append(dict(owner=row['go'], kind=kind, reason=str(error)))
@@ -183,8 +192,8 @@ def collect(inventory, read, moving_damage=()):
     return dict(hazards=hazards, checkpoints=checkpoints, unsupported=unsupported)
 
 
-def export(inventory, read, target, output, moving_damage=()):
-    report = collect(inventory, read, moving_damage)
+def export(inventory, read, target, output, moving_damage=(), *, resolve_marker=None):
+    report = collect(inventory, read, moving_damage, resolve_marker=resolve_marker)
     # Flagged records opt into HKO2; unchanged scenes retain byte-identical HKO1.
     polygon_bank = any(h.get('polygons') for h in report['hazards'])
     magic = b'HKO3' if polygon_bank else b'HKO2' if any(h['shadow_dash'] for h in report['hazards']) else b'HKO1'

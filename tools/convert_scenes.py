@@ -292,6 +292,7 @@ def false_knight_room(source, output, target, inventory, read, report):
 
 
 def metadata(source, output, target, scene, supported_scenes=None, *, frozen_catalog=False, obstacle_sources=None):
+    from psp.export_room_components import gate_hazard_marker
     from scene_ambient import ambient_zone
     scene_manager_path = source/'scene-manager.json'
     scene_manager = json.loads(scene_manager_path.read_text()) if scene_manager_path.is_file() else {}
@@ -354,7 +355,6 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
                                          damage=damage['damageDealt'],type=3,owners=row['owners']))
         if 'TransitionPoint' in local:
             data=read(local['TransitionPoint'][0])['m_Structure']
-            from psp.export_room_components import gate_hazard_marker
             hazard_marker=gate_hazard_marker(local['TransitionPoint'][0].rsplit('-',1)[0],data,gate_assets)
             # Door Control overwrites TransitionPoint, including stale nonempty values.
             for key in local.get('PlayMakerFSM',[]):
@@ -598,7 +598,8 @@ def metadata(source, output, target, scene, supported_scenes=None, *, frozen_cat
     (target/'acid.bin').write_bytes(acid_binary)
     write_scene_remasks(remasks,target/'scene-remasks.bin')
     breakables=room_breakables(source,output,target)
-    obstacles=export_world_obstacles(m['inventory'],component_reader(root,obstacle_sources),target,output,moving_damage)
+    obstacles=export_world_obstacles(m['inventory'],component_reader(root,obstacle_sources),target,output,moving_damage,
+                                    resolve_marker=lambda level,data: gate_hazard_marker(level,data,gate_assets))
     manifest=dict(format=magic.decode(),scene=scene,bounds=bounds,camera_limits=limits,camera_limits_source=camera_limits_source,camera_locks=locks,gates=gates,enemy_spawns=spawns,
                   rest_points=rests,water=water,acid_water=acid_water,acid_water_owners=acid_water_owners,acid_hazards=acid_hazards,world_obstacles=obstacles,
                   breakable_count=len(breakables['records']),

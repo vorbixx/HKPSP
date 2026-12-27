@@ -351,7 +351,8 @@ void RoomFlow::groundHero(Hero& hero,const World& world) const
 bool RoomFlow::damageHero(Hero& h,Simulation& simulation,int amount,unsigned type,int sourceSide,bool acidArmour)
 {
     if(type==1)return h.takeDamage(amount,sourceSide);
-    if((type<2||type>5)||!amount||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible)return false;
+    if((type<2||type>5)||!amount||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible||
+        phase==RoomPhase::HazardDeath||phase==RoomPhase::HazardWake)return false;
     if(type==3&&acidArmour)return false;
     h.vitals.takeHealth(h.charms.overcharmed?amount*2:amount);
     if(type==4){if(h.vitals.health==0){h.actor=Actor::Dead;simulation.syncDeathFreeze();phase=RoomPhase::Dead;deathStage_=0;++progress.deaths;}return true;}

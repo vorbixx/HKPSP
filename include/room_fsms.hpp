@@ -443,7 +443,7 @@ public:
             bool haveBodies = false, haveEmitters = false, haveLayers = false, haveOutlines = false, haveCircles = false, haveColliderParts = false, haveComps = false, haveBenchTilts = false, haveFalls = false, haveSources = false, haveRecoils = false, haveAnims = false, haveGameplay = false;
             tracksInit_.clear(); haveTracks_ = false; sources_.clear(); extraColliders_.clear();
             bool haveDreamDetectors = false, haveActivators = false, haveEventRegisters = false;
-            bool haveDreamPlatforms = false, haveMovingDamage = false;
+            bool haveDreamPlatforms = false, haveMovingDamage = false, haveStatueStart = false;
             bool haveDreamAudio = false, haveFlipAudio = false;
             bool haveDropPlatforms = false;
             bool haveLiftPlatforms = false;
@@ -979,6 +979,13 @@ public:
                             animCurves_.push_back(v);
                         }
                         animClips_.push_back(c);
+                    }
+                } else if (!std::memcmp(tag, "HGS1", 4) && !haveStatueStart) {
+                    haveStatueStart = true;
+                    const unsigned count = u32(objects, at + 4); at += 8;
+                    if (count > (objects.size() - at) / 64) { clear(); return fail("statue start size"); }
+                    for (unsigned index = 0; index < count; ++index) {
+                        if (!readStatueStart(objects, at)) { clear(); return fail("statue start record"); }
                     }
                 } else if (!std::memcmp(tag, "HMD1", 4) && !haveMovingDamage) {
                     haveMovingDamage = true;
@@ -1596,6 +1603,7 @@ public:
     void clear() {
         bossOwners_.clear(); bossSceneWait_ = -1.f;
         movingDamage_.clear();
+        statueStarts_.clear();
         pooledIds_.clear(); waveIds_.clear();
         ignoredPairs_.clear();
         visibilityResets_.clear();
@@ -1742,6 +1750,7 @@ public:
         if (std::any_of(slots_.begin(), slots_.end(), [](const auto& s) {
                 return !std::strcmp(s->fsm.table().string(s->fsm.definition().name), "SceneAdditiveLoadConditional"); }))
             for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
+        applyStatueStart(game);
         for (auto& part : colliderParts_) part.enabled = part.authored;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
@@ -9470,6 +9479,88 @@ private:
     struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; bool active = false; };
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
+    struct StatuePredicate {
+        char scene[48], key[48];
+        std::int32_t expected;
+        unsigned operation;
+    };
+    struct StatueStart {
+        std::uint32_t owner, alternate;
+        unsigned onUnlocked;
+        bool automatic;
+        char state[48];
+        std::vector<std::uint32_t> targets;
+        std::vector<std::vector<StatuePredicate>> alternatives;
+    };
+    std::vector<StatueStart> statueStarts_;
+
+    template<class Bytes>
+    bool readStatueStart(const Bytes& bytes, std::size_t& offset) {
+        if (bytes.size() - offset < 64) return false;
+        StatueStart statue{};
+        statue.owner = u32(bytes, offset);
+        statue.alternate = u32(bytes, offset + 4);
+        const auto read16 = [&](std::size_t at) { return unsigned(bytes[at] | (std::uint16_t(bytes[at + 1]) << 8)); };
+        statue.onUnlocked = read16(offset + 8);
+        const unsigned targets = statue.onUnlocked + read16(offset + 10);
+        const auto groups = read16(offset + 12);
+        statue.automatic = bytes[offset + 14] != 0;
+        std::memcpy(statue.state, bytes.data() + offset + 16, sizeof statue.state);
+        if (!statue.owner || bytes[offset + 14] > 1 || bytes[offset + 15] || !statue.state[0] ||
+            !std::memchr(statue.state, 0, sizeof statue.state)) return false;
+        offset += 64;
+        if (targets > (bytes.size() - offset) / 4) return false;
+        for (unsigned index = 0; index < targets; ++index, offset += 4) {
+            const auto target = u32(bytes, offset);
+            if (!target) return false;
+            statue.targets.push_back(target);
+        }
+        if (groups > (bytes.size() - offset) / 4) return false;
+        for (unsigned group = 0; group < groups; ++group) {
+            if (bytes.size() - offset < 4) return false;
+            const unsigned tests = u32(bytes, offset); offset += 4;
+            if (tests > (bytes.size() - offset) / 104) return false;
+            auto& clause = statue.alternatives.emplace_back();
+            for (unsigned index = 0; index < tests; ++index, offset += 104) {
+                StatuePredicate test{};
+                test.operation = bytes[offset];
+                std::memcpy(&test.expected, bytes.data() + offset + 4, sizeof test.expected);
+                std::memcpy(test.scene, bytes.data() + offset + 8, sizeof test.scene);
+                std::memcpy(test.key, bytes.data() + offset + 56, sizeof test.key);
+                if (test.operation > 5 || !test.key[0] || !std::memchr(test.key, 0, sizeof test.key) ||
+                    !std::memchr(test.scene, 0, sizeof test.scene) || (test.operation == 1 && !test.scene[0])) return false;
+                clause.push_back(test);
+            }
+        }
+        statueStarts_.push_back(std::move(statue));
+        return true;
+    }
+
+    void applyStatueStart(RoomFsmGame& game) {
+        const auto satisfied = [&](const StatuePredicate& test) {
+            switch (test.operation) {
+            case 0: return game.playerBool(test.key) == bool(test.expected);
+            case 1: return game.sceneBoolIn(test.scene, test.key) == bool(test.expected);
+            case 2: return game.playerInt(test.key) == test.expected;
+            case 3: return game.playerInt(test.key) != test.expected;
+            case 4: return game.playerInt(test.key) > test.expected;
+            case 5: return game.playerInt(test.key) < test.expected;
+            default: return false;
+            }
+        };
+        for (const auto& statue : statueStarts_) {
+            if (!activeInHierarchy(statue.owner)) continue;
+            const bool unlocked = statue.automatic || (game.playerInt(statue.state) & 2) ||
+                std::any_of(statue.alternatives.begin(), statue.alternatives.end(), [&](const auto& clause) {
+                    return std::all_of(clause.begin(), clause.end(), satisfied);
+                });
+            for (unsigned index = 0; index < statue.targets.size(); ++index)
+                if (auto* object = find(statue.targets[index]))
+                    object->active = unlocked == (index < statue.onUnlocked);
+            if (auto* object = find(statue.alternate)) object->active = false;
+        }
+    }
+
     struct MovingDamage { std::uint32_t owner; std::uint8_t amount, type; bool shadow; };
     std::vector<MovingDamage> movingDamage_;
     void stepMovingDamage() {
@@ -9477,8 +9568,10 @@ private:
         const auto hero = game_->heroBox();
         for (const auto& damage : movingDamage_) {
             const auto* object = find(damage.owner);
-            if (!object || !object->colliderOn || !object->trigger ||
-                !overlap(hero, worldBox(*object)) || !activeInHierarchy(damage.owner) || !outlineTouches(*object, hero)) continue;
+            if (!object || !object->colliderOn || !activeInHierarchy(damage.owner)) continue;
+            const bool contact = object->trigger ? overlap(hero, worldBox(*object)) && outlineTouches(*object, hero)
+                                                 : game_->heroTouchesTerrain(object->collider);
+            if (!contact) continue;
             const int amount = object->damageHero < 0 ? damage.amount : object->damageHero;
             if (amount > 0) game_->contactDamage(amount, damage.type, object->x, damage.shadow);
         }

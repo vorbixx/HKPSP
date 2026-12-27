@@ -3128,7 +3128,7 @@ int TutorialSession::fsmDoorGate(std::uint32_t owner) const
 }
 bool TutorialSession::RoomFsmBridge::sceneBool(const char* object)
 {
-    return s->sceneSave_.sceneBools.get(SceneBoolSave::key(s->sceneName(),object));
+    return sceneBoolIn(s->sceneName(),object);
 }
 void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 {
