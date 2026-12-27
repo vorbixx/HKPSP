@@ -57,6 +57,15 @@ $sources=@($modules | Select-Object -Unique | ForEach-Object { "src/$_.cpp" })
 $sources+=@(Get-ChildItem (Join-Path $repoRoot 'psp/src') -Filter '*.cpp' |
     Where-Object { $_.Name -ne 'backend_psp.cpp' } | Sort-Object Name | ForEach-Object { "psp/src/$($_.Name)" })
 $objects=@($sources | ForEach-Object { "$outputRelative/obj/"+($_ -replace '[/\\]','_' -replace '\.cpp$','.o') })
+# HKPSP_CCACHE_DIR: one compiler cache for all checkouts on this machine (off when unset). It is written into host.mk,
+# so a plain make -f host.mk uses it too. Paths are relative and there is no debug info, so checkouts share the objects.
+$ccache=Join-Path $toolBin 'ccache.exe'
+$cacheLines=@()
+if ($env:HKPSP_CCACHE_DIR -and (Test-Path -LiteralPath $ccache)) {
+    $cacheLines=@(('CCACHE := "'+($ccache -replace '\\','/')+'"'),
+        ('export CCACHE_DIR := '+($env:HKPSP_CCACHE_DIR -replace '\\','/')),
+        'export CCACHE_COMPILERCHECK := content','export CCACHE_NOHASHDIR := 1','export CCACHE_MAXSIZE := 3G')
+}
 $lines=@('.DEFAULT_GOAL := all','.DELETE_ON_ERROR:',
     ('CXX := '+($compiler -replace '\\','/')),
     ('CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -Iinclude -Ipsp/include'+$(if (-not ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop')) { ' -Wno-error' })+$(if ($Gpu) { ' -DHKPSP_GPU_ATTRIB' })+$(if ($Cpu) { ' -DHKPSP_CPU_ATTRIB' })+$(if ($PageTrace) { ' -DHKPSP_PAGE_TRACE' })+$(if ($SimTrace) { ' -DHKPSP_SIM_TRACE' })),
@@ -64,10 +73,11 @@ $lines=@('.DEFAULT_GOAL := all','.DELETE_ON_ERROR:',
     ("all: $outputRelative/$exeName"),
     ("$outputRelative/$exeName"+': $(OBJECTS)'),
     $(if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') { "`t`"`$(CXX)`" `$(OBJECTS) -Wl,--no-insert-timestamp -o `$@" } else { "`t`"`$(CXX)`" `$(OBJECTS) -static -o `$@" }))
+$lines=@($lines[0..1])+$cacheLines+@($lines[2..($lines.Count-1)])
 for ($i=0;$i -lt $sources.Count;$i++) {
     $lines+=($objects[$i]+': '+$sources[$i]+" $outputRelative/host.mk")
     $lines+="`t@echo CXX $($sources[$i])"
-    $lines+="`t@`"`$(CXX)`" `$(CXXFLAGS) -MMD -MP -c `$< -o `$@"
+    $lines+="`t@$(if ($cacheLines) { '$(CCACHE) ' })`"`$(CXX)`" `$(CXXFLAGS) -MMD -MP -c `$< -o `$@"
 }
 $lines+='-include $(OBJECTS:.o=.d)'
 $content=($lines -join "`n")+"`n"
