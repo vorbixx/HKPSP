@@ -852,7 +852,7 @@ static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::Inp
             if(!object.owner||!game.roomFsms.surveyActive(object.owner))continue;
             const char* st=game.roomFsms.state(object.owner,"Shiny Control");
             if(!st||(std::strcmp(st,"Idle")&&std::strcmp(st,"In Range")))continue;
-            if(itemPlaced==~0u||step<itemPlaced||step-itemPlaced>600){itemPlaced=step;hero.position={object.x,object.y+.5f};hero.velocity={};game.roomFsms.heroTeleported();itemTaken=true;
+            if(itemPlaced==~0u||step<itemPlaced||step-itemPlaced>600){itemPlaced=step;hero.position={object.x,object.y+1.5f};hero.velocity={};game.roomFsms.heroTeleported();itemTaken=true;
                 std::cout<<"autofight: to item "<<object.owner<<" at "<<object.x<<","<<object.y<<" step "<<step<<"\n";}
             latch.sample(0,hero.contacts.ground&&step%30<4?1.f:0.f,0);return;
         }

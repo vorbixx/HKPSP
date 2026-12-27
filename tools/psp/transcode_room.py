@@ -209,6 +209,32 @@ def fsm_clip_sprites(data: bytes, audio_refs=None) -> dict[int, set[int]]:
     return result
 
 
+def shroom_clip_sprites(data: bytes, sprite_count: int) -> dict[int, set[int]]:
+    magic, count = struct.unpack_from('<4sI', data)
+    if magic != b'HSA1' or count > 256:
+        raise ValueError('Invalid room-shrooms header')
+    offset = 8
+    clips = {}
+    for _ in range(count):
+        owner, initial = struct.unpack_from('<II', data, offset)
+        offset += 8
+        if initial >= sprite_count or owner in clips:
+            raise ValueError('Invalid room-shrooms binding')
+        clips[owner] = set()
+        for _ in range(2):
+            fps, frames = struct.unpack_from('<fI', data, offset)
+            offset += 8
+            if not 0 < fps <= 120 or not 1 <= frames <= 64:
+                raise ValueError('Invalid room-shrooms clip')
+            clips[owner].update(struct.unpack_from(f'<{frames}I', data, offset))
+            offset += frames * 4
+        if max(clips[owner]) >= sprite_count:
+            raise ValueError('Invalid room-shrooms sprite')
+    if offset != len(data):
+        raise ValueError('Unexpected room-shrooms payload')
+    return clips
+
+
 def particle_sprites(data: bytes) -> set[int]:
     """Room atlas sprites a HAP1 bank (room-particles.bin, src/ambient_particles.cpp load) draws.
 
@@ -1189,6 +1215,17 @@ def transcode(package: Path, visual: str, page_pattern: str, out: Path, scene: s
     anim_bank = next((d / "room-fsm-anims.bin" for d in (sidecar_package, package)
                       if (d / "room-fsm-anims.bin").is_file()), None)
     clip_sprites = fsm_clip_sprites(anim_bank.read_bytes()) if anim_bank is not None else {}
+    shroom_bank = next((d / 'room-shrooms.bin' for d in (sidecar_package, package)
+                        if (d / 'room-shrooms.bin').is_file()), None)
+    if shroom_bank is not None:
+        try:
+            shroom_clips = shroom_clip_sprites(shroom_bank.read_bytes(), len(factors))
+        except (ValueError, struct.error) as error:
+            # A lower-density mushroom bounce must not stop a player's build.
+            print(f"{scene}: room-shrooms.bin not used for sprite density: {error}")
+            shroom_clips = {}
+        for owner, frames in shroom_clips.items():
+            clip_sprites.setdefault(owner, set()).update(frames)
     clips_used = set()
     for owner, sprites in clip_sprites.items():
         owner_draws = [v for _, o, v in table.draws if o == owner]

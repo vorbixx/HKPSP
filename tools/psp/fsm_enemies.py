@@ -19,7 +19,7 @@ from fsm_body_kinds import BOSS_PREFABS, KINDS as FSM_BODY_KINDS  # noqa: E402
 # Native actors own their body FSMs by default.  Only these controller FSMs are
 # duplicated by the native adapter and must stay out of the room table.
 FSM_DENY = {
-    'Big Fly Control', 'Hatcher', 'bouncer_control', 'Remove on battle start',
+    'Big Fly Control', 'bouncer_control', 'Remove on battle start',
     'Shift Based On Hero Pos', 'Damage Control', 'Death',
 }
 

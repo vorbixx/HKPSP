@@ -262,7 +262,9 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
             const bool nativeArenaGate=!std::strcmp(scene_,"Waterways_05")&&
                 std::any_of(bossRoom_.gates.begin(),bossRoom_.gates.end(),
                             [collider](const auto& gate){return gate.collider==collider;});
-            if(collider&&(r[40]&16)&&!(r[40]&32)&&!nativeArenaGate)roomFsmColliders_.push_back(collider);
+            // The flags word follows the scale: 8 bytes later in HRO3 records.
+            const auto flags=r[record==84?48:40];
+            if(collider&&(flags&16)&&!(flags&32)&&!nativeArenaGate)roomFsmColliders_.push_back(collider);
         }
         std::sort(roomFsmColliders_.begin(),roomFsmColliders_.end());
     }

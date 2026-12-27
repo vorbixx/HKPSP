@@ -1295,6 +1295,20 @@ public:
     const std::vector<DebrisBody>& debrisBodies() const { return debris_; }
     const std::vector<PoolVisual>& poolVisuals() const { return poolVisuals_; }
     static RoomFsmGame::Box colliderBounds(const Object& object) { return worldBox(object); }
+    // GameObject.m_Layer of a table object, usable before the room starts (0: Default).
+    int objectLayer(std::uint32_t owner) const {
+        const auto it = std::lower_bound(layers_.begin(), layers_.end(), std::make_pair(owner, std::uint8_t(0)));
+        return it != layers_.end() && it->first == owner ? it->second : 0;
+    }
+    // The loaded object stands solid when the scene starts: its collider on, it and every ancestor active.
+    bool loadedSolid(std::size_t index) const {
+        if (!initial_[index].active || !initial_[index].colliderOn) return false;
+        for (int up = initial_[index].parentIndex, depth = 0; up >= 0 && depth < 64; ++depth) {
+            if (!initial_[std::size_t(up)].active) return false;
+            up = initial_[std::size_t(up)].parentIndex;
+        }
+        return true;
+    }
     struct RigidbodyData { float gravityScale = 0; std::uint8_t bodyType = 0; };
     // The object has a Rigidbody2D record (HRG1): physics can move it, so its baked art must follow it.
     // Physics2DSettings: a solid collider blocks the hero (layer 9) or enemies (11); terrain layers 8 and 25 always count.

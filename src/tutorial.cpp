@@ -3919,7 +3919,47 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     }
     for(const auto& o:roomFsms.loadedObjects())
         if(o.owner<(1u<<16)){if(o.owner>=roomFsmTableBits_.size())roomFsmTableBits_.resize(o.owner+1,0);roomFsmTableBits_[o.owner]=1;}
+    addRoomFsmShapes();
     return true;
+}
+// Solid boxes the room FSMs switch but the converted terrain leaves out: battle gates ("kept open" while no FSM ran
+// them), breakable walls and platforms with a body. Without a shape a closed gate was only a picture and the hero
+// walked through it. The shape follows its object as every other FSM collider does (applyRoomFsmObjects,
+// moveRoomFsmShapes).
+void TutorialSession::addRoomFsmShapes()
+{
+    if(!terrain_)return;
+    auto& t=*terrain_;const auto& objs=roomFsms.loadedObjects();
+    const std::size_t authored=t.shapes.size();
+    for(std::size_t i=0;i<objs.size();++i){
+        const auto& o=objs[i];
+        if(!o.collider||(o.flags&(32|128))||o.owner>=roomFsmGovernedBits_.size()||!roomFsmGovernedBits_[o.owner]||
+           roomFsms.disabledInHierarchy(o.owner))continue;
+        const int layer=roomFsms.objectLayer(o.owner);
+        if(layer!=8&&layer!=25)continue;
+        const auto r=RoomFsms::colliderBounds(RoomFsms::Object(o));
+        if(!(r.right-r.left>.05f)||!(r.top-r.bottom>.05f))continue;
+        bool present=false;
+        for(std::size_t k=0;k<t.shapes.size()&&!present;++k){
+            const auto& q=t.shapes[k];
+            // The same collider, or the same box under another id: one wall is enough.
+            present=q.id==o.collider||(k<authored&&q.actorContact()&&std::fabs(q.bounds.left-r.left)<.1f&&std::fabs(q.bounds.right-r.right)<.1f&&
+                std::fabs(q.bounds.bottom-r.bottom)<.1f&&std::fabs(q.bounds.top-r.top)<.1f);
+        }
+        if(present)continue;
+        TerrainShape shape;shape.id=o.collider;shape.kind=0;
+        shape.flags=8u|(layer==25?TerrainShape::terrainQueryExcluded:0u);  // NonThunker
+        shape.first=std::uint32_t(t.vertices.size());shape.count=4;shape.material=t.actorMaterial;
+        shape.bounds={r.left,r.bottom,r.right,r.top};shape.queryBoundsValid=true;
+        shape.enabled=roomFsms.loadedSolid(i);
+        t.vertices.push_back({r.left,r.bottom});t.vertices.push_back({r.right,r.bottom});
+        t.vertices.push_back({r.right,r.top});t.vertices.push_back({r.left,r.top});
+        t.shapes.push_back(shape);
+#ifndef __PSP__
+        if(std::getenv("HKPSP_SHAPE_LOG"))std::printf("fsm shape %s %u %s %u %d %.2f %.2f %.2f %.2f\n",sceneName(),unsigned(o.owner),o.name,
+            unsigned(o.collider),int(shape.enabled),double(r.left),double(r.bottom),double(r.right),double(r.top));
+#endif
+    }
 }
 void TutorialSession::startRoomFsms()
 {
