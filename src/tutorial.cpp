@@ -3679,6 +3679,14 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     // The scene's room-fsms.bin bytes move into the table (the platform frees them after binding anyway; bug 28).
     if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects,scene.roomObjectSections)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
+    // SceneAdditiveLoadConditional of the original rooms: the boss scene joins only while this field is false.
+    static constexpr struct {const char* scene;const char* defeated;} bossLoaders[]={
+        {"Deepnest_East_Hornet","hornetOutskirtsDefeated"},
+        {"Fungus1_04","hornet1Defeated"},{"Fungus3_23","killedTraitorLord"},{"Fungus3_archive_02","defeatedMegaJelly"},
+        {"Mines_18","defeatedMegaBeamMiner"},{"Ruins1_24","mageLordDefeated"},{"Ruins2_11","collectorDefeated"},
+        {"Waterways_05","defeatedDungDefender"},{"Waterways_12","flukeMotherDefeated"}};
+    roomFsms.additiveOverlayDefeated(nullptr);
+    for(const auto& loader:bossLoaders)if(!std::strcmp(sceneName(),loader.scene))roomFsms.additiveOverlayDefeated(loader.defeated);
     roomFsms.setAdditiveOverlayActive(false);
     bossLoadResult_=roomFsms.hasAdditiveOverlay()?0:-1;
     dreamPlatformsAuthored_=abilityPickup.kind==AbilityPickup::Kind::DreamNail&&roomFsms.fsm(546,"Control");

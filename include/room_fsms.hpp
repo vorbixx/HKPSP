@@ -1633,6 +1633,10 @@ public:
             trigger.heroInside = false;
         }
         game_ = &game; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
+        // The boss of this joined scene is already defeated: its scene does not join the room (original boss loader).
+        overlayOff_ = overlayDefeated_ && game.playerBool(overlayDefeated_);
+        if (overlayOff_)
+            for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
         for (unsigned i = 0; i < objects_.size(); ++i) {
             if (objects_[i].flags & 128) pooledIds_.push_back(i);
@@ -2704,7 +2708,10 @@ public:
     bool hasAdditiveOverlay() const {
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
     }
+    // PlayerData field of the original boss loader; nullptr keeps the joined scene on. Read at every start.
+    void additiveOverlayDefeated(const char* field) { overlayDefeated_ = field; }
     void setAdditiveOverlayActive(bool active) {
+        if (active && overlayOff_) return;  // the loader named its "defeated" scene, whose objects are not marked apart
         // Loading the boss scene switches on what is serialized active there; the rest waits for its own FSM. Ruins1_24
         // played "Knight Get Quake Fake" on entry (hero control off for the whole Soul Master fight, 2026-12-25).
         const bool known = initial_.size() == objects_.size();
@@ -2910,6 +2917,8 @@ public:
             1.f - (age - areatitledata::appear) / areatitledata::fadeOut), 0.f, 1.f);
     }
     // The loaded table before start() copies it into objects(): for setup the game does before the room starts.
+    const char* overlayDefeated_ = nullptr;
+    bool overlayOff_ = false;
     const ChunkedArray<Authored>& loadedObjects() const { return initial_; }
     const Authored* loadedObject(std::uint32_t owner) const {
         const int index = indexOf(initial_, owner);
