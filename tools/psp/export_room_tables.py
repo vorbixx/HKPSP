@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,7 +49,14 @@ def main(argv=None):
                 part = source / (name + '.part')
                 shutil.rmtree(part, ignore_errors=True)
                 shutil.copytree(src, part)
-                part.rename(source / name)
+                for attempt in range(30):  # Windows refuses while a scanner or a listing has a file open
+                    try:
+                        part.rename(source / name)
+                        break
+                    except PermissionError:
+                        if attempt == 29:
+                            raise
+                        time.sleep(2)
         levels[room] = regen_room_tables.source_level(source / room)
         # The joined boss scenes too: Soul Master's kept 108 of its 706 objects when only the room itself was filled.
         for _src, name, level in copies:
