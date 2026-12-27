@@ -13,6 +13,7 @@
 #include "combat.hpp"
 #include "unity_tags.hpp"
 #include "fsm_audio.hpp"
+#include "uumuu_zap_data.hpp"
 #include "physics2d_layers.hpp"
 #include "fsm_table.hpp"
 #include <cmath>
@@ -173,6 +174,11 @@ struct RoomFsmGame {
     // after its OPEN). The game keeps these in its scene save.
     virtual bool sceneBool(const char* /*object*/) { return false; }
     virtual void setSceneBool(const char* /*object*/, bool /*value*/) {}
+    // The same store for a named scene (SceneAdditiveLoadConditional names the room of its PersistentBoolData).
+    virtual bool sceneBoolIn(const char* /*scene*/, const char* /*object*/) { return false; }
+    virtual void setSceneBoolIn(const char* /*scene*/, const char* /*object*/) {}
+    // SceneAdditiveLoadConditional.doorTrigger: the hero came through this gate of the last room, or by a dream gate.
+    virtual bool enteredBy(const char* /*gate*/) { return true; }
     // tk2d clip length for *WithEvents and WatchAnimationEvents.
     virtual float clipSeconds(std::uint32_t /*object*/, const char* /*clip*/) { return .5f; }
     virtual float clipCompletionSeconds(std::uint32_t, const char*, std::uint32_t) { return -1.f; }
@@ -1160,7 +1166,7 @@ public:
     }
     // Prefabs a room FSM creates that the scene holds as a twin (HRS1, tools/psp/room_spawns.py).
     bool loadSpawns(const std::vector<std::uint8_t>& b) {
-        spawns_.clear(); poolVisuals_.clear(); debris_.clear(); bullets_.clear(); orbs_.clear();
+        spawns_.clear(); poolVisuals_.clear(); debris_.clear(); bullets_.clear(); orbs_.clear(); zapOwners_.clear(); zapStates_.clear();
         if (b.empty()) return true;
         if (b.size() < 8 || std::memcmp(b.data(), "HRS1", 4)) return fail("spawns header");
         const unsigned n = u32(b, 4);
@@ -1189,9 +1195,17 @@ public:
         // Optional sections after the visuals, each at most once: HRPD (tools/psp/room_spawns.py: DebrisParticle,
         // FinishingRigidBody, AutoRecycleSelf and body data) and HRPS (a copy's root Transform.localScale).
         std::size_t tail = end + 8 + 88 * std::size_t(m);
-        bool haveBodies = false, haveScales = false, haveBullets = false, haveOrbs = false;
+        bool haveBodies = false, haveScales = false, haveBullets = false, haveOrbs = false, haveZaps = false;
         while (tail < b.size()) {
         if (b.size() < tail + 8) return fail("spawns section header");
+        if (!std::memcmp(b.data() + tail, "HRPZ", 4) && !haveZaps) {
+            haveZaps = true;
+            const unsigned count = u32(b, tail + 4);
+            if (count > (b.size() - tail - 8) / 4) return fail("spawns zaps size");
+            tail += 8;
+            for (unsigned index = 0; index < count; ++index, tail += 4) zapOwners_.push_back(u32(b, tail));
+            continue;
+        }
         if (!std::memcmp(b.data() + tail, "HRPO", 4) && !haveOrbs) {
             haveOrbs = true;
             const unsigned count = u32(b, tail + 4);
@@ -1462,6 +1476,12 @@ public:
         const auto b = worldBox(o);
         return b.right >= cx - hw && b.left <= cx + hw && b.top >= cy - hh && b.bottom <= cy + hh;
     }
+    void zapParticles(std::uint32_t owner, const char* part, bool on) {
+        for (const auto& child : objects_) {
+            if (!childOf(child.owner, owner) || std::strcmp(child.name, part)) continue;
+            if (on) particles_.play(child.owner); else particles_.stop(child.owner);
+        }
+    }
     void stepPoolEffects(float dt) {
         stepBodies(dt);
         if (!orbs_.empty()) stepOrbs(dt);
@@ -1520,6 +1540,26 @@ public:
                 if (alive) v.psActivated = true;
                 else if (v.psActivated) destroy(v.owner);
             }
+        }
+        for (const auto owner : zapOwners_) {
+            auto* object = find(owner);
+            if (!object || !object->active || object->destroyed) continue;
+            const auto visual = std::find_if(poolVisuals_.begin(), poolVisuals_.end(),
+                [owner](const PoolVisual& v) { return v.owner == owner; });
+            if (visual == poolVisuals_.end()) continue;
+            auto& state = zapStates_[owner];
+            if (state.serial != visual->serial) {
+                state.serial = visual->serial; state.phase = 0; state.timer = uumuu_zap_data::anticWait;
+                object->colliderOn = false; object->changed = true; ++revision_; zapParticles(owner, "Pt Attack", false); zapParticles(owner, "Pt Antic", true);
+            }
+            state.timer -= dt;
+            if (state.timer > 0) continue;
+            if (state.phase == 0) {
+                state.phase = 1; state.timer = uumuu_zap_data::activeWait; object->colliderOn = true; object->changed = true; ++revision_;
+                zapParticles(owner, "Pt Antic", false); zapParticles(owner, "Pt Attack", true);
+            } else if (state.phase == 1) {
+                state.phase = 2; state.timer = uumuu_zap_data::endPause; object->colliderOn = false; object->changed = true; ++revision_; zapParticles(owner, "Pt Attack", false);
+            } else destroy(owner);
         }
     }
     bool fail(const char* why) { loadError_ = why; return false; }
@@ -1671,6 +1711,7 @@ public:
         game_ = &game; alertRangesFor_ = ~std::size_t(0); for (auto& v : poolVisuals_) v.detector = -1; objects_.clear(); objects_.reserve(initial_.size()); for (const auto& o : initial_) objects_.emplace_back(o); animHierarchyDirty_ = true; bodies_ = bodiesInit_; particles_.reset(); resetFalls(); poolFull_ = 0; poolFullBy_.clear(); ++revision_;
         // The boss of this joined scene is already defeated: its scene does not join the room (original boss loader).
         overlayOff_ = overlayDefeated_ && game.playerBool(overlayDefeated_);
+        overlayEventDue_ = overlayOff_ && overlayEvent_;
         if (overlayOff_)
             for (auto& object : objects_) if (object.additiveOverlay()) object.active = false;
         pooledIds_.clear(); waveIds_.clear(); hasDriven_ = false; clipsChanged_ = true; exposed_ = false;
@@ -1769,6 +1810,7 @@ public:
         }
         for (auto& platform : dreamPlatforms_)
             if ((platform.flags & 1u) && activeInHierarchy(platform.owner)) showDreamPlatform(platform, true);
+        twoColliders_.clear(); boxSwitch_ = {};
         delayedSends_.clear(); layerBitsReady_ = false; circles_ = circlesInit_;
         // SendEnemyMessageTrigger (decompiled): Start reads its enemy_message FSM's Event and disables that FSM; the
         // component then sends Event to the FSMs of every enemy collider staying in its trigger, once per FixedUpdate
@@ -1837,6 +1879,7 @@ public:
     void update(float dt) {
         if (!game_) return;
         clock_ += dt;
+        if (overlayEventDue_) { overlayEventDue_ = false; broadcast(overlayEvent_); }
         if (bossGateAt_ >= 0 && clock_ >= bossGateAt_) { bossGateAt_ = -1; endBossBattle(); }
         // Charm Tute Msg Down waits 1 s, then Regain Control? (Input false) goes to Destroy.
         if (itemMsg_.tute && itemMsg_.closed >= 0 && clock_ - itemMsg_.closed >= 1) {
@@ -1929,6 +1972,7 @@ public:
                 Object* o = find(c.go);
                 if (!o || o->destroyed) continue;
                 if (o->external) { sides_.push_back(c); continue; }
+                if (!o->driven) { watchSides(c, *o); sides_.push_back(c); continue; }
                 o->vy += gravityY * o->gravity * fixedStep;
                 // Half extents from the collider (scene bounds are world space at the serialized position).
                 const float fromX = o->x, fromY = o->y;
@@ -1951,6 +1995,7 @@ public:
                         }
                     }
                     c.touching[k] = touch;
+                    if (c.hit[k].valid()) c.slot->fsm.store(c.hit[k], touch ? 1.f : 0.f);
                 }
                 carryChildren(o->owner, fromX, fromY);
                 sides_.push_back(c);
@@ -2054,8 +2099,8 @@ public:
                 const Object* o = find(r.owner);
                 if (!o || (o->x == r.x && o->y == r.y)) continue;
                 const float dx = o->x - r.x, dy = o->y - r.y;
-                for (auto& c : objects_)
-                    if ((c.flags & 128) && c.parent && c.vx == 0 && c.vy == 0 && childOf(c.owner, r.owner)) { c.x += dx; c.y += dy; }
+                refreshHierarchy();
+                carryPooledChildren(r.owner, dx, dy);
             }
             stepWalkAreas();
             stepConveyorZones();
@@ -2704,6 +2749,13 @@ public:
     void syncRecoilBounds(std::uint32_t owner, float x, float y) {
         if (auto* recoil = recoilOf(owner)) { recoil->originX = x; recoil->originY = y; }
     }
+    // The sides (1 top, 2 right, 4 bottom, 8 left) a game-moved body touched in this step: the bools and the side events.
+    void sidesTouched(std::uint32_t owner, unsigned sides) {
+        for (auto& c : sides_)
+            if (c.go == owner && c.gen == c.slot->fsm.generation() && runnable(*c.slot))
+                for (int k = 0; k < 4; ++k) if (c.hit[k].valid()) c.slot->fsm.store(c.hit[k], sides & (1u << k) ? 1.f : 0.f);
+        for (int k = 0; k < 4; ++k) if (sides & (1u << k)) sideHit(owner, k);
+    }
     void sideHit(std::uint32_t owner, int side) {
         for (auto& c : sides_)
             if (c.go == owner && c.event[side] >= 0 && c.gen == c.slot->fsm.generation() && runnable(*c.slot)) {
@@ -2756,7 +2808,8 @@ public:
         return std::any_of(objects_.begin(), objects_.end(), [](const auto& object) { return object.additiveOverlay(); });
     }
     // PlayerData field of the original boss loader; nullptr keeps the joined scene on. Read at every start.
-    void additiveOverlayDefeated(const char* field) { overlayDefeated_ = field; }
+    // `event`: the SendPlaymakerEventOnEnable of the "defeated" scene that loads instead (it opens the arena gates).
+    void additiveOverlayDefeated(const char* field, const char* event = nullptr) { overlayDefeated_ = field; overlayEvent_ = event; }
     void setAdditiveOverlayActive(bool active) {
         if (active && overlayOff_) return;  // the loader named its "defeated" scene, whose objects are not marked apart
         // Loading the boss scene switches on what is serialized active there; the rest waits for its own FSM. Ruins1_24
@@ -2965,7 +3018,8 @@ public:
     }
     // The loaded table before start() copies it into objects(): for setup the game does before the room starts.
     const char* overlayDefeated_ = nullptr;
-    bool overlayOff_ = false;
+    bool overlayOff_ = false, overlayEventDue_ = false;
+    const char* overlayEvent_ = nullptr;
     const ChunkedArray<Authored>& loadedObjects() const { return initial_; }
     const Authored* loadedObject(std::uint32_t owner) const {
         const int index = indexOf(initial_, owner);
@@ -5019,9 +5073,14 @@ private:
         if (!std::strcmp(type, "CheckCollisionSide") || !std::strcmp(type, "CheckCollisionSideEnter")) {
             Object* o = find(s.fsm.owner());
             if (!o) return true;
-            if (!o->external) { o->driven = hasDriven_ = true; o->gravity = 1; }
+            // A dynamic Rigidbody2D goes on falling, sliding and bouncing by itself (stepFalls); the action only watches it.
+            // Taken over by the check, the Gruz Mother's body slid on at its landing speed, through the walls of the arena,
+            // and burst outside: the fight never ended.
+            if (Fall* body = o->external || o->driven ? nullptr : fallOf(o->owner); body && body->type == 0) body->awake = true;
+            else if (!o->external) { o->driven = hasDriven_ = true; if (!hasFall(o->owner)) o->gravity = 1; }
             SideCheck c{&s, s.fsm.generation(), o->owner, {f.eventId(p.get("topHitEvent")), f.eventId(p.get("rightHitEvent")),
-                        f.eventId(p.get("bottomHitEvent")), f.eventId(p.get("leftHitEvent"))}, type[18] == 'E', {false, false, false, false}};
+                        f.eventId(p.get("bottomHitEvent")), f.eventId(p.get("leftHitEvent"))}, type[18] == 'E', {false, false, false, false},
+                        {p.get("topHit"), p.get("rightHit"), p.get("bottomHit"), p.get("leftHit")}};
             for (const auto& other : sides_) if (other.go == c.go && other.gen == c.gen && other.event[2] == c.event[2]) return false;
             sides_.push_back(c);
             return false;
@@ -5615,21 +5674,34 @@ private:
             const char* intName = f.text(p.get("needsPlayerDataInt"));
             if (admit && intName && *intName)
                 admit = (g.playerInt(intName) == f.integer(p.get("playerDataIntValue"))) == flag(p.get("isIntValue"), true);
+            // saveStateData: once this scene was admitted, the extra tests are not asked again.
+            const auto saved = p.get("saveStateData");
+            const char* savedId = f.text(saved.get("id")); const char* savedScene = f.text(saved.get("sceneName"));
+            const bool keepsState = savedId && *savedId && savedScene && *savedScene;
+            const bool skipExtra = keepsState && g.sceneBoolIn(savedScene, savedId);
             const auto boolTests = p.get("extraBoolTests");
-            for (unsigned i = 0; admit && i < boolTests.size(); ++i) {
+            for (unsigned i = 0; admit && !skipExtra && i < boolTests.size(); ++i) {
                 const auto test = boolTests.at(i);
                 const char* name = f.text(test.get("playerDataBool").valid() ? test.get("playerDataBool") : test.get("name"));
                 if (name && *name) admit = g.playerBool(name) == flag(test.get("value"));
             }
             const auto intTests = p.get("extraIntTests");
-            for (unsigned i = 0; admit && i < intTests.size(); ++i) {
+            // The original asks the int tests only when there are at least two (extraIntTests.Length > 1).
+            for (unsigned i = 0; admit && !skipExtra && intTests.size() > 1 && i < intTests.size(); ++i) {
                 const auto test = intTests.at(i);
                 const char* name = f.text(test.get("playerDataInt").valid() ? test.get("playerDataInt") : test.get("name"));
                 const char* other = f.text(test.get("otherPlayerDataInt"));
                 const int expected = other && *other ? g.playerInt(other) : f.integer(test.get("value"));
                 if (name && *name) admit = additiveIntTest(f.integer(test.get("testType")), g.playerInt(name), expected);
             }
-            if (p.get("usePersistentBoolItem").boolean()) admit = admit && g.sceneBool(f.text(p.get("doorTrigger")));
+            // usePersistentBoolItem: the named object's saved state (Mines_18 / Battle Scene) keeps the boss away.
+            if (admit && flag(p.get("usePersistentBoolItem"))) {
+                const auto state = p.get("persistentBoolData");
+                admit = !g.sceneBoolIn(f.text(state.get("sceneName")), f.text(state.get("id")));
+            }
+            const char* door = f.text(p.get("doorTrigger"));
+            if (admit && door && *door) admit = g.enteredBy(door);
+            if (admit && keepsState) g.setSceneBoolIn(savedScene, savedId);
             if (admit && scene && *scene) g.loadLevel(scene, true);
             else if (!admit && alternate && *alternate) g.loadLevel(alternate, true);
 
@@ -5763,7 +5835,15 @@ private:
             if (auto* o = find(obj("gameObject"))) { o->trigger = f.flag(p.get("trigger")); o->changed = true; ++revision_; }
             return true;
         }
-        if (!std::strcmp(type, "SetCollider")) { if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; } return true; }
+        if (!std::strcmp(type, "SetCollider")) {
+            if (auto* o = find(obj("gameObject"))) {
+                const bool on = !given(p.get("active")) || f.flag(p.get("active"));
+                boxSwitch_ = {on ? o->owner : 0u, &s, s.fsm.generation()};
+                auto* two = twoCollidersOf(o->owner); if (two) two->box = on;
+                o->colliderOn = on || (two && two->circle); o->changed = true; ++revision_;
+            }
+            return true;
+        }
         if (!std::strcmp(type, "SetBoxCollider2DSize")) {
             auto* o = find(obj("gameObject1"));
             if (o && given(p.get("width"))) {
@@ -6163,7 +6243,17 @@ private:
         }
         // SetCircleCollider / SetPolygonCollider (decompiled): the owner's CircleCollider2D / PolygonCollider2D.enabled.
         if (!std::strcmp(type, "SetCircleCollider") || !std::strcmp(type, "SetPolygonCollider")) {
-            if (auto* o = find(obj("gameObject"))) { o->colliderOn = !given(p.get("active")) || f.flag(p.get("active")); o->changed = true; ++revision_; }
+            // An object with a box and a circle (Mega Jellyfish: Burst switches both on): the circle goes when Quirrel wounds
+            // him and the box alone takes the nail. One switch for both left nothing to hit, so he could not be hurt.
+            if (auto* o = find(obj("gameObject"))) {
+                const bool on = !given(p.get("active")) || f.flag(p.get("active"));
+                auto* two = twoCollidersOf(o->owner);
+                if (!two && on && boxSwitch_.owner == o->owner && boxSwitch_.slot == &s && boxSwitch_.generation == s.fsm.generation()) {
+                    twoColliders_.push_back({o->owner, true, true}); two = &twoColliders_.back();
+                }
+                if (two) two->circle = on;
+                o->colliderOn = on || (two && two->box); o->changed = true; ++revision_;
+            }
             return true;
         }
         if (!std::strcmp(type, "SetIsKinematic2d")) {
@@ -7377,6 +7467,9 @@ private:
         double remaining = 0;
     };
     std::vector<PoolBullet> bullets_;
+    struct PoolZap { unsigned serial = 0, phase = 0; float timer = 0; };
+    std::vector<std::uint32_t> zapOwners_;
+    std::unordered_map<std::uint32_t, PoolZap> zapStates_;
     struct PoolOrb {
         std::uint32_t owner = 0, flags = 0;
         std::array<float, 6> settings{};
@@ -8355,6 +8448,14 @@ private:
         return any;
     }
     std::uint32_t layerBits_ = 0; bool layerBitsReady_ = false;  // objectRay
+    struct TwoColliders { std::uint32_t owner = 0; bool box = false, circle = false; };
+    struct BoxSwitch { std::uint32_t owner = 0; const Slot* slot = nullptr; unsigned generation = 0; };
+    std::vector<TwoColliders> twoColliders_;
+    BoxSwitch boxSwitch_;
+    TwoColliders* twoCollidersOf(std::uint32_t owner) {
+        for (auto& t : twoColliders_) if (t.owner == owner) return &t;
+        return nullptr;
+    }
     Fall* fallOf(std::uint32_t owner) {
         auto it = std::lower_bound(falls_.begin(), falls_.end(), owner, [](const Fall& b, std::uint32_t o) { return b.owner < o; });
         return it != falls_.end() && it->owner == owner ? &*it : nullptr;
@@ -8563,6 +8664,35 @@ private:
             }
             if (run.flame && run.age >= 5) { particles_.stop(run.flame); run.flame = 0; }
         }
+    }
+    // CheckCollisionSide(Enter): side events of a moving body against the terrain (top, right, bottom, left).
+    struct SideCheck { Slot* slot; unsigned gen; std::uint32_t go; int event[4]; bool enter, touching[4]; FsmTable::Value hit[4]{}; };
+    // CheckCollisionSide on a body stepFalls moves: three rays of .08 from each side of its collider (corner, middle, corner),
+    // none on a side the body leaves faster than that.
+    void watchSides(SideCheck& c, const Object& o) {
+        if (o.box.right <= o.box.left || !game_) return;
+        const float ox = (o.flags & 128) ? 0.f : o.initialX, oy = (o.flags & 128) ? 0.f : o.initialY;
+        const auto w = o.transformCollider ? worldBox(o) : RoomFsmGame::Box{o.box.left - ox + o.x, o.box.bottom - oy + o.y, o.box.right - ox + o.x, o.box.top - oy + o.y};
+        constexpr float inset = .05f, dir[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};
+        const float midX = (w.left + w.right) * .5f, midY = (w.bottom + w.top) * .5f;
+        const float halfX = std::max(0.f, midX - w.left - .03f), halfY = std::max(0.f, midY - w.bottom - .03f);
+        game_->ignoreOwnColliders(o.owner, true);
+        for (int k = 0; k < 4; ++k) {
+            bool touch = false;
+            if ((dir[k][0] * o.vx + dir[k][1] * o.vy) * fixedStep > -.08f) for (int side = -1; side < 2 && !touch; ++side) {
+                const float sx = dir[k][0] ? midX + dir[k][0] * (midX - w.left - inset) : midX + side * halfX;
+                const float sy = dir[k][1] ? midY + dir[k][1] * (midY - w.bottom - inset) : midY + side * halfY;
+                float hit = 0;
+                touch = game_->terrainRay(sx, sy, dir[k][0], dir[k][1], .08f + inset, hit);
+            }
+            if (touch && c.event[k] >= 0 && !(c.enter && c.touching[k])) {
+                contact2d(o.owner, -dir[k][0], -dir[k][1], midX + dir[k][0] * (midX - w.left), midY + dir[k][1] * (midY - w.bottom));
+                defer(*c.slot, c.event[k], 0, false);
+            }
+            c.touching[k] = touch;
+            if (c.hit[k].valid()) c.slot->fsm.store(c.hit[k], touch ? 1.f : 0.f);
+        }
+        game_->ignoreOwnColliders(o.owner, false);
     }
     void stepFalls() {
         constexpr float h = fixedStep, skin = .01f, friction = .4f, maxMove = 2.f;
@@ -9380,8 +9510,6 @@ private:
     struct PoolFill { std::uint32_t pool; const char* asset; int prefab, count; float varX, varY; };
     std::vector<PoolFill> poolFills_;
     std::vector<Deferred> heroWaits_;  // WaitForHeroInPosition until the hero is placed
-    // CheckCollisionSide(Enter): side events of a moving body against the terrain (top, right, bottom, left).
-    struct SideCheck { Slot* slot; unsigned gen; std::uint32_t go; int event[4]; bool enter, touching[4]; };
     std::vector<SideCheck> sides_, sideScratch_;
     // The last 2D collision contact of an object (Fsm.Collision2DInfo for GetCollision2dInfo): the surface normal and
     // contact point of the terrain contact that sent its collision event (side checks, landings, external bodies).
@@ -9440,6 +9568,17 @@ private:
         if (!(object.flags & 128) && object.collider) {
             object.box.left += dx; object.box.right += dx;
             object.box.bottom += dy; object.box.top += dy;
+        }
+    }
+    void carryPooledChildren(std::uint32_t owner, float dx, float dy, unsigned depth = 0) {
+        if (depth == 64) return;
+        const auto first = std::lower_bound(animChildren_.begin(), animChildren_.end(), std::make_pair(owner, 0u));
+        for (auto child = first; child != animChildren_.end() && child->first == owner; ++child) {
+            auto& descendant = objects_[child->second];
+            if ((descendant.flags & 128) && descendant.parent && descendant.vx == 0 && descendant.vy == 0) {
+                descendant.x += dx; descendant.y += dy;
+            }
+            carryPooledChildren(descendant.owner, dx, dy, depth + 1);
         }
     }
     void animTranslateChildren(std::uint32_t owner, float dx, float dy, unsigned depth = 0) {

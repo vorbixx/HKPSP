@@ -1878,6 +1878,8 @@ bool TutorialSession::RoomFsmBridge::sharedEnemyPosition(std::uint32_t owner,Vec
 // (CombatScene::hitResponders).
 void TutorialSession::RoomFsmBridge::healthManagerDeathEvent(std::uint32_t owner)
 {
+    if (const auto* object=s->roomFsms.object(owner); object&&object->specialDeath)
+        s->roomFsms.enemyKilled(owner);
     s->sceneEnemies.fsmBodyEnd(owner);
 }
 void TutorialSession::RoomFsmBridge::preventInvincibleEffect(std::uint32_t owner,bool set)
@@ -2986,6 +2988,19 @@ void TutorialSession::RoomFsmBridge::setSceneBool(const char* object,bool value)
 {
     if(value&&s->sceneSave_.sceneBools.set(SceneBoolSave::key(s->sceneName(),object)))++s->saveRevision;
 }
+bool TutorialSession::RoomFsmBridge::sceneBoolIn(const char* scene,const char* object)
+{
+    return scene&&object&&s->sceneSave_.sceneBools.get(SceneBoolSave::key(scene,object));
+}
+void TutorialSession::RoomFsmBridge::setSceneBoolIn(const char* scene,const char* object)
+{
+    if(s->sceneSave_.sceneBools.set(SceneBoolSave::key(scene,object)))++s->saveRevision;
+}
+bool TutorialSession::RoomFsmBridge::enteredBy(const char* gate)
+{
+    const auto* entry=s->flow.entryGate();
+    return s->bossLoadForced_==s->sceneName()||!std::strcmp(entry?entry->name:s->sceneSave_.gate,"dreamGate")||!std::strcmp(s->flow.lastEnteredGate(),gate);
+}
 // CreateUIMsgGetItem (Knight Cutscene Animator Spawn Msg): the shared spell board shows the item; the room FSM waits
 // for GET ITEM MSG END. Without it the hero stayed frozen after taking Vengeful Spirit (PSP 2026-11-29).
 void TutorialSession::RoomFsmBridge::itemMessage(std::uint32_t owner)
@@ -3109,7 +3124,8 @@ void TutorialSession::bindFsmEnemies()
         auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr;
         auto* hk=e.kind==0?sceneEnemies.husk(e.owner):nullptr;
         // The Greenpath bank loads after the room FSM starts; reserve ownership on its placed identity first.
-        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&
+        // Massive Moss Charger shares the script name but has a shared body: without one here it froze in its first leap.
+        if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&!sceneEnemies.pendingFsmBody(e.owner)&&
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
             roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
             roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);++i;continue;}
@@ -3125,7 +3141,7 @@ void TutorialSession::bindFsmEnemies()
             auto* o=roomFsms.sharedObject(e.owner);auto* fb=sceneEnemies.fsmBody(e.owner);
             roomFsms.setExternal(e.owner);e.body=true;
             // No collider box exported (Jellyfish, Plant Trap); later steps write the body's own box into the object.
-            if(const auto* o=roomFsms.object(e.owner))e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);
+            if(const auto* o=roomFsms.object(e.owner)){e.boxless=!o->colliderOn&&!(o->box.right>o->box.left);e.colliderAuthored=o->colliderOn;}
 
             if(!fb){++i;continue;}
             for(const auto& spawn:sceneEnemies.spawns())if(spawn.owner==e.owner){
@@ -3331,7 +3347,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             if(fb->ownsHorizontal())o->scaleX=fb->scale.x;
             b=fb->bounds();
             // The body's contacts: CheckCollisionSide / Collision2dEventLayer (Ceiling Dropper Dive -> Explode).
-            {const unsigned bonks=fb->bonks;fb->bonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}}
+            {const unsigned bonks=fb->bonks;fb->bonks=0;roomFsms.sidesTouched(e.owner,bonks);}}
         else if(e.sentry){auto* st=sceneEnemies.sentry(e.owner);
             if(!st||!st->alive())continue;
             p=st->position;vel=st->velocity;b=st->bounds();injury=st->injurySerial;
@@ -3340,7 +3356,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             // x 0 was lost and the sentry dashed on at 23, Ruins1_17 2026-12-07).
             if(st->kind!=EnemyCKind::FlyingSentry)vel.x=st->fsmVx;
             // The body's contacts: CheckCollisionSide events (Fat In Air: bottom -> LAND).
-            {const unsigned bonks=st->fsmBonks;st->fsmBonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}
+            {const unsigned bonks=st->fsmBonks;st->fsmBonks=0;roomFsms.sidesTouched(e.owner,bonks);}
         }
         else if(e.spitter){bool alive=false;if(!sceneEnemies.spitterBody(e.owner,p,vel,b,alive)||!alive)continue;}
         else if(e.gp){
@@ -3348,7 +3364,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             auto& a=greenpath.actors[unsigned(gs)];if(!a.alive())continue;
             p=a.position;vel=a.velocity;b=a.bounds();e.inX=p.x;e.inY=p.y;
             if(!e.awake){e.awake=true;e.startX=p.x;}  // start X for the FSM readout
-            const unsigned bonks=a.fsmBonks;a.fsmBonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);
+            const unsigned bonks=a.fsmBonks;a.fsmBonks=0;roomFsms.sidesTouched(e.owner,bonks);
         }
         else if(e.jelly){auto* jb=sceneEnemies.jellyBaby(e.owner);if(!jb||!sceneEnemies.jellyBabyAlive(e.owner,b))continue;p=jb->position;vel=jb->velocity;}
         else if(e.fungoon){
@@ -3358,8 +3374,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             const bool wake=overlaps(boxBounds(fb->position,{-28,-16,28,16}),bodyBounds(simulation.hero.position));
             if(wake!=e.awake&&roomFsms.acceptsEvents(e.owner)){e.awake=wake;roomFsms.sendTo(e.owner,wake?"WAKE":"SLEEP");}
             const unsigned bonks=fb->fsmBonks;fb->fsmBonks=0;
-            if(bonks&2u)roomFsms.sideHit(e.owner,1);
-            if(bonks&8u)roomFsms.sideHit(e.owner,3);
+            roomFsms.sidesTouched(e.owner,bonks&10u);
         }
         else if(e.flyer){bool alive=false;if(!sceneEnemies.flyerBody(e.owner,p,vel,b,alive)||!alive)continue;
             bool wake=false,right=false,left=false;
@@ -3382,7 +3397,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
                     if(physicsSteps_!=e.physicsAtOut){ro->vx=r.velocity.x;ro->vy=r.velocity.y;}
                     e.inY=ro->vy;
                     const Rect rb=eb->rollerBounds();ro->box={rb.left,rb.bottom,rb.right,rb.top};
-                    const unsigned bonks=eb->rollerBonks;eb->rollerBonks=0;for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.slash1,k);
+                    const unsigned bonks=eb->rollerBonks;eb->rollerBonks=0;roomFsms.sidesTouched(e.slash1,bonks);
                     if(eb->rollerHits!=e.slash2){e.slash2=eb->rollerHits;roomFsms.sendTo(e.slash1,"RECOIL HORIZONTAL");}
                 }
             }
@@ -3393,7 +3408,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
             hk->fsmDrive(true);p=hk->position;vel=hk->velocity;b=hk->bounds();injury=hk->injurySerial;}
         else if(auto* gz=e.kind==0?sceneEnemies.gruzzer(e.owner):nullptr){if(!gz->alive())continue;p=gz->position;vel=gz->velocity;b=gz->bounds();injury=gz->injurySerial;
             // The body's contacts this step: CheckCollisionSide events (BONK UP / RIGHT / DOWN / LEFT).
-            const unsigned bonks=gz->takeFsmBonks();for(int k=0;k<4;++k)if(bonks&(1u<<k))roomFsms.sideHit(e.owner,k);}
+            const unsigned bonks=gz->takeFsmBonks();roomFsms.sidesTouched(e.owner,bonks);}
         else{
             if(auto* nativeHealth=sceneEnemies.combatObject(e.owner)){
                 const int previousHp=e.hpSeen;
@@ -3448,7 +3463,7 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
                 if(previousHp>0&&co->health.hp<=0)roomFsms.sendTo(e.owner,"ZERO HP");
                 // Scene-owned HealthManager.Die marks the combat body dead, while the external room object has no
                 // native HealthManager to perform the matching RoomFsms::kill transition.
-                if(co->health.dead&&!o->dead&&!sceneEnemies.fsmBodyDeathManaged(e.owner))roomFsms.killExternal(e.owner);
+                if(co->health.dead&&!o->dead)roomFsms.killExternal(e.owner);
             }
         }
     }
@@ -3569,7 +3584,7 @@ void TutorialSession::syncFsmEnemiesOut()
                         // off, the active child collider on the enemy layer takes nail hits and touches the hero.
                         // HitTaker looks at the hit object and two parents; a child with its own health is another target.
                         fb->childHitOn=false;
-                        if(!co->colliderEnabled&&roomFsms.objectActive(*o))for(unsigned ci=e.childBegin;ci<e.childEnd;++ci){
+                        if(!co->colliderEnabled&&!e.colliderAuthored&&roomFsms.objectActive(*o))for(unsigned ci=e.childBegin;ci<e.childEnd;++ci){
                             const auto& c=fsmEnemyChildren_[ci];
                             const auto* child=roomFsms.object(c.owner);
                             if(!child||!child->colliderOn||child->destroyed||child->hasHealth()||
@@ -3726,13 +3741,14 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     if(!roomFsms.loadBytes(std::move(const_cast<SceneBank&>(scene).roomFsms),scene.roomObjects,scene.roomObjectSections)||!roomFsms.loadSpawns(scene.roomSpawns)||
        !roomFsms.loadHealth(scene.roomHealth)){roomFsmLoadError_=roomFsms.loadError();return false;}
     // SceneAdditiveLoadConditional of the original rooms: the boss scene joins only while this field is false.
-    static constexpr struct {const char* scene;const char* defeated;} bossLoaders[]={
+    static constexpr struct {const char* scene;const char* defeated;const char* event=nullptr;} bossLoaders[]={
+        {"Crossroads_10","falseKnightDefeated","BG QUICK OPEN"},
         {"Deepnest_East_Hornet","hornetOutskirtsDefeated"},
         {"Fungus1_04","hornet1Defeated"},{"Fungus3_23","killedTraitorLord"},{"Fungus3_archive_02","defeatedMegaJelly"},
         {"Mines_18","defeatedMegaBeamMiner"},{"Ruins1_24","mageLordDefeated"},{"Ruins2_11","collectorDefeated"},
         {"Waterways_05","defeatedDungDefender"},{"Waterways_12","flukeMotherDefeated"}};
     roomFsms.additiveOverlayDefeated(nullptr);
-    for(const auto& loader:bossLoaders)if(!std::strcmp(sceneName(),loader.scene))roomFsms.additiveOverlayDefeated(loader.defeated);
+    for(const auto& loader:bossLoaders)if(!std::strcmp(sceneName(),loader.scene))roomFsms.additiveOverlayDefeated(loader.defeated,loader.event);
     roomFsms.setAdditiveOverlayActive(false);
     bossLoadResult_=roomFsms.hasAdditiveOverlay()?0:-1;
     dreamPlatformsAuthored_=abilityPickup.kind==AbilityPickup::Kind::DreamNail&&roomFsms.fsm(546,"Control");
@@ -3748,7 +3764,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
             if(definition.owners[index]!=definition.owner&&!checkNativeRoomOwner(definition.owners[index]))exclusive=false;
     }
     if(!exclusive){roomFsmLoadError_="dual room ownership";return false;}
-    const bool nativeBasinGate=!std::strcmp(sceneName(),"Abyss_19");
+    // Broken Vessel, its gate and the way on run their own room FSMs; the native owners stay for data without them.
+    const bool nativeBasinGate=sceneEnemies.nativeBrokenVessel();
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::gateOwners)roomFsms.disable(owner);
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::bossOwners)roomFsms.disable(owner);
     if(nativeBasinGate)for(const auto owner:broken_vessel_data::doorOwners)roomFsms.disable(owner);
@@ -4988,6 +5005,33 @@ bool TutorialSession::visible(unsigned owner) const
 {
     return visualAlpha(owner)>0;
 }
+void TutorialSession::cacheVisualAlphaInputs(const std::vector<unsigned>& owners) const
+{
+    if(visualAlphaCacheOrder_!=owners){
+        visualAlphaCacheOrder_=owners;
+        visualAlphaCache_.resize(owners.size());
+        for(std::size_t i=0;i<owners.size();++i)visualAlphaCache_[i].owner=owners[i];
+        std::sort(visualAlphaCache_.begin(),visualAlphaCache_.end(),[](const auto& a,const auto& b){return a.owner<b.owner;});
+    }
+    for(auto& entry:visualAlphaCache_){
+        entry.monomon=monomon.visualAlpha(entry.owner);
+        entry.sceneWalls=sceneWalls.alpha(entry.owner);
+        entry.sceneEnemyHidden=sceneActive_&&!roomFsmGoverned(entry.owner)&&sceneEnemies.hides(entry.owner,crossroadsBoss);
+        entry.activated=visualActivated(entry.owner);
+    }
+    visualAlphaCacheActive_=true;
+}
+const VisualAlphaCacheEntry* TutorialSession::cachedVisualAlpha(unsigned owner) const
+{
+    if(!visualAlphaCacheActive_)return nullptr;
+    const auto it=std::lower_bound(visualAlphaCache_.begin(),visualAlphaCache_.end(),owner,
+        [](const auto& entry,unsigned key){return entry.owner<key;});
+    return it!=visualAlphaCache_.end()&&it->owner==owner?&*it:nullptr;
+}
+void TutorialSession::clearVisualAlphaCache() const
+{
+    visualAlphaCacheActive_=false;
+}
 void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owners,std::vector<VisualAlphaInput>& output) const
 {
     enum Source : unsigned {
@@ -4997,6 +5041,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
         RoomFsmTint, BasinGate, DungGate
     };
     output.clear();
+    cacheVisualAlphaInputs(owners);
     // Capture controller outputs once per affected owner, rather than re-walking
     // every controller/rule for every room draw. Keep each input separate: a
     // hidden owner must still notice changes to its other dependencies.
@@ -5010,8 +5055,11 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     activation_.visitDisabledVisuals([&](unsigned owner){add(Activation,owner,0);});
     // These scene controllers contain authored special-case owners. Query the
     // room's dense owner set only while the corresponding encounter is active.
-    if(monomon.active())for(const auto owner:owners)add(Monomon,owner,monomon.visualAlpha(owner));
-    sceneWalls.visitAlphaOwners([&](unsigned owner){add(SceneWalls,owner,sceneWalls.alpha(owner));});
+    if(monomon.active())for(const auto owner:owners)add(Monomon,owner,cachedVisualAlpha(owner)->monomon);
+    sceneWalls.visitAlphaOwners([&](unsigned owner){
+        const auto* cached=cachedVisualAlpha(owner);
+        add(SceneWalls,owner,cached?cached->sceneWalls:sceneWalls.alpha(owner));
+    });
     archiveShortcut.visitHiddenOwners([&](unsigned owner){add(ArchiveShortcut,owner,0);});
     // Objects a room FSM turned off (Bone Gate after OPEN, a destroyed NPC).
     for(const auto owner:roomFsmHidden_)add(SceneEnemies,owner,0);
@@ -5029,7 +5077,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     abilityPickup.visitHiddenOwners([&](unsigned owner){add(AbilityPickup,owner,0);});
     captureDreamPlatformAlpha(DreamPlatforms<<16,output);
     for(const unsigned owner:{222u,223u,220u,218u,219u,238u,152u})if(waterwaysHides(owner))add(Waterways,owner,0);
-    if(sceneActive_)for(const auto owner:owners)if(!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))add(SceneEnemies,owner,0);
+    if(sceneActive_)for(const auto owner:owners)if(cachedVisualAlpha(owner)->sceneEnemyHidden)add(SceneEnemies,owner,0);
     for(unsigned i=0;i<collectibles.records().size();++i)if(collectibles.collected(i)){
         const auto& record=collectibles.records()[i];add(Collectibles,record.owner,0);
         for(const auto owner:record.visualOwners)add(Collectibles,owner,0);
@@ -5108,21 +5156,25 @@ bool TutorialSession::visualActivated(unsigned owner) const
 }
 const char* TutorialSession::visualAlphaLayer(unsigned owner) const
 {
+    const auto* cached=cachedVisualAlpha(owner);
+    const float monomonAlpha=cached?cached->monomon:monomon.visualAlpha(owner);
+    const float sceneWallsAlpha=cached?cached->sceneWalls:sceneWalls.alpha(owner);
+    const bool activated=cached?cached->activated:visualActivated(owner);
     if(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner])return "roomFsmHidden";
     if(cityToll.hides(owner))return "cityToll";
     if(shamanPillar.hides(owner))return "shamanPillar";
     if(mantisGates.hides(owner))return "mantisGates";
     if(routeTolls.hides(owner))return "routeTolls";
-    if(!visualActivated(owner)&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return "activation";
-    if(monomon.visualAlpha(owner)!=1)return "monomon";
-    if(sceneWalls.alpha(owner)!=1)return "sceneWalls";
+    if(!activated&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return "activation";
+    if(monomonAlpha!=1)return "monomon";
+    if(sceneWallsAlpha!=1)return "sceneWalls";
     if(archiveShortcut.alpha(owner)!=1)return "archiveShortcut";
     if(roomMasks.alpha(owner,roomFsmGoverned(owner))!=1)return "roomMasks";
     if(sceneActive_&&terrain_&&terrain_->leverAlpha(owner)!=1)return "terrainLevers";
     if(abilityPickup.hides(owner))return "abilityPickup";
     if(waterwaysHides(owner))return "waterways";
     if(dreamPlatformAlpha(owner)!=1)return "dreamPlatform";
-    if(sceneActive_&&!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))return "sceneEnemies";
+    if(sceneActive_&&!roomFsmGoverned(owner)&&(cached?cached->sceneEnemyHidden:sceneEnemies.hides(owner,crossroadsBoss)))return "sceneEnemies";
     if(collectibles.hides(owner))return "collectibles";
     if(worldQuests.hides(owner)||tiso.hides(owner))return "worldQuests";
     if(sceneActive_&&roomBreakables.alpha(owner)==0)return "roomBreakables";
@@ -5130,6 +5182,10 @@ const char* TutorialSession::visualAlphaLayer(unsigned owner) const
 }
 float TutorialSession::visualAlphaFilters(unsigned owner) const
 {
+    const auto* cached=cachedVisualAlpha(owner);
+    const float monomonAlpha=cached?cached->monomon:monomon.visualAlpha(owner);
+    const float sceneWallsAlpha=cached?cached->sceneWalls:sceneWalls.alpha(owner);
+    const bool activated=cached?cached->activated:visualActivated(owner);
     // Room FSM objects not shown in hierarchy (inactive at start until an FSM activates them, or hidden/destroyed
     // by one). One byte per owner: this runs for every room draw (~2800 in the temple) each frame, and a binary
     // search here cost 0.39 ms/frame in PPSSPP with the temple gate open.
@@ -5141,9 +5197,9 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     // Shaman Killed Blocker: Check Active (compiled as an activation predicate) runs only on Init / UPDATE SHAMAN in
     // the original, so after Open Gate Dial sets shaman = 6 he stays for the rest of the visit (user 2026-12-02: he
     // vanished when the gate opened while his dialogue went on).
-    if(!visualActivated(owner)&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return 0;
+    if(!activated&&!(owner<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[owner]))return 0;
     // Room masks (the port's remask table) give way to an FSM that governs the object (unmasker fades).
-    const float encounterAlpha=monomon.visualAlpha(owner)*sceneWalls.alpha(owner)*archiveShortcut.alpha(owner)*
+    const float encounterAlpha=monomonAlpha*sceneWallsAlpha*archiveShortcut.alpha(owner)*
                                (roomFsmGoverned(owner)?1.f:roomMasks.alpha(owner))*
                                (sceneActive_&&terrain_?terrain_->leverAlpha(owner):1.f);
     if(encounterAlpha!=1)return encounterAlpha;
@@ -5152,7 +5208,7 @@ float TutorialSession::visualAlphaFilters(unsigned owner) const
     if(dreamAlpha!=1)return dreamAlpha;
     // A room FSM that governs the object (Fungus2_05 BG Control plays the gate clips) decides; the legacy battle
     // controller hid open gates because gate art had no clips.
-    if(sceneActive_&&!roomFsmGoverned(owner)&&sceneEnemies.hides(owner,crossroadsBoss))return 0;
+    if(sceneActive_&&!roomFsmGoverned(owner)&&(cached?cached->sceneEnemyHidden:sceneEnemies.hides(owner,crossroadsBoss)))return 0;
     if(collectibles.hides(owner)||worldQuests.hides(owner)||tiso.hides(owner))return 0;
     // These banks stay resident from Tutorial; their owner IDs are scene local.
     if(!sceneActive_&&flow.progress.collapsed&&roomDynamics.collapseOwner(owner))return 0;

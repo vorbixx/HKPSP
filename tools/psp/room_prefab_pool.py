@@ -97,6 +97,14 @@ def visual(folder, asset, components):
     64 its scaleOnEnable, 128 WaveEffectControl, 256 ParticleSystemAutoRecycle, 512 / 1024 wave doNotRecycle /
     isRealtime, 2048 DebrisParticle (scale_min / max are its scaleMin / Max), 4096 FinishingRigidBody, 8192
     PushableRubble, 16384 AutoRecycleSelf after a time; with any of the last four, 'body' (room_spawns HRPD)."""
+    zap = _component(folder, components, 'MegaJellyZap')
+    if zap is not None:
+        damage = _component(folder, components, 'DamageHero') or {}
+        return dict(bank='', clip='', seconds=0.0, flags=0, enabled=False,
+                    damage=int(damage.get('damageDealt', 0)),
+                    hazard=int(damage.get('hazardType', 1)), sx=1.0, sy=1.0,
+                    scale_min=1.0, scale_max=1.0, wave_accel=0.0, wave_scale=1.0,
+                    zap=True)
     anim = _component(folder, components, 'tk2dSpriteAnimator')
     renderer = _component(folder, components, 'SpriteRenderer')
     enabled = True
@@ -250,16 +258,6 @@ def _remap(v, ids):
 SPAWN_ACTIONS = ('CreateObject', 'SpawnObjectFromGlobalPool')
 
 
-def spawn_target(fsm, action):
-    """The prefab a spawn action names, directly or through an FSM variable (a Colosseum cage keeps its enemy in
-    "Corpse to Instantiate")."""
-    target = (action.get('params') or {}).get('gameObject') or {}
-    if isinstance(target, dict) and isinstance(target.get('var'), str):
-        value = (fsm.get('variables') or {}).get(target['var'])
-        target = value if isinstance(value, dict) and 'asset' in value else (value or {}).get('value') if isinstance(value, dict) else {}
-    return target if isinstance(target, dict) else {}
-
-
 def spawns_prefab(room, asset, pid):
     from component_fields import TIMED_ROOM_SPAWNS
 
@@ -267,8 +265,8 @@ def spawns_prefab(room, asset, pid):
         for _state, action in _actions(fsm):
             if action['type'] not in SPAWN_ACTIONS and action['type'] not in TIMED_ROOM_SPAWNS:
                 continue
-            target = spawn_target(fsm, action)
-            if target.get('go') == pid and target.get('asset') == asset:
+            target = (action.get('params') or {}).get('gameObject') or {}
+            if isinstance(target, dict) and target.get('go') == pid and target.get('asset') == asset:
                 return True
     return False
 
@@ -498,8 +496,8 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         for _state, action in _actions(fsm):
             if action['type'] not in spawn_actions:
                 continue
-            target = spawn_target(fsm, action)
-            if isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
+            target = (action.get('params') or {}).get('gameObject') or {}
+            if isinstance(target, dict) and isinstance(target.get('asset'), str) and isinstance(target.get('go'), int):
                 direct.add((target['asset'], target['go']))
     pending = list(direct | corpses.keys())
     manifest_refs = {(key.rsplit(':', 1)[0], int(key.rsplit(':', 1)[1])) for key in manifest}
@@ -516,8 +514,8 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
             for _state, action in _actions(fsm):
                 if action['type'] not in spawn_actions:
                     continue
-                target = spawn_target(fsm, action)
-                child = (target.get('asset'), target.get('go'))
+                target = (action.get('params') or {}).get('gameObject') or {}
+                child = (target.get('asset'), target.get('go')) if isinstance(target, dict) else (None, None)
                 if isinstance(child[0], str) and isinstance(child[1], int):
                     pending.append(child)
     nxt = base
@@ -550,7 +548,7 @@ def pool(visuals, templates, twins, count=COUNT, base=BASE, room=()):
         # Without an FSM: presentation prefabs that end themselves (RecycleAfter2dtkAnimation: Slam Effect R;
         # WaveEffectControl: Death Wave Infected R; ParticleSystemAutoRecycle: Dust Hit Plume R).
         effect = (not root.get('PlayMakerFSM') and look and
-                  (look['flags'] & (2 | 128 | 256) or look.get('bank') == 'enemy-hit-effects'))
+                  (look.get('zap') or look['flags'] & (2 | 128 | 256) or look.get('bank') == 'enemy-hit-effects'))
         # DebrisParticle rocks (FK Floor rubble) when a room FSM spawns them one by one (CreateObject,
         # SpawnObjectFromGlobalPool). FlingObjectsFromGlobalPool chips stay with the game's chip effect (Geo Rock).
         if not root.get('PlayMakerFSM') and look and look['flags'] & 2048:

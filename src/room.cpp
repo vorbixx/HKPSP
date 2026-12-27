@@ -640,9 +640,10 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
         timer_+=scaled;
         if(timer_<config_->hazardFadeWait)return;
         float distance=0;
-        const Vec2 hit=rayTerrain(hazardMarker,{0,-1},config_->groundProbe,world,distance)
-            ?Vec2{hazardMarker.x,hazardMarker.y-distance}:Vec2{};
-        h.position={hit.x,hit.y-bodyBounds({}).bottom+0.01f};h.facingRight=hazardRight;
+        if(rayTerrain(hazardMarker,{0,-1},config_->groundProbe,world,distance))
+            h.position={hazardMarker.x,hazardMarker.y-distance-bodyBounds({}).bottom+0.01f};
+        else h.position=hazardMarker;
+        h.facingRight=hazardRight;
         h.actor=Actor::Idle;h.velocity={};h.contacts={};h.gravityEnabled=false;
         h.invulnerableTime=config_->hazardInvulnerability;h.invulnerableDelay=0;h.invulnerabilityStarted=true;
         phase=RoomPhase::HazardWake;timer_=0;++progress.hazardRespawns;return;
@@ -770,6 +771,7 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
             // PromptMarker recycles it on level unload (or owner deactivation).
             departureEntryPause_=gate.entryPause;
             transition=&gate;prompt_=interact&&gate.prompt[0]?&gate:nullptr;
+            if(!interact)std::snprintf(lastEntered_,sizeof(lastEntered_),"%s",gate.name);
             transitionTime_=departureFadeTime_=0;departureFadeDelay_=true;phase=RoomPhase::Transition;
             h.cancelSurfaceWater();
             if(interact){

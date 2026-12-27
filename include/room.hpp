@@ -156,6 +156,8 @@ public:
     struct HazardCheckpoint { Vec2 point; bool right; };
     void enteredThrough(const char* gate,const HazardCheckpoint* previous=nullptr);
     const RoomGate* entryGate() const { return entryGate_; }
+    // TransitionPoint.lastEntered (static): the trigger the hero last walked into, in the room he left. Doors do not set it.
+    const char* lastEnteredGate() const { return lastEntered_; }
     void startHazardCheckpoint(const Hero& hero) {hazardMarker=hero.position;hazardRight=hero.facingRight;}
     void groundDoorArrival(Hero& hero,const World& world);
     void groundRespawn(Hero& hero,const World& world);
@@ -231,6 +233,7 @@ private:
     const void* cameraLockContext_=nullptr;
     bool (*cameraLockEnabled_)(const void*,unsigned)=nullptr;
     const RoomGate* entryGate_=nullptr;
+    char lastEntered_[sizeof(RoomGate::name)]{};
     enum class DoorArrivalStage { EndOfFrame, EntryPause, GateDelay, FadeWait, Walk };
     DoorArrivalStage doorArrivalStage_=DoorArrivalStage::EndOfFrame;
     float doorArrivalTime_=0,doorEntryPause_=0,departureEntryPause_=0;

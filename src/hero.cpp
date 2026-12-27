@@ -255,7 +255,7 @@ void Hero::update(const Input& command, float dt, const World& world)
         if (bouncing)
         {
             if (bounceTime < tuning::bounceTime) bounceTime += dt;
-            else { bouncing = false; bounceTime = 0; velocity.y = 0; }
+            else { bouncing = mushroomBouncing = false; bounceTime = 0; velocity.y = 0; }
         }
         if (mushroomBouncing && velocity.y <= 0) mushroomBouncing = false;
     }

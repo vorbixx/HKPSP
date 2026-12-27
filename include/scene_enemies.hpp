@@ -294,6 +294,7 @@ public:
         for(const auto& gate:bossRoom_.gates)for(const auto owner:gate.owners)emit(owner);
     }
     bool locked()const{return mantis.locked()||brokenVessel.locked()||watchers.locked()||(mawlekStarted_&&c_.actors[mawlek_].alive());}
+    bool nativeBrokenVessel()const{return brokenRoom_;}
     WatcherEncounter watchers;
     MantisLords mantis;
     BrokenVesselEncounter brokenVessel;

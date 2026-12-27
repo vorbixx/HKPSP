@@ -666,6 +666,7 @@ public:
                     HKPSP_PROFILE(++perf::current[perf::OwnerChecks];)
                 }
             }
+            game.clearVisualAlphaCache();
         );
     }
     void append(DrawList& list,const hk3ds::RoomVisualBank& room,hk3ds::Vec2 camera,float seconds,unsigned p,
@@ -1656,7 +1657,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             const bool sourceCityGate=!std::strcmp(gate.scene,"Fungus2_21");
 #ifndef __PSP__
             if(fight){
-                game.roomFsms.setAdditiveOverlayActive(true);
+                game.admitBossScene();
                 game.roomFsms.update(0);
             }
 #endif
@@ -1866,6 +1867,17 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             std::fprintf(csv,"fsmEnemy,%u,%s,%d,%.2f,%.2f,%.2f,%.2f,%.0f,%s,%u,%.2f,%u,%d%c",unsigned(e.owner),st?st:"",driven,
                 double(e.startX),double(p.x),double(p.y),double(v.x),double(sx),o->clip.c_str(),unsigned(e.turns),double(v.y),e.kind,alive,10);
         }
+#ifndef __PSP__
+        // Gates and doors run by room FSMs: state, collider, visibility and whether their wall stands in the terrain.
+        for(const auto& o:game.roomFsms.loadedObjects()){
+            if(!o.collider||(!std::strstr(o.name,"Gate")&&!std::strstr(o.name,"oor")))continue;
+            const char* st=game.roomFsms.state(o.owner);const auto* live=game.roomFsms.object(o.owner);if(!st||!live)continue;
+            int wall=-1;const auto world=game.terrainBank()?game.terrainBank()->world():hk3ds::World{};
+            for(unsigned k=0;k<world.shapeCount;++k)if(world.shapes[k].id==o.collider)wall=world.shapes[k].enabled;
+            std::fprintf(csv,"fsmGate,%u,%s,%s,%d,%d,%d,%d,%.2f,%.2f%c",unsigned(o.owner),o.name,st,int(live->colliderOn),
+                int(live->visible),int(game.roomFsms.objectActive(*live)),wall,double(live->x),double(live->y),10);
+        }
+#endif
         std::fclose(csv);
     };
     const auto recordSaveState=[&](const char* name){

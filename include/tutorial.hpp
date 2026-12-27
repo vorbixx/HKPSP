@@ -68,6 +68,11 @@ namespace hk3ds
 // also retain identity inputs to preserve membership/precedence on a rebind.
 // source identifies a controller/rule slot, preserving overlapping owner rules.
 struct VisualAlphaInput {unsigned owner=0,source=0;float value=1;};
+struct VisualAlphaCacheEntry {
+    unsigned owner=0;
+    float monomon=1,sceneWalls=1;
+    bool sceneEnemyHidden=false,activated=true;
+};
 class TutorialSession
 {
     friend struct SimulationStateHash;
@@ -309,10 +314,13 @@ public:
     }
     const RoomFsmAnimation& fsmAnimation() const { return roomFsmAnimation; }
     void captureVisualAlphaInputs(const std::vector<unsigned>& owners,std::vector<VisualAlphaInput>& output) const;
+    void clearVisualAlphaCache() const;
     // Exact original PlayerData names; progression adapters can grant flags here.
     bool setPlayerData(const char* field,std::int32_t value);
     bool setPlayerData(std::uint32_t field,std::int32_t value);
     const SavedPlayerData& playerData() const {return playerData_;}
+    // Check runs only: the joined boss scene arrives whatever its loader decided.
+    void admitBossScene(){roomFsms.setAdditiveOverlayActive(true);bossLoadResult_=1;bossLoadForced_=sceneName();}
     // Transport controllers publish through session activation and revision.
     LiftPlayerBoolHooks worldLiftSaveHooks();
     SceneBoolHooks worldSceneBoolSaveHooks();
@@ -553,6 +561,9 @@ private:
         bool call(const char* behaviour,const char* method,FsmInstance& fsm,FsmTable::Value params) override;
         bool sceneBool(const char* object) override;
         void setSceneBool(const char* object,bool value) override;
+        bool sceneBoolIn(const char* scene,const char* object) override;
+        void setSceneBoolIn(const char* scene,const char* object) override;
+        bool enteredBy(const char* gate) override;
         void itemMessage(std::uint32_t owner) override;
         // PlayerData floats the room FSMs write (Door Control map marker gMap_doorX/Y); not saved yet.
         struct Float { char name[32]{}; float value=0; };
@@ -611,6 +622,7 @@ private:
     int fsmDoorGate(std::uint32_t owner) const;
     RoomFsmBridge roomFsmBridge_;
     int bossLoadResult_=-1;
+    std::string bossLoadForced_;  // admitBossScene's room: the check run did not walk in through the loader's gate
     struct KnightFsmBridge final : RoomFsmGame {
         TutorialSession* s=nullptr;
         int playerInt(const char* name) override;
@@ -652,6 +664,11 @@ private:
     bool knightDrain_=false,knightSpellFsm_=false;char knightSpellState_[40]{};unsigned knightFocusSeen_=0,knightThornSeen_=0;float knightDrainTime_=0,knightDrainTimer_=0;int knightDrained_=0;std::uint32_t knightOwner_=0;
     std::vector<unsigned> roomFsmHidden_;
     std::vector<std::uint8_t> roomFsmHiddenBits_;
+    mutable std::vector<VisualAlphaCacheEntry> visualAlphaCache_;
+    mutable std::vector<unsigned> visualAlphaCacheOrder_;
+    mutable bool visualAlphaCacheActive_=false;
+    void cacheVisualAlphaInputs(const std::vector<unsigned>& owners) const;
+    const VisualAlphaCacheEntry* cachedVisualAlpha(unsigned owner) const;
     // Owners with a room FSM: their own FSM decides visibility, so the compiled scene activation (initial-state
     // predicates, tools/scene_activation.py) must not re-hide them when PlayerData changes mid-visit.
     std::vector<std::uint8_t> roomFsmOwnerBits_;
@@ -718,7 +735,7 @@ private:
     // native actor keeps the body. bindFsmEnemies runs after the scene enemies bind; the sync wraps roomFsms.update.
 public:
     // kind 0: a scene enemy (SceneEnemies, by owner); 1: King's Pass crawlers[index]; 2: King's Pass buzzers[index].
-    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1,blocksSeen=0;float startX=0;unsigned kind=0,index=0;bool boxless=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
+    struct FsmEnemy {std::uint32_t owner=0,roomOwner=0,clipPlays=0,turns=0,injury=0;int hpSeen=-1,blocksSeen=0;float startX=0;unsigned kind=0,index=0;bool boxless=false,colliderAuthored=false,spitter=false,flyer=false,fungoon=false,jelly=false,awake=false,attackR=false,attackL=false,gp=false,sentry=false,body=false,elder=false;std::uint32_t rollerPlays=0;std::uint32_t slash1=0,slash2=0;float inX=0,inY=0;char state[24]{};std::uint32_t physicsAtOut=0;float vyIn=0;
         // Entries of the FSM states that fire native shots, as last read (RoomFsms::entries): a zero-time state counts.
         unsigned fireSeen=0,dribbleSeen=0,spitSeen=0;
         int walkerIndex=-1;

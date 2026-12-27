@@ -280,7 +280,7 @@ bool SceneEnemies::bind(const SceneBank& scene,const char* root,const NailBank& 
     boss_=&boss;
     watcherRoom_=sceneName&&!std::strcmp(sceneName,"Ruins2_03");watcherProgress_=progress;nailSmithUpgrades_=upgrades;
     mantisRoom_=!std::strcmp(scene_,"Fungus2_15");mantisDefeated_=mantisDefeated;
-    brokenRoom_=!std::strcmp(scene_,"Abyss_19");brokenProgress_=brokenProgress;
+    brokenRoom_=!std::strcmp(scene_,"Abyss_19")&&!(roomFsmTableBound&&room&&room->fsm(78,"IK Control"));brokenProgress_=brokenProgress;
     // Gruz Mother's art is the room's own boss bank (CrossroadsBossArt); the player data has no root boss-art.bin.
     if(watcherRoom_||mantisRoom_)used_[7]=true;
     for(unsigned i=0;i<spawns_.size();++i){const auto& e=spawns_[i];
