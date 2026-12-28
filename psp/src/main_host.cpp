@@ -16,7 +16,7 @@ int main(int argc,char** argv){
                 const std::string kind=argv[++i],path=argv[++i];
                 if(kind=="room")hkpsp::readRoom(path);
                 else if(kind=="animation")hkpsp::readAnimation(path);
-                else if(kind=="texture")hkpsp::readTexture(path);
+                else if(kind=="texture")hkpsp::readTexture(path,true);
                 else throw std::runtime_error("Unknown asset kind: "+kind);
                 std::cout<<"Asset valid: "<<kind<<'\n';return 0;
             }

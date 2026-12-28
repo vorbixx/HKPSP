@@ -23,8 +23,25 @@ public:
     struct Fsm { std::uint16_t name, start, firstState, states, firstGlobal, globals; std::uint32_t vars; };
     struct State { std::uint16_t name, firstTr, trs, firstAct, acts; };
     struct Transition { std::uint16_t event, to; };
-    struct Action { std::uint16_t type; std::uint8_t enabled; std::uint32_t params; };
+    struct Action { std::uint16_t type; std::uint8_t enabled; std::uint32_t params; std::uint16_t id; };
     static constexpr std::uint16_t none = 0xffff;
+    enum ActionId : std::uint16_t {
+        ActionOther = 0, ActionBoolTest, ActionBoolAllTrue, ActionCheckAlertRange, ActionGetPosition,
+        ActionCheckCanSeeHero, ActionFloatAdd, ActionGetCanSeeHero, ActionSetPosition, ActionFloatClamp
+    };
+    static std::uint16_t actionId(const char* type) {
+        if (!type) return ActionOther;
+        if (!std::strcmp(type, "BoolTest")) return ActionBoolTest;
+        if (!std::strcmp(type, "BoolAllTrue")) return ActionBoolAllTrue;
+        if (!std::strcmp(type, "CheckAlertRange")) return ActionCheckAlertRange;
+        if (!std::strcmp(type, "GetPosition")) return ActionGetPosition;
+        if (!std::strcmp(type, "CheckCanSeeHero")) return ActionCheckCanSeeHero;
+        if (!std::strcmp(type, "FloatAdd")) return ActionFloatAdd;
+        if (!std::strcmp(type, "GetCanSeeHero")) return ActionGetCanSeeHero;
+        if (!std::strcmp(type, "SetPosition")) return ActionSetPosition;
+        if (!std::strcmp(type, "FloatClamp")) return ActionFloatClamp;
+        return ActionOther;
+    }
 
     class Value {
     public:
@@ -99,7 +116,11 @@ public:
         trans_.resize(ntr);
         for (auto& t : trans_) { t = {u16(at), u16(at + 2)}; at += 4; }
         actions_.resize(na);
-        for (auto& a : actions_) { a = {u16(at), byte(at + 2), u32(at + 4)}; at += 8; }
+        for (auto& a : actions_) {
+            a = {u16(at), byte(at + 2), u32(at + 4), ActionOther};
+            a.id = actionId(string(a.type));
+            at += 8;
+        }
         values_ = at;
         if (std::size_t(at) + nv != bytes_.size()) throw std::runtime_error("HFT1: size mismatch");
         sorted_.resize(count_);
@@ -178,6 +199,9 @@ struct FsmHost {
     // FsmInstance::finishAction, with the event the action ends with if it has one. An action with everyFrame set
     // that returns true is called again every update.
     virtual bool action(FsmInstance& fsm, const char* type, FsmTable::Value params) = 0;
+    virtual bool action(FsmInstance& fsm, const char* type, FsmTable::Value params, std::uint16_t typeId) {
+        (void)typeId; return action(fsm, type, params);
+    }
     // PlayerData reads and writes (PlayerDataBoolTest, Get/SetPlayerDataBool/Int); unknown names read 0/false.
     virtual bool playerBool(const char* /*name*/) { return false; }
     virtual int playerInt(const char* /*name*/) { return 0; }
@@ -629,6 +653,7 @@ private:
     int run(unsigned index) {
         const auto& a = t_.action(index);
         const char* type = t_.string(a.type);
+        const std::uint16_t typeId = a.id;
         const auto p = t_.value(a.params);
         const auto name = [&](const char* key) { const char* n = text(p.get(key)); return n ? n : ""; };
         // GotoPreviousState (decompiled): re-enter the previous active state if there is one, else finish.
@@ -657,7 +682,7 @@ private:
         // marks that case.
         if (!std::strcmp(type, "NextFrameEvent")) { const int e = eventId(p.get("sendEvent")); next_ = e >= 0 ? e : kNextFinish; return pending; }
         // BoolTest (decompiled): branch on an FSM bool variable, optionally repeating every frame.
-        if (!std::strcmp(type, "BoolTest")) {
+        if (typeId == FsmTable::ActionBoolTest) {
             const auto* value = ref(p.get("boolVariable"));
             return eventId(p.get(value && value->i ? "isTrue" : "isFalse"));
         }
@@ -779,7 +804,7 @@ private:
             return eventId(p.get(equal ? "equalEvent" : "notEqualEvent"));
         }
         if (!std::strcmp(type, "SetBoolValue")) { storeInt(p.get("boolVariable"), flag(p.get("boolValue"))); return -1; }
-        if (!std::strcmp(type, "BoolAllTrue")) {
+        if (typeId == FsmTable::ActionBoolAllTrue) {
             const auto vars = p.get("boolVariables"); bool all = true;
             for (unsigned i = 0; i < vars.size(); ++i) all = all && flag(vars.at(i));
             storeInt(p.get("storeResult"), all); return all ? eventId(p.get("sendEvent")) : -1;
@@ -811,7 +836,7 @@ private:
                 store(p.get("floatVariable"), num(p.get("floatValue")));
             return -1;
         }
-        if (!std::strcmp(type, "FloatAdd") || !std::strcmp(type, "FloatSubtract")) {
+        if (typeId == FsmTable::ActionFloatAdd || !std::strcmp(type, "FloatSubtract")) {
             const bool add = type[5] == 'A';
             float d = num(p.get(add ? "add" : "subtract")); if (p.get("perSecond").boolean()) d *= dt_;
             store(p.get("floatVariable"), num(p.get("floatVariable")) + (add ? d : -d)); return -1;
@@ -820,7 +845,7 @@ private:
         if (!std::strcmp(type, "FloatDivide")) {
             const float d = num(p.get("divideBy")); if (d != 0) store(p.get("floatVariable"), num(p.get("floatVariable")) / d); return -1;
         }
-        if (!std::strcmp(type, "FloatClamp")) {
+        if (typeId == FsmTable::ActionFloatClamp) {
             const float x = num(p.get("floatVariable")), lo = num(p.get("minValue")), hi = num(p.get("maxValue"));
             store(p.get("floatVariable"), x < lo ? lo : x > hi ? hi : x); return -1;
         }
@@ -1021,7 +1046,7 @@ private:
         if (!std::strcmp(type, "PlayerDataIntAdd")) { host_.setPlayerInt(name("intName"), host_.playerInt(name("intName")) + integer(p.get("amount"))); return -1; }
         if (!std::strcmp(type, "PlayerDataBoolTrueAndFalse"))
             return eventId(p.get(host_.playerBool(name("trueBool")) && !host_.playerBool(name("falseBool")) ? "isTrue" : "isFalse"));
-        return host_.action(*this, type, p) ? -1 : pending;
+        return host_.action(*this, type, p, typeId) ? -1 : pending;
     }
     const FsmTable& t_;
     FsmTable::Fsm f_;

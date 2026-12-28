@@ -111,6 +111,7 @@ public:
     // Existing save format admits boss flags through the normal save producer.
     static constexpr std::uint32_t hornetDefeatedFlag=TutorialSave::hornetFlag;
     bool bind(const AnimationBank*,const NailBank*);
+    bool bindLoadedArt(const AnimationBank*,const NailBank*);
     void setRandom(EnemyRandom random){random_=random;}
     void clear(std::uint32_t flags=0);
     // facing: the placement's X scale (sign faces, magnitude sizes); scaleY 0 means |facing|.

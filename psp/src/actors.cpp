@@ -294,12 +294,9 @@ void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds
     if(!art.ready)return;
     const auto& ps=g.roomFsms.enemyParticles();
     const auto& clips=art.clips;
-    std::size_t left=ps.live();
-    if(left)for(const auto& p:ps.particles()){
-        if(!p.alive)continue;
-        if(!left--)break;
+    ps.eachLive([&](const hk3ds::EnemyParticles::Particle& p){
         const unsigned texture=ps.emitters()[p.emitter].texture;
-        if(texture>=clips.size()||!clips[texture])continue;
+        if(texture>=clips.size()||!clips[texture])return;
         float size=0;std::array<float,4> c{};ps.look(p,size,c);
         hk3ds::AnimationPlayer player;player.play(clips[texture]);
         ActorPose pose;pose.position={p.x,p.y};pose.scale={size,size};pose.depth=.004f;
@@ -327,7 +324,7 @@ void appendEnemyParticles(DrawList& list,const EnemyParticleArt& art,const hk3ds
             pose.scale={size+v*e.f[49],size};pose.rotation=v>0?std::atan2(p.vy,p.vx):0.f;
         }
         appendActor(list,art.atlas.bank,player,pose,camera,art.atlas.page);
-    }
+    });
 }
 void GreenpathArt::clear(hk3ds::GreenpathEncounter& encounter){
     encounter.bind(nullptr,nullptr);
@@ -336,12 +333,10 @@ void GreenpathArt::clear(hk3ds::GreenpathEncounter& encounter){
 void GreenpathArt::load(Platform& platform,std::vector<Texture>& textures,AnimationPages& pages,
                         hk3ds::GreenpathEncounter& encounter,const hk3ds::NailBank& nails,
                         const std::string& metadata,std::uint32_t flags){
-    const auto loadScene=[&]{checked(encounter.loadScene(metadata.c_str(),flags),"Greenpath scene");};
-    loadScene();
+    checked(encounter.loadScene(metadata.c_str(),flags),"Greenpath scene");
     for(const auto& actor:encounter.actors)if(actor.visible()){
         atlas=pages.load(platform,textures,"rooms/scene-enemy/greenpath-art.bin","rooms/scene-enemy/greenpath");
-        checked(encounter.bind(&atlas.bank,&nails),"Greenpath art and nails");
-        loadScene();
+        checked(encounter.bindLoadedArt(&atlas.bank,&nails),"Greenpath art and nails");
         break;
     }
 }

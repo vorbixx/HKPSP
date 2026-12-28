@@ -84,10 +84,22 @@ void recordFailure(std::size_t requested){
     if(sfd>=0){sceIoWrite(sfd,stack,used);sceIoClose(sfd);}
 }
 bool (*lowMemoryRelease)(std::size_t)=nullptr;
+// Page storage given back to a request the heap could not serve: one line each in heap-release.txt, so a room that
+// lost page slots names the request (2026-12-28: the False Knight arena fell from 19 slots to 16 after a retry).
+void recordRelease(std::size_t requested){
+    static unsigned lines=0;
+    if(lines>=64||!outputDirectory[0])return;
+    char path[320],text[128];
+    std::snprintf(path,sizeof path,"%s/heap-release.txt",outputDirectory);
+    const int length=std::snprintf(text,sizeof text,"requested=%u heap_used=%u caller_minus_record_failure=%d\n",unsigned(requested),
+        static_cast<unsigned>(mallinfo().uordblks),int(reinterpret_cast<std::intptr_t>(pendingCaller)-reinterpret_cast<std::intptr_t>(&recordFailure)));
+    const int fd=sceIoOpen(path,PSP_O_WRONLY|PSP_O_CREAT|(lines?PSP_O_APPEND:PSP_O_TRUNC),0777);
+    if(fd>=0){sceIoWrite(fd,text,length);sceIoClose(fd);++lines;}
+}
 void allocationHandler(){
     // A game-thread request may first take back storage its owner can spare (the idle page pool
     // during a room load); allocate() then retries. Only a request nothing can satisfy is fatal.
-    if(lowMemoryRelease&&sceKernelGetThreadId()==ownerThread&&lowMemoryRelease(pendingSize))return;
+    if(lowMemoryRelease&&sceKernelGetThreadId()==ownerThread&&lowMemoryRelease(pendingSize)){recordRelease(pendingSize);return;}
     recordFailure(pendingSize);throw std::bad_alloc();
 }
 

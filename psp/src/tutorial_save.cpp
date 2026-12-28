@@ -1,3 +1,4 @@
+#include "fpu_control.hpp"
 #include "tutorial_save.hpp"
 #include <cstdio>
 #ifdef __PSP__
@@ -29,6 +30,7 @@ void TutorialSaveWriter::write(){
 }
 
 int TutorialSaveWriter::run(unsigned,void* argument){
+    disableFpuTraps();
     auto* writer=*static_cast<TutorialSaveWriter**>(argument);
     ++writer->workerWrites_;writer->write();
     return 0;

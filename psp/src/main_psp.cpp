@@ -1,5 +1,6 @@
 #ifdef __PSP__
 #include <memory>
+#include "fpu_control.hpp"
 #include "me_worker.hpp"
 #include "../include/platform.hpp"
 #include "animation.hpp"
@@ -100,10 +101,13 @@ constexpr const char* out="ms0:/PSP/GAME/HKPSPPERF/out";
 #else
 constexpr const char* out="ms0:/PSP/GAME/HKPSP/out";
 #endif
-int exitCallback(int,int,void*){hkpsp::stopMediaEngine();sceKernelExitGame();return 0;}
+int exitCallback(int,int,void*){hkpsp::stopMediaEngine();hkpsp::spare_memory::release();sceKernelExitGame();return 0;}
+int powerCallback(int,int flags,void*){hkpsp::spare_memory::powerEvent(flags);return 0;}
 int callbackThread(SceSize,void*){
     const int callback=sceKernelCreateCallback("HKPSP Exit",exitCallback,nullptr);
     if(callback>=0)sceKernelRegisterExitCallback(callback);
+    const int power=sceKernelCreateCallback("HKPSP Power",powerCallback,nullptr);
+    if(power>=0)scePowerRegisterCallback(-1,power);
     sceKernelSleepThreadCB();return 0;
 }
 #ifndef HKPSP_PERF
@@ -161,6 +165,8 @@ void showLastError(){
 // failed in static initialisation; no log at all means the loader or heap/stack allocation failed.
 __attribute__((constructor(101))) static void bootPreMain(){sceIoMkdir(out,0777);hkpsp::bootStep("pre-main",true);}
 int main(int argc,char** argv){
+    hkpsp::disableFpuTraps();
+    hkpsp::spare_memory::acquire();
     // 333/333/166 is the highest clock the power API accepts. A player's overclock plugin may already run the
     // console faster (user request 2026-11-28: play with OC): keep that clock instead of pulling it back to 333.
     const int startCpu=scePowerGetCpuClockFrequencyInt(),startBus=scePowerGetBusClockFrequencyInt();
@@ -376,6 +382,6 @@ int main(int argc,char** argv){
         }
     }
     hkpsp::stopMediaEngine();
-    sceKernelExitGame();return 0;
+    hkpsp::spare_memory::release();sceKernelExitGame();return 0;
 }
 #endif

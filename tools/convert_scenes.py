@@ -681,6 +681,9 @@ def _rename_retry(source,target,attempts=8):
             time.sleep(min(8.0, 0.5 * 2 ** attempt))
 
 
+PSP_ROOM_BUDGET=96*1024*1024
+
+
 def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,component_artwork=None):
     # This is the New package. Old-profile conversion remains a separate pass.
     # Keep source pixels; compact partitions may omit transparent atlas space.
@@ -767,6 +770,13 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
             next_limit=next(tile_limits,None)
             if next_limit is not None:
                 previous_tile_limit,tile_limit=tile_limit,next_limit
+                continue
+            # The PSP streams its room pages (tools/psp/room_packages.py) and never loads this resident copy, so its
+            # budget must not cost a room its people, gates and boss floors: Town with its NPC clips (2026-12-28).
+            # Fungus2_15 still drops its additive battle art below: the PSP draws that arena from its own Mantis bank.
+            if budget<PSP_ROOM_BUDGET and output.name!='Fungus2_15':
+                budget=PSP_ROOM_BUDGET
+                print(f'Room texture budget fallback: {output.name}; larger resident copy', flush=True)
                 continue
             if not exclude_fsm_animation:
                 exclude_fsm_animation=True

@@ -58,6 +58,7 @@ OBJS := $(addprefix $(OBJDIR)/core_,$(addsuffix .o,$(sort $(CORE)))) $(patsubst 
 INCDIR = ../include include
 CFLAGS = -O2 -G0 -Wall -Wextra -Werror -pedantic
 CXXFLAGS = -std=c++17
+LDFLAGS += -Wl,--wrap=fopen
 LIBS = -lme-core -lstdc++ -lpspgu -lpsppower -lpspaudio -lz -lm
 PSP_EBOOT = EBOOT.PBP
 PSP_EBOOT_SFO = PARAM.SFO

@@ -21,6 +21,28 @@ from scene_levers import identity, require
 SUPPORTED_WRAP = {0, 1, 2, 3, 6}
 
 
+def enemy_part(key, mapping, read):
+    """True when the GameObject or one of its parents has a HealthManager; an unknown object counts as an enemy's."""
+    rows = {row['go']: row['components'] for row in mapping.get('mesh_renderer_audit', ())}
+    if key not in rows:
+        return True
+    level = key.rsplit('-', 1)[0]
+    try:
+        for _ in range(32):
+            if 'HealthManager' in rows.get(key, ()):
+                return True
+            # Unity lists the Transform first.
+            transform = read(rows[key]['Transform'][0] if key in rows else
+                             f"{level}-{read(key)['m_Components'][0]['m_Component']['m_PathID']}.json")
+            father = transform['m_Father']['m_PathID']
+            if not father:
+                return False
+            key = f"{level}-{read(f'{level}-{father}.json')['m_GameObject']['m_PathID']}.json"
+    except FileNotFoundError:  # some exports lack a Transform (Prompt Marker, Geo Rock)
+        pass
+    return False
+
+
 def artwork(mapping, source, read, admit=lambda row: True):
     import json
     promoted = mapping.get('scene') in ROOM_FSM_SCENES
@@ -81,7 +103,9 @@ def artwork(mapping, source, read, admit=lambda row: True):
     animators = {a['owner']: a for a in supplement.get('lifecycle_animators', ())}
     # Enemies the room FSMs run (fsm_actors, tools/export_room_fsm_actor_art.py) keep their clips in the
     # native/generic actor banks rather than the room FSM atlas.
-    actors = {identity(key) for key in supplement.get('fsm_actors', ())}
+    # People, gates, levers and chests are listed there too, but have no such bank: only an enemy (a HealthManager on
+    # the object or above it) is left out, or they would stay on their first frame (2026-12-28).
+    actors = {identity(key) for key in supplement.get('fsm_actors', ()) if enemy_part(key, mapping, read)}
     if promoted:
         for animator in supplement.get('fsm_animators', ()):
             existing = animators.get(animator['owner'], {})

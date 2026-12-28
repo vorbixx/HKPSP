@@ -1,6 +1,7 @@
 // Media Engine worker (King's Pass perf, user 2026-12-04 option 1). libme-core: MIT, (c) m-c/d,
 // github.com/mcidclan/psp-media-engine-custom-core. me-core.h defines the ME entry; include it only here.
 #ifdef __PSP__
+#include "fpu_control.hpp"
 #include "me_worker.hpp"
 #include "parallel_split.hpp"
 #include <pspkernel.h>
@@ -36,6 +37,7 @@ bool finishBatch(const void* results,unsigned bytes){
 
 __attribute__((noinline,aligned(4)))
 void meLibOnProcess(void){
+    hkpsp::disableFpuTraps();
     meLibSharedMemory[6]=1;
     while(true){
         // Poll rarely: each uncached read is a bus transaction that slows the main CPU's memory access.

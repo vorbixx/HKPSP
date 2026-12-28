@@ -3,6 +3,7 @@
 #include "../include/test_mode.hpp"
 #include "draw_list.hpp"
 #include "hud_draw.hpp"
+#include "room_pack.hpp"
 #include "text_draw.hpp"
 #include "text_pack_io.hpp"
 #include "credits_draw.hpp"
@@ -1495,6 +1496,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         // Never overlap slot I/O with synchronous room-bank I/O.
         writeSave(true);
         platform.beginSceneLoad(gate.scene);
+        const room_pack::Session roomFiles(root,gate.scene);
         // Save/entry state must be captured before any borrowed room data changes.
         auto saved=std::make_unique<hk3ds::TutorialSave>(game.saved());
         const hk3ds::SceneHeroState entryState(game.simulation.hero);
@@ -1525,6 +1527,7 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
         dynamics={};plants={};grass={};
         worldActorArt.clear();worldActorsAdmitted=false;townLiftAssets={};jijiDoorData={};switchAssets={};waterwaysData={};waterwaysArt={};
         stagArt={};game.resting.bindStag(nullptr);
+        game.releaseRoomFsms();
         platform.roomBanksReleased();
         std::optional<hk3ds::AnimationBank> worldActorRemap;
         const auto sceneLight=returning?std::string{}:platform.path(prefix+"scene-lighting.bin");
@@ -1694,6 +1697,9 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
             // The room FSM table holds its own copy of room-fsms.bin and nothing reads the scene's bytes again:
             // keeping both cost ~200 KB of the PSP-1000 heap in the Shaman temple (peak 16.74 of 16.78 MB).
             std::vector<std::uint8_t>().swap(activeScene.roomFsms);
+            // The same for the object, spawn, health and clip files: their loaders copy what they keep (Crossroads_10: 480 KB).
+            for(auto* bytes:{&activeScene.roomObjects,&activeScene.roomObjectSections,&activeScene.roomSpawns,
+                             &activeScene.roomHealth,&activeScene.roomFsmAnims})std::vector<std::uint8_t>().swap(*bytes);
             // main.cpp:1864-1876: bindSceneEnemies loads the toll definition (RouteTolls::load), and only then is
             // the toll art bound. Loading earlier found no definition and left the machines without a bank.
             routeTollArt.load(platform,textures,animationPages,game.routeTolls,gate.scene);

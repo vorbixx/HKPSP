@@ -48,6 +48,14 @@ struct Page {
     Page(const Texture& t,const char* path);
     void load(const Texture& t,PageFile& file,const char* path);
 };
+// The 4 MiB the system keeps outside the program's heap (every model, PSP-1000 included). Pages may live there
+// while no system dialog or sleep needs it. PSP-1000 arena route 2026-12-28: 22 slots for 31 pages, 148 loads of
+// 40-60 ms during play. Not available (locked by someone else): the pool works from the heap alone, as before.
+namespace spare_memory {
+    void acquire();            // main thread, once at the start
+    void release();            // before the program ends
+    void powerEvent(int flags); // callback thread: gives the memory back for sleep, takes it again after
+}
 // One owner per backend: fixed storage and one persistent native descriptor.
 // Declare before the page table so storage outlives every borrowed page view.
 class PageResidency {
@@ -55,7 +63,15 @@ class PageResidency {
     std::unique_ptr<State> state;
     Buffer pool;
     unsigned poolCapacity=0;
+    // What the storage still holds, by address: a room change drops every page, but the next room draws many of the
+    // same files (hero, HUD, shared scenery, enemies of the area). A page whose file is still there is bound without
+    // a read, 45-60 ms each on a PSP-1000 (2026-12-28).
+    struct Kept {const unsigned char* data;unsigned bytes;std::uint64_t file;bool wanted;};
+    std::vector<Kept> kept;
+    void keepOnlyStorage();  // forget what lay in storage given back
+    void forget(const unsigned char* data,unsigned bytes);
 public:
+    unsigned reused=0;       // pages bound without a read
     PageResidency();
     ~PageResidency();
     // Drop room bindings after all borrowed Pages die. Keep storage across gameplay rooms.
@@ -74,6 +90,8 @@ public:
                     void* vram=nullptr,unsigned vramBytes=0,unsigned heapBytes=~0u);
     unsigned slots()const;
     unsigned poolBytes()const;
+    // After a sleep the spare memory's pages are gone: drop them (they load again when drawn).
+    void refreshSpare(std::vector<Page>& pages);
     bool fixed(const Page& page)const;
     void beginPass(std::vector<Page>& pages,unsigned frame,bool advance=true);
     void used(Page& page)const;

@@ -104,6 +104,75 @@ void AudioClip::load(const std::string& filename,bool streaming,unsigned head){
         throw std::runtime_error("Invalid HPA1: "+filename);
     }
 }
+// 2026-12-28 PSP-1000 [M]: AudioClip::load per clip took 6 s of every room change (48 clips): each opened the
+// 398 MB joined bank again, walked the banks and scanned a directory of 256 entries.
+void loadRoomClips(const std::vector<std::string>& paths,AudioClip* clips,std::vector<AudioClip>& old,unsigned head){
+    struct Wanted {unsigned bank,clip;const char* name;unsigned base=0,size=0;};
+    constexpr const char* folder="rooms/fsm-audio-";
+    std::vector<Wanted> wanted;wanted.reserve(paths.size());
+    std::string all;
+    for(unsigned i=0;i<paths.size();++i){
+        const auto at=paths[i].find(folder);const auto slash=paths[i].find_last_of("/\\");
+        if(at==std::string::npos||slash==std::string::npos||slash<at+16)continue;
+        if(all.empty())all=paths[i].substr(0,at)+"rooms/fsm-audio-all/audio.pak";
+        wanted.push_back({unsigned(std::strtoul(paths[i].c_str()+at+16,nullptr,10)),i,paths[i].c_str()+slash+1});
+    }
+    std::unique_ptr<FILE,decltype(&std::fclose)> file(all.empty()?nullptr:std::fopen(all.c_str(),"rb"),&std::fclose);
+    FILE* f=file.get();
+    if(!f){old.clear();return;}
+    std::stable_sort(wanted.begin(),wanted.end(),[](const Wanted& a,const Wanted& b){return a.bank<b.bank;});
+    {
+        std::vector<unsigned char> directory;
+        unsigned bank=0,base=0;
+        for(std::size_t next=0;next<wanted.size();){
+            unsigned char header[16]{};
+            if(std::fseek(f,long(base),SEEK_SET)||std::fread(header,1,16,f)!=16||std::memcmp(header,"HPK1",4)||
+               u32(header+4)!=1)break;
+            const unsigned count=u32(header+8),total=u32(header+12);
+            if(!count||count>audioClipCount||total<2048||total>=0x80000000u-base)break;
+            if(wanted[next].bank==bank){
+                directory.resize(count*64);
+                if(std::fread(directory.data(),1,directory.size(),f)!=directory.size())break;
+                for(;next<wanted.size()&&wanted[next].bank==bank;++next)for(unsigned i=0;i<count;++i){
+                    const unsigned char* record=directory.data()+i*64;
+                    if(!std::memchr(record,0,56)||std::strcmp(reinterpret_cast<const char*>(record),wanted[next].name))continue;
+                    const unsigned offset=u32(record+56),bytes=u32(record+60);
+                    if(offset%2048==0&&offset<=total&&bytes>=audioPcmOffset&&bytes%audioSectorBytes==0&&bytes<=total-offset){
+                        wanted[next].base=base+offset;wanted[next].size=bytes;
+                    }
+                    break;
+                }
+            }
+            ++bank;base+=total;
+        }
+    }
+    for(const auto& w:wanted)if(w.size)for(auto& kept:old)
+        if(kept.frames&&kept.path==all&&kept.pcmOffset==w.base+audioPcmOffset&&kept.head==std::min(head,audioWideHeadFrames)){
+            clips[w.clip]=std::move(kept);kept=AudioClip{};break;
+        }
+    std::vector<AudioClip>().swap(old);
+    // File order: the seeks go forward only.
+    std::sort(wanted.begin(),wanted.end(),[](const Wanted& a,const Wanted& b){return a.base<b.base;});
+    for(const auto& w:wanted){
+        auto& clip=clips[w.clip];
+        if(!w.size||clip.frames)continue;
+        unsigned char h[32]{};
+        if(std::fseek(f,long(w.base),SEEK_SET)||std::fread(h,1,32,f)!=32)continue;
+        AudioClip c;c.path=all;c.pcmOffset=w.base+audioPcmOffset;c.channels=u32(h+12);c.frames=u32(h+16);
+        std::memcpy(&c.gain,h+24,4);std::memcpy(&c.pitch,h+28,4);
+        // The checks of AudioClip::load for a clip that is not a stream.
+        if(std::memcmp(h,"HPA1",4)||u32(h+4)!=2||u32(h+8)!=audioRate||(c.channels!=1&&c.channels!=2)||!c.frames||
+           c.frames>audioRate*120||u32(h+20)||!std::isfinite(c.gain)||c.gain<0||c.gain>4||
+           !std::isfinite(c.pitch)||c.pitch<=0||c.pitch>4)continue;
+        const unsigned end=audioPcmOffset+c.frames*c.channels*2;
+        if(w.size!=(end+audioSectorBytes-1)/audioSectorBytes*audioSectorBytes)continue;
+        c.head=std::min(head,audioWideHeadFrames);
+        const unsigned resident=c.frames>audioLongFrames?c.head+1:c.frames;
+        try{c.pcm.resize(resident*c.channels);}catch(const std::bad_alloc&){continue;}
+        if(std::fseek(f,long(c.pcmOffset),SEEK_SET)||std::fread(c.pcm.data(),2,c.pcm.size(),f)!=c.pcm.size())continue;
+        clip=std::move(c);
+    }
+}
 void AudioMixer::stopSceneVoices(AudioState& state){
     for(unsigned voice=0;voice<hk3ds::ndspChannelCount;++voice){
         if(voice>=hk3ds::windFirstChannel&&voice<hk3ds::windFirstChannel+hk3ds::windChannelCount)continue;

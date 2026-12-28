@@ -1,3 +1,4 @@
+#include "shade_marker_data.hpp"
 #include "inactive_art_data.hpp"
 #include "waterways_pump.hpp"
 #include "animation_colliders_data.hpp"
@@ -1227,10 +1228,14 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
             if(hero.actor==Actor::Dead&&!deathRecorded_){
                 enemyLife.resetSemiPersistent();
                 deathRecorded_=true;shadePresent_=true;shadeGeo_=geo;geo=0;shadeHealth_=unsigned(std::max(1,hero.vitals.maxHealth/2));
-                // The Shade appears where the hero died (original behaviour). Clamping to the camera
-                // bottom put a death on a lower floor above that floor.
+                // Hero Death Anim (Set Shade): the Shade waits at the room's closest Shade Marker; the place of death
+                // counts only in a room without one. A Colosseum or Black Egg death puts it outside.
                 shadeSpawn_=hero.position;
-                std::snprintf(resting.saved.shadeScene,32,"%s",sceneName());shade.clear();++saveRevision;
+                const char* zone=mapZoneName(sceneName());const char* shadeRoom=sceneName();
+                if(zone&&!std::strcmp(zone,"COLOSSEUM")){shadeRoom="Room_Colosseum_02";shadeSpawn_={27.2f,45.6f};}
+                else if(zone&&!std::strcmp(zone,"FINAL_BOSS")){shadeRoom="Room_Final_Boss_Atrium";shadeSpawn_={219,10};}
+                else shade_markers::place(shadeRoom,shadeSpawn_.x,shadeSpawn_.y);
+                std::snprintf(resting.saved.shadeScene,32,"%s",shadeRoom);shade.clear();++saveRevision;
             }
             if(!abilityPickup.locked())updateResting(input.lastConsumed());
             if(flow.retryRequested){
@@ -3786,6 +3791,17 @@ void TutorialSession::syncFsmEnemiesOut()
         }
     }
 }
+void TutorialSession::unbindRoomFsms()
+{
+    roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
+    enemyOnlyFsms_=false;fsmEnemies_.clear();
+    if(roomFsms.bridgeRoarLocked())roomFsmBridge_.bridgeRumble(false);
+}
+void TutorialSession::releaseRoomFsms()
+{
+    unbindRoomFsms();
+    roomFsms.clear();
+}
 bool TutorialSession::bindRoomFsms(const SceneBank& scene)
 {
     bossSceneDeathWait_=bossSceneTransitionWait_=-1.f;
@@ -3794,10 +3810,8 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     const bool bossSequence = sceneName()[0] && !std::strncmp(sceneName(),"GG_",3);
     bossSceneFirst_=bossSequence&&!bossSequenceStarted_;
     bossSequenceStarted_=bossSequence;
-    roomFsms.unbindHitReceivers([&](std::uint32_t owner){return fsmEnemyCombatObject(owner);});
-    enemyOnlyFsms_=false;fsmEnemies_.clear();
+    unbindRoomFsms();
     // GameManager LEVEL LOADED reaches the global FSMs too (Blanker Control: Scene Reset hides the sheet).
-    if(roomFsms.bridgeRoarLocked())roomFsmBridge_.bridgeRumble(false);
     if(!globalFsms.empty())globalFsms.broadcast("LEVEL LOADED");
     simulation.hero.walkZone=false;
     simulation.hero.inConveyorZone=false;

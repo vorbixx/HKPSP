@@ -32,6 +32,8 @@ bool goamStartDown(const char* scene,std::uint32_t owner){
     return true;
 }
 bool prefab(const char* name,const char* base){
+    // Every object of a room is asked against ~150 names at the room change; most differ in the first letter.
+    if(*base&&*name!=*base)return false;
     const auto n=std::strlen(base);if(std::strncmp(name,base,n))return false;
     if(!name[n])return true;
     const char* p=name+n;if(*p++!=' ')return false;

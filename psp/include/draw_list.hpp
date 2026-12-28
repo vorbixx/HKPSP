@@ -131,7 +131,7 @@ public:
     void clear(){size_=0;}
     // Takes a copy: the argument may be a quad of this list.
     void push_back(Quad q){emplace_back()=q;}
-    Quad& emplace_back(){reserve(size_+1);auto& q=(*this)[size_++];q=Quad{};return q;}
+    Quad& emplace_back(){if(size_==(blocks_.size()<<Shift))reserve(size_+1);auto& q=(*this)[size_++];q=Quad{};return q;}
     void pop_back(){--size_;}
     // Quads kept outside (HUD cache, GE scene) to the end, and the quads from an index on into such a store.
     template<class Source> void append(const Source& source){for(const auto& q:source)push_back(q);}

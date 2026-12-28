@@ -63,6 +63,15 @@ const GreenpathRegistration* findGreenpathEnemy(const char* name)
 }
 bool GreenpathEncounter::bind(const AnimationBank* bank,const NailBank* nails)
 {bank_=bank;nails_=nails;clear();return bank_&&nails_&&nails_->ready();}
+static bool startsHidden(GreenpathKind kind){return kind==GreenpathKind::MossCharger;}
+bool GreenpathEncounter::bindLoadedArt(const AnimationBank* bank,const NailBank* nails)
+{
+    if(!bank||!nails||!nails->ready()||!combat_.bind(objects.data(),capacity,nails))return false;
+    bank_=bank;nails_=nails;
+    for(unsigned slot=0;slot<capacity;++slot)if(actors[slot].visible())
+        play(slot,actors[slot].clip,startsHidden(actors[slot].kind));
+    return true;
+}
 void GreenpathEncounter::clear(std::uint32_t flags)
 {
     actors={};objects={};needle={};flags_=flags&hornetDefeatedFlag;hornetArena_=false;fixture=false;arena={};geoReleased=0;rejectedSpawns=0;
@@ -137,7 +146,7 @@ bool GreenpathEncounter::spawn(GreenpathKind kind,Vec2 p,float facing,float scal
         // fixture calls beginHornet(), which starts the same Intro state.
         enter(i,GreenpathPhase::Dormant,0,"Idle");
         o.colliderEnabled=false;
-    }else enter(i,GreenpathPhase::Idle,.6f,"Idle",kind==GreenpathKind::MossCharger);
+    }else enter(i,GreenpathPhase::Idle,.6f,"Idle",startsHidden(kind));
     return true;
 }
 bool GreenpathEncounter::beginHornet(Rect r,std::uint32_t flags)

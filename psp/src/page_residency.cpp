@@ -7,6 +7,9 @@
 #include "diag.hpp"
 #include <pspiofilemgr.h>
 #include <pspkernel.h>
+#include <psppower.h>
+#include <pspsuspend.h>
+#include <atomic>
 #include <cerrno>
 #include <algorithm>
 #include <cstdint>
@@ -39,6 +42,24 @@ void writePageDone(FILE* file){
     std::fprintf(file,"page_vram_bytes=%u\npage_vram_free_bytes=%u\npage_pool_slots=%u\n"
         "page_fixed_pages=%u\npage_pass_evictions=%u\n",pageTotals.vramBytes,pageTotals.vramFreeBytes,
         pageTotals.poolSlots,pageTotals.fixedPages,pageTotals.passEvictions);
+}
+namespace spare_memory {
+namespace {
+std::atomic<unsigned char*> base{nullptr};std::atomic<unsigned> size{0};
+std::atomic<bool> held{false},lost{false};
+bool take(){
+    void* p=nullptr;int n=0;
+    if(sceKernelVolatileMemTryLock(0,&p,&n)<0)return false;
+    base=static_cast<unsigned char*>(p);size=n>0?unsigned(n):0u;held=true;return true;
+}
+}
+void acquire(){if(!held)take();}
+void release(){if(held.exchange(false))sceKernelVolatileMemUnlock(0);}
+// The system waits for the unlock before it sleeps and overwrites this memory.
+void powerEvent(int flags){
+    if((flags&PSP_POWER_CB_SUSPENDING)&&held){lost=true;release();}
+    else if((flags&PSP_POWER_CB_RESUME_COMPLETE)&&lost&&!held)take();
+}
 }
 constexpr unsigned char lightDelta(unsigned p){return p>128?2*p-256:0;}
 // 2026-11-16 run 6 [M]: one sceIoOpen per page load cost 13.5 ms on the PSP-3000
@@ -210,21 +231,38 @@ struct PageResidency::State {
     unsigned char* vram=nullptr;
     unsigned slotBytes=0,count=0,heapCount=0,fontBytes=0,fontPages=0,vramBytes=0,vramFree=0;
     unsigned frame=~0u,pass=0;
+    unsigned spareCount=0;  // slots in spare_memory, after the heap slots and the VRAM slot
     bool loading=false;  // load() holds a slot pointer: shrinkSlots must not move or free slots then
     std::optional<PageFile> file;
 };
+static std::uint64_t fileKey(const char* path){
+    std::uint64_t h=14695981039346656037ull;
+    for(;*path;++path)h=(h^static_cast<unsigned char>(*path))*1099511628211ull;
+    return h;
+}
+void PageResidency::forget(const unsigned char* data,unsigned bytes){
+    kept.erase(std::remove_if(kept.begin(),kept.end(),[&](const Kept& k){return k.data<data+bytes&&data<k.data+k.bytes;}),kept.end());
+}
+void PageResidency::keepOnlyStorage(){
+    const auto* first=spare_memory::base.load();const unsigned size=spare_memory::held?spare_memory::size.load():0u;
+    kept.erase(std::remove_if(kept.begin(),kept.end(),[&](const Kept& k){
+        const auto in=[&](const unsigned char* start,unsigned length){return start&&k.data>=start&&k.data+k.bytes<=start+length;};
+        const auto physical=reinterpret_cast<std::uintptr_t>(k.data)&0x1FFFFFFFu;
+        return !in(pool.get(),poolCapacity)&&!in(first,size)&&!(physical>=0x04000000u&&physical<0x04200000u);
+    }),kept.end());
+}
 PageResidency::PageResidency()=default;
 PageResidency::~PageResidency()=default;
 void PageResidency::reset(bool retainPool){
     state.reset();
-    if(!retainPool){pool.reset();poolCapacity=0;}
+    if(!retainPool){pool.reset();poolCapacity=0;kept.clear();}
 }
 void PageResidency::trimPool(unsigned releaseBytes){
     if(!pool||!releaseBytes)return;
-    if(releaseBytes>=poolCapacity){pool.reset();poolCapacity=0;return;}
+    if(releaseBytes>=poolCapacity){pool.reset();poolCapacity=0;keepOnlyStorage();return;}
     const unsigned keep=(poolCapacity-releaseBytes)&~15u;
     pool.reset(static_cast<unsigned char*>(memory_report::shrinkAligned(pool.release(),keep)));
-    poolCapacity=keep;
+    poolCapacity=keep;keepOnlyStorage();
 }
 unsigned PageResidency::shrinkSlots(std::vector<Page>& pages,unsigned releaseBytes){
     if(!state||state->loading||!pool||!state->slotBytes||state->heapCount<=pagePoolMinimumSlots||!releaseBytes)return 0;
@@ -239,7 +277,7 @@ unsigned PageResidency::shrinkSlots(std::vector<Page>& pages,unsigned releaseByt
     for(auto& p:pages)if(inTail(p))p.evict();
     state->heapCount=keep;state->count-=drop;
     pool.reset(static_cast<unsigned char*>(memory_report::shrinkAligned(pool.release(),keep*state->slotBytes)));
-    poolCapacity=keep*state->slotBytes;
+    poolCapacity=keep*state->slotBytes;keepOnlyStorage();
     return drop*state->slotBytes;
 }
 void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slotLimit,void* vram,unsigned vramBytes,unsigned heapBytes){
@@ -265,24 +303,34 @@ void PageResidency::initialize(const std::vector<Texture>& textures,unsigned slo
         // (2026-12-03: without this Town got 1 heap slot after King's Pass and reloaded pages every frame).
         const unsigned usable=heapBytes>~0u-poolCapacity?~0u:heapBytes+unsigned(poolCapacity);
         const unsigned heapSlots=std::max(1u,std::min(pagePoolBudget,usable)/state->slotBytes);
-        state->count=std::min({pooled,heapSlots+unsigned(vram!=nullptr),slotLimit});
-        if(!state->count)throw std::runtime_error("Texture exceeds page pool budget");
-        state->heapCount=state->count-unsigned(vram!=nullptr);
+        const unsigned wanted=std::min(pooled,slotLimit),inVram=unsigned(vram!=nullptr);
+        if(!wanted)throw std::runtime_error("Texture exceeds page pool budget");
+        if(spare_memory::held&&wanted>inVram)
+            state->spareCount=std::min(wanted-inVram,spare_memory::size.load()/state->slotBytes);
+        state->heapCount=std::min(heapSlots,wanted-std::min(wanted,inVram+state->spareCount));
+        state->count=state->heapCount+inVram+state->spareCount;
         const unsigned required=state->heapCount*state->slotBytes;
         if(required>poolCapacity){
-            pool.reset();poolCapacity=0;
+            pool.reset();poolCapacity=0;keepOnlyStorage();
             if(heapBytes!=~0u&&state->heapCount>1){
                 // usable assumed the freed pool joins the largest free block; a pool trimmed at the
                 // room change may not, so size the new pool from the block that is really free now.
                 const std::size_t largest=memory_report::largestFreeBlock();
                 const unsigned fit=largest>pagePoolHeapReserve?unsigned((largest-pagePoolHeapReserve)/state->slotBytes):0u;
                 state->heapCount=std::max(1u,std::min(state->heapCount,fit));
-                state->count=state->heapCount+unsigned(vram!=nullptr);
+                state->count=state->heapCount+inVram+state->spareCount;
             }
             const unsigned size=state->heapCount*state->slotBytes;
             pool=aligned(size,memory_report::Category::Textures);
             poolCapacity=size;
         }
+    }
+    kept.reserve(80);  // more than there are slots: load() must not need heap
+    for(auto& k:kept)k.wanted=false;
+    if(!kept.empty())for(unsigned id=0;id<textures.size();++id){
+        if(!textures[id].width)continue;
+        const auto file=fileKey(memory_report::texturePath(id));
+        for(auto& k:kept)if(k.file==file)k.wanted=true;
     }
 }
 unsigned PageResidency::slots()const{return state?state->count:0;}
@@ -301,6 +349,17 @@ void PageResidency::describe(PageCounters& counters)const{
     counters.vramBytes=state->vramBytes;counters.vramFreeBytes=state->vramFree;
     counters.poolSlots=state->count;counters.fixedPages=state->fontPages;
 }
+void PageResidency::refreshSpare(std::vector<Page>& pages){
+    if(!spare_memory::lost)return;
+    // The callback thread takes the memory again when the console has woken up.
+    for(unsigned wait=0;!spare_memory::held&&wait<1000;++wait)sceKernelDelayThread(10000);
+    const auto* first=spare_memory::base.load();const auto* end=first+spare_memory::size;
+    for(auto& p:pages)if(p.indices&&p.indices.get()>=first&&p.indices.get()<end)p.evict();
+    if(first)forget(first,spare_memory::size);
+    // Not given back within 10 s: go on with the heap slots alone.
+    if(!spare_memory::held&&state){state->count-=state->spareCount;state->spareCount=0;}
+    spare_memory::lost=false;
+}
 void PageResidency::closeFiles(){if(state)state->file.reset();}
 void PageResidency::describePages(std::vector<Page>& pages,const std::vector<Texture>& textures){
     if(!pages.empty())return;
@@ -314,24 +373,47 @@ void PageResidency::load(Page& page,const Texture& texture,unsigned id,const std
         throw std::runtime_error("Texture exceeds initialized page slot");
     struct Loading{bool& flag;explicit Loading(bool& f):flag(f){flag=true;}~Loading(){flag=false;}} loading(state->loading);
     const char* path=memory_report::texturePath(id);
-    if(!state->file||!state->file->matches(path)){
-        state->file.reset();state->file.emplace(path);
-    }else state->file->rewind();
-    for(unsigned slot=0;slot<state->count+unsigned(fixed(page));++slot){
-        unsigned char* data;
-        if(fixed(page)){
-            unsigned offset=0;for(unsigned i=0;i<id;++i)if(fixed(pages[i]))offset+=(pages[i].bytes()+15)&~15u;
-            data=state->vram+offset;
-        }else{
-            data=slot<state->heapCount?pool.get()+slot*state->slotBytes:state->vram+state->fontBytes;
-            if(std::any_of(pages.begin(),pages.end(),[&](const Page& p){return p.indices.get()==data;}))continue;
-        }
+    const auto file=fileKey(path);
+    const auto bind=[&](unsigned char* data){
         page.indices=Buffer(data,Free{true});
         page.palettes=Buffer(data+page.width*page.height*page.bits/8,Free{true});
         page.directVram=fixed(page)||(state->vram&&data==state->vram+state->fontBytes);
-        page.load(texture,*state->file,path);HKPSP_DIAG_ONLY(diag::page(id,false,data);)return;
+    };
+    const unsigned slots=state->count+unsigned(fixed(page));
+    const auto slotData=[&](unsigned slot)->unsigned char*{
+        if(fixed(page)){
+            unsigned offset=0;for(unsigned i=0;i<id;++i)if(fixed(pages[i]))offset+=(pages[i].bytes()+15)&~15u;
+            return state->vram+offset;
+        }
+        const unsigned after=slot-state->heapCount,inVram=unsigned(state->vram!=nullptr);
+        return slot<state->heapCount?pool.get()+slot*state->slotBytes:
+            after<inVram?state->vram+state->fontBytes:
+            spare_memory::base.load()+(after-inVram)*state->slotBytes;
+    };
+    const auto taken=[&](const unsigned char* data){
+        return !fixed(page)&&std::any_of(pages.begin(),pages.end(),[&](const Page& p){return p.indices.get()==data;});
+    };
+    unsigned char* free=nullptr;bool freeWanted=true;
+    for(unsigned slot=0;slot<slots;++slot){
+        unsigned char* data=slotData(slot);
+        if(taken(data))continue;
+        bool wanted=false;
+        for(const auto& k:kept)if(k.data==data){
+            if(k.file==file&&k.bytes==page.bytes()&&!spare_memory::lost){bind(data);++reused;++page.loads;HKPSP_DIAG_ONLY(diag::page(id,false,data);)return;}
+            wanted=k.wanted;
+        }
+        // A slot whose content this room does not use goes first.
+        if(!free||(freeWanted&&!wanted)){free=data;freeWanted=wanted;}
+        if(fixed(page))break;
     }
-    throw std::runtime_error("No free texture page slot");
+    if(!free)throw std::runtime_error("No free texture page slot");
+    if(!state->file||!state->file->matches(path)){
+        state->file.reset();state->file.emplace(path);
+    }else state->file->rewind();
+    forget(free,page.bytes());
+    bind(free);
+    page.load(texture,*state->file,path);HKPSP_DIAG_ONLY(diag::page(id,false,free);)
+    if(!texture.transient)kept.push_back({free,page.bytes(),file,true});
 }
 // firstQuad == 0 starts a frame after the preceding GE sync. Later passes
 // mark only their new quads, retaining the earlier passes' required pages
@@ -355,7 +437,7 @@ unsigned preparePages(PageResidency& residency,std::vector<Page>& pages,const st
     pageFrame.passEvictions=0;
     pageFrame.loadedIds.clear();
     residency.describePages(pages,textures);
-    if(!firstQuad)for(auto& p:pages)p.required=false;
+    if(!firstQuad){for(auto& p:pages)p.required=false;residency.refreshSpare(pages);}
     residency.initialize(textures);
     residency.beginPass(pages,frame,false);
     if(target==pagePoolBudget)target=residency.poolBytes();

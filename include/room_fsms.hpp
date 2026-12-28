@@ -232,19 +232,15 @@ public:
     // An object as the room's files describe it. Everything the loader sets lives here, so the table kept for
     // respawns stays small: Room_Colosseum_Gold has 5723 objects and a second full copy (1.5 MB) stopped a PSP-1000.
     struct Authored {
-        std::uint32_t owner = 0, parent = 0, renderer = 0, collider = 0;
-        // Index of the parent in the sorted object table (-1: root or not in the table), set at load.
-        int parentIndex = -1;
-        float x = 0, y = 0, scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
+        std::uint32_t collider = 0;
+        float scaleX = 1, angle = 0;  // angle: world eulerAngles.z, degrees
         float scaleY = 1;  // localScale.y an FSM set (SetScale); the room art is baked at the serialized scale
         float initialX = 0, initialY = 0;  // serialized position the room art was baked at
         float waveAccelStart = 0;  // WaveEffectControl (flag 64) accelStart
         // DamageHero.damageDealt an FSM set (SetDamageHeroAmount); -1: the serialized amount.
         int damageHero = -1;
         RoomFsmGame::Box box;
-        std::uint8_t flags = 0;
         char name[32] = {};
-        bool active = true, visible = false, colliderOn = false;
         // BoxCollider2D.isTrigger (export flag 32); SetBoxColliderTrigger switches it (Quake Floor Solid/Transient).
         bool trigger = false;
         // A C# DeactivateIfPlayerdataTrue/False component switches the object by a PlayerData bool at scene start
@@ -277,28 +273,42 @@ public:
             health.ignoreAcid |= ignoreAcid;
         }
         std::uint8_t hitFlash = 0;  // the hit-effect receiver's SpriteFlash (HRH1 flags bits 1-2; SceneEnemies::FsmBody)
+        // The fields every walk over the table reads stay together at the end of this part and the start of Object:
+        // one cache line of the console instead of three or four per visited object.
+        std::uint32_t owner = 0, parent = 0;
+        // Index of the parent in the sorted object table (-1: root or not in the table), set at load.
+        int parentIndex = -1;
+        std::uint32_t renderer = 0;
+        float x = 0, y = 0;
+        std::uint8_t flags = 0;
+        bool active = true, visible = false, colliderOn = false;
     };
     // The live object: the authored part and what the scripts and the game change on top of it.
     struct Object : Authored {
         Object() = default;
         explicit Object(const Authored& authored) : Authored(authored) {}
         bool destroyed = false, pendingDestroy = false, transformCollider = false, dead = false;
-        float waveTimer = -1, waveAccel = 0;  // WaveEffectControl: the running wave's timer (-1: not running) and accel
-        float drawDepthOffset = 0.f;
-        float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
-        // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
-        float angleX = 0, angleY = 0;
-        // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
-        float vx = 0, vy = 0;
+        // An FSM changed its activity, renderer or collider: the game applies this object's state over the scene's.
+        bool changed = false;
         // A non-pooled Rigidbody2D an FSM drives by velocity (AccelerateVelocity: Ruins1_28 Rope Plat): moved like a pooled one.
         bool driven = false;
         // A body the game moves and collides itself (an enemy run on its FSM): CheckCollisionSide registers its events
         // but adds no gravity and casts no rays; the game reports the sides it touched (sideHit).
         bool external = false;
-        // Rigidbody2D.gravityScale while a CheckCollisionSide(Enter) watches the body fall (Physics2D gravity -60).
-        float gravity = 0;
+        bool clipPaused = false;  // tk2dSpriteAnimator.Pause (StopLiftChain): the drawn clip holds its frame
+        // Rigidbody2D.linearVelocity of a pooled prefab instance (flag 128): integrated every fixed step (0.02 s).
+        float vx = 0, vy = 0;
+        std::uint32_t clipPlays = 0;  // Tk2dPlayAnimation count: a replayed clip restarts (RoomFsmAnimation)
+        std::uint32_t clipSeen = 0;   // see clipStart
         // Material alpha an FSM faded (iTweenFadeTo: Secret Mask, Remasker); the game may draw the object with it.
         float alpha = 1;
+        float waveTimer = -1, waveAccel = 0;  // WaveEffectControl: the running wave's timer (-1: not running) and accel
+        float drawDepthOffset = 0.f;
+        float spriteScaleX = 1, spriteScaleY = 1;  // tk2dBaseSprite.scale (Tk2dSpriteSetScale): the sprite only, not children
+        // World eulerAngles.x / .y an FSM set (SetRotation: Zombie Shield turns its Dust emitter about y); 0 as exported.
+        float angleX = 0, angleY = 0;
+        // Rigidbody2D.gravityScale while a CheckCollisionSide(Enter) watches the body fall (Physics2D gravity -60).
+        float gravity = 0;
         // Colour r, g, b a colour action set (Tk2dSpriteSetColor, SetMaterialColor); white as exported. Drawn as a tint.
         float red = 1, green = 1, blue = 1;
         bool canDieInstantly() const { return !dead && (hasHealth() || external); }
@@ -307,18 +317,14 @@ public:
         // HealthManager geo drop an FSM set (SetGeoDrop; -1: the serialized amount) and SetSendKilledToObject's target.
         int geoSmall = -1, geoMedium = -1, geoLarge = -1;
         std::uint32_t sendKilledTo = 0;
-        // An FSM changed its activity, renderer or collider: the game applies this object's state over the scene's.
-        bool changed = false;
         bool shown() const { return active && visible && !destroyed; }
         bool solid() const { return active && colliderOn && !destroyed; }
         std::string clip;
-        std::uint32_t clipPlays = 0;  // Tk2dPlayAnimation count: a replayed clip restarts (RoomFsmAnimation)
         // Frame the current play starts on: tk2dSpriteAnimator.PlayFromFrame (Tk2dPlayFrame); 0 for every other play.
         std::uint32_t clipFrame = 0;
         float clipOffset = 0;  // clipFrame in seconds (RoomFsmGame::clipFrameSeconds), counted by clipElapsed
         // When the current clip (re)started on the runtime clock, for frame triggers (clipElapsed).
-        std::uint32_t clipSeen = 0; double clipStart = 0;
-        bool clipPaused = false;  // tk2dSpriteAnimator.Pause (StopLiftChain): the drawn clip holds its frame
+        double clipStart = 0;
     };
     // Handles for objects outside the room table.
     static constexpr std::uint32_t hero = 0xfffffffeu, gameManager = 0xfffffff0u, dialogueManager = 0xfffffff1u,
@@ -1541,8 +1547,8 @@ public:
                 // included), the copy recycles when it no longer is.
                 bool alive = false;
                 const auto& ems = particles_.emitters();
-                for (std::size_t i = 0; i < ems.size() && !alive; ++i)
-                    if ((ems[i].owner == v.owner || childOf(ems[i].owner, v.owner)) && particles_.alive(i)) alive = true;
+                for (const auto i : particles_.running()) if (!alive)
+                    if (particles_.alive(i) && (ems[i].owner == v.owner || childOf(ems[i].owner, v.owner))) alive = true;
                 if (alive) v.psActivated = true;
                 else if (v.psActivated) destroy(v.owner);
             }
@@ -1610,6 +1616,11 @@ public:
         animationLifecycle_.clear();
         bossGateAt_ = -1; spawns_.clear(); corpseLinks_.clear(); persistent_.clear(); fixedSlots_.clear(); slots_.clear(); slotsByOwner_.clear(); table_.reset(); objects_.clear(); initial_.clear(); virtualChildren_.clear(); bodies_.clear(); bodiesInit_.clear(); particles_.clear(); layers_.clear(); disabled_.clear(); initialBattle_.clear(); contacts_.clear(); outlines_.clear(); outlinePoints_.clear(); comps_.clear(); falls_.clear(); recoilsInit_.clear(); animSegs_.clear(); animCurves_.clear(); animClips_.clear(); msgTriggers_.clear(); battleLinks_.clear(); poolClaims_.clear();
         listeners_.clear(); deferred_.clear(); pendingDestroys_.clear(); tweens_.clear(); colorEases_.clear(); colors_.clear(); blanker_ = 0; blankerOn_ = false; blankerVar_ = -1; convo_ = nullptr; prompt_ = 0;
+        // These hold pointers into slots_: none may outlive the table (start() clears them too, but an update can come first).
+        repeats_.clear(); delayedSends_.clear(); delayedPlays_.clear(); heroWaits_.clear(); audioWaits_.clear(); floatEases_.clear();
+        accels_.clear(); motors_.clear(); buzzes_.clear(); jitters_.clear(); shakes_.clear(); spins_.clear(); scaleTweens_.clear();
+        inputs_.clear(); menuInputs_.clear(); sides_.clear(); trackChecks_.clear(); inState_.clear(); footsteps_.clear(); audioInState_.clear();
+        boxSwitch_ = {};
         smallTitle_ = {};
         infectedHits_.clear();
         orbs_.clear();
@@ -2331,11 +2342,12 @@ public:
             // Each emitter follows its owner and stops when the owner leaves the hierarchy; set in place rather than
             // through place()/stop(), which search the emitters by owner (58 emitters in Waterways_02). An emitter that
             // is not playing has nothing to stop, so only playing ones walk the parent chain.
-            for (auto& em : particles_.emitters()) {
-                if (em.trigger) continue;
+            for (const auto index : particles_.running()) {
+                auto& em = particles_.emitters()[index];
+                if (em.trigger || !em.playing) continue;  // up to 218 emitters a room, a few play; Emit(n) places its own
                 float px = 0, py = 0;
                 if (position(em.owner, px, py)) { em.x = px; em.y = py; }
-                if (em.playing && em.shape == 4) if (const auto* owner = find(em.owner)) {
+                if (em.shape == 4) if (const auto* owner = find(em.owner)) {
                     const auto rotation = eulerQuat(owner->angleX, owner->angleY, owner->angle);
                     float ux = 1, uy = 0, uz = 0, vx = 0, vy = 1, vz = 0, wx = 0, wy = 0, wz = 1;
                     rotateVector(rotation, ux, uy, uz);
@@ -2343,7 +2355,7 @@ public:
                     rotateVector(rotation, wx, wy, wz);
                     em.cone = {ux, uy, vx, vy, wx, wy};
                 }
-                if (em.playing && !activeInHierarchy(em.owner)) em.playing = false;
+                if (!activeInHierarchy(em.owner)) em.playing = false;
             }
             particles_.terrainCtx = game_;
             particles_.terrain = [](void* g, float x, float y, float dx, float dy, float len, float& hit) {
@@ -2568,11 +2580,19 @@ public:
     double bossGateAt_ = -1;
     std::vector<std::uint32_t> bossOwners_;
     float bossSceneWait_ = -1.f;
+    // The FSMs of one object, in table order. The room's slots and their owners are fixed after load(), so per-object
+    // questions (several per enemy and tick) need not visit every slot of the room: on the console each visit is a
+    // cache miss.
+    const std::vector<Slot*>& slotsOf(std::uint32_t owner) const {
+        static const std::vector<Slot*> none;
+        const auto it = slotsByOwner_.find(owner);
+        return it == slotsByOwner_.end() ? none : it->second;
+    }
     // An event to one FSM by its owner object id and FSM name (HeroController -> ProxyFSM, Charm Effects / Thorn
     // Counter, Blocker Shield / Control on the Knight). Works without a room object table.
     bool sendToFsm(std::uint32_t owner, const char* fsmName, const char* event) {
         bool sent = false;
-        for (auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner && runnable(*s) && !std::strcmp(s->fsm.name(), fsmName)) {
                 if (!s->started) begin(*s);
                 sent = s->fsm.send(event) || sent;
@@ -2585,12 +2605,12 @@ public:
         return false;
     }
     const char* stateOf(std::uint32_t owner, const char* fsmName) const {
-        for (const auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return s->fsm.state();
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return s->fsm.state();
         return nullptr;
     }
     // Entries of a state of the owner's FSM (fsmName null: its first FSM, as state()): FsmInstance::entries.
     unsigned entries(std::uint32_t owner, const char* fsmName, const char* stateName) const {
-        for (const auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.entries(stateName);
         return 0;
     }
@@ -2599,7 +2619,7 @@ public:
     // Damage sets damages_enemy damageDealt and the scale from equippedCharm_19). False when there is no such FSM.
     bool runEntry(std::uint32_t owner, const char* fsmName) {
         Slot* hit = nullptr;
-        for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) hit = s.get();
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) hit = s;
         const int k = indexOf(initial_, owner);
         if (!hit || k < 0 || objects_.size() != initial_.size()) return false;
         objects_[std::size_t(k)] = Object(initial_[std::size_t(k)]);
@@ -2789,6 +2809,13 @@ public:
     void sendTo(std::uint32_t owner, const char* event) {
         const bool healthEvent = !std::strcmp(event, "HIT") || !std::strcmp(event, "BLOCKED HIT") ||
                                  !std::strcmp(event, "TOOK DAMAGE") || !std::strcmp(event, "ZERO HP");
+        if (!healthEvent || !std::strcmp(event, "ZERO HP")) {
+            for (auto* s : slotsOf(owner)) if (runnable(*s)) {
+                if (!s->started) begin(*s);
+                s->fsm.send(event);
+            }
+            return;
+        }
         for (auto& s : slots_) {
             bool target = s->fsm.owner() == owner;
             if (!target && healthEvent && std::strcmp(event, "ZERO HP")) {
@@ -2815,7 +2842,7 @@ public:
             if (registration.event == event) sendTo(registration.owner, event);
     }
     bool acceptsEvents(std::uint32_t owner) {
-        for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
     }
     void broadcast(const char* event) { for (auto& s : slots_) if (runnable(*s)) {
@@ -2959,7 +2986,7 @@ public:
             // HealthManager.Die (decompiled IL): ZERO HP first; hasSpecialDeath takes a NonFatalHit instead of dying.
             if (o->hp <= 0) { sendTo(owner, "ZERO HP"); if (!o->specialDeath) { kill(*o, &direction); return; } }
         }
-        for (auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner && s->started && runnable(*s)) { sender_ = nailDamager; s->fsm.send("TAKE DAMAGE"); }
         // Trigger2dEvent with collideTag "Nail Attack" (Crossroads_06 Switch Control, levers): the slash's trigger
         // enters the object's collider. Copied first: an event may change state and drop or add listeners.
@@ -2999,30 +3026,30 @@ public:
     // tookDamage: also TOOK DAMAGE, which HealthManager sends after damage lands (Collector's Death Wound counts hits
     // at hp <= 0 with it); an invincible body never gets it, so it only counts for a body that still takes damage.
     bool waitsForHit(std::uint32_t owner, bool tookDamage = false) const {
-        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started &&
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started &&
                                          (s->fsm.handlesNow("TAKE DAMAGE") || (tookDamage && s->fsm.handlesNow("TOOK DAMAGE")))) return true;
         return false;
     }
     // An invincible body whose running state answers a blocked nail hit (the sleeping Crystal Guardian wakes on it).
     bool waitsForBlockedHit(std::uint32_t owner) const {
-        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.handlesNow("BLOCKED HIT")) return true;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started && s->fsm.handlesNow("BLOCKED HIT")) return true;
         return false;
     }
     bool reachedDeadEnd(std::uint32_t owner) const {
-        for (const auto& s : slots_) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started && s->fsm.atDeadEnd()) return true;
         return false;
     }
     // The owner's largest started FSM (its control FSM) sits in a dead end: a boss whose original fight ends by a
     // scripted sequence with hp left (Radiance: Final Hit -> Final Black -> Ending Scene). Used by the autofight check.
     bool mainReachedDeadEnd(std::uint32_t owner) const {
         const Slot* main = nullptr;
-        for (const auto& s : slots_)
-            if (s->fsm.owner() == owner && s->started && (!main || s->fsm.stateCount() > main->fsm.stateCount())) main = s.get();
+        for (auto* s : slotsOf(owner))
+            if (s->fsm.owner() == owner && s->started && (!main || s->fsm.stateCount() > main->fsm.stateCount())) main = s;
         return main && main->fsm.atDeadEnd();
     }
     // Objects a nail slash can hit: a running FSM waits for TAKE DAMAGE on them (Geo Rock).
     bool takesDamage(std::uint32_t owner) {
-        for (auto& s : slots_) if (s->fsm.owner() == owner && s->started && runnable(*s) && s->fsm.table().find("TAKE DAMAGE") >= 0) return true;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started && runnable(*s) && s->fsm.table().find("TAKE DAMAGE") >= 0) return true;
         return false;
     }
 
@@ -3075,7 +3102,7 @@ public:
     // and reads velocity, facing and clip out.
     Object* sharedObject(std::uint32_t owner) { return find(owner); }
     const char* state(std::uint32_t owner, const char* fsmName = nullptr) const {
-        for (const auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.state();
         return nullptr;
     }
@@ -3128,7 +3155,7 @@ public:
         return false;
     }
     float stateTimeout(std::uint32_t owner, const char* fsmName = nullptr) const {
-        for (const auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner && (!fsmName || !std::strcmp(s->fsm.name(), fsmName))) return s->fsm.stateTimeout();
         return -1.f;
     }
@@ -3142,26 +3169,26 @@ public:
         return !o->dead && !(src && src->stopped) && activeInHierarchy(owner);
     }
     float stateElapsed(std::uint32_t owner) const {
-        for (const auto& slot : slots_)
+        for (auto* slot : slotsOf(owner))
             if (slot->fsm.owner() == owner) return slot->started ? slot->fsm.stateElapsed() : -1.f;
         return -1.f;
     }
     bool stateSetsHorizontalVelocity(std::uint32_t owner) const {
-        for (const auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner) return s->fsm.stateSetsHorizontalVelocity();
         return false;
     }
     bool hasOwnerFsm(std::uint32_t owner) const {
-        for (const auto& s : slots_) if (!s->blocked && s->fsm.owner() == owner) return true;
+        for (auto* s : slotsOf(owner)) if (!s->blocked && s->fsm.owner() == owner) return true;
         return false;
     }
     int stateWalkFacingConvention(std::uint32_t owner) const {
-        for (const auto& s : slots_)
+        for (auto* s : slotsOf(owner))
             if (s->fsm.owner() == owner) return s->fsm.stateWalkFacingConvention();
         return 0;
     }
     FsmInstance* fsm(std::uint32_t owner, const char* fsmName) {
-        for (auto& s : slots_) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && !std::strcmp(s->fsm.name(), fsmName)) return &s->fsm;
         return nullptr;
     }
     // Every FSM of the room in table order (diagnostics, tests).
@@ -3454,7 +3481,8 @@ private:
         // The enemy_message template (Enemy Msg, EnemyDetector without SendEnemyMessageTrigger): its tagless triggers
         // admit enemy colliders and send them Event (SendEventByName + SendEnemyMessage).
         bool enemyMessage = false;
-        bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p); }
+        bool action(FsmInstance&, const char* type, FsmTable::Value p) override { return room.action(*this, type, p, FsmTable::ActionOther); }
+        bool action(FsmInstance&, const char* type, FsmTable::Value p, std::uint16_t typeId) override { return room.action(*this, type, p, typeId); }
         bool canRun() const override { return room.runnable(*this); }
         void exitState() override {
             if (enableFsmReset) {
@@ -3620,9 +3648,9 @@ private:
     }
     // Where an owner was found last, by the low bits of its id: the objects are large, and the binary search missed the
     // PSP's cache at nearly every step. The entry is checked against the object, so a stale one only costs the search.
-    mutable std::array<std::uint16_t, 256> found_{};
+    mutable std::array<std::uint16_t, 1024> found_{};
     int findIndex(std::uint32_t owner) const {
-        auto& hint = found_[(owner ^ (owner >> 8)) & 255];
+        auto& hint = found_[(owner ^ (owner >> 10)) & 1023];
         if (hint < objects_.size() && objects_[hint].owner == owner) return hint;
         const int index = objects_.findOwner(owner);
         if (index >= 0) hint = std::uint16_t(index);
@@ -4114,7 +4142,7 @@ private:
         return nullptr;
     }
 
-    bool action(Slot& s, const char* type, FsmTable::Value p) {
+    bool action(Slot& s, const char* type, FsmTable::Value p, std::uint16_t typeId = FsmTable::ActionOther) {
         auto& f = s.fsm;
         auto& g = *game_;
         const auto obj = [&](const char* key) { return f.object(p.get(key)); };
@@ -4573,7 +4601,7 @@ private:
             f.storeObject(p.get("storeResult"), alertRangeOf(obj("target"), f.text(p.get("childName"))));
             return true;
         }
-        if (!std::strcmp(type, "CheckAlertRange")) {
+        if (typeId == FsmTable::ActionCheckAlertRange) {
             const auto r = f.object(p.get("alertRange"));
             f.store(p.get("storeResult"), r && heroInside(r) ? 1.f : 0.f);
             return true;
@@ -4583,7 +4611,7 @@ private:
             f.store(p.get("storeResult"), r && heroInside(r) ? 1.f : 0.f);
             return true;
         }
-        if (!std::strcmp(type, "CheckCanSeeHero") || !std::strcmp(type, "GetCanSeeHero")) {
+        if (typeId == FsmTable::ActionCheckCanSeeHero || typeId == FsmTable::ActionGetCanSeeHero) {
             const auto o = type[0] == 'C' ? s.fsm.owner() : f.object(p.get("lineOfSightDetector"));
             f.store(p.get("storeResult"), canSeeHero(o) ? 1.f : 0.f);
             return true;
@@ -5969,7 +5997,7 @@ private:
         }
         if (!std::strcmp(type, "DestroySelf")) { destroy(f.owner(), f.flag(p.get("detachChildren"))); return true; }
         if (!std::strcmp(type, "DestroyObject")) { destroy(obj("gameObject"), f.flag(p.get("detachChildren"))); return true; }
-        if (!std::strcmp(type, "GetPosition")) {
+        if (typeId == FsmTable::ActionGetPosition) {
             const auto go = obj("gameObject"); float x = 0, y = 0;
             if (go == hero) { const auto b = g.heroBox(); x = (b.left + b.right) * .5f; y = b.bottom + heroPivot; }
             else if (const auto* o = find(go)) { x = o->x; y = o->y + g.nativePositionOffsetY(go); }
@@ -6026,7 +6054,7 @@ private:
         if (!std::strcmp(type, "RecycleSelf")) { destroy(f.owner()); return true; }
         // The room is entered before its FSMs start; the event follows on the next tick.
         if (!std::strcmp(type, "WaitForFinishedEnteringScene")) { defer(s, f.eventId(p.get("sendEvent")), 0, false); return true; }
-        if (!std::strcmp(type, "SetPosition")) {
+        if (typeId == FsmTable::ActionSetPosition) {
             const auto go = obj("gameObject");
             const Object* moved = go == hero ? nullptr : find(go);
             const float fromX = moved ? moved->x : 0, fromY = moved ? moved->y : 0;
@@ -6103,7 +6131,10 @@ private:
         // emissionRate, repeated every frame with everyFrame. Emitters come from the HRE1 section; an object without
         // one (presentation-only effects not exported) is left alone, as the original's GetComponent null check does.
         if (!std::strcmp(type, "PlayParticleEmitter")) {
-            particles_.play(obj("gameObject"), given(p.get("emit")) ? f.integer(p.get("emit")) : 0);
+            const auto go = obj("gameObject"); const int emit = given(p.get("emit")) ? f.integer(p.get("emit")) : 0;
+            float px = 0, py = 0;
+            if (emit > 0 && position(go, px, py)) particles_.place(go, px, py);
+            particles_.play(go, emit);
             return true;
         }
         if (!std::strcmp(type, "StopParticleEmitter")) { particles_.stop(obj("gameObject")); return true; }
@@ -8589,11 +8620,43 @@ private:
         fallKids_.clear();
         corpseRuns_.clear();
         rubble_.clear();
+        // Which falling bodies each object hangs under, found from the object upwards: asking every object for every
+        // body (childOf) took 1.3 s of a room change on a PSP-1000. Same order as before: by body, then by row.
+        std::vector<std::pair<std::uint16_t, std::uint32_t>> kids;
+        ensureParents();
+        std::vector<std::uint16_t> fallRow(objects_.size(), 0xffff);
+        std::vector<std::uint16_t> searched;  // no row of its own, or a second record of one object
+        for (std::size_t n = 0; n < falls_.size(); ++n) {
+            if (falls_[n].type != 0) continue;
+            const int row = falls_[n].owner && resolvedOwner(falls_[n].owner) == falls_[n].owner ? findIndex(falls_[n].owner) : -1;
+            if (row >= 0 && fallRow[std::size_t(row)] == 0xffff) fallRow[std::size_t(row)] = std::uint16_t(n);
+            else searched.push_back(std::uint16_t(n));
+        }
+        for (std::size_t i = 0; i < objects_.size(); ++i) {
+            if (!objects_[i].parent) continue;
+            const auto owner = objects_[i].owner;
+            bool loose = false; std::size_t at = i;
+            const auto first = kids.size();
+            for (int depth = 0; depth < 64; ++depth) {
+                const auto up = up_[at];
+                if (up == noParent) break;
+                if (up == looseParent) { loose = true; break; }
+                if (fallRow[up] != 0xffff) kids.push_back({fallRow[up], owner});
+                at = up;
+            }
+            if (loose) {
+                kids.resize(first);
+                for (std::size_t n = 0; n < falls_.size(); ++n)
+                    if (falls_[n].type == 0 && childOf(owner, falls_[n].owner)) kids.push_back({std::uint16_t(n), owner});
+            } else for (const auto n : searched) if (childOf(owner, falls_[n].owner)) kids.push_back({n, owner});
+        }
+        std::stable_sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::size_t kid = 0;
         for (auto& b : falls_) {
             b.rubbleTicks = 0; b.rubbleInside = b.rubbleEnded = false;
             if (b.flags & 4) rubble_.push_back(unsigned(&b - falls_.data()));
             b.firstKid = unsigned(fallKids_.size());
-            if (b.type == 0) for (const auto& c : objects_) if (c.parent && childOf(c.owner, b.owner)) fallKids_.push_back(c.owner);
+            for (; kid < kids.size() && kids[kid].first == unsigned(&b - falls_.data()); ++kid) fallKids_.push_back(kids[kid].second);
             b.kids = unsigned(fallKids_.size()) - b.firstKid;
             b.touching = b.bounceStopped = false; b.steps = 0; b.speed = b.rest = 0;
             Object* o = find(b.owner);
@@ -8662,7 +8725,7 @@ private:
     // Corpse (decompiled): it falls with "Death Air", plays "Death Land" on the ground, and one second later its steam
     // stops; the flame stops five seconds after the start. A corpse with an FSM of its own (bosses) is the FSM's.
     void startCorpse(std::uint32_t owner, std::uint32_t enemy) {
-        for (const auto& s : slots_) if (s->fsm.owner() == owner) return;
+        for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner) return;
         corpseRuns_.erase(std::remove_if(corpseRuns_.begin(), corpseRuns_.end(), [&](const CorpseRun& r) { return r.owner == owner; }), corpseRuns_.end());
         CorpseRun run; run.owner = owner; run.enemy = enemy;
         if (const Object* o = find(owner)) run.kind = corpseKind(o->name);

@@ -119,6 +119,9 @@ if ($LASTEXITCODE) { throw 'regroup_pages.py failed' }
 if (Get-ChildItem -LiteralPath $destination -Filter '*.hpt' -File) {
     & $python -I (Join-Path $PSScriptRoot 'texture_pack.py') $destination
     if ($LASTEXITCODE) { throw 'texture_pack.py failed' }
+    # Last: the packs repeat bytes of the staged room files.
+    & $python -I (Join-Path $PSScriptRoot 'room_packs.py') $destination
+    if ($LASTEXITCODE) { throw 'room_packs.py failed' }
 }
 if ($Test) {
     [IO.File]::WriteAllText((Join-Path $destination 'test-mode.cfg'),

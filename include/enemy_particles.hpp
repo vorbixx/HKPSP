@@ -28,6 +28,7 @@ public:
         std::array<float, samples> size{};
         // Run state: playing (isPlaying), emitting (emission.enabled), time into the duration, emission remainder.
         bool playing = false, emitting = true, prewarm = false, starting = false;
+        bool listed = false;  // in running_
         std::uint8_t trigger = 0;
         bool hitThisFrame = false;
         float hitRotation = 0;
@@ -41,6 +42,7 @@ public:
     // and an optional start colour that replaces the emitter's.
     struct Shot { float x, y, lo, hi, angle, arc; bool tint; std::uint8_t r, g, b, a; };
     static constexpr std::uint32_t kBlood = 0x7ff00010u;
+    static constexpr std::uint32_t poolSlots = 3072;  // live particles of a room, all emitters together
 
     // HRE1 body (after the tag): u32 count, then records. Returns bytes used, 0 on a malformed section.
     std::size_t load(const std::uint8_t* p, std::size_t n) {
@@ -64,22 +66,31 @@ public:
             if (!std::isfinite(e.duration) || e.need > 20000) { clear(); return 0; }
             total += e.need;
         }
+        // Every pooled copy of an effect has its own emitter, so the sum counts effects that never play together:
+        // 19,061 slots (900 KB) in Crossroads_10, where a False Knight fight has 1,014 particles at most. On a PSP-1000
+        // that memory is texture pages; without it the arena reloaded ten pages a frame.
+        total = std::min<std::uint32_t>(total, poolSlots);
         particles_.assign(total, Particle{});
+        used_.assign((total + 31) / 32, 0);
         reset();
         return 4 + rec * std::size_t(count);
     }
-    void clear() { emitters_.clear(); particles_.clear(); pending_.clear(); subs_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
+    void clear() { emitters_.clear(); particles_.clear(); used_.clear(); running_.clear(); pending_.clear(); subs_.clear(); free_ = 0; live_ = 0; seed_ = 1; }
     bool empty() const { return emitters_.empty(); }
     // Room entry: playOnAwake emitters start, the rest wait for PlayParticleEmitter.
     void reset() {
         for (auto& p : particles_) p.alive = 0;
+        std::fill(used_.begin(), used_.end(), 0u);
         free_ = 0; live_ = 0; subs_.clear();
         for (auto& e : emitters_) {
             e.playing = !e.trigger && (e.flags & PlayOnAwake) != 0; e.emitting = (e.flags & EmissionOn) != 0;
             e.hitThisFrame = false;
             e.liveCount = 0;
             e.starting = e.prewarm; e.time = e.carry = 0; e.rate = e.f[1];
+            e.listed = false;
         }
+        running_.clear();
+        for (auto& e : emitters_) if (e.playing) mark(e);
     }
     Emitter* find(std::uint32_t owner) { for (auto& e : emitters_) if (!e.trigger && e.owner == owner) return &e; return nullptr; }
     bool suppressKillFreeze(std::uint32_t owner) const {
@@ -91,7 +102,7 @@ public:
         for (auto& e : emitters_) {
             if (!e.trigger || e.trigger >= 3 || e.owner != owner || e.playing) continue;
             e.x = x; e.y = y; e.time = e.carry = 0;
-            e.playing = true;
+            e.playing = true; mark(e);
             if (started) *started = true;
             return e.trigger == 1;
         }
@@ -106,14 +117,14 @@ public:
             const unsigned cardinal = unsigned((wrapped + 405.f) / 90.f) % 4;
             emitter.hitRotation = rotations[emitter.trigger - 3][cardinal];
             emitter.x = x; emitter.y = y; emitter.time = emitter.carry = 0;
-            emitter.playing = emitter.hitThisFrame = true;
+            emitter.playing = emitter.hitThisFrame = true; mark(emitter);
         }
     }
     // ParticleSystem.Play (PlayParticleEmitter with emit 0) restarts the duration; Emit(n) spawns n at once.
     void play(std::uint32_t owner, int emit = 0) {
         Emitter* e = find(owner); if (!e) return;
         if (emit > 0) { for (int i = 0; i < emit; ++i) spawn(*e); return; }
-        if (!e->playing) { e->playing = true; e->starting = e->prewarm; e->time = 0; e->carry = 0; }
+        if (!e->playing) { e->playing = true; mark(*e); e->starting = e->prewarm; e->time = 0; e->carry = 0; }
     }
     // ParticleSystem.Stop: no new particles; live ones finish their lifetime.
     void stop(std::uint32_t owner) { if (Emitter* e = find(owner)) e->playing = false; }
@@ -137,15 +148,36 @@ public:
 
     void update(float dt) {
         if (dt <= 0) return;
-        for (auto& e : emitters_) {
+        // Emitters that neither play nor own a live particle leave the list here. A step reads only the others: a room
+        // has up to 916 emitters of 600 bytes, and a pooled wave looked through all of them each frame.
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < running_.size(); ++i) {
+            auto& e = emitters_[running_[i]];
             e.hitThisFrame = false;
+            if (!e.playing && !e.liveCount) { e.listed = false; continue; }
+            running_[kept++] = running_[i];
+        }
+        running_.resize(kept);
+        for (std::size_t i = 0, next = 0; ; next = std::size_t(running_[i]) + 1) {
+            while (i < running_.size() && running_[i] < next) ++i;  // a spawn may add an emitter to the list
+            if (i == running_.size()) break;
+            auto& e = emitters_[running_[i]];
             if (!e.playing) continue;
             if (e.starting) prewarm(e);
             emitStep(e, dt);
         }
         advance(dt, 1);
     }
+    // Emitters that play or own live particles (a few that just ended may still be among them), in emitter order.
+    const std::vector<std::uint16_t>& running() const { return running_; }
 private:
+    std::vector<std::uint16_t> running_;
+    void mark(Emitter& e) {
+        if (e.listed) return;
+        e.listed = true;
+        const auto index = std::uint16_t(&e - emitters_.data());
+        running_.insert(std::upper_bound(running_.begin(), running_.end(), index), index);
+    }
     void prewarm(Emitter& e) {
         e.starting = false;
         if (!e.emitting || !(e.duration > 0) || (!e.bursts && !(e.rate > 0))) return;
@@ -157,7 +189,7 @@ private:
             advance(dt, 2);
         }
         e.time = 0;
-        for (auto& p : particles_) if (p.alive == 2) p.alive = 1;
+        stepLive([](Particle& p) { if (p.alive == 2) p.alive = 1; });
     }
     void emitStep(Emitter& e, float dt, unsigned cohort = 1) {
         if (e.trigger) dt = std::min(dt, std::max(0.f, e.duration - e.time));
@@ -190,18 +222,12 @@ private:
             if (s.time >= se.duration) { s = subs_.back(); subs_.pop_back(); } else ++i;
         }
         constexpr float gravity = -9.81f;
-        // Only live particles are stepped; the walk stops once all of them are seen (an idle pool costs nothing).
-        // The target is the count before this step: particles that die below lower live_ but were still seen.
-        const std::size_t total = live_;
-        std::size_t seen = 0;
-        for (auto& p : particles_) {
-            if (seen == total) break;
-            if (!p.alive) continue;
-            ++seen;
-            if (p.alive != cohort) continue;
+        // Only live particles are stepped, in slot order.
+        stepLive([&](Particle& p) {
+            if (p.alive != cohort) return;
             p.age += dt;
             Emitter& e = emitters_[p.emitter];
-            if (p.age >= p.life) { p.alive = 0; --live_; --e.liveCount; continue; }
+            if (p.age >= p.life) { drop(p, e); return; }
             const float* f = e.f.data();
             p.vy += gravity * mid(f[10], f[11]) * dt;
             float ax = 0, ay = 0, vx = 0, vy = 0;
@@ -218,13 +244,13 @@ private:
             if ((e.flags & Kill) && terrain && (mx != 0 || my != 0)) {
                 const float len = std::sqrt(mx * mx + my * my); float hit = 0;
                 if (terrain(terrainCtx, p.x, p.y, mx / len, my / len, len, hit) && hit <= len) {
-                    p.alive = 0; --live_; --e.liveCount;
+                    drop(p, e);
                     const unsigned sub = unsigned(e.f[50]);
                     if ((e.flags & Sub) && sub < emitters_.size()) {
                         const Emitter& se = emitters_[sub];
                         pending_.push_back({sub, Shot{p.x + mx / len * hit, p.y + my / len * hit, se.f[4], se.f[5], 0, 0, true, p.r, p.g, p.b, p.a}});
                     }
-                    continue;
+                    return;
                 }
             }
             p.x += mx; p.y += my;
@@ -235,7 +261,7 @@ private:
                 spin += f[38] + (f[39] - f[38]) * t;
             }
             p.angle += spin * dt;
-        }
+        });
         // Collision sub-emitters (splash, its first burst), spawned after the walk so this step is not disturbed.
         for (const auto& q : pending_) {
             Emitter& se = emitters_[q.emitter]; const int n = int(se.f[43]); for (int i = 0; i < n; ++i) spawn(se, &q.shot);
@@ -256,14 +282,15 @@ public:
     }
     // Particle textures the records index (0..n-1): the last n sprites of the room atlas (tools/psp/transcode_room.py).
     unsigned textureCount() const { unsigned n = 0; for (const auto& e : emitters_) n = e.texture + 1 > n ? e.texture + 1 : n; return n; }
-    const std::vector<Particle>& particles() const { return particles_; }
+    // Live particles in slot order. New ones take slots round the whole pool (up to 19,000 in a room), so walking the
+    // pool itself read all of it for a few live ones, three times a frame.
+    template <class F> void eachLive(F&& f) const { walk(*this, f); }
     const std::vector<Emitter>& emitters() const { return emitters_; }
     // ParticleSystem.IsAlive of one emitter: still emitting, or some of its particles live.
     bool alive(std::size_t i) const {
         if (i >= emitters_.size()) return false;
         if (emitters_[i].playing) return true;
-        for (const auto& p : particles_) if (p.alive && p.emitter == i) return true;
-        return false;
+        return emitters_[i].liveCount != 0;
     }
     std::vector<Emitter>& emitters() { return emitters_; }
     std::size_t live() const { return live_; }
@@ -275,6 +302,18 @@ private:
     std::vector<Pending> pending_;
     struct SubInstance { unsigned emitter; Shot shot; float time, carry; };
     std::vector<SubInstance> subs_;  // live collision sub-emitter instances (rate over their duration)
+    std::vector<std::uint32_t> used_;  // one bit per slot of particles_: alive
+    template <class F> void stepLive(F&& f) { walk(*this, f); }
+    template <class Self, class F> static void walk(Self& self, F& f) {
+        if (!self.live_) return;
+        for (std::size_t w = 0; w < self.used_.size(); ++w)
+            for (std::uint32_t bits = self.used_[w]; bits; bits &= bits - 1)
+                f(self.particles_[w * 32 + unsigned(__builtin_ctz(bits))]);
+    }
+    void drop(Particle& p, Emitter& e) {
+        const std::size_t slot = std::size_t(&p - particles_.data());
+        p.alive = 0; used_[slot / 32] &= ~(1u << (slot % 32)); --live_; --e.liveCount;
+    }
     std::size_t free_ = 0, live_ = 0;
     std::uint32_t seed_ = 1;
     float unit() { seed_ = seed_ * 1664525u + 1013904223u; return float(seed_ >> 8) / 16777216.f; }
@@ -331,7 +370,8 @@ private:
             p.row = 0;
             if (e.flags & Sheet) { const float rows = f[48] > 1 ? f[48] : 1.f; p.row = std::uint8_t(std::fmin(rows - 1, std::floor(unit() * rows))); }
             if (f[51] > 0) p.size *= f[51];
-            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = cohort; ++live_; ++e.liveCount;
+            p.emitter = std::uint16_t(&e - emitters_.data()); p.alive = cohort; ++live_; ++e.liveCount; mark(e);
+            { const std::size_t slot = std::size_t(&p - particles_.data()); used_[slot / 32] |= 1u << (slot % 32); }
             return;
         }
     }

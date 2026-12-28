@@ -36,6 +36,10 @@ struct AudioClip {
     void load(const std::string& filename,bool streaming,unsigned head=audioHeadFrames);
     bool tail()const{return !stream&&pcm.size()<std::size_t(frames)*channels;}
 };
+// The clips of a room (paths rooms/fsm-audio-<bank>/<name>) from the joined bank with one open and one directory
+// scan. clips[i] stays empty where that is not possible: AudioClip::load then reports the reason. A clip of `old`
+// that the room uses again moves over without a read; the rest of `old` is freed before anything is allocated.
+void loadRoomClips(const std::vector<std::string>& paths,AudioClip* clips,std::vector<AudioClip>& old,unsigned head);
 // Q16 pitch and stereo coefficients make host/Allegrex accumulation identical.
 struct AudioVoice {
     unsigned clip=~0u,generation=0,step=65536;bool loop=false;

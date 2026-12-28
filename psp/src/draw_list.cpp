@@ -4,9 +4,11 @@
 #include "chunked_scratch.hpp"
 #include "perf.hpp"
 #include "room_ge.hpp"
+#include "room_pack.hpp"
 #ifdef __PSP__
 #include <pspkernel.h>
 #endif
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -27,13 +29,14 @@ class Reader {
 public:
     // Read to EOF in chunks: the size never comes from a seek, so a file system whose
     // seek/tell differs (real PSP vs PPSSPP, user bug 2026-11-15) cannot shorten the data.
-    explicit Reader(const std::string& path):name(path) {
+    // limit: only the first bytes are wanted (a texture page's header); the rest of the file is not read.
+    explicit Reader(const std::string& path,std::size_t limit=~std::size_t(0)):name(path) {
         std::unique_ptr<std::FILE,decltype(&std::fclose)> handle(std::fopen(path.c_str(),"rb"),&std::fclose);
         auto* file=handle.get();
         if(!file)throw std::runtime_error("Missing asset: "+path);
         unsigned char chunk[16384];
         for(;;){
-            const std::size_t got=std::fread(chunk,1,sizeof chunk,file);
+            const std::size_t want=std::min(sizeof chunk,limit-bytes.size()),got=want?std::fread(chunk,1,want,file):0;
             bytes.append(chunk,got);
             if(got<sizeof chunk)break;
             if(bytes.size()>64u*1024u*1024u)fail();
@@ -285,7 +288,11 @@ AnimationAtlas AnimationPages::load(Platform& platform,std::vector<Texture>& tex
     return result;
 }
 Texture readTexture(const std::string& path,bool unpack) {
-    Reader r(path);const bool mixed=r.starts("HPT2");r.magic(mixed?"HPT2":"HPT1");
+    // Without unpacking only the size and palette are kept; the page's own loader (page_residency.cpp) reads the
+    // texels when the room draws them and checks the file's length. Reading them here as well cost every room
+    // change 17-25 pages of 256 KB, byte by byte (PSP-1000 2026-12-28).
+    room_pack::HeadsOnly heads(!unpack);
+    Reader r(path,unpack?~std::size_t(0):16+256*4);const bool mixed=r.starts("HPT2");r.magic(mixed?"HPT2":"HPT1");
     Texture t;t.width=r.u16();t.height=r.u16();
     const unsigned psm=r.u8();t.bits=psm==4?4:8;
     const unsigned entries=t.bits==4?16:256,row=t.width*t.bits/8;
@@ -295,21 +302,21 @@ Texture readTexture(const std::string& path,bool unpack) {
     const unsigned count=r.u32();
     if(mixed){
         if(psm!=5||!count||count>128)r.fail();
-        r.exact(16ull+std::uint64_t(row)*t.height);t.cluts=readCluts(path,count);
+        if(unpack)r.exact(16ull+std::uint64_t(row)*t.height);
+        t.cluts=readCluts(path,count);
     }else{
         if(count!=entries)r.fail();
-        r.exact(16ull+entries*4ull+std::uint64_t(row)*t.height);
+        if(unpack)r.exact(16ull+entries*4ull+std::uint64_t(row)*t.height);
         for(unsigned i=0;i<entries;++i)for(auto& c:t.palette[i])c=static_cast<unsigned char>(r.u8());
     }
-    if(unpack)t.indices.resize(t.width*t.height);
+    if(!unpack)return t;
+    t.indices.resize(t.width*t.height);
     for(unsigned by=0;by<t.height;by+=8)for(unsigned bx=0;bx<row;bx+=16)
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x){
             const auto value=static_cast<unsigned char>(r.u8());
             const unsigned offset=(by+y)*t.width+(bx+x)*(8/t.bits);
-            if(unpack){
-                t.indices[offset]=t.bits==4?value&15:value;
-                if(t.bits==4)t.indices[offset+1]=value>>4;
-            }
+            t.indices[offset]=t.bits==4?value&15:value;
+            if(t.bits==4)t.indices[offset+1]=value>>4;
         }
     r.end();return t;
 }

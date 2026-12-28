@@ -1188,6 +1188,21 @@ public:
             if(!residency.fixed(p)){if(occupied>=residency.slots())continue;++occupied;}
             residency.load(p,textures[id],id,pages);p.required=false;p.lastUse=ordinal;++loaded;
         }
+        // Slots still free (the spare memory gave 15 more, 2026-12-28): pages of enemies and effects that would
+        // otherwise be read at first sight, 45-60 ms each in the middle of a fight. Pages of screens the player
+        // opens from a pause stay on demand.
+        if(!startupFill)for(const unsigned id:fillIds){
+            if(occupied>=residency.slots())break;
+            auto& p=pages[id];
+            if(p.indices||textures[id].transient||residency.fixed(p))continue;
+            const char* path=memory_report::texturePath(id);
+            const char* slash=std::strrchr(path,'/');const char* base=slash?slash+1:path;
+            bool screen=false;
+            for(const char* name:{"ability-","events-","inventory-","map-","menu-","region-title-","lantern-"})
+                screen=screen||!std::strncmp(base,name,std::strlen(name));
+            if(screen)continue;
+            ++occupied;residency.load(p,textures[id],id,pages);p.required=false;p.lastUse=0;++loaded;
+        }
         fillIds.clear();
         if(every)std::printf("Page fill: %u pages in %u us, %u/%u slots\n",loaded,
                              sceKernelGetSystemTimeLow()-started,occupied,residency.slots());

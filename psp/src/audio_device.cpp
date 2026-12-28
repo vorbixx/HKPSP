@@ -1,3 +1,4 @@
+#include "fpu_control.hpp"
 #include "psp_audio.hpp"
 #include "audio.hpp"
 #include "perf.hpp"
@@ -486,9 +487,9 @@ class Device final:public AudioDevice {
         for(unsigned t=dumpTail_.load(std::memory_order_relaxed);t!=h;dumpTail_.store(++t,std::memory_order_release))
             if(std::fwrite(&dumpRing_[(t%dumpRingBlocks)*outputFrames*2],4,outputFrames,dump_)!=outputFrames)error_.store(-4);
     }
-    static int mixEntry(SceSize,void* data){return (*static_cast<Device**>(data))->mixLoop();}
-    static int ioEntry(SceSize,void* data){return (*static_cast<Device**>(data))->ioLoop();}
-    static int logEntry(SceSize,void* data){return (*static_cast<Device**>(data))->logLoop();}
+    static int mixEntry(SceSize,void* data){disableFpuTraps();return (*static_cast<Device**>(data))->mixLoop();}
+    static int ioEntry(SceSize,void* data){disableFpuTraps();return (*static_cast<Device**>(data))->ioLoop();}
+    static int logEntry(SceSize,void* data){disableFpuTraps();return (*static_cast<Device**>(data))->logLoop();}
     // 2026-11-17 [M]: writing both logs from the game thread every frame (2b44d539) stalled
     // Device::frame for 17-23 ms in 6 of 600 combat frames on the PSP-3000 (run 8; run 7, with
     // the logs written at the end, had none). This thread runs below the game and audio I/O
@@ -669,12 +670,16 @@ public:
         }
         for(auto& tail:tails_)if(tail)tail->forget(roomFirst_,roomEnd_);
 #endif
+        std::vector<AudioClip> old;old.reserve(roomEnd_-roomFirst_);
         for(unsigned id=roomFirst_;id<roomEnd_;++id){
             HKPSP_PROFILE(perf::preloadBytes-=unsigned(clips_[id].pcm.size()*2);)
-            clips_[id]=AudioClip{};
+            if(clips_[id].frames)old.push_back(std::move(clips_[id]));
+            clips_[id]=AudioClip{};unavailable_.reset(id);
         }
+        loadRoomClips(paths,&clips_[roomFirst_],old,roomHead_);
         for(unsigned i=0;i<paths.size();++i){
-            admitClip(roomFirst_+i,paths[i],false,roomHead_);
+            const auto& clip=clips_[roomFirst_+i];
+            if(!clip.frames||(clip.tail()&&!input_.prepare(clip)))admitClip(roomFirst_+i,paths[i],false,roomHead_);
             HKPSP_PROFILE(perf::preloadBytes+=unsigned(clips_[roomFirst_+i].pcm.size()*2);)
         }
         return true;

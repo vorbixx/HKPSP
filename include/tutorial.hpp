@@ -238,6 +238,7 @@ public:
         };
         for(const auto& object:roomFsms.loadedObjects()){
             if(std::any_of(enemyScene.enemies.begin(),enemyScene.enemies.end(),[&](const auto& spawn){return spawn.owner==object.owner;}))continue;
+            if(!object.additiveOverlay()&&!object.hasHealth())continue;  // most of a room's objects: no name lookup
             const auto namedKind=sceneEnemyKind(object.name);
             const auto kind=fsmBodyVariantKind(object.owner,object.name);
             const bool inferred=kind!=namedKind;
@@ -321,6 +322,8 @@ public:
     bool setPlayerData(std::uint32_t field,std::int32_t value);
     const SavedPlayerData& playerData() const {return playerData_;}
     // Check runs only: the joined boss scene arrives whatever its loader decided.
+    // The departing room's machines, freed before the next room loads: loading beside them took page slots for good.
+    void releaseRoomFsms();
     void admitBossScene(){roomFsms.setAdditiveOverlayActive(true);bossLoadResult_=1;bossLoadForced_=sceneName();}
     // Transport controllers publish through session activation and revision.
     LiftPlayerBoolHooks worldLiftSaveHooks();
@@ -724,6 +727,7 @@ public:
     RoomFsmAnimation roomFsmAnimation;  // FSM tk2d clips swapped into baked draws (room-fsm-anims.bin)
 private:  // room FSM objects with a renderer not shown in hierarchy, sorted
     bool bindRoomFsms(const SceneBank& scene);
+    void unbindRoomFsms();
     void addRoomFsmShapes();
     bool tutorialOwnerActive(unsigned owner) const;
     bool checkNativeRoomOwners(const unsigned* first,const unsigned* end);
