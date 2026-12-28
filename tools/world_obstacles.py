@@ -11,7 +11,7 @@ from convert_terrain import paths, transform_point
 from inspect_fsm import decode_fsm
 from acid_hazard_controller import acid_armour_controller
 from spike_hazard_controller import spike_slash_controller
-from hazard_polygon_geometry import simple_polygon_path
+from hazard_polygon_geometry import simple_polygon_path, split_simple_polygon_paths
 
 
 def read_component(root, name):
@@ -72,7 +72,7 @@ def static_hazard_fsm(read, name, acid=False, spike=False):
             return acid and acid_armour_controller(decode_fsm(fsm))
         except (KeyError, ValueError, TypeError):
             return False
-    if fsm.get('name') not in ('damages_enemy', 'enemy_message'):
+    if fsm.get('name') not in ('FSM', 'damages_enemy', 'enemy_message'):
         return False
     allowed = {'CheckSendEventLimit', *('HutongGames.PlayMaker.Actions.' + name for name in (
         'Collision2dEvent', 'Trigger2dEvent', 'IntCompare', 'GetLayer', 'GetName',
@@ -140,10 +140,13 @@ def collect(inventory, read, moving_damage=()):
                     if data['hazardType'] not in (2, 3):
                         raise ValueError('hazard type/immunity needs a dedicated adapter')
                     polygons = []
-                    if row['type'] == 'PolygonCollider2D' and collider.get('m_IsTrigger', False):
+                    if row['type'] == 'PolygonCollider2D':
                         chain = [read(key) for key in row['chain']]
-                        polygons = [[transform_point(p, chain) for p in path]
-                                    for path in paths(collider, row['type'])]
+                        for path in paths(collider, row['type']):
+                            split = split_simple_polygon_paths([transform_point(p, chain) for p in path])
+                            if not split:
+                                raise ValueError('self-crossing/invalid hazard polygon')
+                            polygons.extend(split)
                     else:
                         rect = rectangle(polygons)
                     if polygons or row['type'] == 'PolygonCollider2D':
