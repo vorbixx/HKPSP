@@ -185,12 +185,7 @@ def source_package(source: Path, scene: str, assets=None) -> tuple[Path, str, st
     original = converted / "hero/romfs/scenes" / scene
     sidecars = {kind: name.removeprefix("static-") for kind, name in SIDECARS.items()
                 if (original / name.removeprefix("static-")).is_file()}
-    art = converted / "static-decor" / scene
-    baked = converted / "hero/romfs/static-scenes" / scene
-    if (art / "static-room-visual.bin").is_file() and all(
-            (baked / ("static-" + name)).is_file() for name in sidecars.values()):
-        return (art, "static-room-visual.bin", "static-room-page-{n}.png", baked,
-                {kind: "static-" + name for kind, name in sidecars.items()})
+    # static-decor/<scene> of an older build is ignored: every scene room uses the art of its own conversion.
     return (converted / "scenes" / scene / "art", "room-visual.bin",
             "room-page-{n}.png", original, sidecars)
 

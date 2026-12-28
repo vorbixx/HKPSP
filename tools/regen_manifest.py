@@ -446,9 +446,7 @@ def rules(*, actor_scenes=None, scene_filter=None):
                           gate_source=scene_source(scene).as_posix() if converter == 'convert_scenes' else '',
                           optional_inputs=(RESEARCH + 'route-watcher-animation/**/*',)
                                           if scene == 'Ruins2_Watcher_Room' else (),
-                          # Old static files are temporary migration outputs removed during replacement.
-                          temporary_outputs=((target + 'static-*',) if scene in ('Town', 'Crossroads_07') else ()) +
-                                            # convert_scenes keeps the scene-collectibles rule's collectibles.bin
+                          temporary_outputs=# convert_scenes keeps the scene-collectibles rule's collectibles.bin
                                             # across a scene rebuild (reads and rewrites it); 2026-12-24 release
                                             # build: Crossroads_03 failed the access audit on a rerun.
                                             ((target + 'collectibles.bin',) if scene in COLLECTIBLE_SCENES else ()) +
@@ -459,20 +457,6 @@ def rules(*, actor_scenes=None, scene_filter=None):
                                             (target + 'enemy-particles*', target + '.enemy-particles-work/**/*') +
                                             tuple(ROMFS + '/.scene-*/' + scene + '/' + pattern
                                                   for pattern in room_outputs + ('acid.bin',))))
-        if scene in ('Town', 'Crossroads_07'):
-            static_decor = CONVERTED + 'static-decor/' + scene
-            resident = CONVERTED + 'scenes/' + scene + '/resident'
-            static_target = ROMFS + '/static-scenes/' + scene + '/'
-            graph.append(Rule('room-' + scene + '-static-decor', (
-                command('static_decor_bake', '--bank', target + 'room-resident-visual.bin',
-                        '--page-directory', resident, '--page-prefix', 'room-resident-page-',
-                        '--source', scene_source(scene).as_posix() + '/visuals', '--screen-scale', '2',
-                        '--output', static_decor),),
-                (resident + '/*', target + 'room-resident-*', scene_source(scene).as_posix(),
-                 TEX3DS, 'include/render_memory.hpp'), (static_decor + '/*',),
-                after=('scene-' + scene,),
-                copies=((static_decor + '/static-*.bin', static_target),
-                        (static_decor + '/static-room-page-*.t3x', static_target))))
     graph.append(Rule('scene-collectibles', (command('convert_scenes', '--collectibles-only'),),
                       tuple('_private/original/Hollow Knight/hollow_knight_Data/level' + str(n)
                             for n in COLLECTIBLE_SCENES.values()),
