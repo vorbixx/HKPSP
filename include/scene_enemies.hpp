@@ -249,6 +249,7 @@ public:
             return;}
     }
     float spitterClipSeconds(const char* name)const{const auto* c=banks_[9].find(name);return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;}
+    float nativeTriggerSeconds(unsigned bank,const char* name,float after)const{return bankTriggerSeconds(&banks_[bank],name,after);}
     float spitterTriggerSeconds(const char* name,float after)const{return bankTriggerSeconds(&banks_[9],name,after);}
     // The native Ruins Sentry / Ruins Sentry Fat on `owner`: its C-encounter actor (nullptr / -1 when that enemy is not a scene Ruins Sentry).
     int sentryIndex(std::uint32_t owner)const{

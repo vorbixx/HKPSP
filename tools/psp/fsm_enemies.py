@@ -125,7 +125,8 @@ def keep(entry, native, scene=None):
     owner, _, fsm, _ = entry
     name = fsm.get('fsm')
     if scene in NATIVE_ROOMS:
-        return scene == 'Crossroads_ShamanTemple' and owner == 933 and owner in native and name == 'Zombie Swipe'
+        # The Roller has no native code left (shared body, 2026-12-15): without its FSM it only stood there.
+        return owner in native and (name == 'Roller' or (owner == 933 and name == 'Zombie Swipe'))
     # Every FSM of the enemy stays unless the native adapter replaces it. FSM_RUN alone is not the whole list:
     # Grub Mimic, Zombie Spider Chase and Centipede Attack Decision are in no kind's list and were lost with it.
     return owner in native and (name in FSM_RUN or name not in FSM_DENY)

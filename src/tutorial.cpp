@@ -2146,6 +2146,14 @@ float TutorialSession::RoomFsmBridge::clipTriggerSeconds(std::uint32_t object,co
     for(const auto& e:s->fsmEnemies_)if(e.owner==object&&e.body)return s->sceneEnemies.fsmBodyTriggerSeconds(object,name,after);
     for(const auto& e:s->fsmEnemies_)if(e.owner==object&&e.sentry){const int k=s->sceneEnemies.sentryIndex(object);
         if(k>=0)return s->sceneEnemies.encounterC().triggerSeconds(unsigned(k),name,after);}
+    for(const auto& e:s->fsmEnemies_)if(e.owner==object){
+        if(e.gp){const int slot=s->greenpath.slotOf(object);if(slot>=0)return s->greenpath.triggerSeconds(unsigned(slot),name,after);}
+        if(e.flyer)return s->sceneEnemies.nativeTriggerSeconds(10,name,after);
+        if(e.jelly)return s->sceneEnemies.nativeTriggerSeconds(11,name,after);
+        if(e.fungoon)return s->sceneEnemies.nativeTriggerSeconds(12,name,after);
+        if(e.elder)return s->sceneEnemies.nativeTriggerSeconds(7,name,after);
+        break;
+    }
     if(const auto* bank=s->sceneEnemies.poolEffectBank(object))return bank->triggerSeconds(name,after);
     return -1;}
 SceneEnemies::WalkerDrive* TutorialSession::enemyWalker(std::uint32_t owner)
@@ -2169,6 +2177,9 @@ void TutorialSession::syncWalkerClip(FsmEnemy& enemy)
         const int index=sceneEnemies.sentryIndex(enemy.owner);
         if(index>=0&&sceneEnemies.encounterC().actors[unsigned(index)].alive())
             sceneEnemies.encounterC().fsmPlay(unsigned(index),object->clip.c_str(),object->clipFrame);
+    }else if(enemy.gp){
+        const int slot=greenpath.slotOf(enemy.owner);
+        if(slot>=0)greenpath.playOriginal(unsigned(slot),object->clip.c_str(),object->clipFrame);
     }else if(auto* husk=sceneEnemies.husk(enemy.owner)){
         husk->fsmPlay(object->clip.c_str(),object->clipFrame);
     }
@@ -3202,6 +3213,7 @@ void TutorialSession::bindFsmEnemyChildren(std::uint32_t enemy)
         if(!under)continue;
         auto& child=fsmEnemyChildren_.emplace_back();
         child.enemy=e.owner;child.owner=o.owner;child.x=o.x-root->initialX;child.y=o.y-root->initialY;child.scaleX0=root->scaleX;
+        child.ownX=std::fabs(o.scaleX);child.ownY=std::fabs(o.scaleY);
         child.box={o.box.left-root->initialX,o.box.bottom-root->initialY,o.box.right-root->initialX,o.box.top-root->initialY};
         fsmEnemyChildren_.back().damage=childContactDamage(row,o.name);
     }
@@ -3302,8 +3314,14 @@ void TutorialSession::bindFsmEnemies()
         // Massive Moss Charger shares the script name but has a shared body: without one here it froze in its first leap.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&!sceneEnemies.pendingFsmBody(e.owner)&&
            (roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||
-            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control"))){
-            roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);++i;continue;}
+            roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Moss Knight Control"))){
+            roomFsms.setExternal(e.owner);e.gp=true;greenpath.bindFsmOwner(e.owner);
+            // The Moss Knight walks by its Walker (3.5, no pauses, turns to a seen hero); its FSM only starts and stops it.
+            if(roomFsms.fsm(e.owner,"Moss Knight Control")){
+                static constexpr WalkerConfig knight{"Idle","Turn","Walk",0,false,false,2.5f,1.5f,4,1.5f,false,-1,false,0,1,false,0,-3.5f,3.5f,false,false,false,true};
+                bindWalker(e,knight,greenpathProfile(GreenpathKind::MossKnight).prefix);
+            }
+            ++i;continue;}
         // Blocker (Elder Baldur): its Blocker Control FSM drives the native body (clip, invincibility, when to shoot); the
         // native code keeps health, the goop shots and the roller.
         if(e.kind==0&&!c&&!v&&!gz&&!hk&&roomFsms.sharedObject(e.owner)&&roomFsms.fsm(e.owner,"Blocker Control")&&sceneEnemies.elderFsm(e.owner)){
@@ -3562,6 +3580,10 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         if(e.walkerIndex>=0){
             auto& walker=fsmWalkers_[std::size_t(e.walkerIndex)];
             if(e.sentry){walker.bank=sceneEnemies.encounterC().bank();walker.carriedAnimation=&sceneEnemies.sentry(e.owner)->animation;}
+            else if(e.gp){
+                const int gs=greenpath.slotOf(e.owner);
+                if(gs>=0){walker.bank=greenpath.bank();walker.carriedAnimation=&greenpath.actors[unsigned(gs)].animation;}
+            }
             else if(auto* hk=sceneEnemies.husk(e.owner)){walker.bank=hk->animationBank();walker.carriedAnimation=&hk->animation;}
             syncWalkerClip(e);
             walker.position=p;walker.local={b.left-p.x,b.bottom-p.y,b.right-p.x,b.top-p.y};
@@ -3614,6 +3636,11 @@ void TutorialSession::syncFsmEnemiesIn(float seconds)
         o->x=root->x+k*c.x;o->y=root->y+c.y;c.setX=o->x;c.setY=o->y;c.placed=true;
         const float l=root->x+k*c.box.left,r=root->x+k*c.box.right;
         o->box={std::min(l,r),root->y+c.box.bottom,std::max(l,r),root->y+c.box.top};
+        // A child its FSM resizes (SetScale, iTweenScaleTo: the gas of Volatile Mosskin and Fungified Husk grows) takes its
+        // hit area along, about its own pivot.
+        const float gx=c.ownX>1e-4f?std::fabs(o->scaleX)/c.ownX:1.f,gy=c.ownY>1e-4f?std::fabs(o->scaleY)/c.ownY:1.f;
+        if(std::fabs(gx-1)>1e-3f||std::fabs(gy-1)>1e-3f)
+            o->box={o->x+(o->box.left-o->x)*gx,o->y+(o->box.bottom-o->y)*gy,o->x+(o->box.right-o->x)*gx,o->y+(o->box.top-o->y)*gy};
         }
         c.frameType=0;
         if(c.damage<=0&&o->damageHero<=0)continue;
@@ -3649,6 +3676,26 @@ void TutorialSession::syncFsmEnemiesOut()
         if(sceneEnemies.poolEffectBank(run.owner)){sceneEnemies.corpseCovers(run.enemy,run.owner);continue;}
         sceneEnemies.corpseView(run.enemy,run.owner,o->active&&!o->destroyed&&o->visible,run.landed,{o->x,o->y},o->scaleX,o->scaleY,o->angle*.017453293f);
     }
+    // Attack children with a DamageHero hurt the hero while the FSM keeps them and their collider on; their table boxes
+    // follow the body (syncFsmEnemiesIn). For every body an FSM drives: the Moss Knight's slashes hurt nobody before.
+    const auto hurtByChildren=[&](const FsmEnemy& e,const auto& body,float bodyX){
+        for(unsigned ci=e.childBegin;ci<e.childEnd;++ci){
+            const auto& c=fsmEnemyChildren_[ci];
+            const auto* ch=roomFsms.object(c.owner);if(!ch)continue;
+            const int damage=ch->damageHero>=0?ch->damageHero:c.damage;
+#ifndef __PSP__
+            // HKPSP_STRIKES=<file>: every attack child of an enemy while it is on, and whether it can hurt now.
+            static std::FILE* const strikes=[]{const char* path=std::getenv("HKPSP_STRIKES");return path?std::fopen(path,"a"):nullptr;}();
+            if(strikes&&damage>0&&!ch->destroyed&&roomFsms.objectActive(*ch))
+                std::fprintf(strikes,"%s\t%u\t%s\t%u\t%s\t%u\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%s\t%.1f\n",sceneName(),unsigned(e.owner),body.name,unsigned(c.owner),ch->name,
+                    c.frameType,int(c.frameType?c.frameType>1:ch->colliderOn),double(ch->box.left),double(ch->box.bottom),double(ch->box.right),double(ch->box.top),damage,ch->clip.c_str(),double(ch->angle));
+#endif
+            if(damage<=0||!ch->active||ch->destroyed||c.frameType==1||(!c.frameType&&!ch->colliderOn)||!roomFsms.objectActive(*ch))continue;
+            const Rect hero=bodyBounds(simulation.hero.position);
+            if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},hero)&&
+               (c.frameType!=3||polygonOverlapsBox(c.outline.data(),c.outline.size(),hero)))
+                simulation.hero.takeDamage(damage,simulation.hero.position.x<bodyX?-1:1);}
+    };
     for(auto& e:fsmEnemies_){
         e.physicsAtOut=physicsSteps_;
         auto* o=roomFsms.sharedObject(e.owner);if(!o)continue;
@@ -3678,6 +3725,7 @@ void TutorialSession::syncFsmEnemiesOut()
                 a.size={std::fabs(o->scaleX*o->spriteScaleX),std::fabs(o->scaleY*o->spriteScaleY)};
                 a.rotation=o->angle*.017453293f;
                 if(replay&&clip)greenpath.playOriginal(unsigned(gs),clip,o->clipFrame);
+                hurtByChildren(e,*o,a.position.x);
             }
         }else if(e.jelly){
             if(auto* jb=sceneEnemies.jellyBaby(e.owner)){
@@ -3758,24 +3806,7 @@ void TutorialSession::syncFsmEnemiesOut()
                     // Translate / SetPosition / ObjectJitter moved the object this step: the body follows.
                     if(o->x!=e.inX||o->y!=e.inY)fb->position={o->x,o->y};
                     if(!walkerOwnsHorizontal&&(o->scaleX<0)!=(fb->scale.x<0)){fb->scale.x=-fb->scale.x;++e.turns;}
-                    // Attack children with a DamageHero hurt the hero while the FSM keeps them and their collider on;
-                    // their table boxes follow the body (syncFsmEnemiesIn).
-                    for(unsigned ci=e.childBegin;ci<e.childEnd;++ci){
-                        const auto& c=fsmEnemyChildren_[ci];
-                        const auto* ch=roomFsms.object(c.owner);if(!ch)continue;
-                        const int damage=ch->damageHero>=0?ch->damageHero:c.damage;
-#ifndef __PSP__
-                        // HKPSP_STRIKES=<file>: every attack child of an enemy while it is on, and whether it can hurt now.
-                        static std::FILE* const strikes=[]{const char* path=std::getenv("HKPSP_STRIKES");return path?std::fopen(path,"a"):nullptr;}();
-                        if(strikes&&damage>0&&!ch->destroyed&&roomFsms.objectActive(*ch))
-                            std::fprintf(strikes,"%s\t%u\t%s\t%u\t%s\t%u\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%s\t%.1f\n",sceneName(),unsigned(e.owner),o->name,unsigned(c.owner),ch->name,
-                                c.frameType,int(c.frameType?c.frameType>1:ch->colliderOn),double(ch->box.left),double(ch->box.bottom),double(ch->box.right),double(ch->box.top),damage,ch->clip.c_str(),double(ch->angle));
-#endif
-                        if(damage<=0||!ch->active||ch->destroyed||c.frameType==1||(!c.frameType&&!ch->colliderOn)||!roomFsms.objectActive(*ch))continue;
-                        const Rect hero=bodyBounds(simulation.hero.position);
-                        if(overlaps(Rect{ch->box.left,ch->box.bottom,ch->box.right,ch->box.top},hero)&&
-                           (c.frameType!=3||polygonOverlapsBox(c.outline.data(),c.outline.size(),hero)))
-                            simulation.hero.takeDamage(damage,simulation.hero.position.x<fb->position.x?-1:1);}
+                    hurtByChildren(e,*o,fb->position.x);
                     // Child parts from the body's library (False Knight Head): shown while the child and its renderer
                     // are on; the clip is the one the FSM last played on the child.
                     for(unsigned ci=e.childBegin;ci<e.childEnd;++ci){
@@ -4173,7 +4204,7 @@ void TutorialSession::startRoomFsms()
     if(roomFsms.empty()){fsmWalkers_.clear();fsmEnemyChildren_.clear();return;}
     for(const auto& e:sceneEnemies.spawns()){
         const auto* health=roomFsms.loadedObject(e.owner);
-        const bool fsmEnemy=roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail");
+        const bool fsmEnemy=roomFsms.fsm(e.owner,"Crawler")||roomFsms.fsm(e.owner,"chaser")||roomFsms.fsm(e.owner,"Bouncer Control")||roomFsms.fsm(e.owner,"Zombie Swipe")||roomFsms.fsm(e.owner,"spitter")||roomFsms.fsm(e.owner,"Fungus Flyer")||roomFsms.fsm(e.owner,"Moss Knight Control")||roomFsms.fsm(e.owner,"Fungoon baby")||roomFsms.fsm(e.owner,"Jellyfish Baby")||roomFsms.fsm(e.owner,"Random Frame")||roomFsms.fsm(e.owner,"Blocker Control")||roomFsms.fsm(e.owner,"Moss Walker")||roomFsms.fsm(e.owner,"Pigeon")||roomFsms.fsm(e.owner,"Mozzie")||roomFsms.fsm(e.owner,"Acid Walker")||roomFsms.fsm(e.owner,"Mossy Control")||roomFsms.fsm(e.owner,"Ruins Sentry")||roomFsms.fsm(e.owner,"Ruins Sentry Fat")||roomFsms.fsm(e.owner,"Flying Sentry Nail");
         const bool hornetBoss=sceneEnemyKind(e.prefab)==SceneEnemyKind::Hornet2&&roomFsms.fsm(e.owner,"Control")&&roomFsms.fsm(e.owner,"Stun Control");
         const bool falseKnightBody=roomFsms.fsm(e.owner,"FalseyControl");
         const auto kind=sceneEnemyKind(e.prefab);
@@ -4188,6 +4219,14 @@ void TutorialSession::startRoomFsms()
         if(fsmEnemy||hornetBoss||sceneEnemies.pendingFsmBody(e.owner)||falseKnightBody||vengeflyKingBody||dreamBody){
             fsmEnemies_.push_back({e.owner,0});continue;
         }
+#if !defined(__PSP__)
+        // Host report: an enemy whose own FSMs run although no body follows them (two behaviours at once: the FSM's
+        // sounds and events, the native code's movement).
+        if(std::getenv("HKPSP_UNBOUND")&&roomFsms.hasOwnerFsm(e.owner)){
+            std::string names;roomFsms.eachFsmState([&](std::uint32_t id,const char* fsm,const char*){if(id==e.owner&&fsm){names+=fsm;names+=',';}});
+            std::fprintf(stderr,"Room load: unbound_enemy_fsm scene=%s owner=%u prefab=%s kind=%d hp=%d fsms=%s\n",sceneName(),unsigned(e.owner),e.prefab,int(kind),health->hasHealth()?int(health->hp):-1,names.c_str());
+        }
+#endif
     }
     roomFsmBridge_.positioned=false;
     forcedFootstep=0;roomFsmBridge_.summoned.clear();roomFsmBridge_.mawlekStart=roomFsmBridge_.mawlekEnd=false;
@@ -5142,6 +5181,10 @@ bool TutorialSession::restore(const TutorialSave& save)
     if(playerData_.get("defeatedDungDefender"))bossFlags_|=TutorialSave::dungDefenderFlag;
     greenpath.clear(bossFlags_);
     abilityFlags_=save.flags&TutorialSave::abilityFlags;
+    // The PlayerData fields are the original's record. A save made between the Shaman's own write and the ability's flag
+    // had hasSpell without the spell: it could never be cast, and Elder Baldur (who asks for it) never spat Baldurs.
+    if(playerData_.get("hasSpell")>0&&playerData_.get("fireballLevel")>0)abilityFlags_|=TutorialSave::vengefulSpiritFlag;
+    if(playerData_.get("hasDash")>0)abilityFlags_|=TutorialSave::mothwingCloakFlag;
     shadePresent_=save.shadePresent!=0;shadeGeo_=save.shadeGeo;shadeSpawn_={save.shadeX,save.shadeY};shadeHealth_=save.shadeHealth;
     conditionalEvents.reset(save.conditional);
     prompts.reset(save.flags);

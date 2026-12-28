@@ -103,6 +103,12 @@ float GreenpathEncounter::clipSeconds(unsigned i,const char* clip)const
     const auto* c=bank_->find(name);
     return c&&c->fps>0?float(c->count)/float(c->fps):-1.f;
 }
+float GreenpathEncounter::triggerSeconds(unsigned i,const char* clip,float after)const
+{
+    if(!bank_||i>=capacity||!clip)return -1;
+    char name[48];std::snprintf(name,sizeof(name),"%s/%s",greenpathProfile(actors[i].kind).prefix,clip);
+    return bank_->triggerSeconds(name,after);
+}
 void GreenpathEncounter::enter(unsigned i,GreenpathPhase phase,float time,const char* clip,bool hold)
 {actors[i].phase=phase;actors[i].timer=time;++phaseSerial_;play(i,clip,hold);}
 float GreenpathEncounter::random(float low,float high)

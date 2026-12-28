@@ -2212,7 +2212,7 @@ public:
             const DelayedSend d = delayedSends_[i];
             delayedSends_[i] = delayedSends_.back(); delayedSends_.pop_back();
             if (d.target == 0) d.slot->fsm.send(d.event.c_str());
-            else deliver(d.slot->fsm, d.event.c_str(), d.target, d.go, d.children, d.named ? d.fsmName.c_str() : nullptr);
+            else deliver(d.slot->fsm, d.event.c_str(), d.target, d.go, d.children, d.named ? d.fsmName.c_str() : nullptr, d.excludeSelf);
             if (d.finish && d.gen == d.slot->fsm.generation()) d.slot->fsm.finishAction(nullptr);
         }
         auto& ticking = repeatScratch_; ticking.clear(); ticking.swap(repeats_);
@@ -2854,7 +2854,9 @@ public:
         for (auto* s : slotsOf(owner)) if (s->fsm.owner() == owner && s->started && runnable(*s)) return true;
         return false;
     }
-    void broadcast(const char* event) { for (auto& s : slots_) if (runnable(*s)) {
+    // except: the sending FSM of an event target with excludeSelf (PlayMaker Fsm.BroadcastEvent). The bench's charm hint
+    // sends CHARM MSG to every other hint; without this it destroyed itself and the bench waited for ever.
+    void broadcast(const char* event, const FsmInstance* except = nullptr) { for (auto& s : slots_) if (&s->fsm != except && runnable(*s)) {
         if (!s->started) begin(*s);
         s->fsm.send(event);
     } }
@@ -4091,7 +4093,7 @@ private:
     }
     // An event to a target other than this FSM: the objects the game stands in for, broadcast (4), or a GameObject's
     // FSMs (1-3). SendEvent* immediate and delayed sends both come here.
-    void deliver(FsmInstance& f, const char* e, int target, std::uint32_t go, bool children, const char* fsmName) {
+    void deliver(FsmInstance& f, const char* e, int target, std::uint32_t go, bool children, const char* fsmName, bool excludeSelf = false) {
         auto& g = *game_;
         if (go == dialogueManager) { g.dialogueBox(!std::strcmp(e, "BOX UP")); return; }
         // The tutorial frame: CLOSE takes Charm Tute Msg from Stop to Down (Stop off, DOWN to every fader, 1 s, then
@@ -4104,12 +4106,13 @@ private:
         if (go == hudBlanker) { g.hudBlankerEvent(e); return; }
         if (go == hudBlankerWhite) { g.hudBlankerWhiteEvent(e); return; }
         if (go == mainCamera) { if (!std::strcmp(e, "FADE OUT") || !std::strcmp(e, "FADE IN")) g.cameraFade(f.owner(), e[5] == 'O'); return; }
-        if (target == 4) { broadcast(e); return; }
-        if (target >= 1 && target <= 3) sendTo(e, go, children, fsmName);
+        if (target == 4) { broadcast(e, excludeSelf ? &f : nullptr); return; }
+        if (target >= 1 && target <= 3) sendTo(e, go, children, fsmName, excludeSelf && target == 1 ? &f : nullptr);
     }
-    void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName) {
+    void sendTo(const char* event, std::uint32_t go, bool children, const char* fsmName, const FsmInstance* except = nullptr) {
         const auto under = below(go);
         for (auto& s : slots_) {
+            if (&s->fsm == except) continue;
             if (!(s->fsm.owner() == go || (children && slotBelow(*s, under))) || !runnable(*s)) continue;
             if (fsmName && *fsmName && std::strcmp(s->fsm.name(), fsmName)) continue;
             if (!s->started) begin(*s);
@@ -4209,14 +4212,14 @@ private:
             if (!e) return true;
             const int target = int(t.get("target").number(-1));
             const auto go = f.object(t.get("go"));
-            const bool children = t.get("children").boolean();
+            const bool children = t.get("children").boolean(), excludeSelf = t.get("exclude").boolean();
             const char* fsmName = f.text(t.get("fsmName"));
             const bool every = !sendRun && p.get("everyFrame").boolean();
             const char* run = !type[9] ? "SendEvent run" : byNameV2 ? "SendEventByNameV2 run" : "SendEventByName run";
             const float delay = sendRun ? 0.f : f.num(p.get("delay"));
             if (delay >= .001f) {
                 delayedSends_.push_back({&s, s.fsm.generation(), std::string(e), target, go, children,
-                                         std::string(fsmName ? fsmName : ""), fsmName != nullptr, delay, !every});
+                                         std::string(fsmName ? fsmName : ""), fsmName != nullptr, delay, !every, excludeSelf});
                 if (every) repeats_.push_back({&s, s.fsm.generation(), run, p, 0.f, 0.f});
                 return false;
             }
@@ -4228,7 +4231,7 @@ private:
                 defer(s, id, 0, true);
                 return false;
             }
-            deliver(f, e, target, go, children, fsmName);
+            deliver(f, e, target, go, children, fsmName, excludeSelf);
             if (every) { repeats_.push_back({&s, s.fsm.generation(), run, p, 0.f, 0.f}); return false; }
             return true;
         }
@@ -4243,8 +4246,9 @@ private:
             const int target = int(t.get("target").number(0));
             if (target <= 0) { const int id = f.eventId(ev); if (id < 0) return true; defer(s, id, 0, true); return false; }
             const char* e = eventName(f, ev); if (!e) return true;
-            if (target == 4) broadcast(e);
-            else if (target <= 3) sendTo(e, f.object(t.get("go")), t.get("children").boolean(), f.text(t.get("fsmName")));
+            const FsmInstance* except = t.get("exclude").boolean() ? &f : nullptr;
+            if (target == 4) broadcast(e, except);
+            else if (target <= 3) sendTo(e, f.object(t.get("go")), t.get("children").boolean(), f.text(t.get("fsmName")), target == 1 ? except : nullptr);
             return true;
         }
         // Objects.
@@ -5703,7 +5707,13 @@ private:
         // SetGravity2dScale (PlayMaker): Rigidbody2D.gravityScale. An enemy run on its FSM takes it as its gravity
         // (TutorialSession::syncFsmEnemiesOut: Moss Charger 0 while it bursts out, 1.5 in the air).
         if (!std::strcmp(type, "SetGravity2dScale")) {
-            if (auto* o = find(obj("gameObject"))) o->gravity = f.num(p.get("gravityScale"));
+            const float scale = f.num(p.get("gravityScale"));
+            if (auto* o = find(obj("gameObject"))) o->gravity = scale;
+            // The hero's own body: Spell Control turns gravity off with AffectedByGravity(false) in Fireball Antic and back
+            // on with this action in Spell End; without it the hero floated after every cast.
+            const auto body = obj("gameObject"); const auto* knight = find(body);
+            if (body == hero || (knight && !knight->parent && !std::strcmp(knight->name, "Knight")))
+                g.heroMessage("AffectedByGravity", scale != 0 ? 1.f : 0.f);
             return true;
         }
         if (!std::strcmp(type, "DetachChildren")) {
@@ -6510,7 +6520,7 @@ private:
             scaleTweens_.push_back(w);
             return false;
         }
-        if (!std::strcmp(type, "iTweenShakePosition") || !std::strcmp(type, "iTweenScaleTo")) {
+        if (!std::strcmp(type, "iTweenShakePosition")) {
             if (int(p.get("loopType").number()) != 0) return false;  // looping shake: runs until the state exits
             const float time = given(p.get("time")) ? f.num(p.get("time")) : 1.f, delay = f.num(p.get("delay"));
             defer(s, -1, std::max(0.f, delay) + std::max(0.f, time), true);
@@ -6533,11 +6543,15 @@ private:
         // over time (or vector-length / speed), after delay, through easeType; loopType 1 restarts, 2 ping-pongs; without
         // a loop it ends on the target and sends finishEvent then Finish; a loop with loopDontFinish never finishes.
         // stopOnExit stops it where it is when the state exits.
-        if (!std::strcmp(type, "iTweenScaleBy")) {
+        // iTweenScaleTo: to vectorScale, plus transformScale's own localScale when that object is given.
+        if (!std::strcmp(type, "iTweenScaleBy") || !std::strcmp(type, "iTweenScaleTo")) {
             Object* o = find(obj("gameObject"));
             if (!o) return true;
-            float vx = 0, vy = 0, vz = 0; f.vec(p.get("vector"), vx, vy, vz);
-            ScaleTween w{&s, f.generation(), o->owner, o->scaleX, o->scaleY, o->scaleX * vx, o->scaleY * vy};
+            const bool to = !std::strcmp(type, "iTweenScaleTo");
+            float vx = 0, vy = 0, vz = 0; f.vec(p.get(to ? "vectorScale" : "vector"), vx, vy, vz);
+            if (to) { if (const Object* like = find(f.object(p.get("transformScale")))) { vx += like->scaleX; vy += like->scaleY; } }
+            else { vx *= o->scaleX; vy *= o->scaleY; }
+            ScaleTween w{&s, f.generation(), o->owner, o->scaleX, o->scaleY, vx, vy};
             const float dist = std::sqrt((w.tx - w.fx) * (w.tx - w.fx) + (w.ty - w.fy) * (w.ty - w.fy));
             w.time = given(p.get("speed")) ? (f.num(p.get("speed")) > 0 ? dist / f.num(p.get("speed")) : 0.f) : given(p.get("time")) ? f.num(p.get("time")) : 1.f;
             w.t = -std::max(0.f, f.num(p.get("delay")));
@@ -6678,6 +6692,11 @@ private:
             bool waits = false;
             const int trig = f.eventId(p.get("animationTriggerEvent"));
             if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, -1); if (at >= 0) { animationEvent(go, trig, at); waits = true; } }
+#if !defined(__PSP__) && !defined(__3DS__)
+            // Host report HKPSP_TRIGGERS: an FSM waits for a frame trigger the clip's bank does not have.
+            if (trig >= 0 && !waits && std::getenv("HKPSP_TRIGGERS")) { const auto* who = find(go);
+                std::fprintf(stderr, "no_clip_trigger scene=%s object=%s clip=%s fsm=%s state=%s\n", g.sceneName(), who ? who->name : "?", clip, f.name(), f.state()); }
+#endif
             const int done = f.eventId(p.get("animationCompleteEvent"));
             if (done >= 0) { animationEvent(go, done, g.clipSeconds(go, clip)); waits = true; }
             return !waits;
@@ -6690,6 +6709,11 @@ private:
             bool waits = false;
             const int trig = f.eventId(p.get("animationTriggerEvent"));
             if (trig >= 0) { const float at = g.clipTriggerSeconds(go, clip, in); if (at >= 0) { animationEvent(go, trig, std::max(0.f, at - in)); waits = true; } }
+#if !defined(__PSP__) && !defined(__3DS__)
+            // Host report HKPSP_TRIGGERS: an FSM waits for a frame trigger the clip's bank does not have.
+            if (trig >= 0 && !waits && std::getenv("HKPSP_TRIGGERS")) { const auto* who = find(go);
+                std::fprintf(stderr, "no_clip_trigger scene=%s object=%s clip=%s fsm=%s state=%s\n", g.sceneName(), who ? who->name : "?", clip, f.name(), f.state()); }
+#endif
             const int done = f.eventId(p.get("animationCompleteEvent"));
             if (done >= 0) { animationEvent(go, done, std::max(0.f, g.clipSeconds(go, clip) - in)); waits = true; }
             return !waits;
@@ -9253,7 +9277,7 @@ private:
     }
     std::vector<InState> inState_;  // PlayParticleEmitterInState
     struct DelayedSend { Slot* slot; unsigned gen; std::string event; int target; std::uint32_t go; bool children;
-                         std::string fsmName; bool named; float time; bool finish; };
+                         std::string fsmName; bool named; float time; bool finish; bool excludeSelf = false; };
     std::vector<DelayedSend> delayedSends_;  // SendEvent* with delay
     struct PendingDestroy { std::uint32_t owner; bool detachChildren; };
     std::vector<PendingDestroy> pendingDestroys_;

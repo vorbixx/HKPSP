@@ -213,6 +213,9 @@ public:
                 if(match!=fsmBodyKindCount)return kind;
                 match=index;
             }
+            // An FSM name is not an identity: the Aspid ("Spitter") and the Super Spitter both run "spitter". A placement whose
+            // name is a known enemy keeps its own body; the FSM names only tell what an unknown name is.
+            if(match!=fsmBodyKindCount&&kind!=SceneEnemyKind::Unsupported)return kind;
             return match==fsmBodyKindCount?kind:fsmBodySceneKinds[match];
         };
         for(auto& spawn:enemyScene.enemies){
@@ -785,6 +788,7 @@ private:
     // x / box: offsets from the root at its serialized position and mirror (scaleX0); they mirror with the root.
     struct FsmEnemyChild {std::uint32_t enemy=0,owner=0;float x=0,y=0;RoomFsmGame::Box box{};float scaleX0=1;
         float setX=0,setY=0;bool placed=false;int damage=0;
+        float ownX=1,ownY=1;  // the child's own scale when its table box was measured
         // The collider the current animation frame sets (animation_colliders_data.hpp): frameType 0 = the clip has none
         // of its own and the exported collider counts, 1 = off, 2 = box, 3 = polygon in outline.
         const AnimationColliderClipData* shapes=nullptr;std::string shapeClip;bool shapeOn=false;unsigned shapePlays=0;unsigned frameType=0;std::vector<Vec2> outline;};  // where the last follow put it (an FSM move since then re-bases x, y)

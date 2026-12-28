@@ -809,7 +809,40 @@ static void traceFsmStates(hk3ds::TutorialSession& game,unsigned step){
                 std::fprintf(fsmTrace,"%u\tstate\t%u:%s\t%s\t%s\n",step,owner,object?object->name:"?",fsm?fsm:"",state);
             }
         });
+        // The hero's switches, whenever one changes: gravity left off in play is a floating hero.
+        {const auto& h=game.simulation.hero;char now[96];
+         std::snprintf(now,sizeof now,"gravity=%d control=%d input=%d dash=%d cast=%d focus=%d actor=%d thorns=%d spirit=%d",int(h.gravityEnabled),int(h.controlEnabled),
+             int(h.inputEnabled),int(h.dashing),int(h.castTime>0),int(h.focus),int(h.actor),int(h.thornsCounterTime>=0),int(h.abilities.spiritLevel()));
+         auto& last=fsmTraceLast[{0xffffffffu,"Hero"}];
+         if(last!=now){last=now;std::fprintf(fsmTrace,"%u\tstate\tK0:Hero\tHero\t%s\n",step,now);}}
+        // The Knight's own FSMs (Spell Control ...), with owners marked K.
+        game.knightFsms.eachFsmState([&](std::uint32_t owner,const char* fsm,const char* state){
+            auto& last=fsmTraceLast[{owner|0x80000000u,fsm?fsm:""}];
+            if(state&&last!=state){last=state;const auto* object=game.knightFsms.object(owner);
+                std::fprintf(fsmTrace,"%u\tstate\tK%u:%s\t%s\t%s\n",step,owner,object?object->name:"?",fsm?fsm:"",state);}
+        });
         if(step%60==0)std::fflush(fsmTrace);
+    }
+    // HKPSP_FACING=<file>: which way every enemy moves and how its picture is mirrored, one row per control step and enemy
+    // that moved (step, scene, owner, bank, clip, x, dx, scale x). An enemy that runs backwards has the other sign than
+    // the same clip elsewhere or than the original art's side (tools read the file).
+    static std::FILE* const facing=[]{const char* path=std::getenv("HKPSP_FACING");return path?std::fopen(path,"a"):nullptr;}();
+    if(facing){
+        static hk3ds::SceneEnemyRenderState shown;static std::map<unsigned,float> before;
+        if(step==0)before.clear();
+        game.sceneEnemies.capture(shown,game.presentationTime());
+        const auto row=[&](unsigned owner,unsigned bank,const char* clip,float x,float scale){
+            const auto last=before.find(owner);const float dx=last==before.end()?0.f:x-last->second;before[owner]=x;
+            const auto* object=game.roomFsms.object(owner);
+            if(owner&&std::fabs(dx)>.004f&&std::fabs(dx)<1.f)std::fprintf(facing,"%u\t%s\t%u\t%s\t%u\t%s\t%.3f\t%.4f\t%.2f\n",
+                step,game.sceneName(),owner,object?object->name:"?",bank,clip?clip:"",x,dx,scale);
+        };
+        for(unsigned i=0;i<shown.count;++i){const auto& a=shown.actors[i];row(a.owner,a.bank,a.animation.clip?a.animation.clip->name:nullptr,a.position.x,a.scaleX);}
+        for(unsigned i=0;i<shown.c.actors.size();++i){const auto& a=shown.c.actors[i];
+            if(a.visible)row(shown.cOwners[i],100,a.animation.clip?a.animation.clip->name:nullptr,a.position.x,a.scaleX);}
+        for(unsigned i=0;i<game.greenpath.actors.size();++i){const auto& a=game.greenpath.actors[i];
+            if(a.visible())row(game.greenpath.owner(i),200+unsigned(a.kind),a.animation.clip?a.animation.clip->name:nullptr,a.position.x,hk3ds::greenpathArtScale(a.kind,a.facing));}
+        if(step%60==0)std::fflush(facing);
     }
 }
 static void autofightInput(hk3ds::TutorialSession& game,unsigned step,hk3ds::InputLatch& latch,bool dream=false){

@@ -102,6 +102,16 @@ def hka1_clips(path):
     return records
 
 
+def hka1_events(path):
+    """AEV1 frame triggers of a simulation HKA1 bank (b'' without any), in its frame-table order."""
+    data = path.read_bytes()
+    _pages, sprites, clips, frames = struct.unpack_from('<4I', data, 4)
+    tail = data[20 + 36*sprites + 68*clips + 4*frames:]
+    if tail[:4] != b'AEV1':
+        return b''
+    return tail[:8 + 76*struct.unpack_from('<I', tail, 4)[0]]
+
+
 def identity(actor, facing):
     if actor['id'] in LIBRARIES:
         return LIBRARIES[actor['id']]
@@ -371,6 +381,10 @@ def emit_bank(args, source, family, filename, clips, sprites, scale, source_rows
         records+=struct.pack('<5I4f',page,x,y,im.width,im.height,*g)
     for i,image in enumerate(host_pages): image.save(host/f'page-{i}.png')
     clip_bytes, frames, events = write_bank(list(clips.values()),sprites,count)
+    if scene_folder:
+        # base_art reads clips without their frame triggers; the scene table has the simulation's clip and frame order.
+        # Without them a Moss Knight's slash states ended at once and never switched the slash collider on.
+        events = args.scene_events
     raw = (b'HKA1'+struct.pack('<4I',count,len(sprites),len(clips),len(frames))+records+
            clip_bytes+struct.pack(f'<{len(frames)}I',*frames)+events)
     (host/filename).write_bytes(raw)
@@ -669,6 +683,7 @@ def main():
             simulation = (Path(groups[args.bank][0]['bank']) if args.bank == 'greenpath-art.bin'
                           else ROOT/'_private/converted-psp/scene-enemies'/args.bank)
             scene_clips = hka1_clips(simulation)
+            args.scene_events = hka1_events(simulation)
         convert_bank(args,groups[args.bank],scene_clips);return
     selected=[*groups, 'zombie-guard-anim.bin', 'spitter-anim.bin', 'fungus-flyer-anim.bin',
               'jellyfish-anim.bin', 'fungoon-baby-anim.bin', 'fung-crawler-anim.bin',

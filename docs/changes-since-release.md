@@ -298,3 +298,12 @@ Not in main yet: texture page regrouping by draw order (King's Pass experiment, 
 - Spikes: 139 more in 22 rooms (turned boxes, solid and self-crossing outlines; Abyss, Deepnest, Fungal Wastes, Crystal Peak, White Palace) hurt with their real outline.
 - Shots: a thrown object whose own logic waits for the ground now flies until it really touches it. Soul Master's and Soul Tyrant's orbs chase the Knight and hurt; before, they burst in the air two steps after they were thrown.
 - Rooms: objects that listen for another object's event as set up in the original levels (EventRegister) now receive it: 58 objects, among them the City of Tears lifts, the Colosseum cage, the bees of the Hive Knight.
+- Benches: the first charm hint no longer closes itself; before, the hero sat on the bench for ever.
+- Enemies: the Aspids of the Crossroads arena fire again, the Rollers of the Shaman temple roll at the hero again.
+- Events: an object that sends an event to "everyone but itself" no longer receives it (excludeSelf of the original).
+- Hero: the Knight no longer keeps hovering after Vengeful Spirit was cast; a saved Vengeful Spirit and Mothwing Cloak are always usable after loading.
+- Enemies: every Moss Knight of the Greenpath arena wakes up, walks, slashes and shoots; slashes and grass balls hurt.
+- Enemies: attacks that wait for an animation frame (Greenpath enemies, flyers, jellyfish, fungoons, Elder Baldur) take their original time and switch on their hit area.
+- Enemies: 29 kinds of enemy shots, balls and blasts carry their original damage.
+- Enemies: the gas of the Volatile Mosskin and other growing effects grow, and hurt over their whole area.
+- Builder: a conversion step that runs out of memory waits and is tried again instead of failing the build at the end.

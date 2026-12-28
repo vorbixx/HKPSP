@@ -111,6 +111,7 @@ public:
     // Existing save format admits boss flags through the normal save producer.
     static constexpr std::uint32_t hornetDefeatedFlag=TutorialSave::hornetFlag;
     bool bind(const AnimationBank*,const NailBank*);
+    const AnimationBank* bank()const{return bank_;}
     bool bindLoadedArt(const AnimationBank*,const NailBank*);
     void setRandom(EnemyRandom random){random_=random;}
     void clear(std::uint32_t flags=0);
@@ -143,6 +144,7 @@ public:
     void playOriginal(unsigned i,const char* clip,std::uint32_t frame=0){
         if(i<capacity&&clip){play(i,clip);if(frame)actors[i].animation.play(actors[i].animation.clip,frame,true);}}
     float clipSeconds(unsigned i,const char* clip)const;
+    float triggerSeconds(unsigned i,const char* clip,float after)const;
     void releaseRewards(GeoBank& bank){rewards_.release(bank);}
     void setGreed(bool enabled){rewards_.setGreed(enabled);}
     bool beginHornet(Rect arena,std::uint32_t flags=0);
