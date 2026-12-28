@@ -776,6 +776,10 @@ def convert_art(source,output,target,*,full_scale=False,actor_romfs=None,compone
             # Fungus2_15 still drops its additive battle art below: the PSP draws that arena from its own Mantis bank.
             if budget<PSP_ROOM_BUDGET and output.name!='Fungus2_15':
                 budget=PSP_ROOM_BUDGET
+                # The small tiles only served the budget that no longer applies: each cuts a picture into about four
+                # times as many draws (Town: 1,455 -> 8,641), which the PSP pays for in every frame.
+                tile_limit,previous_tile_limit=254,None
+                tile_limits=iter((126, 62) if retry_tiles else ())
                 print(f'Room texture budget fallback: {output.name}; larger resident copy', flush=True)
                 continue
             if not exclude_fsm_animation:

@@ -289,6 +289,8 @@ Not in main yet: texture page regrouping by draw order (King's Pass experiment, 
 - Shade gates: solid again. An ordinary dash went through them in 17 of 24 tries; now only the Shade Cloak opens them, as the original's gate script does (8 gates in 7 rooms).
 - Builder: a clean build no longer stops at Dirtmouth ("source room atlas exceeds room texture budget"); its people play their own clips.
 - Memory: per-room object tables take bits instead of bytes; a PSP-1000 no longer runs out of memory on the way between two Deepnest rooms.
+- Sound: voices and machines started by the room logic fade with distance by their own original curve.
+- Dirtmouth: its art is cut into fewer pieces, one frame takes less processor time.
 - Hot springs: standing in the water restores SOUL and masks again (whole-number script arguments were read as 0).
 - Safe places: after a side entrance the room's own marker is kept, as in the original, instead of the spot where the Knight stopped.
 - Spikes: 139 more in 22 rooms (turned boxes, solid and self-crossing outlines; Abyss, Deepnest, Fungal Wastes, Crystal Peak, White Palace) hurt with their real outline.

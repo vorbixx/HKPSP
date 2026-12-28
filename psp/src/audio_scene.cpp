@@ -597,10 +597,10 @@ bool AudioScene::play(hk3ds::FsmAudioClip clip,std::uint32_t owner,float volume,
         if(!c.frames||!std::isfinite(volume)||volume<0||!std::isfinite(pitch)||pitch<=0)return false;
         auto& pool=events_.voices();
         const bool placed=positional&&std::isfinite(x)&&std::isfinite(y);
-        if(placed&&oneShot&&!rolloff){
+        if(placed&&!rolloff){
             for(const auto& source:direct_)if(source.owner==owner){
                 rolloff=&source.rolloff;
-                volume*=source.volume;
+                if(oneShot)volume*=source.volume;
                 break;
             }
         }

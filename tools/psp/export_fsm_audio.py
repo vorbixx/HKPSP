@@ -152,7 +152,43 @@ def room_object_sections_offset(blob):
     return offset if offset <= len(blob) else None
 
 
-def source_refs(path):
+def joined_sources(scene, levels, records, entries):
+    import additive_levels
+    missing = records.keys() - {owner for ref, owner, _, _ in entries if ref is None}
+    if not missing:
+        return []
+    level = levels.get(scene + '_boss')
+    if level is None:
+        names = additive_levels.ADDITIVE.get(scene, ())
+        if len(names) != 1:
+            raise ValueError(f'{scene}: no additive level for {sorted(missing)}')
+        level = levels[scene].with_name(names[0])
+    import UnityPy
+    env = UnityPy.load(str(level))
+    asset = next(iter(env.files.values()))
+    candidates = {}
+    for obj in asset.objects.values():
+        if obj.type.name != 'AudioSource':
+            continue
+        source = obj.read_typetree()
+        clip = source.get('m_audioClip') or {}
+        if not clip.get('m_PathID'):
+            clip = source.get('m_Resource') or {}
+        if not clip.get('m_PathID'):
+            continue
+        file_id = clip['m_FileID']
+        name = Path(asset.externals[file_id - 1].path).name if file_id else level.name
+        key = (name, clip['m_PathID'], source['Loop'], source['m_PlayOnAwake'], source['m_Volume'])
+        candidates.setdefault(key, {})[source['m_GameObject']['m_PathID']] = source
+    offsets = set.intersection(*[{owner - local for local in candidates.get(records[owner], {}) if local < owner}
+                                 for owner in missing])
+    if len(offsets) != 1:
+        raise ValueError(f'{scene}: ambiguous additive audio offsets {offsets}')
+    base = offsets.pop()
+    return [(None, owner, (0, 0, 0), candidates[records[owner]][owner - base]) for owner in sorted(missing)]
+
+
+def source_refs(path, owners=None, records=None):
     """(asset, path id) of the AudioSource clips in a room-objects.bin 'HRS1' section (tools/psp/export_room_sources.py):
     AudioPlayInState plays them, so they belong to the room's clips."""
     if not path.is_file():
@@ -165,7 +201,11 @@ def source_refs(path):
     i = blob.find(b'HRS1', at)
     if i >= 0:
         for j in range(struct.unpack_from('<I', blob, i + 4)[0]):
-            _, asset, pid, _, _, _ = struct.unpack_from('<I32sIBBxxf', blob, i + 8 + 48 * j)
+            owner, asset, pid, loop, awake, volume = sources.SOURCE.unpack_from(blob, i + 8 + sources.SOURCE.size * j)
+            if records is not None:
+                records[owner] = (asset.rstrip(bytes(1)).decode('ascii'), pid, loop, awake, volume)
+            if owners is not None:
+                owners.add(owner)
             refs.add((asset.rstrip(b'\0').decode('ascii'), pid))
     i = blob.rfind(b'HRI2', at)
     if i >= 0 and i + 8 <= end:
@@ -302,7 +342,10 @@ def main(argv=None):
         table = folder / 'room-fsms.bin'
         if table.exists():
             parse_table(table.read_bytes(), direct=direct)
+        records = {}
+        source_refs(folder / 'room-objects.bin', direct, records)
         entries = sources.placed_sources(levels[scene], direct)
+        entries.extend(joined_sources(scene, levels, records, entries))
         if entries:
             refs, bad = rooms.setdefault(scene, (set(), 0))
             placed[scene] = entries
