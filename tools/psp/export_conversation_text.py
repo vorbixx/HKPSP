@@ -26,6 +26,9 @@ from convert_cornifer import wrap_text  # noqa: E402
 SHEETS = ROOT / '_private/research/english-text'
 OUTPUT = ROOT / '_private/converted/room-conversations'
 NOT_A_SHEET = {'UI'}
+CONVERTED = ROOT / '_private/converted/hero/romfs/scenes'
+# Shown by the area title and the journal code, never by DialogueBox.
+NOT_A_CONVERSATION = NOT_A_SHEET | {'Titles', 'Journal'}
 
 
 def strings(value):
@@ -69,6 +72,16 @@ def room_keys(found, sheets):
     return {(sheet, t) for sheet in named for t in texts if t in sheets[sheet]}
 
 
+def table_keys(data, sheets):
+    """{(sheet, key)} in a converted room-fsms.bin. It also holds the FSMs of people who are spawned from a prefab
+    (Zote, the Grimm Troupe) and of rooms that have no visuals export (Dream_Nailcollection, White_Palace_09)."""
+    texts = {t.decode('utf-8', errors='replace') for t in data.split(b'\0')}
+    if 'StartConversation' not in texts:
+        return set()
+    named = {t for t in texts if t in sheets and t not in NOT_A_CONVERSATION}
+    return {(sheet, t) for sheet in named for t in texts if t in sheets[sheet]}
+
+
 def owned():
     """Keys the other text fragments and text_spec.json already define."""
     import pack_text
@@ -103,6 +116,11 @@ def main(argv):
         if k:
             print(name, len(k), flush=True)
         keys |= k
+    if not args.scenes and CONVERTED.is_dir():
+        before = len(keys)
+        for table in sorted(CONVERTED.glob('*/room-fsms.bin')):
+            keys |= table_keys(table.read_bytes(), sheets)
+        print('converted room tables add', len(keys) - before, 'texts', flush=True)
     if args.audit:
         args.audit.parent.mkdir(parents=True, exist_ok=True)
         args.audit.write_text(json.dumps({'exporter': 'conversation_text', 'skips': failed}, indent=2) + '\n',
