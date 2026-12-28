@@ -1368,6 +1368,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
     // (match a frozen source reference: exact camera, hidden hero, three-second trigger settle).
     struct SurveyWalk{int side=0;unsigned ticks=0,wait=0;bool place=false;float x=0;bool placeY=false;float y=0;bool pinned=false;bool stimulus=false;bool fight=false;bool dream=false;char act[24]{};char button=0;char sequence[96]{};};
     std::vector<SurveyWalk> surveyWalks;
+#ifndef __PSP__
+    const bool surveyMortal=std::getenv("HKPSP_MORTAL")!=nullptr;
+#else
+    constexpr bool surveyMortal=false;
+#endif
     if(frames&&savePath.empty()&&!platform.audioOutput().empty()&&!platform.renderPose()){
 #ifdef __PSP__
         const auto path=platform.sceneRoot()+"/room-survey.txt";
@@ -2535,7 +2540,8 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                 unsigned ticks=walk.stimulus?900:walk.fight?walk.wait:walk.ticks+walk.wait;
                 if(walk.fight){
                     // As the start pose: in play, hero under control (a gate arrival would hold control off).
-                    game.testInvulnerable=true;game.flow.phase=hk3ds::RoomPhase::Playing;
+                    game.testInvulnerable=!surveyMortal;game.flow.phase=hk3ds::RoomPhase::Playing;
+                    if(surveyMortal)game.simulation.hero.transitionInvincible=false;  // the skipped gate arrival clears it in play
                     auto& h=game.simulation.hero;
                     h.controlEnabled=h.inputEnabled=h.gravityEnabled=true;h.actor=hk3ds::Actor::Idle;h.velocity={};
 #ifndef __PSP__
@@ -2553,6 +2559,11 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
 #ifndef __PSP__
                 bool enteringArena=walk.fight,haveFloor=false;hk3ds::Vec2 lastFloor{};unsigned floorResets=0;
                 unsigned entrySteps=0;
+#endif
+#ifndef __PSP__
+                int surveyHealth=game.simulation.hero.vitals.health;
+                struct SurveyTouch{unsigned steps=0,open=0;int damage=-2;std::string state;};
+                std::map<std::string,SurveyTouch> surveyTouches;
 #endif
                 for(unsigned tick=0;tick<ticks;++tick){
                     if(surveyStorageLimit){
@@ -2619,6 +2630,35 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     }
 
                     game.advance(step,walkInput);
+#ifndef __PSP__
+                    // HKPSP_MORTAL in a survey fight: every loss of health is reported and filled up again.
+                    if(surveyMortal&&walk.fight){
+                        {
+                            // Everything whose collider touches the hero: its DamageHero amount and whether he could be hurt.
+                            const auto& hero=game.simulation.hero;const auto body=hk3ds::bodyBounds(hero.position);
+                            const bool open=!hero.testInvulnerable&&!hero.transitionInvincible&&hero.invulnerableTime<=0&&!hero.shadeDashing;
+                            static const char* const boxes=std::getenv("HKPSP_BOX");  // <object name>: its collider while it is on
+                            for(const auto& o:game.roomFsms.objects()){
+                                if(o.destroyed||!o.active||!o.colliderOn)continue;
+                                const auto c=hk3ds::RoomFsms::colliderBounds(o);
+                                if(boxes&&!std::strncmp(o.name,boxes,std::strlen(boxes))&&game.roomFsms.surveyActive(o.owner))
+                                    std::printf("box: %u %s #%u %.2f,%.2f..%.2f,%.2f at %.2f,%.2f hero %.2f,%.2f\n",tick,o.name,unsigned(o.owner),double(c.left),double(c.bottom),
+                                        double(c.right),double(c.top),double(o.x),double(o.y),double(hero.position.x),double(hero.position.y));
+                                if(!hk3ds::roomOverlap(body,hk3ds::Rect{c.left,c.bottom,c.right,c.top})||!game.roomFsms.surveyActive(o.owner))continue;
+                                auto& t=surveyTouches[std::string(o.name)+" #"+std::to_string(o.owner)];++t.steps;t.open+=open;t.damage=std::max(t.damage,o.damageHero);
+                            }
+                            auto& self=surveyTouches[std::string("hero test ")+(hero.testInvulnerable?"1":"0")+" transition "+(hero.transitionInvincible?"1":"0")+" actor "+std::to_string(int(hero.actor))];
+                            ++self.steps;self.open+=open;
+                        }
+                        auto& vitals=game.simulation.hero.vitals;
+                        if(vitals.health<surveyHealth){
+                            std::printf("hero hurt: %s step %u health %d -> %d at %.2f,%.2f\n",game.sceneName(),tick,int(surveyHealth),int(vitals.health),
+                                double(game.simulation.hero.position.x),double(game.simulation.hero.position.y));
+                            if(vitals.health>0)vitals.health=vitals.maxHealth;
+                        }
+                        surveyHealth=vitals.health;
+                    }
+#endif
                     if(game.flow.transition){
                         if(!walk.stimulus&&!walk.fight)throw std::runtime_error("Room survey walk left the scene: "+std::string(game.sceneName()));
                         if(walk.fight)std::cout<<"autofight: left the room at step "<<tick<<" hero "<<game.simulation.hero.position.x<<","<<game.simulation.hero.position.y<<" gate "<<game.flow.transition->name<<" -> "<<game.flow.transition->scene<<"\n";
@@ -2747,6 +2787,10 @@ static GameRunResult runGameSession(Platform& platform,unsigned frames,MenuRunti
                     if(!surveyState)throw std::runtime_error("Survey state report write failed");
                     if(surveyBuffer.atLimit())surveyStorageLimit=true;
                 }
+#ifndef __PSP__
+                if(surveyMortal&&walk.fight)for(const auto& [name,t]:surveyTouches)
+                    std::printf("hero touched: %s damage %d steps %u vulnerable %u\n",name.c_str(),t.damage,t.steps,t.open);
+#endif
             }
         }
         bool quitToTitle=false;

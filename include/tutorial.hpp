@@ -771,7 +771,7 @@ private:
         // of its own and the exported collider counts, 1 = off, 2 = box, 3 = polygon in outline.
         const AnimationColliderClipData* shapes=nullptr;std::string shapeClip;bool shapeOn=false;unsigned shapePlays=0;unsigned frameType=0;std::vector<Vec2> outline;};  // where the last follow put it (an FSM move since then re-bases x, y)
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
-    void bindFsmEnemyChildren();
+    void bindFsmEnemyChildren();void bindObjectDamage();
     bool enemyOnlyFsms_=false;
     CombatObject* fsmEnemyCombatObject(std::uint32_t owner);
     Crawler* fsmCrawler(const FsmEnemy& e);

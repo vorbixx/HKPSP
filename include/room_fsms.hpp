@@ -1365,6 +1365,15 @@ public:
         amount = object->damageHero;
         return true;
     }
+    // DamageHero of hazard type 1 on an object outside every enemy body (object_damage.hpp): it hurts like the moving
+    // hazards of HMD1, while the object is active and its trigger is on.
+    void clearObjectDamage() {
+        movingDamage_.erase(std::remove_if(movingDamage_.begin(), movingDamage_.end(),
+            [](const MovingDamage& damage) { return damage.type == 1; }), movingDamage_.end());
+    }
+    template<class Loaded> void addObjectDamage(const Loaded& object, int amount) {
+        movingDamage_.push_back({object.owner, std::uint8_t(amount), 1, false, object.x, object.y, object.box});
+    }
     bool recoilData(std::uint32_t owner, float& speed, float& duration, std::uint8_t& flags) const {
         const auto it = std::lower_bound(recoilsInit_.begin(), recoilsInit_.end(), owner,
             [](const RecoilComp& recoil, std::uint32_t value) { return recoil.owner < value; });
@@ -8885,8 +8894,12 @@ private:
             Object* o = find(b.owner);
             if (!o || !o->active || o->destroyed || o->external || o->driven) continue;
             if (b.type == 1) {
-                if (!(o->flags & 128) && (o->vx != 0 || o->vy != 0))
+                if (!(o->flags & 128) && (o->vx != 0 || o->vy != 0)) {
+                    // Its children go with it (the hit areas of Elder Hu's falling rings).
+                    const float fromX = o->x, fromY = o->y;
                     place(o->owner, o->x + o->vx * h, o->y + o->vy * h);
+                    carryChildren(o->owner, fromX, fromY);
+                }
                 continue;
             }
             if (!b.awake) {
@@ -9714,15 +9727,24 @@ private:
     struct AnimPlay { std::uint32_t owner; unsigned clip; float t; bool on; bool active = false; };
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
-    struct MovingDamage { std::uint32_t owner; std::uint8_t amount, type; bool shadow; };
+    struct MovingDamage { std::uint32_t owner; std::uint8_t amount, type; bool shadow;
+                          float x = 0, y = 0; RoomFsmGame::Box box{}; };  // type 1: where the object and its collider were loaded
     std::vector<MovingDamage> movingDamage_;
     void stepMovingDamage() {
         if (movingDamage_.empty() || game_->heroRespawning()) return;
         const auto hero = game_->heroBox();
         for (const auto& damage : movingDamage_) {
             const auto* object = find(damage.owner);
-            if (!object || !object->colliderOn || !object->trigger ||
-                !overlap(hero, worldBox(*object)) || !activeInHierarchy(damage.owner) || !outlineTouches(*object, hero)) continue;
+            if (!object || !object->colliderOn || !object->trigger) continue;
+            auto box = worldBox(*object);
+            // A level object an FSM places keeps the collider box of its first place: the box follows the object here.
+            if (damage.type == 1 && !(object->flags & 128) &&
+                std::fabs((box.right - box.left) - (damage.box.right - damage.box.left)) < .01f &&
+                std::fabs((box.top - box.bottom) - (damage.box.top - damage.box.bottom)) < .01f) {
+                const float dx = object->x - damage.x, dy = object->y - damage.y;
+                box = {damage.box.left + dx, damage.box.bottom + dy, damage.box.right + dx, damage.box.top + dy};
+            }
+            if (!overlap(hero, box) || !activeInHierarchy(damage.owner) || !outlineTouches(*object, hero)) continue;
             const int amount = object->damageHero < 0 ? damage.amount : object->damageHero;
             if (amount > 0) game_->contactDamage(amount, damage.type, object->x, damage.shadow);
         }

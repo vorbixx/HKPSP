@@ -3,6 +3,7 @@
 #include "waterways_pump.hpp"
 #include "animation_colliders_data.hpp"
 #include "contact_damage.hpp"
+#include "object_damage.hpp"
 #include "tutorial.hpp"
 #include "broken_vessel_data.hpp"
 #include "text_pack.hpp"
@@ -3112,6 +3113,53 @@ void TutorialSession::bindFsmEnemyChildren()
 {
     fsmEnemyChildren_.clear();
     for(const auto& e:fsmEnemies_)bindFsmEnemyChildren(e.owner);
+    bindObjectDamage();
+}
+// The length of a name without its copy number: "Beam (3)" and "Beam 3" are "Beam".
+static std::size_t copyNameLength(const char* name)
+{
+    std::size_t length=std::strlen(name);
+    for(;;){
+        std::size_t end=length;
+        const bool bracket=end&&name[end-1]==')';if(bracket)--end;
+        const std::size_t digits=end;while(end&&name[end-1]>='0'&&name[end-1]<='9')--end;
+        if(end==digits||!end)return length;
+        if(bracket){if(name[end-1]=='-')--end;if(!end||name[end-1]!='(')return length;--end;}
+        else if(name[end-1]!=' ')return length;
+        while(end&&name[end-1]==' ')--end;
+        if(!end)return length;
+        length=end;
+    }
+}
+void TutorialSession::bindObjectDamage()
+{
+    roomFsms.clearObjectDamage();
+    const auto& objects=roomFsms.loadedObjects();
+    for(const auto& o:objects){
+        if(!(o.flags&32)||!o.name[0])continue;
+        const std::size_t length=copyNameLength(o.name);int amount=0;
+        for(const char* row=objectDamageTable;*row&&!amount;row=std::strchr(row,'\n')+1){
+            const char* value=std::strchr(row,'=');const char* at=row;
+            if(const char* colon=static_cast<const char*>(std::memchr(at,':',std::size_t(value-at)));colon){
+                if(std::strlen(sceneName())!=std::size_t(colon-at)||std::strncmp(at,sceneName(),std::size_t(colon-at)))continue;
+                at=colon+1;}
+            if(const char* slash=static_cast<const char*>(std::memchr(at,'/',std::size_t(value-at)));slash){
+                if(o.parentIndex<0)continue;
+                const char* parent=objects[std::size_t(o.parentIndex)].name;
+                if(copyNameLength(parent)!=std::size_t(slash-at)||std::strncmp(at,parent,std::size_t(slash-at)))continue;
+                at=slash+1;}
+            if(std::size_t(value-at)==length&&!std::strncmp(at,o.name,length))amount=value[1]-'0';
+        }
+        if(!amount)continue;
+        bool body=o.hasHealth();  // an enemy's own colliders hurt through its body
+        for(int up=o.parentIndex;up>=0&&!body;up=objects[std::size_t(up)].parentIndex)body=objects[std::size_t(up)].hasHealth();
+        if(body)continue;
+        roomFsms.addObjectDamage(o,amount);
+#ifndef __PSP__
+        static const bool report=std::getenv("HKPSP_OBJECT_DAMAGE")!=nullptr;
+        if(report)std::printf("object damage: %s %u %s %d\n",sceneName(),unsigned(o.owner),o.name,amount);
+#endif
+    }
 }
 void TutorialSession::bindFsmEnemyChildren(std::uint32_t enemy)
 {
