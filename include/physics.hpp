@@ -17,6 +17,7 @@ struct TerrainShape
     static constexpr std::uint32_t leverGate=2048;
     static constexpr std::uint32_t steepSlope=4096, slopeLeft=8192, slopeRight=16384;
     static constexpr std::uint32_t knownFlags=32767;
+    static constexpr std::uint32_t heroOnly=32768; // set at run time: shade gates let enemies through
     static constexpr std::uint32_t nailQueryExcluded=64;
     static constexpr std::uint32_t terrainQueryExcluded=128;
     std::uint32_t id=0, kind=0, flags=0, first=0, count=0;
@@ -29,7 +30,7 @@ struct TerrainShape
     // flags: 1 trigger, 2 NonSlider, 4 suppress hard landing, 8 active NonThunker, 16 Roof,
     // 32 excluded from every exported actor collision layer; 64 outside nail query layers 8/25;
     // 128 outside Terrain layer 8 (Crawler wall/ground/edge rays).
-    bool actorContact(bool hero=false) const { return enabled && !(flags & (1u|queryOnly)) && !(hero && (flags&heroExcluded)); }
+    bool actorContact(bool hero=false) const { return enabled && !(flags & (1u|queryOnly)) && !(flags & (hero?heroExcluded:heroOnly)); }
 };
 // Defaults from the audited Physics2DSettings of build 22529139.
 // Optional caller-owned diagnostics; no storage or allocations in runtime bodies.

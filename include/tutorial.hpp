@@ -773,6 +773,7 @@ private:
     std::vector<FsmEnemyChild> fsmEnemyChildren_;
     void bindFsmEnemyChildren();void bindObjectDamage();
     bool enemyOnlyFsms_=false;
+    std::array<std::uint16_t,2> shadeGates_{};unsigned shadeGateCount_=0; // terrain shapes of the room's shade gates
     CombatObject* fsmEnemyCombatObject(std::uint32_t owner);
     Crawler* fsmCrawler(const FsmEnemy& e);
     Buzzer* fsmBuzzer(const FsmEnemy& e);

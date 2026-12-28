@@ -111,7 +111,7 @@ def collect(inventory, read, moving_damage=()):
             not static_hazard_fsm(read, name, acid=acid and group is local,
                                   spike=spike and group is local) for group in row['components']
             for name in group.get('PlayMakerFSM', []))
-        def rectangle():
+        def rectangle(turned=None):
             if row['type'] != 'BoxCollider2D' or not collider.get('m_IsTrigger', False):
                 raise ValueError('requires an axis-aligned box trigger')
             chain = [read(key) for key in row['chain']]
@@ -119,7 +119,9 @@ def collect(inventory, read, moving_damage=()):
             xs = sorted({round(p[0], 5) for p in points})
             ys = sorted({round(p[1], 5) for p in points})
             if len(xs) != 2 or len(ys) != 2:
-                raise ValueError('requires an axis-aligned box trigger')
+                if turned is None or len(xs) < 2 or len(ys) < 2:
+                    raise ValueError('requires an axis-aligned box trigger')
+                turned.append(points)
             return [min(p[0] for p in points), min(p[1] for p in points),
                     max(p[0] for p in points), max(p[1] for p in points)]
         for kind in sorted(relevant):
@@ -142,6 +144,9 @@ def collect(inventory, read, moving_damage=()):
                         chain = [read(key) for key in row['chain']]
                         polygons = [[transform_point(p, chain) for p in path]
                                     for path in paths(collider, row['type'])]
+                    else:
+                        rect = rectangle(polygons)
+                    if polygons or row['type'] == 'PolygonCollider2D':
                         if not 0 < len(polygons) <= 8 or any(not 3 <= len(path) <= 64 for path in polygons):
                             raise ValueError('hazard polygon exceeds bounded path capacity')
                         for path in polygons:
@@ -152,8 +157,6 @@ def collect(inventory, read, moving_damage=()):
                         points = [p for path in polygons for p in path]
                         rect = [min(p[0] for p in points), min(p[1] for p in points),
                                 max(p[0] for p in points), max(p[1] for p in points)]
-                    else:
-                        rect = rectangle()
                     hazard = dict(rect=rect, damage=data['damageDealt'], type=data['hazardType'],
                                   shadow_dash=bool(data.get('shadowDashHazard', False)), source=local[kind][0])
                     if polygons:

@@ -5,6 +5,7 @@
 #include "contact_damage.hpp"
 #include "object_damage.hpp"
 #include "event_registers.hpp"
+#include "shade_gates.hpp"
 #include "tutorial.hpp"
 #include "broken_vessel_data.hpp"
 #include "text_pack.hpp"
@@ -1083,6 +1084,8 @@ void TutorialSession::advance(double seconds,InputLatch& input,const Vec2* emitt
                 else s.terrain_->fixedLeverMotion(float(tuning::physicsStep),s.simulation.hero);
                 if(!s.testHeroPinned_)s.townLift.beforePhysics(float(tuning::physicsStep),s.simulation.hero,s.rules_->heroHurtbox);
                 s.cityLiftPhysics(float(tuning::physicsStep));
+                for(unsigned i=0;i<s.shadeGateCount_;++i)if(s.shadeGates_[i]<s.terrain_->shapes.size()&&(s.terrain_->shapes[s.shadeGates_[i]].id>>16)==0x5347u)
+                    s.terrain_->shapes[s.shadeGates_[i]].enabled=!(s.simulation.hero.abilities.shadeDash&&s.simulation.hero.dashing);
                 // A pinned capture body must not stop the wall's delayed break or mask fade.
                 s.sceneWalls.update(float(tuning::physicsStep),s.simulation.hero,s.testHeroPinned_?nullptr:s.nails_);
                 s.roomMasks.update(float(tuning::physicsStep),bodyBounds(s.simulation.hero.position),
@@ -4113,6 +4116,21 @@ void TutorialSession::addRoomFsmShapes()
     if(!terrain_)return;
     auto& t=*terrain_;const auto& objs=roomFsms.loadedObjects();
     const std::size_t authored=t.shapes.size();
+    shadeGateCount_=0;
+    for(std::size_t i=0;i<std::size(shadeGateSolids);++i){
+        const auto& g=shadeGateSolids[i];if(std::strcmp(g.scene,sceneName()))continue;
+        const std::uint32_t id=0x53470000u+std::uint32_t(i);std::size_t at=0;
+        while(at<t.shapes.size()&&t.shapes[at].id!=id)++at;
+        if(at==t.shapes.size()){
+            TerrainShape shape;shape.id=id;shape.flags=2u|8u|TerrainShape::heroOnly|TerrainShape::nailQueryExcluded|TerrainShape::terrainQueryExcluded;
+            shape.first=std::uint32_t(t.vertices.size());shape.count=4;shape.material=t.actorMaterial;
+            shape.bounds={g.left,g.bottom,g.right,g.top};shape.queryBoundsValid=true;
+            t.vertices.push_back({g.left,g.bottom});t.vertices.push_back({g.right,g.bottom});
+            t.vertices.push_back({g.right,g.top});t.vertices.push_back({g.left,g.top});
+            t.shapes.push_back(shape);
+        }
+        if(shadeGateCount_<shadeGates_.size())shadeGates_[shadeGateCount_++]=std::uint16_t(at);
+    }
     for(std::size_t i=0;i<objs.size();++i){
         const auto& o=objs[i];
         if(!o.collider||(o.flags&(32|128))||o.owner>=roomFsmGovernedBits_.size()||!roomFsmGovernedBits_[o.owner]||
