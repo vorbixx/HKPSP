@@ -1369,10 +1369,10 @@ public:
     // hazards of HMD1, while the object is active and its trigger is on.
     void clearObjectDamage() {
         movingDamage_.erase(std::remove_if(movingDamage_.begin(), movingDamage_.end(),
-            [](const MovingDamage& damage) { return damage.type == 1; }), movingDamage_.end());
+            [](const MovingDamage& damage) { return damage.bound; }), movingDamage_.end());
     }
-    template<class Loaded> void addObjectDamage(const Loaded& object, int amount) {
-        movingDamage_.push_back({object.owner, std::uint8_t(amount), 1, false, object.x, object.y, object.box});
+    template<class Loaded> void addObjectDamage(const Loaded& object, int amount, unsigned type, bool shadow) {
+        movingDamage_.push_back({object.owner, std::uint8_t(amount), std::uint8_t(type), shadow, object.x, object.y, object.box, true});
     }
     bool recoilData(std::uint32_t owner, float& speed, float& duration, std::uint8_t& flags) const {
         const auto it = std::lower_bound(recoilsInit_.begin(), recoilsInit_.end(), owner,
@@ -6913,7 +6913,8 @@ private:
                 return true;
             }
             const bool heroBox = tag && !std::strcmp(tag, "HeroBox"), player = tag && !std::strcmp(tag, "Player");
-            if (!(heroBox || ((player || anyTag) && layer == 9) || (player && layer < 0))) return true;
+            if (!(heroBox || ((player || anyTag) && layer == 9) ||
+                  (anyTag && layer == 20) || (player && layer < 0))) return true;  // 20: the layer of HeroBox
             f.storeObject(p.get("storeCollider"), hero);
             listen(s, kind == 0 ? Listener::Enter : kind == 1 ? Listener::Stay : Listener::Exit,
                    f.eventId(p.get("sendEvent")), f.owner(), 0);
@@ -7268,6 +7269,11 @@ private:
             const char* tag = f.text(p.get("collideTag"));
             const bool ground = (tag && !std::strcmp(tag, "TileMap")) || (given(p.get("collideLayer")) && f.integer(p.get("collideLayer")) == 8);
             if (ground) {
+                // A body still in flight meets the terrain later (Mage Orb: Chase Hero -> Impact pause).
+                if (const Fall* body = fallOf(s.fsm.owner()); body && !body->touching && int(p.get("collision").number()) == 0) {
+                    listen(s, Listener::Terrain, f.eventId(p.get("sendEvent")), s.fsm.owner(), 0);
+                    return true;
+                }
                 // A landing: the ground's normal points up, the contact is under the owner.
                 float x = 0, y = 0; const auto go = s.fsm.owner(); position(go, x, y);
                 const Object* o = find(go);
@@ -8979,6 +8985,7 @@ private:
             }
             if (contact && !b.touching) {
                 terrainEnter_.push_back(o->owner);
+                contact2d(o->owner, nx, ny, o->x, o->y);
                 for (auto& bullet : bullets_) if (bullet.owner == o->owner && bullet.phase == 0) {
                     impactBullet(bullet, *o, ny > 0 ? 0.f : ny < 0 ? 180.f : nx > 0 ? 270.f : 90.f);
                     break;
@@ -9728,17 +9735,19 @@ private:
     std::vector<AnimSeg> animSegs_; std::vector<AnimCurve> animCurves_; std::vector<AnimClip> animClips_;
     std::vector<AnimPlay> animPlays_;
     struct MovingDamage { std::uint32_t owner; std::uint8_t amount, type; bool shadow;
-                          float x = 0, y = 0; RoomFsmGame::Box box{}; };  // type 1: where the object and its collider were loaded
+                          float x = 0, y = 0; RoomFsmGame::Box box{};  // where the object and its collider were loaded
+                          bool bound = false; };                              // by addObjectDamage
     std::vector<MovingDamage> movingDamage_;
     void stepMovingDamage() {
         if (movingDamage_.empty() || game_->heroRespawning()) return;
-        const auto hero = game_->heroBox();
+        const auto body = game_->heroBox(), hurtbox = game_->heroTriggerBox();
         for (const auto& damage : movingDamage_) {
+            const auto& hero = damage.type == 1 ? body : hurtbox;  // spikes and acid meet HeroBox, as the room's own records do
             const auto* object = find(damage.owner);
-            if (!object || !object->colliderOn || !object->trigger) continue;
+            if (!object || !object->colliderOn || (!damage.bound && !object->trigger)) continue;
             auto box = worldBox(*object);
             // A level object an FSM places keeps the collider box of its first place: the box follows the object here.
-            if (damage.type == 1 && !(object->flags & 128) &&
+            if (damage.bound && !(object->flags & 128) &&
                 std::fabs((box.right - box.left) - (damage.box.right - damage.box.left)) < .01f &&
                 std::fabs((box.top - box.bottom) - (damage.box.top - damage.box.bottom)) < .01f) {
                 const float dx = object->x - damage.x, dy = object->y - damage.y;

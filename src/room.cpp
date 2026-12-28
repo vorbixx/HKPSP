@@ -348,6 +348,7 @@ void RoomFlow::groundHero(Hero& hero,const World& world) const
 }
 bool RoomFlow::damageHero(Hero& h,Simulation& simulation,int amount,unsigned type,int sourceSide,bool acidArmour)
 {
+    if(phase==RoomPhase::HazardDeath)return false;  // one hazard costs once, also where two overlap
     if(type==1)return h.takeDamage(amount,sourceSide);
     if((type<2||type>5)||!amount||h.actor==Actor::Dead||h.testInvulnerable||h.transitionInvincible)return false;
     if(type==3&&acidArmour)return false;
@@ -371,7 +372,7 @@ void RoomFlow::begin(const RoomConfig& config,Simulation& simulation,const World
     doorArrivalStage_=DoorArrivalStage::EndOfFrame;
     if(retry||preserveClock)simulation.resetScene();else simulation={};
     retryRequested=false;transition=nullptr;timer_=0;look_=0;fsmFade_=fsmPrompt_=-1;
-    crumbling_=false;hardLandingPending_=false;collapseTimer_=0;hazardYield_=false;
+    verticalArrival_=0;crumbling_=false;hardLandingPending_=false;collapseTimer_=0;hazardYield_=false;
     checkpointInside_.assign(config.checkpoints.size(),false);checkpointFired_.assign(config.checkpoints.size(),false);
     doorCancels_.assign(config.gates.size(),{});
     finishedEnteringScene_=false;visitedCrossroads_=visitedCrossroads;
@@ -409,6 +410,12 @@ void RoomFlow::startDoor(unsigned index)
         else if(config.pause>0)state.phase=DoorStartupPhase::Pause;
         else enterDoorInit(index);
     }else enterDoorInit(index);
+}
+// HeroController.EnterScene: nothing hurts before WAITING_TO_TRANSITION. From above that is .33 s into the fall,
+// from below the first contact; whichever comes first from above.
+void RoomFlow::beginVerticalArrival(Hero& hero,bool fromBelow)
+{
+    verticalArrival_=fromBelow?2:1;verticalTime_=0;hero.transitionInvincible=true;
 }
 void RoomFlow::finishedEnteringScene()
 {
@@ -694,6 +701,11 @@ void RoomFlow::update(float seconds,Simulation& simulation,const World& world,Te
         }
     }
     const auto bounds=bodyBounds(h.position);
+    if(phase==RoomPhase::Playing&&verticalArrival_){
+        verticalTime_+=scaled;
+        if(h.contacts.ground||h.wallSliding||(verticalArrival_==1&&verticalTime_>=.33f)){
+            verticalArrival_=0;h.transitionInvincible=false;}
+    }
     if(phase==RoomPhase::Playing)
     {
         for(std::size_t i=0;i<config_->checkpoints.size();++i)

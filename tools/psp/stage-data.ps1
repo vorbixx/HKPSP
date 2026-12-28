@@ -108,6 +108,9 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'page_demand.py')) {
     & $python -I (Join-Path $PSScriptRoot 'page_demand.py') --manifests $destination
     if ($LASTEXITCODE) { throw 'page_demand.py failed' }
 }
+# The places the Knight returns to after spikes and acid, read from the original levels.
+& $python -I (Join-Path $PSScriptRoot 'hazard_respawns.py') $destination
+if ($LASTEXITCODE) { throw 'hazard_respawns.py failed' }
 # Room sprites regrouped onto pages by draw order (tools/psp/regroup_pages.py): PSP-1000 stock King's Pass
 # 166 -> 83 late frames of 3302, same play (2026-12-14). Before the pack, which it rebuilds from the new pages.
 & $python -I (Join-Path $PSScriptRoot 'regroup_pages.py') $destination --in-place

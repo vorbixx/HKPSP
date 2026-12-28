@@ -152,6 +152,8 @@ public:
     void begin(const RoomConfig& config,Simulation& simulation,const World& world,bool retry=false,bool visitedCrossroads=false,bool preserveClock=false);
     // GameManager's completion event is separate from room phase / hero control.
     void finishedEnteringScene();
+    void beginVerticalArrival(Hero& hero,bool fromBelow);
+    unsigned verticalArrival_=0;float verticalTime_=0;  // 1 from above, 2 from below: no damage yet
     void setVisitedCrossroads(bool visited) {visitedCrossroads_=visited;}
     struct HazardCheckpoint { Vec2 point; bool right; };
     void enteredThrough(const char* gate,const HazardCheckpoint* previous=nullptr);

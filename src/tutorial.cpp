@@ -4,6 +4,7 @@
 #include "animation_colliders_data.hpp"
 #include "contact_damage.hpp"
 #include "object_damage.hpp"
+#include "event_registers.hpp"
 #include "tutorial.hpp"
 #include "broken_vessel_data.hpp"
 #include "text_pack.hpp"
@@ -1901,6 +1902,11 @@ void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,fl
 {
     auto& hero=s->simulation.hero;
     if(shadow&&hero.shadeDashing)return;
+#ifndef __PSP__
+    static const bool report=std::getenv("HKPSP_OBJECT_DAMAGE")!=nullptr;
+    if(report)std::printf("object hits: %s type %u amount %d from x %.2f hero %.2f,%.2f\n",s->sceneName(),hazard,damage,double(originX),
+        double(hero.position.x),double(hero.position.y));
+#endif
     s->flow.damageHero(hero,s->simulation,damage,hazard,originX<hero.position.x?1:-1,
                        hazard==3&&hero.abilities.acidArmour);
 }
@@ -3114,6 +3120,7 @@ void TutorialSession::bindFsmEnemyChildren()
     fsmEnemyChildren_.clear();
     for(const auto& e:fsmEnemies_)bindFsmEnemyChildren(e.owner);
     bindObjectDamage();
+    for(const auto& r:authoredEventRegisters)if(!std::strcmp(r.scene,sceneName()))roomFsms.addEventRegister(r.owner,r.event);
 }
 // The length of a name without its copy number: "Beam (3)" and "Beam 3" are "Beam".
 static std::size_t copyNameLength(const char* name)
@@ -3134,10 +3141,15 @@ static std::size_t copyNameLength(const char* name)
 void TutorialSession::bindObjectDamage()
 {
     roomFsms.clearObjectDamage();
+#ifndef __PSP__
+    // HKPSP_OBJECT_DAMAGE=1: every spike, pit and acid of the room rules, and every object bound here.
+    if(std::getenv("HKPSP_OBJECT_DAMAGE")&&rules_)for(const auto& h:rules_->hazards)
+        std::printf("room hazard: %s %u %.2f %.2f %.2f %.2f\n",sceneName(),h.hazardType(),double(h.trigger.left),double(h.trigger.bottom),double(h.trigger.right),double(h.trigger.top));
+#endif
     const auto& objects=roomFsms.loadedObjects();
     for(const auto& o:objects){
-        if(!(o.flags&32)||!o.name[0])continue;
-        const std::size_t length=copyNameLength(o.name);int amount=0;
+        if(!(o.collider||(o.flags&48))||!o.name[0])continue;  // a spawned copy names no collider, only its flags
+        const std::size_t length=copyNameLength(o.name);int amount=0;unsigned type=1;bool shadow=false;
         for(const char* row=objectDamageTable;*row&&!amount;row=std::strchr(row,'\n')+1){
             const char* value=std::strchr(row,'=');const char* at=row;
             if(const char* colon=static_cast<const char*>(std::memchr(at,':',std::size_t(value-at)));colon){
@@ -3148,16 +3160,16 @@ void TutorialSession::bindObjectDamage()
                 const char* parent=objects[std::size_t(o.parentIndex)].name;
                 if(copyNameLength(parent)!=std::size_t(slash-at)||std::strncmp(at,parent,std::size_t(slash-at)))continue;
                 at=slash+1;}
-            if(std::size_t(value-at)==length&&!std::strncmp(at,o.name,length))amount=value[1]-'0';
+            if(std::size_t(value-at)==length&&!std::strncmp(at,o.name,length)){amount=value[1]-'0';if(value[2]=='#'){type=unsigned(value[3]-'0');shadow=value[4]=='s';}}
         }
         if(!amount)continue;
         bool body=o.hasHealth();  // an enemy's own colliders hurt through its body
         for(int up=o.parentIndex;up>=0&&!body;up=objects[std::size_t(up)].parentIndex)body=objects[std::size_t(up)].hasHealth();
         if(body)continue;
-        roomFsms.addObjectDamage(o,amount);
+        roomFsms.addObjectDamage(o,amount,type,shadow);
 #ifndef __PSP__
         static const bool report=std::getenv("HKPSP_OBJECT_DAMAGE")!=nullptr;
-        if(report)std::printf("object damage: %s %u %s %d\n",sceneName(),unsigned(o.owner),o.name,amount);
+        if(report)std::printf("object damage: %s %u %s %d type %u\n",sceneName(),unsigned(o.owner),o.name,amount,type);
 #endif
     }
 }
@@ -5074,6 +5086,7 @@ void TutorialSession::enterScene(const RoomConfig& rules,TerrainBank& terrain,co
     if(!flow.beginDoorArrival(simulation,*heroBank_,entryPause)&&
        (superDashDirection||!flow.beginSideArrival(simulation,terrain.world(),entryPause))){
         flow.fadeIn();flow.finishedEnteringScene();
+        if(!std::strncmp(gate,"top",3)||!std::strncmp(gate,"bot",3))flow.beginVerticalArrival(simulation.hero,gate[0]=='b');
     }
     areaTitle.heroInPosition();roomFsmBridge_.positioned=true;
     enterAbilityPickup();
