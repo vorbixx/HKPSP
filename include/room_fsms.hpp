@@ -8866,10 +8866,12 @@ private:
     }
     // CheckCollisionSide(Enter): side events of a moving body against the terrain (top, right, bottom, left).
     struct SideCheck { Slot* slot; unsigned gen; std::uint32_t go; int event[4]; bool enter, touching[4]; FsmTable::Value hit[4]{}; };
+    // The object had an enabled collider in the original data and play switched it off.
+    static bool colliderSwitchedOff(const Object& o) { return (o.flags & 16) && !o.colliderOn; }
     // CheckCollisionSide on a body stepFalls moves: three rays of .08 from each side of its collider (corner, middle, corner),
     // none on a side the body leaves faster than that.
     void watchSides(SideCheck& c, const Object& o) {
-        if (o.box.right <= o.box.left || !game_) return;
+        if (o.box.right <= o.box.left || !game_ || colliderSwitchedOff(o)) return;
         const float ox = (o.flags & 128) ? 0.f : o.initialX, oy = (o.flags & 128) ? 0.f : o.initialY;
         const auto w = o.transformCollider ? worldBox(o) : RoomFsmGame::Box{o.box.left - ox + o.x, o.box.bottom - oy + o.y, o.box.right - ox + o.x, o.box.top - oy + o.y};
         constexpr float inset = .05f, dir[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};
@@ -8936,9 +8938,13 @@ private:
             float mx = o->vx * h, my = o->vy * h;
             const float len = std::sqrt(mx * mx + my * my);
             if (len > maxMove) { mx *= maxMove / len; my *= maxMove / len; }
+            // A collider switched off in play meets nothing: the beaten Crystal Guardian leaps out through the ceiling (Escape:
+            // SetCollider false); held under it he never got away, and the gates of the arena stayed shut.
+            const bool passes = colliderSwitchedOff(*o);
             bool contact = false; float nx = 0, ny = 0;
             const auto sweep = [&](int axis, float d) {
                 if (d == 0) return;
+                if (passes) { if (axis) o->y += d; else o->x += d; return; }
                 const float s = d > 0 ? 1.f : -1.f;
                 const float e = axis ? (s > 0 ? ext[0] : ext[2]) : (s > 0 ? ext[1] : ext[3]);
                 // Start inside the body: one that rests on a floor or overlaps it a little is held, not dropped through.

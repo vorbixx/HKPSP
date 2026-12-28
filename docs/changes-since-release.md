@@ -291,6 +291,8 @@ Not in main yet: texture page regrouping by draw order (King's Pass experiment, 
 - Memory: per-room object tables take bits instead of bytes; a PSP-1000 no longer runs out of memory on the way between two Deepnest rooms.
 - Sound: voices and machines started by the room logic fade with distance by their own original curve.
 - Dirtmouth: its art is cut into fewer pieces, one frame takes less processor time.
+- Crystal Guardian: his body leaves the arena after the first fight and the gates open again.
+- Glowing Womb arena (Crossroads_22): three of its Aspids give no Geo, as in the original.
 - Hot springs: standing in the water restores SOUL and masks again (whole-number script arguments were read as 0).
 - Safe places: after a side entrance the room's own marker is kept, as in the original, instead of the spot where the Knight stopped.
 - Spikes: 139 more in 22 rooms (turned boxes, solid and self-crossing outlines; Abyss, Deepnest, Fungal Wastes, Crystal Peak, White Palace) hurt with their real outline.

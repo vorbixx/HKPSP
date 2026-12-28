@@ -14,7 +14,7 @@ SCENE_BASES = (
     'Crawler', 'Climber', 'Fly', 'Buzzer', 'Hatcher Baby', 'Zombie Runner',
     'Zombie Hornhead', 'Zombie Leaper', 'Worm', 'Zombie Barger', 'Roller', 'Hatcher',
     'Mushroom Brawler', 'Ruins Sentry', 'Ruins SentryB', 'Ruins Sentry Fat',
-    'Ruins Sentry FatB', 'Ruins Sentry Fat B', 'Ruins Flying Sentry', 'Ruins Flying SentryB',
+    'Ruins Sentry FatB', 'Ruins Sentry Fat B', 'Ruins Flying Sentry', 'Ruins Flying SentryB', 'Spitter',
 )
 GREENPATH_BASES = (
     'Moss Walker', 'Pigeon', 'Moss Knight', 'Mosquito', 'Lazy Flyer Enemy',
