@@ -3889,11 +3889,10 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
     simulation.hero.verticalConveyorSpeed=0;
     simulation.hero.conveyorSpeed=0;
     roomFsmBridge_=RoomFsmBridge{};roomFsmBridge_.s=this;bossLoadResult_=-1;
-    roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmArtHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFade_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
+    roomFsmHidden_.clear();roomFsmHiddenBits_.clear();roomFsmArtHiddenBits_.clear();roomFsmRevision_=0;roomFsmOwnerBits_.clear();roomFsmTableBits_.clear();roomFsmAlphaBits_.clear();roomFsmFadeBits_.clear();roomFsmFadeValues_.clear();roomFsmFaded_.clear();roomFsmTinted_.clear();roomFsmGovernedBits_.clear();
     // Art the scene keeps inactive without any object of the table to say so (inactive_art_data.hpp).
     inactive_art::visit(sceneName(),[&](unsigned owner){
-        if(owner>=roomFsmHiddenBits_.size())roomFsmHiddenBits_.resize(owner+1,0);
-        roomFsmHiddenBits_[owner]=1;});
+        roomFsmHiddenBits_.set(owner);});
     if(!roomFsmAnimation.load(scene.roomFsmAnims))roomFsmAnimation.clear();
     fsmDoorOwners_.clear();flow.setFsmDoors({});roomFsmTargets_.clear();roomFsmTargetSerial_=0;
     if(terrain_)for(auto& lift:terrain_->lifts)lift.fsmChains.clear();
@@ -4037,7 +4036,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         if(nativeBasinGate&&(broken_vessel_data::contains(broken_vessel_data::gateOwners,owner)||
                             broken_vessel_data::contains(broken_vessel_data::doorOwners,owner)))continue;
         if(dungeonGateOwner(owner))continue;
-        if(owner<(1u<<16)){if(owner>=roomFsmOwnerBits_.size())roomFsmOwnerBits_.resize(owner+1,0);roomFsmOwnerBits_[owner]=1;}
+        if(owner<(1u<<16)){roomFsmOwnerBits_.set(owner);}
     }
     roomFsms.visitNamedRoomWrites([&](unsigned target,unsigned writer,const char* fsm,const char* action){
         bool native=(MantisLords::sceneryOwner(target)&&!std::strcmp(sceneName(),"Fungus2_15"))||dungeonGateOwner(target)||
@@ -4067,7 +4066,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
                      ++dualEnemyOwners,sceneName(),target,writer,fsm,action);
     });
     for(const auto& o:roomFsms.objects())if((o.flags&64)&&o.owner<(1u<<16)){
-        if(o.owner>=roomFsmAlphaBits_.size()){roomFsmAlphaBits_.resize(o.owner+1,0);}roomFsmAlphaBits_[o.owner]=1;}
+        roomFsmAlphaBits_.set(o.owner);}
     {   // Governed: the object or any ancestor in the table owns a room FSM.
         const auto& objs=roomFsms.loadedObjects();
         for(std::size_t i=0;i<objs.size();++i){
@@ -4076,7 +4075,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
                 const auto id=objs[std::size_t(k)].owner;governed=id<roomFsmOwnerBits_.size()&&roomFsmOwnerBits_[id];
             }
             const auto id=objs[i].owner;
-            if(governed&&id<(1u<<16)){if(id>=roomFsmGovernedBits_.size()){roomFsmGovernedBits_.resize(id+1,0);}roomFsmGovernedBits_[id]=1;}
+            if(governed&&id<(1u<<16)){roomFsmGovernedBits_.set(id);}
         }
     }
     // Objects a C# DeactivateIfPlayerdata component switches off (marked by tools/psp/export_room_objects.py) start
@@ -4110,7 +4109,7 @@ bool TutorialSession::bindRoomFsms(const SceneBank& scene)
         }
     }
     for(const auto& o:roomFsms.loadedObjects())
-        if(o.owner<(1u<<16)){if(o.owner>=roomFsmTableBits_.size())roomFsmTableBits_.resize(o.owner+1,0);roomFsmTableBits_[o.owner]=1;}
+        if(o.owner<(1u<<16)){roomFsmTableBits_.set(o.owner);}
     addRoomFsmShapes();
     return true;
 }
@@ -4217,7 +4216,7 @@ void TutorialSession::applyRoomFsmObjects()
     // walking each one's hierarchy every tick cost ~0.15 ms/frame in PPSSPP.
     if(roomFsms.revision()==roomFsmRevision_)return;
     roomFsmRevision_=roomFsms.revision();
-    for(const auto owner:roomFsmHidden_)roomFsmHiddenBits_[owner]=0;
+    for(const auto owner:roomFsmHidden_)roomFsmHiddenBits_.reset(owner);
     roomFsmHidden_.clear();  // objects() is sorted by owner, so the list stays sorted
     // The same pass marks every ancestor of a renderer: visualAlphaFilters asks "is any art of this enemy shown" for each
     // draw, and a walk over the whole table per draw cost several ms a frame in rooms with many FSM enemies.
@@ -4238,26 +4237,23 @@ void TutorialSession::applyRoomFsmObjects()
         }
         if(shown)continue;
         roomFsmHidden_.push_back(o.owner);
-        if(o.owner>=roomFsmHiddenBits_.size()&&o.owner<(1u<<16))roomFsmHiddenBits_.resize(o.owner+1,0);
-        if(o.owner<roomFsmHiddenBits_.size())roomFsmHiddenBits_[o.owner]=1;
+        if(o.owner<(1u<<16))roomFsmHiddenBits_.set(o.owner);
     }
     // An enemy is drawn from its own art. The room's table holds a picture of most of them too (their renderers belong
     // to FSM objects), a still one that followed the enemy: every such enemy showed two bodies.
     const auto drawnElsewhere=[&](std::uint32_t owner){
         if(owner>=(1u<<16)||(owner<roomFsmHiddenBits_.size()&&roomFsmHiddenBits_[owner]))return;
-        if(owner>=roomFsmHiddenBits_.size())roomFsmHiddenBits_.resize(owner+1,0);
-        roomFsmHiddenBits_[owner]=1;roomFsmHidden_.push_back(owner);
+        roomFsmHiddenBits_.set(owner);roomFsmHidden_.push_back(owner);
     };
     sceneEnemies.visitArtOwners(drawnElsewhere);
     for(const auto& e:fsmEnemies_)if(e.kind!=0||e.gp)drawnElsewhere(e.owner);
-    std::fill(roomFsmArtHiddenBits_.begin(),roomFsmArtHiddenBits_.end(),std::uint8_t(0));
+    roomFsmArtHiddenBits_.zero();
     for(std::size_t index=0;index<all.size();++index)if(roomFsmArtScratch_[index]==1&&all[index].owner<(1u<<16)){
         const auto owner=all[index].owner;
-        if(owner>=roomFsmArtHiddenBits_.size())roomFsmArtHiddenBits_.resize(owner+1,0);
-        roomFsmArtHiddenBits_[owner]=1;
+        roomFsmArtHiddenBits_.set(owner);
     }
-    for(const auto owner:roomFsmFaded_)roomFsmFade_[owner]=1;
-    roomFsmFaded_.clear();
+    for(const auto owner:roomFsmFaded_)roomFsmFadeBits_.reset(owner);
+    roomFsmFaded_.clear();roomFsmFadeValues_.clear();
     {
         const auto& objs=roomFsms.objects();
         for(std::size_t i=0;i<objs.size();++i){
@@ -4266,8 +4262,7 @@ void TutorialSession::applyRoomFsmObjects()
             for(int k=int(i);k>=0;k=objs[std::size_t(k)].parentIndex)if(!(objs[std::size_t(k)].flags&64))a*=std::clamp(objs[std::size_t(k)].alpha,0.f,1.f);
             if(a>=1)continue;
             const auto id=objs[i].owner;
-            if(id>=roomFsmFade_.size())roomFsmFade_.resize(id+1,1.f);
-            roomFsmFade_[id]=a;roomFsmFaded_.push_back(id);
+            roomFsmFadeBits_.set(id);roomFsmFaded_.push_back(id);roomFsmFadeValues_.push_back(a);
         }
         // Colour tint: the object's own sprite / material colour (not its children's), objects() sorted by owner.
         roomFsmTinted_.clear();
@@ -5310,7 +5305,7 @@ void TutorialSession::captureVisualAlphaInputs(const std::vector<unsigned>& owne
     // alpha it computed and a fading object stood still on screen.
     for(std::size_t owner=0;owner<roomFsmAlphaBits_.size();++owner)
         if(roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(unsigned(owner)))add(RoomFsmAlpha,unsigned(owner),o->active?o->alpha:0.f);
-    for(const auto owner:roomFsmFaded_)add(RoomFsmAlpha,owner,roomFsmFade_[owner],1);
+    for(std::size_t i=0;i<roomFsmFaded_.size();++i)add(RoomFsmAlpha,roomFsmFaded_[i],roomFsmFadeValues_[i],1);
     // The tint is an input too (its bits as the value), so a colour change resets the owner's cached draw colour.
     for(const auto& t:roomFsmTinted_){float v;std::memcpy(&v,&t.second,4);add(RoomFsmTint,t.first,v,0,true);}
     roomMasks.visitAlphaOwners([&](unsigned owner){add(RoomMasks,owner,roomMasks.alpha(owner));});
@@ -5380,7 +5375,7 @@ float TutorialSession::visualAlpha(unsigned owner) const
     if(dungGate)return dungGateAlpha();
     float a=1;
     if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=std::clamp(o->alpha,0.f,1.f);
-    if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
+    a*=roomFsmFade(owner);
     if(roomFsmGoverned(owner))a=roomMasks.alpha(owner,true,a);
     return a>0?a*visualAlphaFilters(owner):0.f;
 }

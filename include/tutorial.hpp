@@ -61,6 +61,7 @@
 #include "ability_pickup.hpp"
 #include "greenpath_enemy.hpp"
 #include "world_stag_toll.hpp"
+#include <algorithm>
 #include <array>
 namespace hk3ds
 {
@@ -670,7 +671,18 @@ private:
     // Spell Control is in the Knight run list (docs/tasks/spell-control-fsm.md).
     bool knightDrain_=false,knightSpellFsm_=false;char knightSpellState_[40]{};unsigned knightFocusSeen_=0,knightThornSeen_=0;float knightDrainTime_=0,knightDrainTimer_=0;int knightDrained_=0;std::uint32_t knightOwner_=0;
     std::vector<unsigned> roomFsmHidden_;
-    std::vector<std::uint8_t> roomFsmHiddenBits_;
+    // One bit per scene object id. A byte per id took up to 64 KiB a table, and one growing table asked for twice that
+    // in one block: a PSP-1000 ran out of memory in Deepnest_East_04.
+    struct OwnerBits{
+        std::vector<std::uint32_t> words;
+        std::size_t size()const{return words.size()*32;}
+        void clear(){words.clear();}
+        void zero(){std::fill(words.begin(),words.end(),0u);}
+        bool operator[](std::size_t id)const{return id/32<words.size()&&(words[id/32]>>(id%32)&1u);}
+        void set(std::size_t id){if(id/32>=words.size())words.resize(id/32+1,0u);words[id/32]|=1u<<(id%32);}
+        void reset(std::size_t id){if(id/32<words.size())words[id/32]&=~(1u<<(id%32));}
+    };
+    OwnerBits roomFsmHiddenBits_;
     mutable std::vector<VisualAlphaCacheEntry> visualAlphaCache_;
     mutable std::vector<unsigned> visualAlphaCacheOrder_;
     mutable bool visualAlphaCacheActive_=false;
@@ -678,20 +690,26 @@ private:
     const VisualAlphaCacheEntry* cachedVisualAlpha(unsigned owner) const;
     // Owners with a room FSM: their own FSM decides visibility, so the compiled scene activation (initial-state
     // predicates, tools/scene_activation.py) must not re-hide them when PlayerData changes mid-visit.
-    std::vector<std::uint8_t> roomFsmOwnerBits_;
-    std::vector<std::uint8_t> roomFsmArtHiddenBits_;  // by owner: it or its children have renderers and none is shown
+    OwnerBits roomFsmOwnerBits_;
+    OwnerBits roomFsmArtHiddenBits_;  // by owner: it or its children have renderers and none is shown
     std::vector<std::uint8_t> roomFsmArtScratch_;     // by object index: 1 renderer below, 2 one of them shown
     // Objects in the room FSM table and the scene activation as it was when the table started. The original evaluates
     // these predicates once (an FSM's Check state or a C# Awake); a later PlayerData write must not hide a table object
     // (Abyss_17: Cloth's Emerge sets savedCloth, and the port's re-evaluation hid her Club).
-    std::vector<std::uint8_t> roomFsmTableBits_;
+    OwnerBits roomFsmTableBits_;
     SceneActivationState roomFsmStartActivation_;
     bool visualActivated(unsigned owner) const;
     // Objects whose opacity a room-FSM component drives (RoomFsms::Object::alpha, e.g. WaveEffectControl).
-    std::vector<std::uint8_t> roomFsmAlphaBits_;
+    OwnerBits roomFsmAlphaBits_;
     // Opacity room FSMs set by fading (iTweenFadeTo, includeChildren): the product over the object and its ancestors,
     // refreshed when an FSM changes an object. Owners below 1 are listed so they reset and feed the alpha cache.
-    std::vector<float> roomFsmFade_;
+    // roomFsmFaded_ is sorted by owner, roomFsmFadeValues_ goes with it; the bits answer the usual "not faded" at once.
+    OwnerBits roomFsmFadeBits_;std::vector<float> roomFsmFadeValues_;
+    float roomFsmFade(unsigned owner)const{
+        if(!roomFsmFadeBits_[owner])return 1;
+        const auto it=std::lower_bound(roomFsmFaded_.begin(),roomFsmFaded_.end(),owner);
+        return it!=roomFsmFaded_.end()&&*it==owner?roomFsmFadeValues_[std::size_t(it-roomFsmFaded_.begin())]:1.f;
+    }
     std::vector<unsigned> roomFsmFaded_;
     // Room-FSM objects with a renderer whose colour is not white, sorted by owner, with the packed tint.
     std::vector<std::pair<unsigned,std::uint32_t>> roomFsmTinted_;
@@ -705,12 +723,12 @@ private:
     void moveRoomFsmShapes();
     // Objects a room FSM governs (an FSM on the object or an ancestor): the port's own secret, remask and reveal fades
     // give way to the FSM (Crossroads_ShamanTemple Secret Mask: its unmasker FSM showed it, a remask rule hid it).
-    std::vector<std::uint8_t> roomFsmGovernedBits_;
+    OwnerBits roomFsmGovernedBits_;
     // Opacity the room FSMs give an object: WaveEffectControl (live) times fades on it and its ancestors.
     float roomFsmOpacity(unsigned owner) const {
         float a=1;
         if(owner<roomFsmAlphaBits_.size()&&roomFsmAlphaBits_[owner])if(const auto* o=roomFsms.object(owner))a=o->active?o->alpha:0.f;
-        if(owner<roomFsmFade_.size())a*=roomFsmFade_[owner];
+        a*=roomFsmFade(owner);
         return a<0?0.f:a>1?1.f:a;
     }
     bool roomFsmGoverned(unsigned owner) const { return owner<roomFsmGovernedBits_.size()&&roomFsmGovernedBits_[owner]; }
