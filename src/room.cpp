@@ -520,7 +520,8 @@ void RoomFlow::updateSideArrival(float scaled,Hero& hero)
         if(doorArrivalTime_>=.33f+1.f/tuning::run){
             hero.inputEnabled=hero.controlEnabled=hero.gravityEnabled=true;
             hero.transitionInvincible=false;
-            hazardMarker=hero.position;hazardRight=hero.facingRight;
+            // HeroController.FinishedEnteringScene keeps the gate's own marker (enteredThrough).
+            if(!entryGate_->hazardFlags){hazardMarker=hero.position;hazardRight=hero.facingRight;}
             phase=RoomPhase::Playing;finishedEnteringScene();
         }
         break;

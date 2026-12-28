@@ -287,6 +287,8 @@ Not in main yet: texture page regrouping by draw order (King's Pass experiment, 
 - Room entry: nothing hurts the Knight while they fall in from above or rise from below, as in the original.
 - Spikes and acid: the Knight returns to the original's last safe place. Only 37 of the original's 667 places were in the rooms' data; the other 630 (164 rooms) are now read from the original levels when the game is built (tools/psp/hazard_respawns.py).
 - Shade gates: solid again. An ordinary dash went through them in 17 of 24 tries; now only the Shade Cloak opens them, as the original's gate script does (8 gates in 7 rooms).
+- Hot springs: standing in the water restores SOUL and masks again (whole-number script arguments were read as 0).
+- Safe places: after a side entrance the room's own marker is kept, as in the original, instead of the spot where the Knight stopped.
 - Spikes: 139 more in 22 rooms (turned boxes, solid and self-crossing outlines; Abyss, Deepnest, Fungal Wastes, Crystal Peak, White Palace) hurt with their real outline.
 - Shots: a thrown object whose own logic waits for the ground now flies until it really touches it. Soul Master's and Soul Tyrant's orbs chase the Knight and hurt; before, they burst in the air two steps after they were thrown.
 - Rooms: objects that listen for another object's event as set up in the original levels (EventRegister) now receive it: 58 objects, among them the City of Tears lifts, the Colosseum cage, the bees of the Hive Knight.

@@ -1913,6 +1913,13 @@ void TutorialSession::RoomFsmBridge::contactDamage(int damage,unsigned hazard,fl
     s->flow.damageHero(hero,s->simulation,damage,hazard,originX<hero.position.x?1:-1,
                        hazard==3&&hero.abilities.acidArmour);
 }
+// A literal argument of CallMethodProper (FsmVar): its type says which field holds it (0 float, 1 int, 2 bool).
+template<class Fsm,class Value> static float callNumber(Fsm& fsm,const Value& a)
+{
+    if(a.get("var").valid())return fsm.num(a);
+    const int type=int(a.get("type").number());
+    return float(a.get(type==1?"i":type==2?"b":"f").number());
+}
 static bool applyHeroMessageCommon(TutorialSession* session, Hero& h, const char* function, float value, bool* result=nullptr)
 {
     if(!function)return false;
@@ -2430,7 +2437,7 @@ bool TutorialSession::KnightFsmBridge::call(const char* behaviour,const char* me
     }
     // HeroController methods Spell Control calls (decompiled 2026-12-05).
     auto& h=s->simulation.hero;
-    const auto arg=[&]{const auto a=params.get("parameters").at(0);return a.get("var").valid()?fsm.num(a):float(a.get("f").number());};
+    const auto arg=[&]{return callNumber(fsm,params.get("parameters").at(0));};
     if(applyHeroGeo(s->geo,method,fsm,params))return true;
     if(!std::strcmp(method,"CanFocus")){fsm.store(params.get("storeResult"),h.canFocus()?1.f:0.f);return true;}
     if(!std::strcmp(method,"CanCast")){fsm.store(params.get("storeResult"),h.canCast()?1.f:0.f);return true;}
@@ -2892,7 +2899,7 @@ bool TutorialSession::RoomFsmBridge::call(const char* behaviour,const char* meth
     }
     if(std::strcmp(behaviour,"HeroController"))return false;
     const auto heroArg=params.get("parameters").at(0);
-    const float heroValue=heroArg.get("var").valid()?fsm.num(heroArg):float(heroArg.get("f").number());
+    const float heroValue=callNumber(fsm,heroArg);
     if(!std::strcmp(method,"SetHazardRespawn")){
         const auto args=params.get("parameters");
         float x=0,y=0,z=0;
